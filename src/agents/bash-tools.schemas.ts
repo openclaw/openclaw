@@ -78,7 +78,7 @@ export const execSchema = Type.Object({
     Type.Array(Type.String(), {
       maxItems: EXEC_SECRETS_MAX,
       description:
-        "Gateway host only. Names of on-request stored secrets or env entries this command needs; the secrets tool (action list) shows them. Entries set to always arrive without being named.",
+        "Gateway host only. Names of on-request stored secrets or env entries this command needs; the secrets tool (action list) shows them, and without that tool you ask the operator. Entries set to always arrive without being named.",
     }),
   ),
   host: optionalStringEnum(EXEC_TOOL_HOST_VALUES, {

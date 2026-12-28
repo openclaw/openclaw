@@ -16,16 +16,18 @@ export function readSecretStoreOnRequestState(): Readonly<
 
 export async function refreshSecretStoreOnRequestState(): Promise<void> {
   const generation = ++state.generation;
-  const { listSecretStoreEntries } = await import("./secret-store.js");
-  const entries = await listSecretStoreEntries({ scope: { kind: "team" } });
+  const { readSecretStoreExecEnvironment } = await import("./secret-store.js");
+  const { entries = [] } = await readSecretStoreExecEnvironment({
+    includeSecretSentinels: false,
+    current: true,
+  });
   if (generation !== state.generation) {
     return;
   }
   const onRequest = entries.filter((entry) => entry.injection === "on-request");
   state.env = onRequest.some((entry) => entry.kind === "env");
-  // Without allowed hosts a protected entry is never delivered to a command.
   state.protected = onRequest.some(
-    (entry) => entry.kind === "secret" && (entry.allowedHosts?.length ?? 0) > 0,
+    (entry) => entry.kind === "secret" && entry.allowedHosts.length > 0,
   );
 }
 

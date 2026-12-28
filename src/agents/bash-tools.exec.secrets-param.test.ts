@@ -197,10 +197,12 @@ it.each([
   expect(mocks.spawnInputs).toEqual([]);
 });
 
-it("counts a repeated name once and accepts exactly 32 names", async () => {
+it("counts names as the tool schema does, up to 32 as given", async () => {
   await write("NAMED_REGION");
-  const env = await run({ secrets: Array.from({ length: 40 }, () => "NAMED_REGION") });
+  const repeated = (length: number) => ({ secrets: Array.from({ length }, () => "NAMED_REGION") });
+  const env = await run(repeated(32));
   expect(env.NAMED_REGION).toBe("named_region-value");
+  await expect(run(repeated(33))).rejects.toThrow("at most 32");
   const limit = Array.from({ length: 32 }, (_, index) => `NAME_${index}`);
   await expect(run({ secrets: limit })).rejects.toThrow(
     "no stored secret or env entry named NAME_0",

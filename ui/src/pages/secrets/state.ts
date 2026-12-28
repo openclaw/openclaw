@@ -343,12 +343,17 @@ export class SecretsPageState {
       (store) => setSecretsStoreEntry(store, draft),
       () => {
         this.dialogMode = null;
+        const kept =
+          draft.everyCommand === undefined
+            ? this.store.entries.find((entry) => entry.name === draft.name)?.injection
+            : undefined;
+        const namedOnly = kept ? kept === "on-request" : onRequest;
         const notice =
           draft.kind === "secret"
-            ? onRequest
+            ? namedOnly
               ? "secretsStore.savedProtectedOnRequest"
               : "secretsStore.savedProtected"
-            : onRequest
+            : namedOnly
               ? "secretsStore.savedReadableOnRequest"
               : "secretsStore.savedReadable";
         return t(notice, { name: draft.name });

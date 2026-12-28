@@ -75,16 +75,19 @@ async function seedStoreWithoutInjection(prefix: string) {
     ).rows;
   const entries = async () =>
     (await client.query(`SELECT name, value FROM "${namespace}".secret_store_entries`)).rows;
-  const reopen = async () => {
+  const reopenInProcess = async () => {
     withEngineStoreAdmission(() => openOpenClawStateDatabase(options));
     await closeOpenClawStateDatabaseAsync();
+  };
+  const reopen = async () => {
+    await reopenInProcess();
     retireSqliteDatabaseAdmissionForPath(pathname);
   };
   const cleanup = async () => {
     await closeOpenClawStateDatabaseAsync();
     await cleanupPostgresStateFixture(client, pathname, namespace);
   };
-  return { client, namespace, pathname, column, entries, reopen, cleanup };
+  return { client, namespace, pathname, column, entries, reopen, reopenInProcess, cleanup };
 }
 
 describe.skipIf(!connection)("PostgreSQL columns added within a schema version", () => {
@@ -118,6 +121,21 @@ describe.skipIf(!connection)("PostgreSQL columns added within a schema version",
       );
       expect(opened.close()).toBe(true);
       expect(await store.column()).toEqual([]);
+    } finally {
+      await store.cleanup();
+    }
+  });
+
+  it("adds the column on a writable open that follows an inspection", async () => {
+    const store = await seedStoreWithoutInjection("added_column_after_read");
+    try {
+      const opened = expectDefined(
+        withEngineStoreAdmission(() => openExistingStatePostgresConnection(store.pathname)),
+        "PostgreSQL inspection connection",
+      );
+      await store.reopenInProcess();
+      expect(await store.column()).toEqual([{ collation: "C" }]);
+      opened.close();
     } finally {
       await store.cleanup();
     }

@@ -8,14 +8,14 @@ import "./view.tsx";
 
 const withSetting = ["secrets.store.list", "secrets.store.set", "secrets.store.injection"];
 
-function connectedPage(methods: string[]) {
+function connectedPage(methods: string[], entries: object[] = []) {
   const source = createApplicationGateway();
   source.publish({
     ...source.gateway.snapshot,
     phase: "connected",
     client: createTestGatewayClient(async (method) =>
       method === "secrets.store.list"
-        ? { entries: [], ownerId: "owner" }
+        ? { entries, ownerId: "owner" }
         : { ok: true, reloaded: true, warningCount: 0 },
     ),
     hello: gatewayHelloForMethods(methods),
@@ -36,6 +36,14 @@ it.each([
   state.draft = { name: "REGION", value: "eu", kind: "env", allowedHosts: "", everyCommand };
   await state.submitDraft();
   expect(state.notice).toContain(expected);
+});
+
+it("reports the setting a name keeps when Add replaces its value", async () => {
+  const state = connectedPage(withSetting, [{ name: "REGION", kind: "env", injection: "always" }]);
+  state.dialogMode = "add";
+  state.draft = { name: "REGION", value: "us", kind: "env", allowedHosts: "", everyCommand: false };
+  await state.submitDraft();
+  expect(state.notice).toContain("from the next reply");
 });
 
 it.each([

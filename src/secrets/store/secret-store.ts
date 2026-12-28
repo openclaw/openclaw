@@ -209,13 +209,14 @@ export async function readSecretStoreExecEnvironment(params: {
   excludeNames?: readonly string[];
   database?: Pick<OpenClawStateDatabaseOptions, "path" | "env">;
   context?: OpenClawStateWorkerContext;
+  current?: true;
 }): Promise<SecretStoreExecEnvironment> {
   const context = params.context ?? captureOpenClawStateReadWorkerContext(params.database);
   const includeSecretSentinels = params.includeSecretSentinels;
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "secrets.execEnvironment", input: { excludeNames: [...(params.excludeNames ?? [])] } },
-    { context, preferIndependentWarmRead: true },
+    params.current ? { context, current: true } : { context, preferIndependentWarmRead: true },
   );
   const rows = reply?.rows ?? [];
   for (const row of rows) {

@@ -11,10 +11,10 @@ export function parseExecSecretsParam(value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((name) => typeof name === "string")) {
     throw new ToolInputError("exec secrets must be an array of stored entry names");
   }
-  const names = [...new Set<string>(value)];
-  if (names.length > EXEC_SECRETS_MAX) {
+  if (value.length > EXEC_SECRETS_MAX) {
     throw new ToolInputError(`exec secrets accepts at most ${EXEC_SECRETS_MAX} names`);
   }
+  const names = [...new Set<string>(value)];
   if (names.some((name) => !ENV_SECRET_REF_ID_RE.test(name))) {
     throw new ToolInputError(
       "exec secrets entries must be stored entry names such as SERVICE_API_KEY, not values",
@@ -44,7 +44,7 @@ export function selectExecStoreEntries(params: {
     const entry = params.storeEnv.entries?.find(named) ?? params.lateEntries?.find(named);
     if (!entry) {
       throw new ToolInputError(
-        `exec secrets: no stored secret or env entry named ${name} reaches this command. The secrets tool (action list) shows the stored names.`,
+        `exec secrets: no stored secret or env entry named ${name} reaches this command. The secrets tool (action list) shows the stored names; without that tool, ask the operator.`,
       );
     }
     if (entry.kind === "env") {

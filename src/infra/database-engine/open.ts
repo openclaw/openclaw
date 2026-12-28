@@ -14,8 +14,9 @@ import { beginUpdatePostgresMigration } from "../update-doctor-migration-context
 import { databaseEngineAdapters } from "./adapters.js";
 import type { AdmittedStore, EngineConnection, StoreSchema } from "./contract.js";
 import { observeConnection } from "./observation.js";
-import { admitPostgresPhysicalFacts } from "./physical-facts.js";
+import { admitPostgresPhysicalFacts, type PostgresPhysicalFacts } from "./physical-facts.js";
 import {
+  absentPostgresColumns,
   addMissingPostgresColumns,
   admitPostgresCapabilities,
   postgresSchemaMetadataSql,
@@ -178,7 +179,7 @@ export function openEngineStore(ref: {
       preserveSchemaSeal: ref.existingVersion,
       requireSealedSchema: readOnly,
     });
-  let admittedVersion = schema.version;
+  let admitted: PostgresPhysicalFacts | undefined;
   try {
     const publishSearch = schema.search
       ? admitPostgresSearch(
@@ -191,7 +192,7 @@ export function openEngineStore(ref: {
     if (readOnly) {
       db.runTransaction(
         () => {
-          admittedVersion = admit(false).version;
+          admitted = admit(false);
           ref.admitPostgres?.(db, false);
         },
         undefined,
@@ -273,7 +274,7 @@ export function openEngineStore(ref: {
           if (meta && !ref.existingVersion && Number(meta.version) <= schema.version) {
             addMissingPostgresColumns(db, identity.namespace, schema);
           }
-          admittedVersion = admit(!meta).version;
+          admitted = admit(!meta);
           ref.admitPostgres?.(db, !meta);
         },
         {
@@ -288,14 +289,18 @@ export function openEngineStore(ref: {
       );
       migration?.committed();
     } else {
-      admittedVersion = admit(false).version;
+      admitted = admit(false);
       ref.admitPostgres?.(db, false);
     }
-    if (!known || (known.engine === "postgres" && known.version < schema.version)) {
+    if (
+      admitted &&
+      (!known || (known.engine === "postgres" && known.version < schema.version)) &&
+      absentPostgresColumns(schema, admitted.catalog).length === 0
+    ) {
       publishSqliteDatabaseAdmission(anchor, admissionKey, {
         engine: "postgres",
         ...identity,
-        version: admittedVersion,
+        version: admitted.version,
       });
     }
     publishSearch?.();

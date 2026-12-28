@@ -167,10 +167,20 @@ describe("on-request state", () => {
     expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: true });
   });
 
+  it("ignores an entry that exec would drop", async () => {
+    await write("REGION");
+    await write("KEY", { kind: "secret", allowedHosts: ["api.example.test"] });
+    openOpenClawStateDatabase()
+      .db.prepare("UPDATE secret_store_entries SET value = '__OPENCLAW_REDACTED__'")
+      .run();
+    await refreshSecretStoreOnRequestState();
+    expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: false });
+  });
+
   it("reads the store on demand only while no watcher runs", async () => {
     await write("REGION");
     const errors = vi.fn();
-    const reads = vi.spyOn(secretStore, "listSecretStoreEntries");
+    const reads = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
     await ensureSecretStoreOnRequestState(errors);
     expect(reads).toHaveBeenCalledTimes(1);
     expect(readSecretStoreOnRequestState().env).toBe(true);
