@@ -32,6 +32,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.currentSystemLanguageTag
+import ai.openclaw.app.formatLocalHourMinute
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
@@ -50,6 +51,7 @@ import ai.openclaw.app.loadAndroidLicenseNotices
 import ai.openclaw.app.locationModeAfterBackgroundSettings
 import ai.openclaw.app.manualGatewayEndpoint
 import ai.openclaw.app.node.DeviceNotificationListenerService
+import ai.openclaw.app.parseLocalHourMinute
 import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
 import ai.openclaw.app.setAppLanguage
@@ -146,6 +148,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -155,8 +158,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
+import androidx.compose.material3.TimePickerDialogDefaults
+import androidx.compose.material3.TimePickerDisplayMode
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -197,6 +206,7 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import android.text.format.DateFormat as AndroidDateFormat
 
 @Composable
 internal fun SettingsDetailScreen(
@@ -1070,6 +1080,7 @@ private fun NotificationSettingsScreen(
   val sessions by viewModel.chatSessions.collectAsState()
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   var alertSessionKey by remember(activeGatewayStableId) { mutableStateOf(viewModel.notificationForwardingSessionKey()) }
+  var quietTimeTarget by rememberSaveable { mutableStateOf<QuietHoursTimeTarget?>(null) }
 
   RefreshOnResume(lifecycleOwner, context) {
     listenerEnabled = DeviceNotificationListenerService.isAccessEnabled(context)
@@ -1122,6 +1133,21 @@ private fun NotificationSettingsScreen(
           ),
         ),
     )
+    if (quietEnabled) {
+      ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+        QuietHoursTimeRow(
+          title = nativeString("Start Time"),
+          value = quietStart,
+          onClick = { quietTimeTarget = QuietHoursTimeTarget.Start },
+        )
+        HorizontalDivider(color = ClawTheme.colors.border)
+        QuietHoursTimeRow(
+          title = nativeString("End Time"),
+          value = quietEnd,
+          onClick = { quietTimeTarget = QuietHoursTimeTarget.End },
+        )
+      }
+    }
     SettingsMetricPanel(
       rows =
         listOf(
@@ -1174,6 +1200,109 @@ private fun NotificationSettingsScreen(
           alertSessionKey = viewModel.notificationForwardingSessionKey()
         },
       )
+    }
+  }
+  quietTimeTarget?.let { target ->
+    QuietHoursTimePickerDialog(
+      title =
+        when (target) {
+          QuietHoursTimeTarget.Start -> nativeString("Start Time")
+          QuietHoursTimeTarget.End -> nativeString("End Time")
+        },
+      initialValue = if (target == QuietHoursTimeTarget.Start) quietStart else quietEnd,
+      onDismiss = { quietTimeTarget = null },
+      onConfirm = { value ->
+        val nextStart = if (target == QuietHoursTimeTarget.Start) value else quietStart
+        val nextEnd = if (target == QuietHoursTimeTarget.End) value else quietEnd
+        viewModel.setNotificationForwardingQuietHours(enabled = quietEnabled, start = nextStart, end = nextEnd)
+        quietTimeTarget = null
+      },
+    )
+  }
+}
+
+private enum class QuietHoursTimeTarget {
+  Start,
+  End,
+}
+
+@Composable
+private fun QuietHoursTimeRow(
+  title: String,
+  value: String,
+  onClick: () -> Unit,
+) {
+  ClawListItem(
+    title = title,
+    subtitle = value,
+    leading = { ClawIconBadge(Icons.Default.Schedule) },
+    trailing = {
+      Icon(
+        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        contentDescription = null,
+        modifier = Modifier.size(17.dp),
+        tint = ClawTheme.colors.textSubtle,
+      )
+    },
+    onClick = onClick,
+  )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuietHoursTimePickerDialog(
+  title: String,
+  initialValue: String,
+  onDismiss: () -> Unit,
+  onConfirm: (String) -> Unit,
+) {
+  val context = LocalContext.current
+  val initialMinutes = parseLocalHourMinute(initialValue) ?: 0
+  val state =
+    rememberTimePickerState(
+      initialHour = initialMinutes / 60,
+      initialMinute = initialMinutes % 60,
+      is24Hour = AndroidDateFormat.is24HourFormat(context),
+    )
+  var displayMode by remember { mutableStateOf(TimePickerDisplayMode.Picker) }
+  TimePickerDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = title,
+        style = ClawTheme.type.title,
+        color = ClawTheme.colors.text,
+        modifier = Modifier.padding(bottom = 20.dp),
+      )
+    },
+    modeToggleButton = {
+      TimePickerDialogDefaults.DisplayModeToggle(
+        onDisplayModeChange = {
+          displayMode =
+            if (displayMode == TimePickerDisplayMode.Picker) {
+              TimePickerDisplayMode.Input
+            } else {
+              TimePickerDisplayMode.Picker
+            }
+        },
+        displayMode = displayMode,
+      )
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text(text = nativeString("Cancel"))
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = { onConfirm(formatLocalHourMinute(state.hour, state.minute)) }) {
+        Text(text = nativeString("Save"))
+      }
+    },
+  ) {
+    if (displayMode == TimePickerDisplayMode.Picker) {
+      TimePicker(state = state)
+    } else {
+      TimeInput(state = state)
     }
   }
 }

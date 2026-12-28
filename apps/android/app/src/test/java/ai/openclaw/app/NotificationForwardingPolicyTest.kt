@@ -33,6 +33,14 @@ class NotificationForwardingPolicyTest {
   }
 
   @Test
+  fun formatLocalHourMinute_padsStrict24HourValues() {
+    assertEquals("00:00", formatLocalHourMinute(0, 0))
+    assertEquals("07:05", formatLocalHourMinute(7, 5))
+    assertEquals("22:30", formatLocalHourMinute(22, 30))
+    assertEquals("23:59", formatLocalHourMinute(23, 59))
+  }
+
+  @Test
   fun normalizeLocalHourMinute_rejectsNonCanonicalDrafts() {
     assertEquals(null, normalizeLocalHourMinute(""))
     assertEquals(null, normalizeLocalHourMinute("7:05"))
