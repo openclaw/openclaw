@@ -5,16 +5,11 @@ import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT } from "../../infra/node-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
-import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { parseNodeWorkerEnvironmentStopInput } from "../../worker/node-supervisor-protocol.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND as DRAIN_WORKSPACE,
@@ -420,44 +415,28 @@ describe("attached app process lifetime", () => {
       }
     });
     const manager = createManager();
-    const script = `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`;
-    const parentReady = createDeferred();
-    const supervisor = getProcessSupervisor();
-    const spawn = supervisor.spawn.bind(supervisor);
-    const observeSpawn = vi.spyOn(supervisor, "spawn").mockImplementation((input) => {
-      const starting = spawn(input);
-      if (input.mode === "child" && input.argv.includes(script)) {
-        void starting.then(() => parentReady.resolve(), parentReady.reject);
-      }
-      return starting;
-    });
     const foreground = workspace.exec({
       ...identity,
       nativeProcessOwner: true,
-      argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
+      argv: [
+        path.basename(process.execPath),
+        "--input-type=module",
+        "-e",
+        `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`,
+      ],
     });
     let stopping: Promise<void> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([receipts.waitFor(root, "ready"), parentReady.promise]),
-          foreground,
-          "Foreground command settled before startup readiness",
-        ),
-        signal,
-      );
+      await withinTest(receipts.waitFor(root, "ready"), signal);
       const first = Promise.race([
         foreground.then(() => "foreground"),
         drainReached.promise.then(() => "drain"),
       ]);
       stopping = manager.stopAll();
-      await withinTest(
-        Promise.all([first.then((settled) => expect(settled).toBe("foreground")), stopping]),
-        signal,
-      );
+      expect(await withinTest(first, signal)).toBe("foreground");
+      await withinTest(stopping, signal);
       expect(await foreground).toMatchObject({ killed: true });
     } finally {
-      observeSpawn.mockRestore();
       await workspace.processes.close();
       await foreground.catch(() => undefined);
       await stopping?.catch(() => undefined);

@@ -632,46 +632,18 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
-  const fallbackConfig =
-    params.nextConfig.agents?.ownership === "explicit" && params.baseConfig
-      ? { ...params.nextConfig, agents: params.baseConfig.agents }
-      : params.nextConfig;
-  const defaultModelAvailable = findAvailableOllamaModelName(defaultModelId, availableModelNames);
-  const defaultModelRejection =
-    !explicitModel && defaultModelAvailable
-      ? resolveOllamaFallbackRejection(
-          fallbackConfig,
-          baseUrl,
-          await inspectAvailableModel(defaultModelId),
-        )
-      : undefined;
-  if (!defaultModelAvailable || defaultModelRejection) {
+  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+    const fallbackConfig =
+      params.nextConfig.agents?.ownership === "explicit" && params.baseConfig
+        ? { ...params.nextConfig, agents: params.baseConfig.agents }
+        : params.nextConfig;
     const fallbackModels = explicitModel
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
-    let preferredFallbackModelId: string | undefined;
-    let fallbackRejection = defaultModelRejection;
-    if (defaultModelRejection) {
-      const remainingModels = await enrichOllamaModelsWithContext(
-        baseUrl,
-        fallbackModels.filter((model) => !discoveredModelsByName.has(model.name)),
-      );
-      for (const model of remainingModels) {
-        discoveredModelsByName.set(model.name, model);
-      }
-      preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(
-        [...discoveredModelsByName.values()].filter((model) => {
-          const rejection = resolveOllamaFallbackRejection(fallbackConfig, baseUrl, model);
-          fallbackRejection ??= rejection;
-          return !rejection;
-        }),
-      );
-    }
+    let fallbackRejection: string | undefined;
     let fallbackModelId: string | undefined;
-    for (const name of preferredFallbackModelId
-      ? [preferredFallbackModelId, ...allModelNames]
-      : allModelNames) {
+    for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (!availableName) {
         continue;

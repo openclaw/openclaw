@@ -519,101 +519,51 @@ describe("ollama plugin", () => {
     expect(modelsMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      name: "restored global cap",
-      globalNumCtx: 2_048,
-      primary: "ollama/large-tools",
-    },
-    {
-      name: "target-only cap",
-      setupNumCtx: 2_048,
-      primary: "ollama/small-tools",
-    },
-    {
-      name: "provider row overrides the restored global cap",
-      globalNumCtx: 2_048,
-      rowNumCtx: 32_768,
-      primary: "ollama/small-tools",
-    },
-    {
-      name: "unscoped setup ignores a stale base cap",
-      globalNumCtx: 2_048,
-      scoped: false,
-      primary: "ollama/small-tools",
-    },
-    {
-      name: "fresh reset config",
-      fresh: true,
-      primary: "ollama/small-tools",
-    },
-  ])(
-    "selects against final native limits through provider auth ($name)",
-    async ({ globalNumCtx, setupNumCtx, rowNumCtx, scoped = true, fresh = false, primary }) => {
-      const actual =
-        await vi.importActual<typeof import("./src/setup.runtime.js")>("./src/setup.runtime.js");
-      nonInteractiveMock.mockImplementation(actual.configureOllamaNonInteractive);
-      modelsMock.mockResolvedValue({
-        reachable: true,
-        models: [
-          { name: "small-tools", size: 100 },
-          { name: "large-tools", size: 200 },
-        ],
-      });
-      guardedFetchMock.mockImplementation(async () => ({
-        response: new Response(
-          JSON.stringify({
-            capabilities: ["completion", "tools"],
-            model_info: { "llama.context_length": 32_768 },
-          }),
-        ),
-        release: vi.fn(async () => {}),
-      }));
-      const modelDefaults = (
-        numCtx?: number,
-      ): NonNullable<OpenClawConfig["agents"]>["defaults"] => ({
-        models:
-          numCtx === undefined ? {} : { "ollama/small-tools": { params: { num_ctx: numCtx } } },
-      });
-      const baseConfig: OpenClawConfig = fresh
-        ? {}
-        : {
-            agents: {
-              ...(scoped ? { ownership: "explicit" } : {}),
-              defaults: modelDefaults(globalNumCtx),
-            },
-          };
-      const config: OpenClawConfig = fresh
-        ? {}
-        : {
-            ...baseConfig,
-            agents: { ...baseConfig.agents, defaults: modelDefaults(setupNumCtx) },
-            ...ollamaConfig({
-              baseUrl: localBaseUrl,
-              models:
-                rowNumCtx === undefined
-                  ? []
-                  : [
-                      {
-                        ...buildOllamaModelDefinition("small-tools", 32_768),
-                        params: { num_ctx: rowNumCtx },
-                      },
-                    ],
+  it("checks the restored global cap when scoped provider setup falls back after a failed pull", async () => {
+    const actual =
+      await vi.importActual<typeof import("./src/setup.runtime.js")>("./src/setup.runtime.js");
+    nonInteractiveMock.mockImplementation(actual.configureOllamaNonInteractive);
+    modelsMock.mockResolvedValue({
+      reachable: true,
+      models: [
+        { name: "small-tools", size: 100 },
+        { name: "large-tools", size: 200 },
+      ],
+    });
+    guardedFetchMock.mockImplementation(async ({ url }: { url: string }) => ({
+      response: new Response(
+        url.endsWith("/api/pull")
+          ? '{"error":"disk full"}\n'
+          : JSON.stringify({
+              capabilities: ["completion", "tools"],
+              model_info: { "llama.context_length": 32_768 },
             }),
-          };
-      const result = await registerProvider().auth[0].runNonInteractive({
-        ...resetContext({ customBaseUrl: localBaseUrl }),
-        config,
-        baseConfig,
-        toApiKeyCredential: vi.fn(() => null),
-      });
+      ),
+      release: vi.fn(async () => {}),
+    }));
+    const baseConfig: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { models: { "ollama/small-tools": { params: { num_ctx: 2_048 } } } },
+      },
+    };
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", defaults: { models: {} } },
+    };
+    const ctx = resetContext({ customBaseUrl: localBaseUrl, customModelId: "missing-model" });
+    const result = await registerProvider().auth[0].runNonInteractive({
+      ...ctx,
+      config,
+      baseConfig,
+      toApiKeyCredential: vi.fn(() => null),
+    });
 
-      expect(result.agents?.defaults?.model).toEqual({ primary });
-      expect(result.agents?.defaults?.models?.["ollama/small-tools"]?.params?.num_ctx).toBe(
-        setupNumCtx,
-      );
-    },
-  );
+    expect(ctx.runtime.error).toHaveBeenCalledWith("Download failed: disk full");
+    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/large-tools" });
+    expect(
+      result.agents?.defaults?.models?.["ollama/small-tools"]?.params?.num_ctx,
+    ).toBeUndefined();
+  });
 
   it("keeps the agent tool but does not advertise node inference when disabled locally", () => {
     const registerNodeHostCommand = vi.fn();

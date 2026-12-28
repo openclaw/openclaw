@@ -77,22 +77,18 @@ sidebarTitle: "Setup"
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies and the host does not already list it.
     - If the local model you name is missing, setup attempts to download it.
-    - If a download fails or the automatically selected model cannot chat with at
-      least 4,000 tokens of context, setup uses an eligible installed chat model,
-      or stops without saving if none is available.
-    - With `--reset`, automatic selection checks for an eligible installed chat
-      model before removing the existing configuration. This check does not
-      download a model or require `gemma4`.
+    - If a download fails, setup uses the first eligible installed chat model with
+      at least 4,000 tokens of context, or stops without saving if none is available.
+    - With `--reset` and no named model, setup checks for an eligible installed
+      chat model before removing the existing configuration.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
 
-    Native setup checks saved model limits as well as the advertised window. If
-    an installed model is skipped, review its
-    [context settings](/providers/ollama/advanced) before downloading another model.
-
-    These setup checks do not validate `num_ctx` overrides in
-    [OpenAI-compatible mode](/providers/ollama/advanced).
+    Fallback selection checks saved limits as well as the advertised window,
+    including native `num_ctx` overrides. Review the model's
+    [context settings](/providers/ollama/advanced) if it is skipped. `num_ctx`
+    overrides in OpenAI-compatible mode are not checked.
 
     Running Ollama onboarding again replaces the model list in
     `models.providers.ollama`. Save any custom model entries first.

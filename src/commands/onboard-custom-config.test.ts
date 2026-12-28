@@ -1,6 +1,6 @@
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { describe, expect, it, vi } from "vitest";
-import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/defaults.js";
+import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
 import { configForProviders } from "../agents/model-auth.fixtures.test-support.js";
 import * as providerModelNormalizationRuntime from "../agents/provider-model-normalization.runtime.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
