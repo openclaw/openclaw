@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
+import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
@@ -90,7 +91,10 @@ async function live(selectedKey = sessionKey, activeLeafEntryId = "start") {
   return { host, deliver, change, settle, reads };
 }
 
-it("keeps one terminal read when the saved prompt beats its acknowledgment", async () => {
+it.each([
+  ["keeps one terminal read", false],
+  ["avoids a spurious Retry on timeout", true],
+] as const)("%s when the saved prompt beats its acknowledgment", async (_, timeout) => {
   const { host, deliver, change, settle, reads } = await live(sessionKey, "prior");
   const send = { id: "pending", text: user.content, createdAt: 1, sessionId, sendRunId: runId };
   Object.assign(host, { chatRunId: null, chatStream: null, chatSending: true });
@@ -112,32 +116,31 @@ it("keeps one terminal read when the saved prompt beats its acknowledgment", asy
   await settle();
   expect(reads()).toHaveLength(0);
   const idle = { status: "done", hasActiveRun: false, activeRunIds: [], lastRunId: runId };
-  const row = { key: sessionKey, sessionId, kind: "direct", updatedAt: 3 };
-  const session = { ...row, ...idle };
+  const session = { key: sessionKey, sessionId, kind: "direct", updatedAt: 3, ...idle };
   const sessionInfo = { ...session, activeLeafEntryId: "reply-anchor" };
   const messages = [seed, user, answer];
   const saved = { sessionId, sessionInfo, messages, deltaCursor: "saved" };
   const held = Promise.withResolvers<typeof saved>();
   host.request.mockReturnValue(held.promise);
   const payload = { sessionKey, runId, state: "final", message };
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    handlePageGatewayEvent(host, { type: "event", event: "chat", payload });
-    await vi.advanceTimersByTimeAsync(10);
-    change("agent.input.settled", { session });
-    change("agent.input.queued", { session });
-    held.resolve(saved);
-    await vi.advanceTimersByTimeAsync(64);
-    await settle();
-  } finally {
-    vi.useRealTimers();
-  }
+  useFakeClock();
+  handlePageGatewayEvent(host, { type: "event", event: "chat", payload });
+  await vi.advanceTimersByTimeAsync(10);
+  change("agent.input.settled", { session });
+  change("agent.input.queued", { session });
+  await vi.advanceTimersByTimeAsync(timeout ? 60_064 : 64);
+  held.resolve(saved);
+  await settle();
   expect.soft(reads()).toHaveLength(1);
+  if (timeout) {
+    expect(getChatHistoryLoadState(host).phase).toBe("idle");
+    expect(host.chatMessages.at(-1)).toMatchObject(message);
+    return;
+  }
   expect(host.chatMessages).toEqual(messages);
   expect(host.chatDisplayedLeafEntryId).toBe("reply-anchor");
-  host.request.mockClear();
   const correction = { ...answer, content: "In five minutes." };
-  host.request.mockResolvedValue({ ...saved, messages: [seed, user, correction] });
+  host.request.mockClear().mockResolvedValue({ ...saved, messages: [seed, user, correction] });
   deliver(correction, { ...fields, session });
   await settle();
   expect(reads()).toHaveLength(1);

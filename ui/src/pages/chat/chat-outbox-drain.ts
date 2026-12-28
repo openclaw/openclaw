@@ -67,6 +67,7 @@ import {
   storedChatSendHoldReason,
   chatSendHoldReason,
   chatOfflineQueueStorageError,
+  chatQueueCleanupError,
   chatConnectionPendingReason,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
@@ -158,11 +159,19 @@ export function scheduleStoredChatOutboxRetry(
         saved.leaf === owner.chatDisplayedLeafEntryId &&
         saved.prompt === owner.chatMessages.at(-1)
       ) {
-        const retry = { ...saved.item, sendState: "waiting-reconnect" as const };
+        const current = readQueuedMessageById(owner, saved.item.id);
         if (
-          owner.chatQueue.some((row) => sameQueuedDeliveryVersion(row, retry)) &&
-          removeQueuedMessage(owner, retry.id) === "rejected"
+          current &&
+          sameQueuedDeliveryVersion(current, { ...saved.item, sendState: "waiting-reconnect" }) &&
+          removeQueuedMessage(owner, current.id) === "rejected"
         ) {
+          surfaceChatDeliveryFailure(
+            owner,
+            scope.sessionKey,
+            scope.agentId,
+            chatQueueCleanupError(),
+            current,
+          );
           return;
         }
       }

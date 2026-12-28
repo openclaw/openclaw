@@ -121,7 +121,7 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
-  const terminal = !requests.historyRead && opts.supersedeInFlight && opts.completedRun?.();
+  const terminal = opts.supersedeInFlight && !requests.historyRead && opts.completedRun?.();
   const defer = terminal && projectedPrompts.get(previous)?.item.sendRunId === terminal;
   if (defer) {
     const read = new AbortController();
@@ -184,6 +184,9 @@ export async function loadChatHistory(
         return undefined;
       }
       if (defer) {
+        if (!refresh.fresh && !requests.recallInvalidated) {
+          refresh.completedRun ??= opts.completedRun;
+        }
         delete requests.historyRead;
         setChatHistoryLoad(state, { phase: "idle" });
       }
