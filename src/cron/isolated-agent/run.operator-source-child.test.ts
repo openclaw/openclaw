@@ -165,6 +165,9 @@ it.each([
       delivery: { mode: "none" },
       failureAlert: { after: 1 },
     };
+    if (local) {
+      getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
+    }
     const saved = await creatorCron.add(
       { ...definition, owner },
       {
@@ -192,9 +195,7 @@ it.each([
     await creatorCron.waitForIdle();
     const stored = expectDefined((await read())[0], "saved automation");
     expect(Boolean(stored.operatorSource)).toBe(retained);
-    if (local) {
-      getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
-    } else {
+    if (!local) {
       expect(cronJobNeedsCreatorReauthorization({ job: stored })).toBe(true);
     }
     const clock = createGatewaySchedulerClock(Date.now());

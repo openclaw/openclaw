@@ -38,7 +38,7 @@ export function cronChatTarget(
 
 export type CronDeliveryChannelRead = {
   target: { agentId: string; route: ReturnType<typeof cronChatTarget> };
-  channel?: string;
+  resolution?: { ok: boolean; channel?: string };
 };
 
 function assertNonBlankStringField(field: string, value: unknown) {

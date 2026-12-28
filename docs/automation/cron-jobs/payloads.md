@@ -92,15 +92,15 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 #### Channel requesters and account-bound jobs
 
-Channel jobs follow linked senders' current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
+Linked senders use their current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
 
-`openclaw automations status` counts jobs flagged `reauthorizationRequired`. For ambiguous `last` routes, set `delivery.channel`.
+If `last` fails, choose a `delivery.channel` configured for the job's account and set `delivery.to`.
 
-In the creator's original signed-in chat, save the same `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
+`openclaw automations status` counts `reauthorizationRequired` jobs. In the creator's original signed-in chat, resave `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
 
-Re-enable failed one-time jobs to retry once, or reschedule first.
+Re-enable failed one-time jobs to retry, or reschedule first.
 
-If chat can't renew Gateway access, keep the original paused under **Automations**. Recreate it under the intended channel account. Schedule one-time replacements for the future.
+If chat can't renew Gateway access, pause the job under **Automations**. Recreate it from the intended channel account. Schedule one-time replacements in advance.
 
 ### Inference account continuity
 

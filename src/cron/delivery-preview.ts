@@ -150,7 +150,10 @@ async function resolvePreparedCronDeliveryPreview(
       detail: `delivery preview unavailable: ${formatErrorMessage(error)}`,
     };
   }
-  prepared.onChannelResolved?.({ target: { agentId, route: plan }, channel: resolved.channel });
+  prepared.onChannelResolved?.({
+    target: { agentId, route: plan },
+    resolution: { ok: resolved.ok, channel: resolved.channel },
+  });
   if (!resolved.ok) {
     if (
       (sessionTarget === "current" || sourceConversation !== undefined) &&

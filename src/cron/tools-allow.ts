@@ -11,7 +11,10 @@ import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
 } from "./scheduled-tool-policy.js";
-import { resolveCronContinuationSessionKey } from "./session-target.js";
+import {
+  isDetachedCronSessionTarget,
+  resolveCronContinuationSessionKey,
+} from "./session-target.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
 type CronToolRuntimeSpec = Pick<CronJob, "payload" | "trigger">;
@@ -69,6 +72,7 @@ export function cronScriptReferencesMcp(script: string): boolean {
 
 export type CronCreatorChannelCheck = {
   scriptOwnerKey?: string;
+  turnAccountId?: string;
   turnTarget?: { agentId?: string; sessionKey?: string };
   deliveryTarget?: CronDeliveryChannelRead["target"];
 };
@@ -138,12 +142,19 @@ export function resolveCronCreatorReauthorization(
     const chatRoute = job.delivery
       ? shouldResolveCronChatTarget(job.delivery)
       : job.sessionTarget !== "main";
-    if (chatRoute) {
-      const target = deliveryTarget?.();
-      if (target) {
+    // Only writes validate routing. Account availability is independent
+    // of whether an existing job needs a new creator grant.
+    if (deliveryTarget) {
+      check.turnAccountId = policy.ownerAccountId;
+      if (chatRoute) {
+        const target = deliveryTarget();
+        if (!target) {
+          return true;
+        }
         check.deliveryTarget = target;
       }
-    } else {
+    }
+    if (!chatRoute || (check.deliveryTarget && !isDetachedCronSessionTarget(job.sessionTarget))) {
       const sessionKey = resolveCronContinuationSessionKey(job);
       if (!sessionKey && job.sessionTarget !== "main") {
         return true;

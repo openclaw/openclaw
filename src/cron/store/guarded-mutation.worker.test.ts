@@ -95,6 +95,63 @@ it("reuses one inventory per mutation while publishing names and preserving defi
   );
 });
 
+it("binds conversation confirmation to the scheduled account at commit", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const database = openOpenClawStateDatabase();
+    const storeKey = state.statePath("cron", "jobs.json");
+    const owner = { agentId: "main", sessionKey: "agent:main:dashboard", accountId: "work" };
+    const turnTarget = { agentId: "main", sessionKey: "agent:main:daily" };
+    const add = (turnAccountId: string) =>
+      runWithSqliteWorkerStateContext({ environment: { OPENCLAW_STATE_DIR: state.stateDir } }, () =>
+        mutateCronJobsInWorker(database, {
+          storeKey,
+          jobMutation: {
+            kind: "add",
+            input: {
+              id: "report",
+              name: "Report",
+              agentId: "main",
+              owner,
+              enabled: true,
+              sessionTarget: `session:${turnTarget.sessionKey}`,
+              wakeMode: "next-heartbeat",
+              schedule: { kind: "every", everyMs: 60_000 },
+              payload: { kind: "agentTurn", message: "Report", toolsAllow: ["read"] },
+              delivery: { mode: "none" },
+            },
+            options: {
+              captured: false,
+              scheduledToolPolicy: {
+                version: 1,
+                mode: "account",
+                ownerSessionKey: owner.sessionKey,
+                ownerAccountId: owner.accountId,
+              },
+              toolsAllowProvenance: {
+                version: 1,
+                source: "authenticated-requester",
+                callerOrigin: { kind: "local" },
+              },
+            },
+          },
+          snapshot: {
+            nowMs: 1000,
+            scheduler: { config: { cronEnabled: false, defaultAgentId: "main" } },
+            confirmedChannels: new Map([["report", { turnTarget, turnAccountId }]]),
+          },
+        }),
+      );
+    try {
+      expect(() => add("other")).toThrow("scheduled account");
+      expect(add("work")).toMatchObject({
+        outcome: { store: { jobs: [{ id: "report", enabled: true }] } },
+      });
+    } finally {
+      removeCronSchedulerSnapshot(storeKey, database.path);
+    }
+  });
+});
+
 it("checks the exact creator room and its agent at the transaction that enables a script", async () => {
   await withOpenClawTestState({ layout: "state-only" }, async (state) => {
     const database = openOpenClawStateDatabase();

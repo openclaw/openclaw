@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  getToolPolicyChannelPlugin,
+  scheduledAccountStatus,
+} from "../../channels/tool-policy-account.js";
 import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -10,7 +14,7 @@ import { readSessionConversationScope } from "../../sessions/session-conversatio
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
-import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import {
   createCronCreatorAgentCheck,
   describeUnavailableCronAgent,
@@ -394,7 +398,7 @@ export async function confirmCronCreatorChannels(
     source.defaultAgentId,
     (agentId) => state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) !== false,
   );
-  type Facts = { room: boolean; channel: boolean };
+  type Facts = { room?: boolean; channel?: string };
   const grouped = new Map<string, Map<string, Facts>>();
   const select = (
     key: string,
@@ -407,85 +411,109 @@ export async function confirmCronCreatorChannels(
     }
     let facts = entries.get(key);
     if (!facts) {
-      facts = { room: false, channel: false };
+      facts = {};
       entries.set(key, facts);
     }
     return facts;
   };
   const pending: { id: string; check: CronCreatorChannelCheck; script?: Facts; turn?: Facts }[] =
     [];
-  const confirmed = new Map<string, CronCreatorChannelCheck>();
   for (const [id, check] of candidates) {
     if (!canRead(check)) {
       continue;
     }
+    let turn: Facts | undefined;
     if (check.deliveryTarget) {
       const { agentId } = check.deliveryTarget;
       const route = resolveCronPlanChannel(check.deliveryTarget.route);
-      const { channel } =
+      const resolved =
         preview && isDeepStrictEqual({ agentId, route }, preview.target)
-          ? preview
+          ? preview.resolution
           : await resolveDeliveryTarget(readRuntimeConfig(), agentId, route, { dryRun: true });
       source.assertCurrent();
-      if (!channel || channel === "none" || isInternalMessageChannel(channel)) {
+      if (!resolved) {
         continue;
       }
-      confirmed.set(id, { deliveryTarget: check.deliveryTarget });
-      if (!check.scriptOwnerKey) {
-        continue;
+      // Detached turns keep the channel on a recipient error. Session events
+      // only receive successful routes and otherwise use the run conversation.
+      if (resolved.ok || !check.turnTarget) {
+        turn = { channel: resolved.channel };
       }
     }
-    const target =
-      check.turnTarget &&
-      (resolveSessionEventTarget ? resolveSessionEventTarget(check.turnTarget) : check.turnTarget);
-    if (check.turnTarget && !target?.sessionKey) {
-      continue;
+    if (!turn && check.turnTarget) {
+      const target = resolveSessionEventTarget
+        ? resolveSessionEventTarget(check.turnTarget)
+        : check.turnTarget;
+      if (!target?.sessionKey) {
+        continue;
+      }
+      turn = select(target.sessionKey, target.agentId);
     }
     pending.push({
       id,
       check,
       script: check.scriptOwnerKey ? select(check.scriptOwnerKey) : undefined,
-      turn: target?.sessionKey ? select(target.sessionKey, target.agentId) : undefined,
+      turn,
     });
   }
-  if (!grouped.size) {
-    return confirmed;
-  }
-  const requests = Array.from(grouped, ([agentId, entries]) => ({
-    agentId,
-    env,
-    sessionKeys: [...entries.keys()],
-    storePath:
-      resolveSessionStorePath?.(agentId) ??
-      sessionStorePath ??
-      resolveSessionStorePathCore(undefined, { agentId, env }),
-    projection: "full" as const,
-    snapshotFields: [],
-  }));
-  return await withSessionEntriesFromStoresInWorker(
-    requests,
-    (reads) => {
-      source.assertCurrent();
-      for (const { result, database } of reads) {
-        const entries = grouped.get(database.agentId);
-        for (const { entry, sessionKey } of result.entries) {
-          const facts = entries?.get(sessionKey);
-          if (facts) {
-            facts.room = Boolean(readSessionConversationScope(entry.forkSource?.conversationScope));
-            const channel = deliveryContextFromSession(entry)?.channel;
-            facts.channel = Boolean(channel && !isInternalMessageChannel(channel));
+  if (grouped.size) {
+    const requests = Array.from(grouped, ([agentId, entries]) => ({
+      agentId,
+      env,
+      sessionKeys: [...entries.keys()],
+      storePath:
+        resolveSessionStorePath?.(agentId) ??
+        sessionStorePath ??
+        resolveSessionStorePathCore(undefined, { agentId, env }),
+      projection: "full" as const,
+      snapshotFields: [],
+    }));
+    await withSessionEntriesFromStoresInWorker(
+      requests,
+      (reads) => {
+        source.assertCurrent();
+        for (const { result, database } of reads) {
+          const entries = grouped.get(database.agentId);
+          for (const { entry, sessionKey } of result.entries) {
+            const facts = entries?.get(sessionKey);
+            if (facts) {
+              facts.room = Boolean(
+                readSessionConversationScope(entry.forkSource?.conversationScope),
+              );
+              facts.channel = deliveryContextFromSession(entry)?.channel;
+            }
           }
         }
+      },
+      { ordered: true },
+    );
+  }
+  const confirmed = new Map<string, CronCreatorChannelCheck>();
+  for (const { id, check, script, turn } of pending) {
+    if (turn) {
+      const channel = normalizeMessageChannel(turn.channel);
+      if (!channel || channel === "none" || isInternalMessageChannel(channel)) {
+        continue;
       }
-      for (const { id, check, script, turn } of pending) {
-        if ((!script || script.room) && (!turn || turn.channel)) {
-          confirmed.set(id, check);
-        }
+      if (
+        check.turnAccountId &&
+        scheduledAccountStatus(
+          getToolPolicyChannelPlugin(channel),
+          readRuntimeConfig(),
+          check.turnAccountId,
+        ) !== "account listed"
+      ) {
+        continue;
       }
-      return confirmed;
-    },
-    { ordered: true },
-  );
+    }
+    if (!script || script.room) {
+      confirmed.set(id, check);
+    } else if (check.turnAccountId) {
+      // The turn was admitted, but the condition still needs its own room.
+      confirmed.set(id, { turnAccountId: check.turnAccountId });
+    }
+  }
+  return confirmed;
 }
 
 export async function persistCronJobMutation(params: {

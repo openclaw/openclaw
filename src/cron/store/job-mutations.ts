@@ -91,12 +91,9 @@ export function createCronCreatorChannelGuard(
   );
   return (jobId: string, check: CronCreatorChannelCheck) => {
     const confirmed = snapshot.confirmedChannels?.get(jobId);
-    if (
-      check.deliveryTarget &&
-      !isDeepStrictEqual(confirmed?.deliveryTarget, check.deliveryTarget)
-    ) {
+    if (check.turnAccountId && confirmed?.turnAccountId !== check.turnAccountId) {
       throw new TypeError(
-        "This automation needs a channel to use its account. Set delivery.channel or choose a conversation with a remembered channel. No changes were saved.",
+        "This automation needs its creator channel or a route that supports its scheduled account. Set delivery.channel and delivery.to, or choose a conversation on a channel where that account is configured. No changes were saved.",
       );
     }
     if (!isDeepStrictEqual(confirmed, check) || !available(check)) {
@@ -112,13 +109,12 @@ function creatorRequirements(job: CronStoredJob, snapshot: CronJobMutationContex
       job,
       snapshot.defaultAgentId,
     );
-    const plan = resolveCronDeliveryFields(job, defaults);
-    if (!defaults.agentId || (plan.channel && plan.channel !== "last" && !plan.target)) {
+    if (!defaults.agentId) {
       return undefined;
     }
     return {
       agentId: defaults.agentId,
-      route: cronChatTarget(job, plan),
+      route: cronChatTarget(job, resolveCronDeliveryFields(job, defaults)),
     };
   });
 }
@@ -600,7 +596,7 @@ export function planCronJobMutation(
           ? !previousJob.enabled ||
             explicitlyMutatesToolsAllow ||
             !isDeepStrictEqual(required, creatorRequirements(previousJob, snapshot))
-          : required !== true && required.deliveryTarget)
+          : required !== true && required.turnAccountId)
       ) {
         if (required === true || !snapshot.requireCreatorChannels) {
           throw cronCreatorChannelRequiredError();

@@ -207,7 +207,10 @@ function localReport(channels: string[]) {
         pluginId: id,
         source: "test",
         plugin: {
-          ...createChannelTestPluginBase({ id, config: { listAccountIds: () => [accountId] } }),
+          ...createChannelTestPluginBase({
+            id,
+            config: { listAccountIds: () => [id === "slack" ? "other" : accountId] },
+          }),
           messaging: { targetPrefixes: [id] },
           outbound: createDirectOutboundTestAdapter({ channel: id }),
         },
@@ -228,6 +231,19 @@ function localReport(channels: string[]) {
   } as const;
   const read = async () => (await loadCronStore(storePath)).jobs;
   return { service, context, key, origin, input, authority, read };
+}
+
+function rememberRoute(key: string, channel: "slack" | "telegram") {
+  replaceSessionEntrySync(
+    { agentId: "main", sessionKey: key },
+    {
+      sessionId: "local-route",
+      updatedAt: 1,
+      delivery: normalizeSessionDeliveryState({
+        context: { channel, to: "123", accountId: channel === "slack" ? "other" : accountId },
+      }),
+    },
+  );
 }
 
 it("preserves a local account job when its new last route has no channel", async () => {
@@ -270,23 +286,29 @@ it("preserves a local account job when its new last route has no channel", async
       ]);
       expect(await read()).toEqual(saved);
       expect(resolve).toHaveBeenCalledOnce();
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey: key },
-        {
-          sessionId: "local-route",
-          updatedAt: 1,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "telegram", to: "123", accountId },
-          }),
-        },
-      );
+      rememberRoute(key, "slack");
+      const mismatch = await edit();
+      await expect(resolve.mock.results[1]?.value).resolves.toMatchObject({
+        ok: true,
+        channel: "slack",
+        accountId: "other",
+      });
+      expect(mismatch.mock.calls).toEqual([
+        [
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("account") }),
+        ],
+      ]);
+      expect(await read()).toEqual(saved);
+      rememberRoute(key, "telegram");
       const accepted = await edit();
       expect(accepted.mock.calls).toEqual([
         [true, expect.objectContaining({ id, reauthorizationRequired: false }), undefined],
       ]);
       const sourceConversation = { sessionKey: key, sessionId: "local-route" };
-      expect(resolve.mock.calls[1]?.[2]).toMatchObject({ sessionKey: key, sourceConversation });
-      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(resolve.mock.calls[2]?.[2]).toMatchObject({ sessionKey: key, sourceConversation });
+      expect(resolve).toHaveBeenCalledTimes(3);
       expect(await read()).toMatchObject([
         {
           id,
@@ -301,8 +323,55 @@ it("preserves a local account job when its new last route has no channel", async
   );
 });
 
+it.each([
+  { channel: "slack", to: "123" },
+  { channel: "last", to: "slack:123" },
+])("refuses a route to $channel / $to without the scheduled account", async (delivery) => {
+  const { service, input, authority, read } = localReport(["telegram", "slack"]);
+  const { id } = await service.add(input, authority);
+  const saved = await read();
+  await expect(service.update(id, { delivery }, authority)).rejects.toThrow(
+    /account.*delivery.channel/,
+  );
+  expect(await read()).toEqual(saved);
+});
+
+it("checks the run conversation when a failed route still names a channel", async () => {
+  const { service, input, authority, read, key } = localReport(["telegram", "slack"]);
+  const target = "agent:main:daily";
+  const { id } = await service.add(
+    { ...input, sessionTarget: `session:${target}` },
+    { ...authority, sourceConversation: { sessionKey: key, sessionId: "creator" } },
+  );
+  const saved = await read();
+  const resolve = vi.spyOn(deliveryTargets, "resolveDeliveryTarget");
+  const edit = () => service.update(id, { delivery: { to: null } }, authority);
+  await expect(edit()).rejects.toThrow("delivery.channel");
+  expect(await read()).toEqual(saved);
+  rememberRoute(target, "slack");
+  await expect(edit()).rejects.toThrow(/account.*delivery.channel/);
+  expect(await read()).toEqual(saved);
+  rememberRoute(target, "telegram");
+  await expect(edit()).resolves.toMatchObject({ id, enabled: true });
+  expect(resolve).toHaveBeenCalledTimes(3);
+  for (const result of resolve.mock.results) {
+    await expect(result.value).resolves.toMatchObject({ ok: false, channel: "telegram" });
+  }
+});
+
+it("checks the account in a quiet run conversation before activation", async () => {
+  const { service, input, authority, read } = localReport(["telegram", "slack"]);
+  const target = "agent:main:daily";
+  const job = { ...input, sessionTarget: `session:${target}`, delivery: { mode: "none" } } as const;
+  rememberRoute(target, "slack");
+  await expect(service.add(job, authority)).rejects.toThrow("scheduled account");
+  expect(await read()).toEqual([]);
+  rememberRoute(target, "telegram");
+  await expect(service.add(job, authority)).resolves.toMatchObject({ enabled: true });
+});
+
 it("checks a local account route on creation, replacement and enable but still allows pausing", async () => {
-  const { service, input, authority, read } = localReport([]);
+  const { service, input, authority, read } = localReport(["telegram", "slack"]);
   const report = { ...input, declarationKey: "agent:main:account-report" };
   const delivery = { mode: "announce", channel: "last", to: "123" } as const;
   const declare = () => service.add({ ...report, delivery }, authority);
@@ -345,7 +414,10 @@ it.each([
   const resolve = vi.spyOn(deliveryTargets, "resolveDeliveryTarget");
   const { id } = await service.add({ ...input, delivery }, authority);
   expect(resolve).toHaveBeenCalledOnce();
-  await expect(resolve.mock.results[0]?.value).resolves.toMatchObject({ channel: "telegram" });
+  await expect(resolve.mock.results[0]?.value).resolves.toMatchObject({
+    ok: to !== undefined,
+    channel: "telegram",
+  });
   expect(await read()).toMatchObject([{ id, enabled: true, delivery: { channel: "last" } }]);
 });
 
