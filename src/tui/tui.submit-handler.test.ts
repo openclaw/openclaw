@@ -185,7 +185,11 @@ describe("createEditorSubmitHandler", () => {
     ["![ -f notes.txt ]", true],
     ["![ -f a.json ] && jq '.[0][1]' a.json", true],
     ['![ -f x ] && printf "%s" "a[0](1)"', true],
+    ["![ -f 'notes](draft).txt' ]", true],
+    ["![[ -f x ]] && echo ok", true],
     ["![nested [diagram]][figure]", false],
+    ["![The `[` key](keys.png)", false],
+    ["![ alt text](image.png)", false],
   ])("routes %j to the local shell: %s", (input, shell) => {
     const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
       createRealEditorSubmitHarness(vi.fn(() => ({ status: "allowed" as const })));
