@@ -678,7 +678,7 @@ describe("channel ingress drain watchdog", () => {
       await queue.enqueue("late-refresh", { text: "input" });
       const owner = await deferNext(queue);
       const resume = createDeferredCore();
-      const refresh = expectDefined(queue.refreshClaim, "refresh claim").bind(queue);
+      const refresh = expectDefined(queue.refreshClaim?.bind(queue), "refresh claim");
       const delayed = vi.fn<typeof refresh>(async (...args) => {
         await resume.promise;
         return await refresh(...args);
@@ -712,7 +712,7 @@ describe("channel ingress drain watchdog", () => {
       const owner = await deferNext(queue);
       const resume = createDeferredCore();
       const release = vi.fn(queue.release.bind(queue));
-      const refresh = vi.fn(expectDefined(queue.refreshClaim, "refresh claim").bind(queue));
+      const refresh = vi.fn(expectDefined(queue.refreshClaim?.bind(queue), "refresh claim"));
       queue.refreshClaim = refresh;
       queue.release = async (...args) => {
         const committed = await release(...args);

@@ -283,10 +283,10 @@ describe("iMessage durable ingress", () => {
     const restarted = createIngress({ queue: createQueue(stateDir), dispatch });
     restarted.start();
     await restarted.waitForIdle();
-    expect(dispatch.mock.calls.map(([message]) => message.guid).toSorted()).toEqual([
-      "GUID-101",
-      "GUID-102",
-    ]);
+    const replayed = dispatch.mock.calls.map(([message]) => message.guid);
+    expect(replayed).toHaveLength(2);
+    expect(replayed).toContain("GUID-101");
+    expect(replayed).toContain("GUID-102");
     for (const row of rows) {
       await restarted.receive(row);
     }

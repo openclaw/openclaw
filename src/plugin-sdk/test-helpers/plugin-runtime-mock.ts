@@ -39,7 +39,7 @@ export const createTestInboundDebounceFlush: InboundDebounceFlushFactory = (para
   const source = params.lifecycle;
   const completion = params.dispatch({
     abortSignal: source?.abortSignal ?? new AbortController().signal,
-    onAdopted: async () => await source?.onAdopted?.(),
+    onAdopted: async (...args) => await source?.onAdopted?.(...args),
     onDeferred: () => source?.onDeferred?.(),
     onDeferredHeartbeat: () => source?.onDeferredHeartbeat?.(),
     deferredHeartbeatIntervalMs: source?.deferredHeartbeatIntervalMs,
