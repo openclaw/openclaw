@@ -398,16 +398,25 @@ unchanged by the measured-worker cutover.
 Backend routing still applies. Hybrid retries and fork retries retain their
 hosted routes. Ordinary manual CI dispatches remain hosted in hybrid mode;
 Full Release Validation's existing frozen-target lint exception remains separate.
-Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
-before any compute job can run. With `OPENCLAW_CI_RUNNER_BACKEND=boat`,
-the dependency check uses `boat-large` (8 vCPU, 16 GiB). Other build and test
-jobs use `boat-xlarge` (16 vCPU, 32 GiB). Both routes honor runner groups while
-retaining the explicit `use_github_hosted_runners` option exposed by Full Release
-Validation as `npm_preflight_use_github_hosted_runners`. Scheduled main
-validation on Boat sets that option for the nine npm build and check jobs.
-Manual dispatch keeps the existing default. The final npm
-qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
-It validates and seals the existing artifacts without rerunning builds or tests.
+
+The npm preflight workflow validates the caller, phase, and release ref on
+`ubuntu-24.04` before starting any compute job. With
+`OPENCLAW_CI_RUNNER_BACKEND=boat`, the dependency check and the `lintformat`
+row use `boat-large` (8 vCPU, 16 GiB). Script lint keeps both shards on Large
+and formatting checks the same files. Plugin lint splits into smaller batches
+and takes longer on Large, so it stays on `boat-xlarge` (16 vCPU, 32 GiB)
+with the other build and check jobs.
+
+Full Release Validation passes `npm_preflight_use_github_hosted_runners` to
+npm preflight as `use_github_hosted_runners`. Scheduled main validation on
+Boat enables this override to request `ubuntu-24.04` for all nine npm build
+and check jobs. Manual dispatch leaves it off by default. The final npm
+qualification job always requests `ubuntu-24.04` and seals existing artifacts
+without rerunning builds or tests.
+
+If you set `OPENCLAW_RELEASE_RUNNER_GROUP`, each build, check and qualification
+job requires a runner in that group with the requested label. The hosted
+override changes the label and keeps the group restriction.
 
 In Boat mode, package Telegram E2E uses `boat-large` (8 vCPU, 16 GiB) and the
 release runtime-pair lane uses `boat` (4 vCPU, 8 GiB). Existing runner groups
