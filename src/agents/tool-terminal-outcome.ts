@@ -1,5 +1,9 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  prepareDispatchArguments,
+  readDispatchCall,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
@@ -33,6 +37,41 @@ function isToolDiscovery(toolName: string): boolean {
   return name === TOOL_SEARCH_RAW_TOOL_NAME || name === TOOL_DESCRIBE_RAW_TOOL_NAME;
 }
 
+function normalizeDispatchedToolName(toolName: string): string {
+  return unwrapToolCallForDisplay({ name: "dispatch_action", args: { id: toolName } }).name;
+}
+
+function isBuiltInMessageTool(toolName: string, dispatchedTool?: Record<string, unknown>): boolean {
+  if (normalizeLowercaseStringOrEmpty(toolName) !== "message") {
+    return false;
+  }
+  if (!dispatchedTool) {
+    return true;
+  }
+  return (
+    normalizeLowercaseStringOrEmpty(
+      typeof dispatchedTool.source === "string" ? dispatchedTool.source : "",
+    ) === "openclaw" &&
+    normalizeLowercaseStringOrEmpty(
+      typeof dispatchedTool.sourceName === "string" ? dispatchedTool.sourceName : "",
+    ) === "core"
+  );
+}
+
+type NestedTargetFailure = {
+  toolName: string;
+  replaySafe: boolean;
+  executionStarted: boolean;
+  mutatingAction: boolean;
+};
+
+function readDispatchTarget(
+  args: unknown,
+): { id: string; input: Record<string, unknown> | undefined } | undefined {
+  const call = readDispatchCall(prepareDispatchArguments(args));
+  return "error" in call ? undefined : { id: call.id, input: asRecord(call.input) };
+}
+
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
   const timeoutMs = details?.timeoutMs;
@@ -58,8 +97,10 @@ export function createToolTerminalObserver(
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
+  let lastToolErrorReplaySafe = false;
   let pendingCatalogMiss: ToolErrorSummary | undefined;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
+  const nestedTargetFailures = new Map<string, NestedTargetFailure[]>();
 
   return (observation) => {
     const effectReceipt = readToolEffectReceipt(observation.result);
@@ -96,20 +137,56 @@ export function createToolTerminalObserver(
       !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    const preservesFailure =
-      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
-      (observation.outcome !== "failure" &&
-        observation.toolName === "message" &&
-        projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
     const isDispatch = isToolCallDispatcherName(observation.toolName);
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
+    const unwrappedDispatch = isDispatch
+      ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments })
+      : undefined;
+    const dispatchTarget = isDispatch
+      ? (readDispatchTarget(executedArguments) ?? readDispatchTarget(observation.arguments))
+      : undefined;
+    const settledToolName = isDispatch
+      ? normalizeDispatchedToolName(
+          typeof dispatchedTool?.name === "string"
+            ? dispatchedTool.name
+            : (dispatchTarget?.id ?? unwrappedDispatch?.name ?? observation.toolName),
+        )
+      : observation.toolName;
+    const settledArguments = isDispatch
+      ? (dispatchTarget?.input ?? asRecord(unwrappedDispatch?.args))
+      : executedArguments;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const isBuiltInMessage = isBuiltInMessageTool(
+      settledToolName,
+      isDispatch ? (dispatchedTool ?? {}) : undefined,
+    );
+    const nestedFailuresForParent =
+      observation.toolCallId && !observation.parentToolCallId
+        ? nestedTargetFailures.get(observation.toolCallId)
+        : undefined;
+    if (observation.toolCallId && !observation.parentToolCallId) {
+      nestedTargetFailures.delete(observation.toolCallId);
+    }
+    const nestedTargetFailure = isDispatch
+      ? nestedFailuresForParent
+          ?.toReversed()
+          .find(
+            (entry) =>
+              normalizeLowercaseStringOrEmpty(entry.toolName) ===
+              normalizeLowercaseStringOrEmpty(settledToolName),
+          )
+      : undefined;
+    const preservesFailure =
+      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
+      (observation.outcome !== "failure" &&
+        isBuiltInMessage &&
+        projectPluginMessageDeliveryFact(targetResult)?.status === "suppressed");
     const isKnowledgeRemember = isDispatch
       ? details?.sideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
-    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
     const receipt = isKnowledgeRemember
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
@@ -135,6 +212,8 @@ export function createToolTerminalObserver(
         isDispatch && conflicted
           ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
           : undefined;
+      const effectiveExecutionStarted = nestedTargetFailure?.executionStarted ?? executionStarted;
+      const effectiveMutatingAction = nestedTargetFailure?.mutatingAction ?? mutatingAction;
       const failure: ToolErrorSummary = {
         toolName: observation.toolName,
         ...(dispatchedToolName && dispatchedToolName !== observation.toolName
@@ -151,16 +230,48 @@ export function createToolTerminalObserver(
             }
           : {}),
         ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
-        executionStarted,
-        mutatingAction,
+        executionStarted: effectiveExecutionStarted,
+        mutatingAction: effectiveMutatingAction,
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
       } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
         pendingCatalogMiss = failure;
       } else {
-        lastToolError = failure;
-        failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+        const isMessageTool = isBuiltInMessage;
+        const messageFileOutput = isMessageTool && settledArguments?.output === "file";
+        const nextReplaySafe = isMessageTool
+          ? !messageFileOutput && isReplaySafeToolCall(settledToolName, settledArguments)
+          : isReplaySafeToolCall(observation.toolName, {});
+        const keepsEarlierFailure =
+          isMessageTool &&
+          effectiveExecutionStarted &&
+          nextReplaySafe &&
+          lastToolError !== undefined &&
+          (!lastToolErrorReplaySafe ||
+            lastToolError.mutatingAction === true ||
+            lastToolError.executionStarted === false);
+        // A dispatched built-in message target already ran its own lifecycle
+        // with post-hook arguments and outcome. Keep that failure instead of
+        // reclassifying the wrapper request.
+        const nestedMessageHandled =
+          isDispatch && isMessageTool && nestedTargetFailure !== undefined;
+        if (!keepsEarlierFailure && !nestedMessageHandled) {
+          lastToolError = failure;
+          failedDispatchTarget =
+            typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+          lastToolErrorReplaySafe = nextReplaySafe;
+        }
+        if (observation.parentToolCallId) {
+          const entries = nestedTargetFailures.get(observation.parentToolCallId) ?? [];
+          entries.push({
+            toolName: settledToolName,
+            replaySafe: nextReplaySafe,
+            executionStarted: effectiveExecutionStarted,
+            mutatingAction: effectiveMutatingAction,
+          });
+          nestedTargetFailures.set(observation.parentToolCallId, entries);
+        }
       }
     } else if (
       !preservesFailure &&
@@ -168,16 +279,24 @@ export function createToolTerminalObserver(
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          ? // A replay-safe read failure may clear after any later success.
+            // Other dispatched failures keep target matching (#207541) so an
+            // unrelated dispatch cannot clear them by sharing the wrapper name.
+            (lastToolError.executionStarted &&
+              !lastToolError.mutatingAction &&
+              lastToolErrorReplaySafe &&
+              executionStarted) ||
+            (isDispatch &&
+              (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget))
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
-              isReplaySafeToolCall(lastToolError.toolName, {})
+              lastToolErrorReplaySafe
             ? executionStarted
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
+      lastToolErrorReplaySafe = false;
     }
 
     const unresolved =
