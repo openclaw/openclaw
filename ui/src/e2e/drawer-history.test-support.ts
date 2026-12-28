@@ -132,7 +132,7 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
   let installed = false;
   let binding = false;
   let observed: NavigationObservation | undefined;
-  let observationError: unknown;
+  let observationError: Error | undefined;
   const onContext = ({
     context,
   }: {
@@ -145,26 +145,36 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
   };
   const onDestroyed = ({ executionContextId }: { executionContextId: number }) => {
     contexts.delete(executionContextId);
-    if (mainContext === executionContextId) mainContext = undefined;
+    if (mainContext === executionContextId) {
+      mainContext = undefined;
+    }
   };
   const onBinding = (event: { name: string; payload: string; executionContextId: number }) => {
-    if (event.name !== "openclawDrawerHistoryReceipt" || !contexts.has(event.executionContextId))
+    if (event.name !== "openclawDrawerHistoryReceipt" || !contexts.has(event.executionContextId)) {
       return;
+    }
     try {
-      if (event.payload.length > 65_536)
+      if (event.payload.length > 65_536) {
         throw new Error("Drawer history receipt exceeds its bound");
+      }
       observed = JSON.parse(event.payload) as NavigationObservation;
     } catch (error) {
-      observationError = error;
+      observationError =
+        error instanceof Error
+          ? error
+          : new Error("Invalid drawer history receipt", { cause: error });
     }
   };
   const observation = () => {
-    if (observationError) throw observationError;
+    if (observationError) {
+      throw observationError;
+    }
     return observed;
   };
   const contextId = () => {
-    if (mainContext === undefined)
+    if (mainContext === undefined) {
       throw new Error("The main browser execution context is unavailable");
+    }
     return mainContext;
   };
   browser.on("Runtime.executionContextCreated", onContext);
@@ -182,7 +192,9 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
         HISTORY_SNAPSHOT,
       )) as HistorySnapshot;
       const previous = before.entries.find(({ index }) => index === before.index - 1);
-      if (!previous) throw new Error("No preceding top-level history entry");
+      if (!previous) {
+        throw new Error("No preceding top-level history entry");
+      }
       await browser.send("Runtime.addBinding", {
         name: "openclawDrawerHistoryReceipt",
         executionContextId: contextId(),
@@ -195,10 +207,13 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
       );
       installed = true;
       const { currentIndex, entries } = await browser.send("Page.getNavigationHistory");
-      if (!Number.isInteger(steps) || steps <= 0)
+      if (!Number.isInteger(steps) || steps <= 0) {
         throw new Error("Browser Back step count must be a positive integer");
+      }
       const target = entries[currentIndex - steps];
-      if (!target) throw new Error("No browser history entry at the requested offset");
+      if (!target) {
+        throw new Error("No browser history entry at the requested offset");
+      }
       await browser.send("Page.navigateToHistoryEntry", { entryId: target.id });
       await expect.poll(() => observation()?.cancellation != null).toBe(true);
       const first = observation()!.cancellation!;
@@ -255,16 +270,18 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
       return { before, after };
     },
     async () => {
-      if (installed)
+      if (installed) {
         await evaluateWithoutGesture(
           browser,
           contextId(),
           "window.openclawStopDrawerHistoryObservation()",
         );
+      }
     },
     async () => {
-      if (binding)
+      if (binding) {
         await browser.send("Runtime.removeBinding", { name: "openclawDrawerHistoryReceipt" });
+      }
     },
     () => {
       browser.off("Runtime.executionContextCreated", onContext);

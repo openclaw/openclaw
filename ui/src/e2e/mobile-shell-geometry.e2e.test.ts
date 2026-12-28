@@ -556,7 +556,11 @@ suite.define(() => {
           await navigationDrawerToggle(page).tap();
           await expectDrawerState(page, true);
           await target.tap();
-          await waitForControlUiRoute(page, { routeId: "chat", pathname: destinationPath });
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: destinationPath,
+            search: "",
+          });
           await page.goBack();
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
         }
@@ -569,7 +573,11 @@ suite.define(() => {
           await target.focus();
           await expect(target).toBeFocused();
           await page.keyboard.press("Enter");
-          await waitForControlUiRoute(page, { routeId: "chat", pathname: destinationPath });
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: destinationPath,
+            search: "",
+          });
           await expectDrawerState(page, false);
           const content = page.locator("main#control-ui-main");
           await expect(content).toBeFocused();
