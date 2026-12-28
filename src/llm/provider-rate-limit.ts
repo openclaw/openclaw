@@ -498,6 +498,9 @@ function observeProviderRateLimit(
   }
   const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
   const existing = gates.get(key);
+  const knownShared =
+    existing?.probe === "shared" ||
+    [...(existing?.keys ?? [])].some((gateKey) => gateKey.startsWith(`${scope}:org:`));
   if (existing && sharedScope) {
     existing.probe = "shared";
   } else if (existing?.probe === "checking") {
@@ -517,6 +520,7 @@ function observeProviderRateLimit(
     sharedScope ||
     orgKey ||
     requestOrganization ||
+    knownShared ||
     !resolveProviderManagesOwnAvailability(provider)
       ? delay
       : 60_000;

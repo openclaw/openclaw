@@ -527,6 +527,42 @@ describe("shared model saturation guards", () => {
       });
     },
   );
+  it("keeps the full hold when a generic 429 renews a gate already shared with an organization", async () => {
+    const id = "managed-renewed-org-limit";
+    const limited = (errorMessage: string) =>
+      buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage,
+        errorBody: JSON.stringify({ headers: { "retry-after": "120" } }),
+      });
+    await asManagedProvider(async () => {
+      createProviderRateLimitRequest({ id, provider, baseUrl }, { apiKey }).observe?.(
+        limited("429 Too many requests in organization org-example on tokens per minute"),
+      );
+    });
+    await vi.advanceTimersByTimeAsync(125_000);
+    await asManagedProvider(async () => {
+      createProviderRateLimitRequest({ id, provider, baseUrl }, { apiKey }).observe?.(
+        limited("429 Too Many Requests"),
+      );
+    });
+    await vi.advanceTimersByTimeAsync(65_000);
+    const resetAt = Date.now() + 55_000;
+    const outcome = createProviderRateLimitRequest(
+      { id, provider, baseUrl, headers: { "OpenAI-Organization": "org-example" } },
+      { apiKey, maxRetryDelayMs: 100 },
+    )
+      .wait()
+      .then(
+        () => "admitted",
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(outcome).resolves.toMatchObject({
+      reason: "rate_limit",
+      rateLimitResetAt: resetAt,
+    });
+  });
   it.each([false, true])(
     "keeps a short organization TPM hold when managesOwnAvailability is %s",
     async (declared) => {
