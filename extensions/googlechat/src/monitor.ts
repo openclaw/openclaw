@@ -8,6 +8,7 @@ import {
   type ChannelInboundMediaInput,
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { channelBlockedPatch, channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
@@ -243,6 +244,8 @@ async function processGoogleChatEvent(
   });
 
   const replyThreadName = isGroup ? message.thread?.name : undefined;
+  const quoted = message.quotedMessageMetadata?.quotedMessageSnapshot;
+  const quotedBody = quoted?.text?.trim();
   const ctxPayload = core.channel.inbound.buildContext({
     channelIngress: access.channelIngress,
     channel: "googlechat",
@@ -283,7 +286,22 @@ async function processGoogleChatEvent(
     media: media.length > 0 ? media : undefined,
     supplemental: {
       groupSystemPrompt: isGroup ? groupSystemPrompt : undefined,
+      // No `id`: ReplyToId carries the thread name here. The snapshot names its
+      // author only by display name, so the sender cannot be allowlist-checked.
+      quote: quotedBody
+        ? {
+            body: quotedBody,
+            sender: quoted?.sender,
+            isQuote: true,
+            senderAllowed: !isGroup,
+          }
+        : undefined,
     },
+    contextVisibility: resolveChannelContextVisibilityMode({
+      cfg: config,
+      channel: "googlechat",
+      accountId: route.accountId,
+    }),
     extra: {
       ChatType: isGroup ? "channel" : "direct",
       WasMentioned: isGroup ? effectiveWasMentioned : undefined,

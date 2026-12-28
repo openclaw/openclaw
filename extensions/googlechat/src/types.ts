@@ -53,6 +53,14 @@ export type GoogleChatMessage = {
   cardsV2?: GoogleChatCardV2[];
   attachment?: GoogleChatAttachment[];
   annotations?: GoogleChatAnnotation[];
+  quotedMessageMetadata?: {
+    name?: string;
+    quotedMessageSnapshot?: {
+      /** Author display name; the snapshot carries no user resource name. */
+      sender?: string;
+      text?: string;
+    };
+  };
 };
 
 export type GoogleChatActionParameter = {

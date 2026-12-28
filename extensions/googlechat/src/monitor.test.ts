@@ -330,6 +330,34 @@ it.each([
   );
 });
 
+it.each([
+  { name: "a quote reply", type: "SPACE", senderAllowed: false },
+  { name: "a direct-message quote reply", type: "DIRECT_MESSAGE", senderAllowed: true },
+])("passes the quoted message to the context for $name", async ({ type, senderAllowed }) => {
+  const { buildContext, dispatch } = createHarness();
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", spaceType: type },
+    message: {
+      name: "spaces/fixture/messages/reply",
+      sender: { name: "users/fixture", type: "HUMAN" },
+      text: "can you do this now?",
+      quotedMessageMetadata: {
+        name: "spaces/fixture/messages/original",
+        quotedMessageSnapshot: { sender: "Bea", text: " move order 42 " },
+      },
+    },
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      supplemental: expect.objectContaining({
+        quote: { body: "move order 42", sender: "Bea", isQuote: true, senderAllowed },
+      }),
+    }),
+  );
+});
+
 it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
   const { dispatch, runTurn } = createHarness();
   const message = {
