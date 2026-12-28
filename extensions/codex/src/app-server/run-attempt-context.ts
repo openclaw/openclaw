@@ -69,6 +69,7 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
+  const hookRunner = getAgentHarnessHookRunner();
   let historyTail: { contextStartTimestamp?: number } | undefined;
   const readFencedHistory = async (
     startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>,
@@ -103,7 +104,15 @@ export async function prepareCodexAttemptContext(
   const messages = skipHistory
     ? []
     : ((await readFencedHistory(
-        resumesCompactedThread ? codexCompactedHistoryStart(coveredThrough) : undefined,
+        resumesCompactedThread
+          ? codexCompactedHistoryStart(
+              coveredThrough,
+              Boolean(
+                hookRunner?.hasHooks("before_prompt_build") ||
+                hookRunner?.hasHooks("agent_turn_prepare"),
+              ),
+            )
+          : undefined,
       )) ?? []);
   const historyState = {
     complete: skipHistory ? !resumesCompactedThread : !historyTail,
@@ -164,7 +173,6 @@ export async function prepareCodexAttemptContext(
       connection.appServer.sandbox === "read-only",
     ...hookContextWindowFields,
   };
-  const hookRunner = getAgentHarnessHookRunner();
   const buildActiveContextEngineRuntimeContext = () =>
     buildHarnessContextEngineRuntimeContext({
       attempt: { ...runtimeParams },

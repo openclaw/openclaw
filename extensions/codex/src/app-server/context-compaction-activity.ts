@@ -13,8 +13,8 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 const CONTEXT_COMPACTION_ID_PREFIX = "codex-context-compaction:";
 
-export function codexCompactedHistoryStart(recordedBy: number) {
-  return { idPrefix: CONTEXT_COMPACTION_ID_PREFIX, recordedBy };
+export function codexCompactedHistoryStart(recordedBy: number, hasPromptHooks = false) {
+  return { idPrefix: CONTEXT_COMPACTION_ID_PREFIX, recordedBy, hasPromptHooks };
 }
 
 export async function persistCodexContextCompactionActivity(params: {

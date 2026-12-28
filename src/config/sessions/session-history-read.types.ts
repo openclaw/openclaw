@@ -44,7 +44,7 @@ export type SessionModelContextLimits = {
 };
 
 export type SessionHistoryReadLimits = SessionModelContextLimits & {
-  startAtSecondNewest?: { idPrefix: string; recordedBy: number };
+  startAtSecondNewest?: { idPrefix: string; recordedBy: number; hasPromptHooks?: boolean };
 };
 
 export type SessionTranscriptContextSelection =

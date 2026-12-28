@@ -5,13 +5,16 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptBoundedMessageTailOptions } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
+  MAX_HOOK_NAVIGATION_ENTRIES,
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   normalizeVisibleMessageLimit,
 } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import { isRebuildingSessionTranscript } from "../config/sessions/session-transcript-projection-unavailable.js";
 import {
+  AGENT_HOOK_HISTORY_LIMITS,
   agentHookHistorySourceField,
+  boundAgentHookHistoryEvent,
   MAX_AGENT_HOOK_HISTORY_MESSAGES,
   type AgentHookHistorySource,
 } from "../plugins/agent-hook-history.js";
@@ -124,10 +127,26 @@ export function agentHookHistoryContextField(
   );
 }
 
+export async function canReadAgentHookModelContext(
+  target: AgentHookHistoryTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const resolved = resolveTarget(target);
+  if (!resolved) {
+    return !target.storePath && !parseSqliteSessionFileMarker(target.sessionFile);
+  }
+  const page = await readHistoryWindow(
+    resolved,
+    { maxMessages: 0, maxBytes: 0, offset: 0 },
+    signal,
+  );
+  return page !== undefined && page.snapshot.indexedSeq < MAX_HOOK_NAVIGATION_ENTRIES;
+}
+
 export async function readAgentHookHistoryTail(
   target: AgentHookHistoryTarget,
   signal?: AbortSignal,
-  maxMessages = MAX_AGENT_HOOK_HISTORY_MESSAGES,
+  maxMessages?: number,
 ): Promise<{ messages: unknown[]; totalMessages: number }> {
   const resolved = resolveTarget(target);
   if (!resolved) {
@@ -135,8 +154,25 @@ export async function readAgentHookHistoryTail(
   }
   const page = await readHistoryWindow(
     resolved,
-    { maxMessages, maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES, offset: 0 },
+    maxMessages === undefined
+      ? {
+          ...AGENT_HOOK_HISTORY_LIMITS,
+          offset: 0,
+          fallback: {
+            maxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
+            maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
+          },
+        }
+      : { maxMessages, maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES, offset: 0 },
     signal,
   );
-  return { messages: page?.events.map(readMessage) ?? [], totalMessages: page?.totalMessages ?? 0 };
+  const messages = page?.events.map(readMessage) ?? [];
+  const totalMessages = page?.totalMessages ?? 0;
+  return {
+    messages:
+      messages.length < totalMessages
+        ? boundAgentHookHistoryEvent("before_reset", { messages }, true).messages
+        : messages,
+    totalMessages,
+  };
 }

@@ -156,21 +156,27 @@ runs for every agent and session: check the context when you need only one.
 
 ### Conversation history
 
-OpenClaw sends recent chat history in `messages` for `agent_turn_prepare`,
+OpenClaw sends chat history in `messages` for `agent_turn_prepare`,
 `before_prompt_build`, `before_agent_finalize`, `agent_end`, `before_compaction`,
 and `before_reset`. The `llm_input` hook uses `historyMessages`.
 
-OpenClaw normally includes up to 100 messages and 5 MiB of history. It keeps a
-leading compaction summary and the newest available message even if they exceed
-that size. For `agent_end`, OpenClaw also sends the whole current turn. Messages
-marked as steering or late attachments belong to that turn.
+Each hook keeps its usual history when it fits within 10,000 messages and 16 MiB.
+This can be the prompt’s context or just the current turn. On larger inputs,
+OpenClaw sends up to 100 recent messages and 5 MiB of history. It keeps a leading
+compaction summary and the newest available message even if they exceed that
+size. For `agent_end`, the whole current turn is extra, including steering and
+late attachments.
+
+On a resumed Codex thread with at least 131,072 transcript entries, OpenClaw
+can use the recent window before loading older messages. This count includes
+entries such as tool activity and compaction markers.
 
 When OpenClaw shortens the history for `before_prompt_build`, the event can
 include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
 the start of the original prompt context, including any leading compaction summary.
 
-When `before_reset` or `before_compaction` reads from storage, OpenClaw first
-selects recent messages that fit within 8 MiB. It can skip a large message,
+For oversized stored chats, `before_reset` and `before_compaction` first
+select recent messages that fit within 8 MiB. They can skip a large message,
 even the newest one, and include earlier messages that fit.
 
 To read older messages, check `ctx.history?.available` while your handler runs.

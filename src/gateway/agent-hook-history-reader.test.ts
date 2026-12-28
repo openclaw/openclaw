@@ -32,7 +32,7 @@ const contents = (messages: readonly unknown[]) =>
   messages.map((message) => Reflect.get(Object(message), "content"));
 
 it("keeps pages in order across an append and flags only the oversized message", async () => {
-  const messages = Array.from({ length: 23 }, (_, index) => ({
+  const messages = Array.from({ length: 123 }, (_, index) => ({
     role: "user",
     content: index === 7 ? "x".repeat(4096) : `m${index}`,
   }));
@@ -40,6 +40,8 @@ it("keeps pages in order across an append and flags only the oversized message",
     messageEvent(`m${i}`, message, i ? `m${i - 1}` : null),
   );
   await withStoredChat(events, async (target) => {
+    const initial = await readAgentHookHistoryTail(target);
+    expect(contents(initial.messages)).toEqual(contents(messages));
     const context: PluginHookAgentContext = {
       sessionKey: target.sessionKey,
       ...agentHookHistoryContextField(target),
@@ -64,7 +66,7 @@ it("keeps pages in order across an append and flags only the oversized message",
       if (before === 0) {
         await appendTranscriptMessage(target, {
           eventId: "later",
-          parentId: "m22",
+          parentId: "m122",
           message: { role: "assistant", content: "arrived between pages" },
         });
       }
@@ -102,12 +104,11 @@ it("reads the active branch tail and keeps a newest message larger than the hook
       await appendTranscriptMessage(target, {
         eventId: "oversized",
         parentId: "tail",
-        message: { role: "assistant", content: "z".repeat(9 * 1024 * 1024) },
+        message: { role: "assistant", content: "z".repeat(11 * 1024 * 1024) },
       });
       const next = await readAgentHookHistoryTail(target);
       expect(next.totalMessages).toBe(3);
-      expect(next.messages).toHaveLength(2);
-      expect(next.messages).toEqual(tail.messages);
+      expect(contents(next.messages)).toEqual([huge]);
     },
   );
 });

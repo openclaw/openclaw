@@ -127,13 +127,13 @@ describe("CodexAppServerEventProjector verbose output and hook projection", () =
     expect(fixture.result(projector).compactionCount).toBe(1);
     expect(onContextCompacted).toHaveBeenCalledOnce();
     for (const [hook, detail] of [
-      [beforeCompaction, {}],
+      [beforeCompaction, { messages: [expect.objectContaining({ role: "assistant" })] }],
       [afterCompaction, { compactedCount: -1 }],
     ] as const) {
       expect(hook).toHaveBeenCalledOnce();
       expect(hook).toHaveBeenCalledWith(
         expect.objectContaining({
-          messageCount: -1,
+          messageCount: 1,
           sessionFile: expect.stringContaining("session.jsonl"),
           ...detail,
         }),
@@ -142,44 +142,62 @@ describe("CodexAppServerEventProjector verbose output and hook projection", () =
     }
   });
 
-  it.each(["item/started", "item/completed"] as const)(
-    "%s stops after an abort during the hook and reads no history in the projector",
-    async (method) => {
-      const entered = createDeferred<void>();
-      const release = createDeferred<void>();
-      const runAbort = new AbortController();
-      const read = vi.spyOn(sessionHistory, "readCodexMirroredSessionHistoryMessages");
-      const hook = vi.fn(async () => {
+  it.each([
+    ["item/started", "history", "closed"],
+    ["item/started", "hook", "aborted"],
+    ["item/completed", "history", "run aborted"],
+    ["item/completed", "hook", "aborted"],
+  ] as const)("%s stops during %s after %s", async (method, pendingStage, ending) => {
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const runAbort = new AbortController();
+    const read = vi
+      .spyOn(sessionHistory, "readCodexMirroredSessionHistoryMessages")
+      .mockImplementation(async () => {
+        if (pendingStage === "history") {
+          entered.resolve();
+          await release.promise;
+        }
+        return [];
+      });
+    const hook = vi.fn(async () => {
+      if (pendingStage === "hook") {
         entered.resolve();
         await release.promise;
-      });
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([
-          {
-            hookName: method === "item/started" ? "before_compaction" : "after_compaction",
-            handler: hook,
-          },
-        ]),
-      );
-      const onAgentEvent = vi.fn();
-      const persistActivity = vi.spyOn(compactionActivity, "persistCodexContextCompactionActivity");
-      const projector = await createProjector(
-        { ...(await createParams()), onAgentEvent },
-        { runAbortSignal: runAbort.signal },
-      );
-      const notification = fixture.notify(projector, method, {
-        item: { type: "contextCompaction", id: "compact-late" },
-      });
-      await entered.promise;
+      }
+    });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: method === "item/started" ? "before_compaction" : "after_compaction",
+          handler: hook,
+        },
+      ]),
+    );
+    const onAgentEvent = vi.fn();
+    const persistActivity = vi.spyOn(compactionActivity, "persistCodexContextCompactionActivity");
+    const projector = await createProjector(
+      { ...(await createParams()), onAgentEvent },
+      { runAbortSignal: runAbort.signal },
+    );
+    const notification = fixture.notify(projector, method, {
+      item: { type: "contextCompaction", id: "compact-late" },
+    });
+    await entered.promise;
+    if (ending === "closed") {
+      await projector.closeProjection();
+    } else if (ending === "aborted") {
       projector.markAborted();
-      release.resolve();
-      await notification;
-      expect(hook).toHaveBeenCalledTimes(1);
-      expect(onAgentEvent).not.toHaveBeenCalled();
-      expect(persistActivity).not.toHaveBeenCalled();
-      expect(read).not.toHaveBeenCalled();
-    },
-  );
+    } else {
+      runAbort.abort(new Error("run ended during compaction projection"));
+    }
+    release.resolve();
+    await notification;
+    expect(hook).toHaveBeenCalledTimes(pendingStage === "hook" ? 1 : 0);
+    expect(onAgentEvent).not.toHaveBeenCalled();
+    expect(persistActivity).not.toHaveBeenCalled();
+    expect(read.mock.calls[0]?.[2]).toBe(runAbort.signal);
+  });
 
   it.each([false, true])(
     "projects hook notifications (thread scoped: %s)",

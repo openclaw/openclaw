@@ -1,6 +1,7 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import type { SessionTranscriptVisibleMessageDeltaLimits } from "./session-accessor.sqlite-contract.js";
 
+export const MAX_HOOK_NAVIGATION_ENTRIES = 128 * 1024;
 const VISIBLE_MESSAGE_CURSOR_VERSION = 1;
 export const DEFAULT_VISIBLE_MESSAGE_MAX_MESSAGES = 1_000;
 export const DEFAULT_VISIBLE_MESSAGE_MAX_BYTES = 1_000_000;
@@ -25,11 +26,23 @@ export type BoundedMessageRangeOptions = {
   maxMessages: number;
   offset: number;
   endExclusive?: number;
+  fallback?: { maxMessages: number; maxBytes: number };
 };
+
+function exceedsByteBudget(sizes: Iterable<number>, remaining: number) {
+  for (const size of sizes) {
+    remaining -= size;
+    if (remaining < 0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function resolveBoundedMessageRange(
   options: BoundedMessageRangeOptions,
   totalMessages: number,
+  messageSizes: () => Iterable<number>,
 ) {
   const upper = resolveIntegerOption(options.endExclusive, totalMessages, {
     min: 0,
@@ -41,6 +54,14 @@ export function resolveBoundedMessageRange(
     max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   });
   const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
+  const fallback = options.fallback;
+  if (fallback && (totalMessages > maxMessages || exceedsByteBudget(messageSizes(), maxBytes))) {
+    return {
+      start: Math.max(0, end - Math.min(maxMessages, fallback.maxMessages)),
+      end,
+      maxBytes: Math.min(maxBytes, fallback.maxBytes),
+    };
+  }
   return { start: Math.max(0, end - maxMessages), end, maxBytes };
 }
 

@@ -1,7 +1,11 @@
-import { readAgentHookHistoryTail } from "../../gateway/agent-hook-history-reader.js";
+import {
+  canReadAgentHookModelContext,
+  readAgentHookHistoryTail,
+} from "../../gateway/agent-hook-history-reader.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { boundAgentHookHistoryEvent } from "../../plugins/agent-hook-history.js";
 import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
@@ -46,6 +50,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   currentUserMessageId?: string;
   developerInstructions: string | AgentHarnessDeveloperInstructionBuilder;
   messages: unknown[] | (() => Promise<unknown[]>);
+  recentHistoryOnly?: boolean;
   contextStartTimestamp?: number;
   ctx: AgentHarnessHookContext;
   bootstrapContextRunKind?: BootstrapContextRunKind;
@@ -84,7 +89,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const currentUserMessageId =
     params.currentUserMessageId ??
     (typeof currentUserMessage === "object" ? currentUserMessage.idempotencyKey : undefined);
-  const promptEvent = {
+  const event = {
     prompt: inputPrompt,
     ...(params.contextStartTimestamp !== undefined
       ? { contextStartTimestamp: params.contextStartTimestamp }
@@ -98,6 +103,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
           : params.messages
         : [],
   };
+  const promptEvent = params.recentHistoryOnly
+    ? boundAgentHookHistoryEvent("before_prompt_build", event, true)
+    : event;
 
   const turnContext = await resolvePluginTurnContext({
     config: params.ctx.config ?? {},
@@ -211,7 +219,9 @@ function resolveDeveloperInstructions(
 }
 
 type CompactionHookHistoryParams = {
+  sessionFile: string;
   messages?: AgentMessage[];
+  readModelContext?: () => Promise<AgentMessage[]>;
   ctx: AgentHarnessHookContext;
   signal?: AbortSignal;
   isActive?: () => boolean;
@@ -221,17 +231,26 @@ async function readCompactionHookHistory(
   params: CompactionHookHistoryParams,
   maxMessages?: number,
 ): Promise<{ messages?: unknown[]; messageCount: number } | undefined> {
-  if (params.messages || !params.ctx.historyTarget) {
-    return { messages: params.messages, messageCount: params.messages?.length ?? -1 };
-  }
+  const target = params.ctx.historyTarget ?? {
+    sessionFile: params.sessionFile,
+    sessionKey: params.ctx.sessionKey,
+  };
   let history: { messages?: unknown[]; messageCount: number };
   try {
-    const tail = await readAgentHookHistoryTail(
-      params.ctx.historyTarget,
-      params.signal,
-      maxMessages,
-    );
-    history = { messages: tail.messages, messageCount: tail.totalMessages };
+    if (params.messages) {
+      history = { messages: params.messages, messageCount: params.messages.length };
+    } else if (
+      params.readModelContext &&
+      (await canReadAgentHookModelContext(target, params.signal))
+    ) {
+      const messages = await params.readModelContext();
+      history = { messages, messageCount: messages.length };
+    } else if (params.ctx.historyTarget || params.readModelContext) {
+      const tail = await readAgentHookHistoryTail(target, params.signal, maxMessages);
+      history = { messages: tail.messages, messageCount: tail.totalMessages };
+    } else {
+      history = { messageCount: -1 };
+    }
   } catch (error) {
     log.warn(`compaction hook history read failed: ${String(error)}`);
     history = { messageCount: -1 };
@@ -240,7 +259,7 @@ async function readCompactionHookHistory(
 }
 
 export async function runAgentHarnessBeforeCompactionHook(
-  params: CompactionHookHistoryParams & { sessionFile: string },
+  params: CompactionHookHistoryParams,
 ): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("before_compaction")) {
@@ -265,7 +284,7 @@ export async function runAgentHarnessBeforeCompactionHook(
 }
 
 export async function runAgentHarnessAfterCompactionHook(
-  params: CompactionHookHistoryParams & { sessionFile: string; compactedCount: number },
+  params: CompactionHookHistoryParams & { compactedCount: number },
 ): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("after_compaction")) {

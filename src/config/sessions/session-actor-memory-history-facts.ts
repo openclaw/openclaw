@@ -88,7 +88,12 @@ export function readSessionActorMemoryBoundedTail(
 ): SessionTranscriptBoundedMessageTailPage {
   const { visibleMessages } = navigation;
   const totalMessages = visibleMessages.length;
-  const { start, end, maxBytes } = resolveBoundedMessageRange(options, totalMessages);
+  function* messageSizes() {
+    for (const row of visibleMessages) {
+      yield row.serializedBytes;
+    }
+  }
+  const { start, end, maxBytes } = resolveBoundedMessageRange(options, totalMessages, messageSizes);
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
     ? {

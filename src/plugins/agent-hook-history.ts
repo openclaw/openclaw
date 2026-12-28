@@ -1,5 +1,6 @@
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveEmbeddedSessionContextLimits } from "../agents/embedded-agent-runner/run/session-context-limits.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../agents/harness/hook-history.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
@@ -10,6 +11,8 @@ import type {
 } from "./hook-agent-context.types.js";
 
 export { MAX_AGENT_HOOK_HISTORY_MESSAGES };
+const { maxBytes, maxEvents } = resolveEmbeddedSessionContextLimits({});
+export const AGENT_HOOK_HISTORY_LIMITS = { maxMessages: maxEvents, maxBytes };
 const MAX_AGENT_HOOK_HISTORY_BYTES = 5 * 1024 * 1024;
 
 export type AgentHookHistorySource = Extract<PluginHookAgentHistory, { available: true }>;
@@ -47,7 +50,7 @@ function jsonBytes(value: unknown): number {
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
   } catch {
-    return MAX_AGENT_HOOK_HISTORY_BYTES + 1;
+    return Infinity;
   }
 }
 
@@ -63,13 +66,28 @@ function startsTurn(message: unknown): boolean {
 type HistoryCut = { hookName: string; length: number; keepFirst: boolean; from: number };
 const historyCuts = new WeakMap<readonly unknown[], HistoryCut>();
 
-function cutAgentHookHistory(hookName: string, messages: readonly unknown[]): HistoryCut {
-  const cached = historyCuts.get(messages);
+function cutAgentHookHistory(
+  hookName: string,
+  messages: readonly unknown[],
+  recentOnly: boolean,
+): HistoryCut {
+  const cached = recentOnly ? undefined : historyCuts.get(messages);
   if (cached?.hookName === hookName && cached.length === messages.length) {
     return cached;
   }
   const lastUser = hookName === "agent_end" ? messages.findLastIndex(startsTurn) : -1;
   const currentTurnStart = lastUser < 0 ? messages.length : lastUser;
+  if (!recentOnly && currentTurnStart <= maxEvents) {
+    let bytes = 0;
+    for (let index = 0; index < currentTurnStart && bytes <= maxBytes; index++) {
+      bytes += jsonBytes(messages[index]);
+    }
+    if (bytes <= maxBytes) {
+      const cut = { hookName, length: messages.length, keepFirst: false, from: 0 };
+      historyCuts.set(messages, cut);
+      return cut;
+    }
+  }
   const first = messages[0];
   const keepFirst = currentTurnStart > 0 && asOptionalRecord(first)?.role === "compactionSummary";
   const tailStart = Math.max(
@@ -87,11 +105,13 @@ function cutAgentHookHistory(hookName: string, messages: readonly unknown[]): Hi
     from -= 1;
   }
   const cut = { hookName, length: messages.length, keepFirst, from };
-  historyCuts.set(messages, cut);
+  if (!recentOnly) {
+    historyCuts.set(messages, cut);
+  }
   return cut;
 }
 
-export function boundAgentHookHistoryEvent<T>(hookName: string, event: T): T {
+export function boundAgentHookHistoryEvent<T>(hookName: string, event: T, recentOnly = false): T {
   if (!isHistoryHook(hookName) || typeof event !== "object" || event === null) {
     return event;
   }
@@ -100,7 +120,7 @@ export function boundAgentHookHistoryEvent<T>(hookName: string, event: T): T {
   if (!Array.isArray(messages)) {
     return event;
   }
-  const { keepFirst, from } = cutAgentHookHistory(hookName, messages);
+  const { keepFirst, from } = cutAgentHookHistory(hookName, messages, recentOnly);
   if (from <= (keepFirst ? 1 : 0)) {
     return event;
   }

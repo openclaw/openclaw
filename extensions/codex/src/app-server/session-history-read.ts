@@ -7,6 +7,7 @@ import {
   type SessionTranscriptContextVersion,
   type SessionTranscriptContextProjectionSource,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   SessionTranscriptTargetParams,
@@ -28,7 +29,7 @@ const loadAgentSessions = createLazyRuntimeModule(async () => {
 
 export type ResolvedCodexHistoryTarget =
   | { kind: "empty" }
-  | { kind: "file"; sessionFile: string }
+  | { kind: "file"; sessionFile: string; maxBytes?: number }
   | {
       kind: "sqlite";
       target: Required<
@@ -90,7 +91,13 @@ export async function readCodexNativeHistory<T>(
     }
     const { buildSessionContext, migrateSessionEntries, parseSessionEntries } =
       await loadAgentSessions();
-    const entries = parseSessionEntries(await fs.readFile(target.sessionFile, "utf-8"));
+    const text =
+      target.maxBytes === undefined
+        ? await fs.readFile(target.sessionFile, "utf-8")
+        : (
+            await readRegularFile({ filePath: target.sessionFile, maxBytes: target.maxBytes })
+          ).buffer.toString("utf8");
+    const entries = parseSessionEntries(text);
     return consume(
       (function* () {
         migrateSessionEntries(entries);

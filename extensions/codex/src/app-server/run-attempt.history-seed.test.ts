@@ -627,7 +627,7 @@ it.each([
     by: "full",
     readFails: true,
   },
-])("skips compacted rows until a $setup thread is replaced $why", async (row) => {
+])("preserves hook history across a $setup thread replacement $why", async (row) => {
   const { hostSeed, by, readFails } = row;
   const { params, previous } = hostSeedParams();
   params.contextTokenBudget = 200_000;
@@ -674,8 +674,7 @@ it.each([
   expect(JSON.stringify(resumed)).not.toContain("ORIGINAL_GOAL");
   const hookInput = JSON.stringify(beforePromptBuild.mock.calls[0]?.[0]);
   expect(hookInput).toContain("SECOND_WINDOW");
-  expect(hookInput).not.toContain("ORIGINAL_GOAL");
-  expect(beforePromptBuild.mock.calls[0]?.[0]).toMatchObject({ contextStartTimestamp: 1 });
+  expect(hookInput).toContain("ORIGINAL_GOAL");
 
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
@@ -732,6 +731,7 @@ it.each([
     const mutation = { kind: "record-native-subagent-submission", owner, receipt } as const;
     await expect(store.mutate(identity, mutation, assertCurrent)).resolves.toBe(true);
     const offset = harness.requests.length;
+    initializeGlobalHookRunner(createMockPluginRegistry([]));
     fullRead.fails = true;
     try {
       await expect(
@@ -739,6 +739,9 @@ it.each([
       ).rejects.toThrow("FULL_READ_FAILED");
     } finally {
       fullRead.fails = false;
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName: "before_prompt_build", handler: beforePromptBuild }]),
+      );
     }
     expect(await store.readNativeSubagentSubmissions(identity, owner)).toEqual([receipt]);
     const failed = harness.requests.slice(offset);

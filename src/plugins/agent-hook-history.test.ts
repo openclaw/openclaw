@@ -15,7 +15,7 @@ const source = {
   readPage: vi.fn(async () => ({ messages: ["page"], totalMessages: 251 })),
 };
 
-it("gives history hooks a bounded tail, and the reader and its source only with conversation access", async () => {
+it("keeps fitting history intact and restricts the reader to handlers with conversation access", async () => {
   const seen: Array<{ count: number; first: unknown; last: unknown; history: unknown }> = [];
   const pages: unknown[] = [];
   let kept: PluginHookAgentContext["history"];
@@ -93,9 +93,9 @@ it("gives history hooks a bounded tail, and the reader and its source only with 
     ctx,
   );
 
-  expect(seen[0]).toEqual({ count: 100, first: messages[0], last: messages.at(-1), history: true });
+  expect(seen[0]).toEqual({ count: 251, first: messages[0], last: messages.at(-1), history: true });
   expect(seen[1]).toMatchObject({ count: 0, history: false });
-  expect(seen[2]).toMatchObject({ count: 100, first: messages[0], last: messages.at(-1) });
+  expect(seen[2]).toMatchObject({ count: 251, first: messages[0], last: messages.at(-1) });
   expect(seen[3]).toMatchObject({ count: 0 });
   expect(pages).toEqual(["page"]);
   expect(source.readPage).toHaveBeenCalledOnce();
@@ -104,8 +104,16 @@ it("gives history hooks a bounded tail, and the reader and its source only with 
   ).rejects.toThrow("only while its handler runs");
 });
 
+it("keeps an early opt-out and the growing agent_end cursor past 100 messages", () => {
+  const chat = [{ role: "user", content: "#nmem-skip" }, ...messages.slice(1, 106)];
+  for (const length of [102, 104, 106]) {
+    const event = { messages: chat.slice(0, length) };
+    expect(boundAgentHookHistoryEvent("agent_end", event).messages).toEqual(event.messages);
+  }
+});
+
 it("keeps the whole agent_end turn, the newest earlier message and a leading summary", () => {
-  const earlier = Array.from({ length: 150 }, (_, index) => ({
+  const earlier = Array.from({ length: 10_001 }, (_, index) => ({
     role: "assistant",
     content: `e${index}`,
   }));
@@ -118,7 +126,7 @@ it("keeps the whole agent_end turn, the newest earlier message and a leading sum
   const ended = boundAgentHookHistoryEvent("agent_end", { messages: [...earlier, ...turn] });
   expect(ended.messages).toEqual([...earlier.slice(-100), ...turn]);
 
-  const huge = { role: "assistant", content: "x".repeat(6 * 1024 * 1024) };
+  const huge = { role: "assistant", content: "x".repeat(17 * 1024 * 1024) };
   const compacted = boundAgentHookHistoryEvent("before_compaction", {
     messages: [{ role: "user", content: "old" }, huge],
   });

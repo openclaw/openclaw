@@ -50,6 +50,7 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { MAX_HOOK_NAVIGATION_ENTRIES } from "./session-accessor.sqlite-visible-cursor.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
@@ -650,8 +651,12 @@ function withTranscriptContextSnapshot<T>(
             through?.rawSeq ?? Infinity,
           );
           const marker = through ? undefined : limits?.startAtSecondNewest;
+          const preservePromptWindow =
+            marker?.hasPromptHooks && lastSeq < MAX_HOOK_NAVIGATION_ENTRIES;
           const startSeq =
-            marker && readSecondNewestMarkerSeq(database, resolved.sessionId, marker, lastSeq);
+            marker && !preservePromptWindow
+              ? readSecondNewestMarkerSeq(database, resolved.sessionId, marker, lastSeq)
+              : undefined;
           const tail =
             startSeq === undefined
               ? undefined

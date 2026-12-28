@@ -133,7 +133,16 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     indexedSeq: projection.state.indexedSeq,
   };
   const totalMessages = visible.total;
-  const { start, end: endExclusive, maxBytes } = resolveBoundedMessageRange(options, totalMessages);
+  function* messageSizes() {
+    for (const row of iterateVisibleMessageMetadata(projection, 0, totalMessages)) {
+      yield row.serialized_bytes;
+    }
+  }
+  const {
+    start,
+    end: endExclusive,
+    maxBytes,
+  } = resolveBoundedMessageRange(options, totalMessages, messageSizes);
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0

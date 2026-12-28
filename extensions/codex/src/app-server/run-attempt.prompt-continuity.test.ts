@@ -110,8 +110,8 @@ describe("Codex prompt continuity", () => {
           type: "throw",
           value: expect.any(TypeError),
         });
-        expect(snapshot).toEqual([101, historyText + "200", "ordinary replacement"]);
-        expect(authorizedSnapshots[index]).toEqual([100, historyText + "200", historyText + "201"]);
+        expect(snapshot).toEqual([301, historyText + "0", "ordinary replacement"]);
+        expect(authorizedSnapshots[index]).toEqual([300, historyText + "0", historyText + "1"]);
       }
       await expect
         .poll(() => fs.readFile(logFile, "utf8"))
