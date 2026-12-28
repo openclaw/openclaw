@@ -11,9 +11,13 @@ import type { BridgeRequest } from "./protocol.js";
 const harness = usePostgresTestHarness("blackhole");
 
 describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
-  it.each(["commit", "idle"])(
-    "isolates a silent %s connection without replaying writes",
-    async (mode) => {
+  it.each([
+    { mode: "commit", label: "commit connection" },
+    { mode: "stalled", label: "commit connection behind a stalled status check" },
+    { mode: "idle", label: "idle connection" },
+  ])(
+    "isolates a silent $label without replaying writes",
+    async ({ mode }) => {
       const schema = `${harness.prefix}_${mode}`;
       const target = new URL(harness.connection!);
       const directory = harness.directories.make("pg-blackhole-");
@@ -25,6 +29,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
        let accepted = 0;
        const server = net.createServer((downstream) => {
          const original = accepted++ === 0;
+         if (!original && workerData.stall) return void downstream.resume();
          const upstream = net.connect(workerData.target);
          downstream.on("data", (bytes) => upstream.write(bytes));
          upstream.on("data", (bytes) => {
@@ -40,6 +45,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
           eval: true,
           workerData: {
             signal,
+            stall: mode === "stalled",
             path: `${directory}/.s.PGSQL.5432`,
             target: target.searchParams.get("host")?.startsWith("/")
               ? { path: `${target.searchParams.get("host")}/.s.PGSQL.${target.port || 5432}` }
@@ -74,7 +80,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         run(() => {
           writer.exec("CREATE TABLE entries (id integer)");
           writer.exec(
-            mode === "commit"
+            mode !== "idle"
               ? "BEGIN; INSERT INTO entries VALUES (7)"
               : "INSERT INTO entries VALUES (7)",
           );
@@ -82,10 +88,20 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         Atomics.store(new Int32Array(signal), 0, 1);
         using clock = vi.spyOn(Date, "now");
         clock.mockReturnValue(Date.now() + 60_000);
+        // oxlint-disable-next-line typescript/unbound-method
+        const post = MessagePort.prototype.postMessage;
+        using grace = vi.spyOn(MessagePort.prototype, "postMessage");
+        grace.mockImplementation(function (this: MessagePort, ...args) {
+          const request = args[0] as Partial<BridgeRequest> | undefined;
+          if (request?.operation === "query") {
+            args[0] = { ...request, busyServerGraceMs: 300_000 };
+          }
+          return Reflect.apply(post, this, args);
+        });
         const started = performance.now();
         let failure: unknown;
         try {
-          if (mode === "commit") {
+          if (mode !== "idle") {
             run(() => writer.exec("COMMIT"));
           } else {
             expect(run(() => writer.query("SELECT id FROM entries").rows)).toEqual([{ id: 7 }]);
@@ -93,21 +109,21 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         } catch (error) {
           failure = error;
         }
-        if (mode === "commit") {
+        if (mode !== "idle") {
           expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(true);
           expect(writer.isOpen).toBe(false);
         } else {
           expect(failure).toBeUndefined();
           expect(writer.isOpen).toBe(true);
         }
-        expect(performance.now() - started).toBeLessThan(20_000);
+        expect(performance.now() - started).toBeLessThan(mode === "stalled" ? 30_000 : 20_000);
         expect(
           peers.map((db) => run(() => db.query("SELECT pg_backend_pid() AS pid").rows)),
         ).toEqual(peerPids);
         expect((await harness.client.query(`SELECT id FROM "${schema}".entries`)).rows).toEqual([
           { id: 7 },
         ]);
-        if (mode === "commit") {
+        if (mode !== "idle") {
           expect(() => run(() => writer.exec("COMMIT"))).toThrow("outcome unknown");
         }
       } finally {
@@ -128,13 +144,16 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
     await harness.client.query(`CREATE SCHEMA "${schema}";
       CREATE TABLE "${schema}".entries (id integer);
       CREATE FUNCTION "${schema}".slow_commit() RETURNS trigger LANGUAGE plpgsql
-        AS $$ BEGIN PERFORM pg_sleep(3); RETURN NULL; END $$;
+        AS $$ BEGIN PERFORM pg_sleep(5); RETURN NULL; END $$;
       CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON "${schema}".entries
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "${schema}".slow_commit()`);
     const anchor = new DatabaseSync(":memory:");
     const db = withEngineStoreAdmission(
       () => new PostgresSyncConnection(harness.connection!, schema, anchor, schema),
     );
+    const now = performance.now.bind(performance);
+    let skippedMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now() + skippedMs);
     // oxlint-disable-next-line typescript/unbound-method
     const post = MessagePort.prototype.postMessage;
     vi.spyOn(MessagePort.prototype, "postMessage").mockImplementation(function (
@@ -144,6 +163,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
       const request = args[0] as Partial<BridgeRequest> | undefined;
       if (request?.operation === "query" && request.sql === "COMMIT") {
         args[0] = { ...request, deadlineMs: 21_000, busyServerGraceMs: 30_000 };
+        skippedMs = 117_000;
       }
       return Reflect.apply(post, this, args);
     });

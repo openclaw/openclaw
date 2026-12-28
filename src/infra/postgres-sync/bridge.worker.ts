@@ -429,8 +429,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   async function isBackendWorking(pid: number) {
     const probe = new pg.Client({ connectionString: url });
     probe.on("error", () => {});
-    const bound = setTimeout(() => void probe.end().catch(() => {}), TRANSPORT_TIMEOUT_MS);
-    try {
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
       await probe.connect();
       const { rows } = await probe.query<{ working: boolean }>(
         "SELECT state = 'active' AND wait_event_type IS DISTINCT FROM 'Client' AS working " +
@@ -438,8 +438,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         [pid],
       );
       return rows[0]?.working === true;
-    } catch {
-      return false;
+    };
+    try {
+      return await Promise.race([
+        check().catch(() => false),
+        new Promise<false>((resolve) => {
+          bound = setTimeout(() => resolve(false), TRANSPORT_TIMEOUT_MS);
+        }),
+      ]);
     } finally {
       clearTimeout(bound);
       void probe.end().catch(() => {});
