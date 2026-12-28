@@ -420,25 +420,40 @@ struct ChatViewModelOptimisticSendTests {
         await second.value
     }
 
-    @Test func `a held attachment returns to the draft beneath a history preview`() async throws {
-        let (store, _, directory) = try makeOutboxStore()
+    @Test(arguments: [false, true])
+    func `a held attachment returns to the draft beneath a history preview`(hasDraft: Bool) async throws {
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory())
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try OpenClawClientDatabases(directoryURL: directory).store(gatewayID: "gw-test")
         let transport = OutboxTestTransport(healthy: true, routeUnavailableReason: "offline")
         let vm = await Self.loadedViewModel(transport, outbox: store)
         defer { vm.detachTransport() }
         let gate = OutboxTestGate()
         await transport.state.update { $0.routeLeaseGate = gate }
         vm.recordSuccessfulInput("history", sessionKey: vm.visibleComposerKey)
-        vm.input = "caption"
+        vm.input = "caption 🎉"
         vm.attachments = [Self.photo()]
         let send = try #require(vm.send())
         await gate.waitUntilStarted()
-        vm.input = "next draft"
+        vm.sessionId = "local"
+        vm.sessionPresence.routeID = UUID()
+        vm.sessionPresence.hasMultiplePeople = true
+        vm.outboxRestoreEvidence.isComposerPresentationActive = true
+        let pick = ChatMentionPick(profileID: "sam", name: "Sam", start: 0)
+        if hasDraft {
+            vm.input = "@Sam"
+            vm.sessionPresence.mentionPicks = [pick]
+        }
         #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        let typing = vm.sessionPresence.typingSentAt
         await gate.release()
         await send.value
 
-        #expect(vm.input == "caption\n\nnext draft")
+        #expect(typing != nil && vm.sessionPresence.typingSentAt == typing)
+        #expect(vm.input == (hasDraft ? "caption 🎉\n\n@Sam" : "caption 🎉"))
+        #expect(vm.composerMentionPicks == (hasDraft ? [pick.shifted(by: 12)] : []))
         #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
         #expect(Self.userRows(vm).isEmpty)
     }
