@@ -412,6 +412,18 @@ it("shares the planner's build only after the selected revision admits it", () =
     }
     expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(build));
     for (const outcome of ["failure", "skipped", "success"] as const) {
+      // A failed optional transfer concludes successfully under continue-on-error.
+      const step = {
+        outcome,
+        conclusion: outcome === "failure" ? "success" : outcome,
+        outputs: {},
+      };
+      expect(evaluateWorkflow(`\${{ ${upload.if} }}`, { steps: { pack: step } })).toBe(
+        outcome === "success",
+      );
+      expect(
+        evaluateWorkflow(`\${{ ${restore.if} }}`, { steps: { "runtime-download": step } }),
+      ).toBe(outcome === "success");
       for (const restored of ["", "true"]) {
         expect(
           evaluateWorkflow(`\${{ ${build.if} }}`, {
