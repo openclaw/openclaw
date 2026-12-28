@@ -452,6 +452,9 @@ describe("createGatewayKernel", () => {
       await expect(dispatch("models.authStatus", { agentId: "main" })).rejects.toThrow(
         "models.authStatus unavailable during gateway startup",
       );
+      await expect(dispatch("cron.run", { id: "startup-job", mode: "force" })).rejects.toThrow(
+        "cron.run unavailable during gateway startup",
+      );
 
       kernel.dedupe.set(`chat:${runId}`, {
         ts: Date.now(),
