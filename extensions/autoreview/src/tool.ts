@@ -285,7 +285,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     ? "retry with a smaller review scope"
                     : "retry or raise timeoutSeconds";
                 const error = new Error(
-                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. The stalled phase was aborted; ${recovery}.`,
+                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. Cancellation was requested; the previous review may still be stopping. Wait for it to stop, then ${recovery}.`,
                 );
                 reject(error);
                 budget.abort(error);
