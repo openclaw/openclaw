@@ -34,9 +34,10 @@ for runs already deferred by older workflow revisions.
 
 On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
 runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
-between those times. Scheduled runs use GitHub-hosted runners for the nine
-npm build and check jobs. For manual runs, see the [runner guide](ci/runners.md)
-for npm job sizes and the hosted override.
+between those times. Scheduled runs request `ubuntu-24.04` for all nine npm
+build and check jobs. If `OPENCLAW_RELEASE_RUNNER_GROUP` is set, the runner
+must also belong to that group. See the [runner guide](ci/runners.md) for
+manual job sizes and the hosted override.
 
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency

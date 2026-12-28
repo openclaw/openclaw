@@ -407,13 +407,16 @@ and formatting checks the same files. Plugin lint splits into smaller batches
 and takes longer on Large, so it stays on `boat-xlarge` (16 vCPU, 32 GiB)
 with the other build and check jobs.
 
-Both sizes honor runner groups. Full Release Validation passes
-`npm_preflight_use_github_hosted_runners` to npm preflight as
-`use_github_hosted_runners`. Scheduled main validation on Boat enables this
-override for all nine npm build and check jobs. Manual dispatch leaves it off
-by default. The final npm qualification job runs on `ubuntu-24.04`, honors
-`OPENCLAW_RELEASE_RUNNER_GROUP`, and seals the existing artifacts without
-rerunning builds or tests.
+Full Release Validation passes `npm_preflight_use_github_hosted_runners` to
+npm preflight as `use_github_hosted_runners`. Scheduled main validation on
+Boat enables this override to request `ubuntu-24.04` for all nine npm build
+and check jobs. Manual dispatch leaves it off by default. The final npm
+qualification job always requests `ubuntu-24.04` and seals existing artifacts
+without rerunning builds or tests.
+
+If you set `OPENCLAW_RELEASE_RUNNER_GROUP`, each build, check and qualification
+job requires a runner in that group with the requested label. The hosted
+override changes the label and keeps the group restriction.
 
 In Boat mode, package Telegram E2E uses `boat-large` (8 vCPU, 16 GiB) and the
 release runtime-pair lane uses `boat` (4 vCPU, 8 GiB). Existing runner groups
