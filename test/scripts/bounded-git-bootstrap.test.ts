@@ -21,7 +21,6 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 
 function stageLauncher(root: string) {
-  // Stage the actual entry point outside the empty workspace, without a package install.
   const entry = "scripts/lib/bounded-command.mts";
   for (const file of [
     entry,
@@ -119,14 +118,20 @@ it.skipIf(process.platform === "win32")(
       probe,
       `
 const assert = require("node:assert/strict");
-const { fstatSync, statSync } = require("node:fs");
-assert.deepEqual(JSON.parse(process.env.OPENCLAW_PR_LIFETIME_ANCESTORS), [{fd: 10, path: process.env.ANCESTOR}]);
-for (const [fd, name] of [[7, process.env.OPENCLAW_PR_LIFETIME_FILE], [10, process.env.ANCESTOR]]) {
+const { appendFileSync, fstatSync, statSync } = require("node:fs");
+const ancestors = JSON.parse(process.env.OPENCLAW_PR_LIFETIME_ANCESTORS);
+assert(ancestors.some(({fd, path}) => fd >= 10 && path === process.env.ANCESTOR));
+assert.equal(process.env.OPENCLAW_PR_LIFETIME_FILE, process.env.PRIMARY);
+const enclosing = JSON.parse(process.env.ENCLOSING_ANCESTORS || "[]").map(({path}) => path);
+if (process.env.ENCLOSING_PRIMARY) enclosing.push(process.env.ENCLOSING_PRIMARY);
+for (const name of enclosing) assert(ancestors.some(({path}) => path === name));
+for (const {fd, path} of [{fd: 7, path: process.env.PRIMARY}, ...ancestors]) {
   const held = fstatSync(fd);
-  const expected = statSync(name);
+  const expected = statSync(path);
   assert.equal(held.dev, expected.dev);
   assert.equal(held.ino, expected.ino);
 }
+appendFileSync(process.env.PROBE_LOG, "held ");
 `,
     );
     const checkedGit = path.join(root, "checked-git");
@@ -145,8 +150,30 @@ for (const [fd, name] of [[7, process.env.OPENCLAW_PR_LIFETIME_FILE], [10, proce
         `#!/bin/bash\nset -eu\n${gitPathShimShellPrelude(env)}\n${command}\n`,
         { mode: 0o700 },
       );
-      const openLifetimes = 'exec 7<"$OPENCLAW_PR_LIFETIME_FILE"; exec 10<"$ANCESTOR"';
-      const result = spawnSync("/bin/bash", ["-c", `${openLifetimes}; exec /bin/bash "$STEP"`], {
+      // The enclosing preload maps its leases above FD9 for our isolated HOME.
+      // Add the synthetic pair inside that child through the same replacement contract.
+      const enterFixture = `set -eu
+unset NODE_OPTIONS
+exec 7<"$ANCESTOR"
+export OPENCLAW_PR_LIFETIME_FILE="$ANCESTOR"
+exec "$NODE" --require "$PRELOAD" -e "$1"`;
+      const installPrimary = `
+const { spawnSync } = require("node:child_process");
+const { openSync, closeSync } = require("node:fs");
+const fd = openSync(process.env.PRIMARY, "r");
+try {
+  const stdio = ["inherit", "inherit", "inherit"];
+  stdio[7] = fd;
+  const result = spawnSync("/bin/bash", [process.env.STEP], {
+    stdio, env: {...process.env, OPENCLAW_PR_LIFETIME_FILE: process.env.PRIMARY},
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+} finally {
+  closeSync(fd);
+}`;
+      const probeLog = path.join(root, `${implementation}.log`);
+      const result = spawnSync("/bin/bash", ["-c", enterFixture, "fixture", installPrimary], {
         cwd: workspace,
         encoding: "utf8",
         env: {
@@ -163,19 +190,22 @@ for (const [fd, name] of [[7, process.env.OPENCLAW_PR_LIFETIME_FILE], [10, proce
           GITHUB_WORKSPACE: workspace,
           GITHUB_EVENT_NAME: "pull_request",
           GITHUB_OUTPUT: path.join(root, "output"),
-          OPENCLAW_PR_LIFETIME_FILE: primary,
+          PRIMARY: primary,
           ANCESTOR: ancestor,
-          OPENCLAW_PR_LIFETIME_ANCESTORS: JSON.stringify([{ fd: 10, path: ancestor }]),
+          ENCLOSING_PRIMARY: process.env.OPENCLAW_PR_LIFETIME_FILE,
+          ENCLOSING_ANCESTORS: process.env.OPENCLAW_PR_LIFETIME_ANCESTORS,
           PRELOAD: path.join(root, "scripts/pr-lib/dependency-lifetime-inherit.cjs"),
           NODE: resolveTestNodeExecPath(),
           STEP: step,
           PROBE: probe,
+          PROBE_LOG: probeLog,
           REAL_GIT: realGit,
           CHECKED_GIT: checkedGit,
           LAUNCHER: launcher,
         },
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(probeLog, "utf8")).toContain("held ");
       expect(git(workspace, "rev-parse", "HEAD")).toBe(target);
       expect(readFileSync(path.join(workspace, "target.txt"), "utf8")).toBe("target\n");
     }
