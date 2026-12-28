@@ -313,6 +313,13 @@ it("prepares an internal resume at full link capacity without granting it a new 
   await bindLaunchTurn(first.origin, { ...parent, runId: "after-window" });
   expect((await read(parent)).subagentLaunchTurns).toHaveLength(32);
   expect(await reserve("resumed", "again")).toEqual(untracked);
+  await prepareTurn("after-pruning", "chained");
+  expect(await reserve("after-pruning")).toEqual(untracked);
+  expect(await reserve("after-pruning", "retry")).toEqual(untracked);
+  expect(await reserve("unknown-after-pruning")).toEqual(untracked);
+  expect(await reserve(origin.taskId, "after-pruning")).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+  });
 });
 
 it("retains a spent budget through a resume that starts no children", async () => {

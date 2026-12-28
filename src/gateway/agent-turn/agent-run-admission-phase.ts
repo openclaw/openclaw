@@ -30,6 +30,7 @@ import {
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
+  isHostGeneratedInputProvenance,
   isSubagentCoordinationInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -46,7 +47,10 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
-import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import {
+  isDirectGatewayUserClient,
+  prepareGatewayCronCreatorAuthorityAdmission,
+} from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
@@ -140,6 +144,27 @@ function waitForPendingAgentModel(
   return createSessionModelCatalogWait([signal], "The message was not sent")
     .run(() => ready.promise)
     .finally(unsubscribe);
+}
+
+function isFreshDirectAgentInput(
+  { client, request, freshChild, execApprovalFollowupApprovalId }: PrepareAgentRunDispatchParams,
+  { recorder, inputProvenance }: PreparedAgentRunUserTurn,
+) {
+  return (
+    isDirectGatewayUserClient(client) &&
+    !client?.internal?.agentToolCaller &&
+    !isHostGeneratedInputProvenance(inputProvenance) &&
+    !freshChild &&
+    request.lane?.trim() !== AGENT_LANE_SUBAGENT &&
+    !request.internalEvents &&
+    !request.internalRuntimeHandoffId &&
+    !execApprovalFollowupApprovalId &&
+    !request.acpTurnSource &&
+    (!request.bootstrapContextRunKind || request.bootstrapContextRunKind === "default") &&
+    recorder?.getPendingInputMessage?.() !== undefined &&
+    !recorder.validateCommittedReplay &&
+    !recorder.getProcessingCompletion?.()
+  );
 }
 
 export async function prepareAgentRunDispatch(
@@ -682,6 +707,29 @@ export async function prepareAgentRunDispatch(
     });
     if (userTurn.recorder) {
       params.onUserTurnMediaPersisted();
+    }
+    if (
+      params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
+      params.sessionEntry?.subagentLaunchHistoryPruned === "untracked-turn" &&
+      params.resolvedSessionKey &&
+      activeRunAbort.registered &&
+      !admittedRunContext?.replyOwnedByPeerSession &&
+      !parentResume &&
+      !followupCompletion &&
+      isFreshDirectAgentInput(params, userTurn)
+    ) {
+      const { prepareLaunchTurn } =
+        await import("../../agents/subagents/spawn/subagent-launch-budget.js");
+      assertInputOwnerCurrent();
+      activeRunAbort.controller.signal.throwIfAborted();
+      await prepareLaunchTurn({
+        agentId: params.activeSessionAgentId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        storePath: activeRunAbort.entry?.input.target?.physicalStorePath ?? lifecycleStorePath,
+        runId: params.runId,
+        userTurn: true,
+      });
     }
   } catch (err) {
     const failure = userTurn

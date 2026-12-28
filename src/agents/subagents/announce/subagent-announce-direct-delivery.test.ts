@@ -4,7 +4,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createLifecycleTypingManager } from "../../../gateway/lifecycle-typing.js";
-import { DEDUPE_MAX } from "../../../gateway/server-constants.js";
+import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
@@ -441,6 +441,13 @@ it("delivers a completion at full link capacity without funding its untracked wa
     ).rejects.toThrow("cannot safely track another task");
     expect(loadSessionEntry(scope)?.subagentLaunchTurns).toEqual(links);
     expect(loadSessionEntry(scope)?.subagentTaskLaunches).toEqual(initial.subagentTaskLaunches);
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
+    await bindLaunchTurn(launch.origin, { ...retained, runId: "after-window" });
+    expect(loadSessionEntry(scope)?.subagentLaunchTurns).toHaveLength(32);
+    expect(await attempt(sourceRunId)).toEqual({
+      error: expect.stringContaining("cannot safely track this continuation"),
+    });
   });
 });
 

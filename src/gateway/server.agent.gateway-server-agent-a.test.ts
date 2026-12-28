@@ -171,6 +171,82 @@ describe("gateway server agent", () => {
     });
   });
 
+  test("admits a fresh direct launch after a missed continuation link, not a bare run ID", async () => {
+    const { reserveTaskLaunch } =
+      await import("../agents/subagents/spawn/subagent-launch-budget.js");
+    const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await import("../config/io.js");
+    const key = "agent:main:dashboard:direct-user";
+    const target = sessionTarget("direct-parent", key);
+    testState.agentConfig = { subagents: { maxLaunchesPerTask: 1 } };
+    clearRuntimeConfigSnapshot();
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry(target.sessionId),
+        subagentLaunchHistoryPruned: "untracked-turn",
+        subagentTaskLaunches: [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }],
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    expect(getRuntimeConfig().agents?.defaults?.subagents?.maxLaunchesPerTask).toBe(1);
+    const reserve = async (turnId: string, requestId = "launch") =>
+      reserveTaskLaunch({
+        ...target,
+        turnId,
+        requestId,
+        limit: 1,
+        entry: (await loadSessionEntryAsync(key, { agentId: target.agentId })).entry,
+      });
+    const untracked = { error: expect.stringContaining("cannot safely track this continuation") };
+    expect(await reserve("not-admitted")).toEqual(untracked);
+    const wake = "announce:requester-settle:missed";
+    await acceptedAgent(wake, {
+      sessionKey: key,
+      deliver: false,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_settle",
+        sourceSessionKey: "agent:main:subagent:finished",
+      },
+    });
+    expect(await reserve(wake)).toEqual(untracked);
+    const id = "independent-direct-user";
+    const call = await acceptedAgent(id, { sessionKey: key, deliver: false });
+    expect(call).toMatchObject({ runId: id, sessionKey: key, sessionId: target.sessionId });
+    const slot = await reserve(id);
+    expect(slot).toMatchObject({ origin: { taskId: id, sessionId: target.sessionId } });
+    if ("error" in slot) {
+      throw new Error(slot.error);
+    }
+    slot.dispatch();
+    expect(await agentRequest(id, { sessionKey: key, deliver: false })).toMatchObject({ ok: true });
+    expect(agentCommandMock.mock.calls.filter(([options]) => options.runId === id)).toHaveLength(1);
+    expect(await reserve(id)).toEqual({ error: expect.stringContaining("already reserved") });
+    expect(await reserve(id, "next")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    expect(await reserve("original")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    expect(await reserve("still-not-admitted")).toEqual(untracked);
+  });
+
+  test("leaves a fresh direct launch budget untouched when the limit is unset", async () => {
+    const key = "agent:main:dashboard:limit-unset";
+    const spent = [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }];
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry("no-limit"),
+        subagentLaunchHistoryPruned: "untracked-turn",
+        subagentTaskLaunches: spent,
+      },
+    });
+    const { getRuntimeConfig } = await import("../config/io.js");
+    expect(getRuntimeConfig().agents?.defaults?.subagents?.maxLaunchesPerTask).toBeUndefined();
+    await acceptedAgent("no-limit-direct", { sessionKey: key, deliver: false });
+    const after = await loadSessionEntryAsync(key, { agentId: "main" });
+    expect(after.entry?.subagentTaskLaunches).toEqual(spent);
+  });
+
   test("agent rejects an ownerless bare key before session preparation", async () => {
     await setExplicitOwnership();
     await rejectedAgent(
