@@ -10,7 +10,7 @@ import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["finished", "failed"] as const)(
+it.each(["finished", "failed", "stopped"] as const)(
   "starts the CLI process only after its workspace is complete (%s)",
   (outcome) =>
     withOpenClawTestState({ label: "cli-workspace-readiness" }, async (state) => {
@@ -44,6 +44,7 @@ process.stdout.write(fs.existsSync("late.txt") ? "COMPLETE" : "INCOMPLETE");
       };
       const entry = { sessionId: "cli-workspace-run", updatedAt: 1 };
       replaceSessionEntrySync(target, entry);
+      const stop = new AbortController();
       const run = runWithAgentWorkspaceReadiness(
         {
           sessionKey: target.sessionKey,
@@ -51,6 +52,10 @@ process.stdout.write(fs.existsSync("late.txt") ? "COMPLETE" : "INCOMPLETE");
           waitUntilReady: async () => {
             if (outcome === "failed") {
               throw new Error("workspace checkout failed");
+            }
+            if (outcome === "stopped") {
+              stop.abort(new Error("stopped"));
+              return await new Promise<void>(() => {});
             }
             await fs.writeFile(lateFile, "late");
           },
@@ -67,12 +72,15 @@ process.stdout.write(fs.existsSync("late.txt") ? "COMPLETE" : "INCOMPLETE");
             provider: "fixture-cli",
             model: "fixture-model",
             timeoutMs: 20_000,
+            abortSignal: stop.signal,
             runId: `cli-workspace-${outcome}`,
             config: { agents: { defaults: { workspace: state.workspaceDir } } },
           }),
       );
-      if (outcome === "failed") {
-        await expect(run).rejects.toThrow("workspace checkout failed");
+      if (outcome !== "finished") {
+        await expect(run).rejects.toThrow(
+          outcome === "failed" ? "workspace checkout failed" : /stopped|aborted/u,
+        );
         await expect(fs.access(startedFile)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect((await run).payloads).toEqual([{ text: "COMPLETE" }]);
