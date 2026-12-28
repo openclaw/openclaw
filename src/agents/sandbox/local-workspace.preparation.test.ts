@@ -75,6 +75,15 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
       initialTemplateInputs: async () => undefined,
     }),
 }));
+const warn = vi.hoisted(() => vi.fn());
+// mock-isolation: Observe the warning without writing a log file.
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => ({ ...actual.createSubsystemLogger(name), warn }),
+  };
+});
 // mock-isolation: This timing fixture supplies a synthetic projection without state storage.
 vi.mock("../../gateway/worker-environments/local-workspace-checkout.js", () => ({
   localWorkspaceProjectionPath: () => "/projection/fixture",
@@ -236,18 +245,29 @@ it("opens a settled projection before its check ends, and holds sandbox work unt
   workspace![Symbol.dispose]();
 });
 
-it("reports a failed background check to sandbox work", async () => {
-  fixture.reuse.mockRejectedValue(new Error("workspace conflict"));
+it("logs a failed background check, reports it to sandbox work and checks again next turn", async () => {
+  fixture.reuse.mockRejectedValueOnce(new Error("workspace conflict"));
   fixture.settled.mockResolvedValue("/projection/fixture");
-  using workspace = await prepareLocalSandboxWorkspace({
-    cfg: {},
-    agentId: fixture.owner.agentId,
-    sessionKey: fixture.owner.sessionKey,
-    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
-    checkReuseInBackground: true,
-  });
+  const prepareTurn = () =>
+    prepareLocalSandboxWorkspace({
+      cfg: {},
+      agentId: fixture.owner.agentId,
+      sessionKey: fixture.owner.sessionKey,
+      sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+      checkReuseInBackground: true,
+    });
   const run = vi.fn(async () => "ran");
-  await expect(workspace!.provision(run)).rejects.toThrow("workspace conflict");
-  await expect(workspace!.checkpoint()).rejects.toThrow("workspace conflict");
-  expect(run).not.toHaveBeenCalled();
+  {
+    using toolFree = await prepareTurn();
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("workspace conflict")),
+    );
+    await expect(toolFree!.provision(run)).rejects.toThrow("workspace conflict");
+    await expect(toolFree!.checkpoint()).rejects.toThrow("workspace conflict");
+    expect(run).not.toHaveBeenCalled();
+  }
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  using next = await prepareTurn();
+  expect(await next!.provision(run)).toBe("ran");
+  expect(fixture.reuse).toHaveBeenCalledTimes(2);
 });

@@ -12,6 +12,8 @@ import {
 import type { PreparedLocalWorkspaceTemplate } from "../../gateway/worker-environments/local-workspace-template.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   waitForWorktreeCapacity,
   withWorktreeMutationLease,
@@ -32,6 +34,8 @@ import {
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
+
+const sandboxLog = createSubsystemLogger("agent/sandbox");
 
 export function assertLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]) {
   if (!isLocalSandboxWorkspaceBackend(backend)) {
@@ -224,7 +228,13 @@ export async function prepareLocalSandboxWorkspace(params: {
     if (settledDir) {
       const release = retainOwner();
       reuseCheck = prepareProjection().finally(release);
-      reuseCheck.catch(() => undefined);
+      reuseCheck.catch((error: unknown) => {
+        if (!params.signal?.aborted) {
+          sandboxLog.warn(
+            `The check of a reused sandbox workspace failed after its turn began: ${formatErrorMessage(error)}`,
+          );
+        }
+      });
     }
     const workspaceDir = settledDir ?? (await prepareProjection());
     assertCurrent();
