@@ -40,6 +40,7 @@ const repositoryScriptEntries = [
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
+  "scripts/ci-xcodebuild.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",

@@ -10,7 +10,6 @@ function stamp(message) {
 function runTimed(label, command, args, diagnostic = false) {
   const start = performance.now();
   stamp(`${label} start`);
-  // Diagnostics must release the build even if an unresponsive tool ignores SIGTERM.
   const result = spawnSync(command, args, {
     stdio: "inherit",
     ...(diagnostic && { timeout: 5_000, killSignal: "SIGKILL" }),
