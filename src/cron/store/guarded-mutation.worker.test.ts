@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
@@ -92,4 +93,78 @@ it("reuses one inventory per mutation while publishing names and preserving defi
       }
     },
   );
+});
+
+it("checks the exact creator room and its agent at the transaction that enables a script", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const database = openOpenClawStateDatabase();
+    const storeKey = state.statePath("cron", "jobs.json");
+    const sessionKey = "agent:ops:fork:room";
+    const write = (jobMutation: CronJobMutation, scriptOwnerKey?: string) =>
+      runWithSqliteWorkerStateContext({ environment: { OPENCLAW_STATE_DIR: state.stateDir } }, () =>
+        mutateCronJobsInWorker(database, {
+          storeKey,
+          jobMutation,
+          snapshot: {
+            nowMs: 1000,
+            scheduler: { config: { cronEnabled: false, defaultAgentId: "main" } },
+            confirmedChannels: scriptOwnerKey
+              ? new Map([["script", { scriptOwnerKey }]])
+              : undefined,
+          },
+        }),
+      );
+    const enable = (room: string) =>
+      write(
+        { kind: "update", id: "script", patch: { enabled: true }, options: { captured: false } },
+        room,
+      );
+    try {
+      write({
+        kind: "add",
+        input: {
+          id: "script",
+          name: "Script",
+          agentId: "ops",
+          enabled: false,
+          owner: { agentId: "ops", sessionKey, accountId: "work" },
+          sessionTarget: "isolated",
+          wakeMode: "next-heartbeat",
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+          delivery: { mode: "none" },
+        },
+        options: {
+          captured: false,
+          scheduledToolPolicy: {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "work",
+          },
+        },
+      });
+      expect(() => enable("agent:ops:fork:other")).toThrow(/needs its creator channel/);
+      expect(enable(sessionKey)).toMatchObject({
+        outcome: { store: { jobs: [{ id: "script", enabled: true }] } },
+      });
+      write({
+        kind: "update",
+        id: "script",
+        patch: { enabled: false },
+        options: { captured: false },
+      });
+      beginAgentDeletionJournal({
+        agentId: "ops",
+        operationId: "delete-ops",
+        agentDir: state.agentDir("ops"),
+        workspaceDir: state.path("ops-workspace"),
+        sessionsDir: state.sessionsDir("ops"),
+        deleteFiles: false,
+      });
+      expect(() => enable(sessionKey)).toThrow(/needs its creator channel/);
+    } finally {
+      removeCronSchedulerSnapshot(storeKey, database.path);
+    }
+  });
 });

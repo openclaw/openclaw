@@ -1,18 +1,18 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { withPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
-import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { readSessionConversationScope } from "../../sessions/session-conversation-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
-import { describeUnavailableCronAgent } from "../agent-availability.js";
-import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import {
+  createCronCreatorAgentCheck,
+  describeUnavailableCronAgent,
+} from "../agent-availability.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
@@ -28,7 +28,6 @@ import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
-import { cronCreatorChannelRequiredError, planCronJobMutation } from "../store/job-mutations.js";
 import type {
   CronJobMutation,
   CronJobMutationPlan,
@@ -40,7 +39,6 @@ import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
-import type { CronAgentScope } from "../types-shared.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
 import {
   createCronStandingGrantAdmission,
@@ -52,7 +50,6 @@ import { wakeCronRunQueues } from "./run-queue-wake.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import { publishDurableNextRunChanges } from "./runtime-publication.js";
 import {
-  assertCronHostExecutionAllowed,
   describeCronHostExecutionRestriction,
   emitCronDefinitionChanges,
   type CronAddOptions,
@@ -387,19 +384,10 @@ export async function confirmCronCreatorChannels(
   source = captureCronJobMutationSource(state),
 ) {
   const { env, resolveSessionStorePath, sessionStorePath, resolveSessionEventTarget } = state.deps;
-  const availability = new Map<string, boolean>();
-  const canReadAgent = (target: CronAgentScope) => {
-    const agentId = tryResolveCronJobEffectiveAgentId(target, source.defaultAgentId);
-    if (!agentId) {
-      return false;
-    }
-    let available = availability.get(agentId);
-    if (available === undefined) {
-      available = state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) !== false;
-      availability.set(agentId, available);
-    }
-    return available;
-  };
+  const canRead = createCronCreatorAgentCheck(
+    source.defaultAgentId,
+    (agentId) => state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) !== false,
+  );
   type Facts = { room: boolean; channel: boolean };
   const grouped = new Map<string, Map<string, Facts>>();
   const select = (
@@ -421,10 +409,7 @@ export async function confirmCronCreatorChannels(
   const pending: { id: string; check: CronCreatorChannelCheck; script?: Facts; turn?: Facts }[] =
     [];
   for (const [id, check] of candidates) {
-    if (
-      (check.turnTarget && !canReadAgent(check.turnTarget)) ||
-      (check.scriptOwnerKey && !canReadAgent({ sessionKey: check.scriptOwnerKey }))
-    ) {
+    if (!canRead(check)) {
       continue;
     }
     const target =
@@ -476,76 +461,6 @@ export async function confirmCronCreatorChannels(
     },
     { ordered: true },
   );
-}
-
-export async function prepareCronJobMutation(
-  state: CronServiceState,
-  source: ReturnType<typeof captureCronJobMutationSource>,
-  mutation: CronJobMutation,
-  snapshot: CronJobMutationSnapshot,
-  prepareDelivery?: Parameters<typeof planCronJobMutation>[3],
-): Promise<CronJobMutationPlan> {
-  await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
-  source.assertCurrent();
-  const channelChecks = new Map<string, CronCreatorChannelCheck>();
-  const plan = planCronJobMutation(
-    state.store!,
-    mutation,
-    {
-      ...snapshot.scheduler?.config,
-      nowMs: snapshot.nowMs,
-      requireCreatorChannels: (id, check) => {
-        channelChecks.set(id, check);
-      },
-    },
-    prepareDelivery,
-  );
-  if (channelChecks.size) {
-    // A bulk restore skips individual failures. The worker checks the reviewed
-    // revision and the exact channel requirements of each job again.
-    snapshot.confirmedChannels = await confirmCronCreatorChannels(state, channelChecks, source);
-    if (mutation.kind !== "reauthorize-openclaw-id" && !snapshot.confirmedChannels.size) {
-      throw cronCreatorChannelRequiredError();
-    }
-  }
-  const schedule =
-    mutation.kind === "add"
-      ? mutation.input.schedule
-      : mutation.kind === "update"
-        ? mutation.patch.schedule
-        : undefined;
-  if (schedule?.kind === "event" && (plan.created || plan.updated)) {
-    const registrations =
-      getPluginRegistryForContext()?.services.filter(
-        ({ pluginId }) => pluginId === schedule.source,
-      ) ?? [];
-    if (registrations.length === 0) {
-      throw new TypeError(
-        `Unknown cron event source "${schedule.source}". Enable its plugin or choose a source from the event catalog.`,
-      );
-    }
-    for (const { service } of registrations) {
-      if (typeof service.validateCronEventOptions !== "function") {
-        continue;
-      }
-      try {
-        service.validateCronEventOptions(schedule.options);
-      } catch (error) {
-        throw new TypeError(
-          `Invalid options for cron event source "${schedule.source}". ${formatErrorMessage(error)}`,
-          { cause: error },
-        );
-      }
-    }
-  }
-  const disablesOnly =
-    mutation.kind === "update" &&
-    mutation.patch.enabled === false &&
-    Object.keys(mutation.patch).length === 1;
-  if (plan.job && !disablesOnly) {
-    assertCronHostExecutionAllowed(state, plan.job);
-  }
-  return plan;
 }
 
 export async function persistCronJobMutation(params: {

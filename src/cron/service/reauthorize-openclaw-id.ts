@@ -3,15 +3,13 @@ import type {
   CronReauthorization,
   CronReauthorizationResult,
 } from "../store/job-mutations.types.js";
-import { locked } from "./locked.js";
+import { runCronJobMutation } from "./job-write.js";
 import { refreshCronScheduler } from "./scheduler-actor.js";
-import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import { describeCronHostExecutionRestriction, emit, type CronServiceState } from "./state.js";
 import {
   captureCronJobMutationSource,
   ensureLoadedForOperation,
   persistCronJobMutation,
-  prepareCronJobMutation,
 } from "./store.js";
 
 export async function reauthorizeOpenClawIdJobs(
@@ -20,7 +18,7 @@ export async function reauthorizeOpenClawIdJobs(
   assertCurrent: () => void,
 ): Promise<CronReauthorizationResult> {
   const jobs = structuredClone(reviewed);
-  return locked(state, async () => {
+  return runCronJobMutation<CronReauthorizationResult>(state, async () => {
     const source = captureCronJobMutationSource(state);
     const check = () => {
       if (state.stopped) {
@@ -41,41 +39,42 @@ export async function reauthorizeOpenClawIdJobs(
       return true;
     });
     if (accepted.length === 0) {
-      return result;
+      return { result };
     }
     const jobMutation: CronJobMutation = { kind: "reauthorize-openclaw-id", jobs: accepted };
-    const jobMutationSnapshot = {
-      nowMs: state.deps.nowMs(),
-      scheduler: await captureCronSchedulerSnapshot(state, undefined, source),
-    };
-    await prepareCronJobMutation(state, source, jobMutation, jobMutationSnapshot);
-    await persistCronJobMutation({
-      state,
+    return {
       source,
-      method: "cron.update",
-      assertCurrent: check,
-      jobMutation,
-      jobMutationSnapshot,
-      afterPublish(outcome) {
-        if (!outcome) {
-          throw new Error("Missing automation reauthorization result.");
-        }
-        result.restored = outcome.restored;
-        result.skipped.push(...outcome.skipped);
-        const changed = new Set(result.restored.map(({ id }) => id));
-        for (const job of state.store!.jobs) {
-          if (changed.has(job.id)) {
-            emit(state, {
-              jobId: job.id,
-              action: "updated",
-              job,
-              nextRunAtMs: job.state.nextRunAtMs,
-            });
-          }
-        }
-        refreshCronScheduler(state);
+      mutation: jobMutation,
+      async commit(_plan, jobMutationSnapshot) {
+        await persistCronJobMutation({
+          state,
+          source,
+          method: "cron.update",
+          assertCurrent: check,
+          jobMutation,
+          jobMutationSnapshot,
+          afterPublish(outcome) {
+            if (!outcome) {
+              throw new Error("Missing automation reauthorization result.");
+            }
+            result.restored = outcome.restored;
+            result.skipped.push(...outcome.skipped);
+            const changed = new Set(result.restored.map(({ id }) => id));
+            for (const job of state.store!.jobs) {
+              if (changed.has(job.id)) {
+                emit(state, {
+                  jobId: job.id,
+                  action: "updated",
+                  job,
+                  nextRunAtMs: job.state.nextRunAtMs,
+                });
+              }
+            }
+            refreshCronScheduler(state);
+          },
+        });
+        return result;
       },
-    });
-    return result;
+    };
   });
 }

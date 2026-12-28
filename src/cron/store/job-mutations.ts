@@ -4,6 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -40,7 +41,11 @@ import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import { type CronCreatorChannelCheck, resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
-import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
+import type {
+  CronJobMutation,
+  CronJobMutationPlan,
+  CronJobMutationSnapshot,
+} from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
 
@@ -71,7 +76,22 @@ type CronJobMutationContext = Pick<
   requireCreatorChannels?: (jobId: string, check: CronCreatorChannelCheck) => void;
 };
 
-export function cronCreatorChannelRequiredError() {
+export function createCronCreatorChannelGuard(
+  snapshot: CronJobMutationSnapshot,
+  isAvailable: (agentId: string) => boolean,
+) {
+  const available = createCronCreatorAgentCheck(
+    snapshot.scheduler?.config.defaultAgentId,
+    isAvailable,
+  );
+  return (jobId: string, check: CronCreatorChannelCheck) => {
+    if (!isDeepStrictEqual(snapshot.confirmedChannels?.get(jobId), check) || !available(check)) {
+      throw cronCreatorChannelRequiredError();
+    }
+  };
+}
+
+function cronCreatorChannelRequiredError() {
   return new TypeError(
     `This automation needs its creator channel. No changes were saved. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
   );

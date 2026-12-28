@@ -25,6 +25,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { holdNextCronCreatorRead } from "../../cron/creator-channel.test-support.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
 import { buildCronCommandBody } from "../../cron/run-prompt.js";
@@ -39,6 +40,7 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { withTimeout } from "../../infra/fs-safe.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
 import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
@@ -1639,7 +1641,9 @@ it.each(["removed", "refused"] as const)(
   },
 );
 
-it("restores only reviewed scripts with an available creator room after reset", async () => {
+it("restores only reviewed scripts with an available creator room after reset", async ({
+  signal,
+}) => {
   const { previous, current, retired } = resetOwnerFixture();
   await withSharedOwner(
     async ({ cron, admin, context, source, readJobs }) => {
@@ -1684,18 +1688,35 @@ it("restores only reviewed scripts with an available creator room after reset", 
       const missing = await add("agent:main:fork:missing");
       const paused = await add("agent:main:fork:paused", false);
       const changed = await add(sessionKey);
+      const racing = await add(sessionKey);
       await cron.suspendOpenClawIdJobs(previous, () => {});
       const before = (await readJobs()).jobs;
       const jobs = before.map((job) => ({
         id: job.id,
         revision: job.id === changed.id ? "stale" : resolveCronJobConfigRevision(job),
       }));
-      const result = await dispatchGatewayRequestInProcess(
+      const held = holdNextCronCreatorRead();
+      const restore = dispatchGatewayRequestInProcess(
         "cron.reauthorize",
         { jobs },
         { client: admin, context, hasCurrentClientAuthority: () => true },
       );
-      expect(result).toEqual({
+      const renamed = structuredClone(before);
+      expectDefined(
+        renamed.find((job) => job.id === racing.id),
+        "reviewed script",
+      ).name = "Edited during recovery";
+      try {
+        await held.waitFor(restore, signal);
+        await saveCronStore(context.cronStorePath, { version: 1, jobs: renamed });
+        await expect(
+          withTimeout(cron.readJob(racing.id), 5_000, { message: "Blocked read during recovery" }),
+        ).resolves.toMatchObject({ name: "Edited during recovery" });
+      } finally {
+        held.release();
+        await restore;
+      }
+      expect(await restore).toEqual({
         restored: [
           { id: ready.id, enabled: true },
           { id: paused.id, enabled: false },
@@ -1703,6 +1724,7 @@ it("restores only reviewed scripts with an available creator room after reset", 
         skipped: expect.arrayContaining([
           { id: missing.id, reason: "approval-required" },
           { id: changed.id, reason: "changed" },
+          { id: racing.id, reason: "changed" },
         ]),
       });
       cron.stop();
@@ -1713,8 +1735,8 @@ it("restores only reviewed scripts with an available creator room after reset", 
         expect(saved?.openClawIdSuspension).toBeUndefined();
         expect(saved?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(current);
       }
-      for (const { id } of [missing, changed]) {
-        expect(after.find((job) => job.id === id)).toEqual(before.find((job) => job.id === id));
+      for (const { id } of [missing, changed, racing]) {
+        expect(after.find((job) => job.id === id)).toEqual(renamed.find((job) => job.id === id));
       }
     },
     0,
