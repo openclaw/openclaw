@@ -27,6 +27,7 @@ import {
   captureSessionTarget,
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
+import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import { bindSessionEffectTransition } from "../../sessions/session-controller.owner-context.js";
 import {
   getRpcSourceIdentity,
@@ -65,6 +66,7 @@ import type {
 export function cancelUnclaimedChatInput(
   { input, adapter }: RpcSourceRef,
   finish: () => Promise<void> | undefined,
+  onCancellation?: (settlement: Promise<void>) => Promise<void> | undefined,
 ) {
   if (input.claim || input.injection || adapter.pendingInputCancellation) {
     return;
@@ -77,6 +79,10 @@ export function cancelUnclaimedChatInput(
   if (cancellation) {
     adapter.pendingInputCancellation = cancellation;
     void cancellation.catch(() => {});
+    const recovery = onCancellation?.(cancellation);
+    if (recovery) {
+      trackSessionControllerSourceWork(input, recovery);
+    }
   }
 }
 

@@ -365,11 +365,11 @@ export async function handleChatSendWithStorage(
       }
     };
     const cancelQueuedInput = () =>
-      cancelUnclaimedChatInput(admission.sourceRef, () => {
-        const settlement = finishInput(queuedInputAdmission ? "user-stop" : undefined);
-        queuedInputAdmission?.onCancellation?.(settlement);
-        return settlement;
-      });
+      cancelUnclaimedChatInput(
+        admission.sourceRef,
+        () => finishInput(queuedInputAdmission ? "user-stop" : undefined),
+        queuedInputAdmission?.onCancellation,
+      );
     admission.setPendingInputCleanup(async () => {
       signal.removeEventListener("abort", cancelQueuedInput);
       try {

@@ -263,7 +263,12 @@ export async function admitChatSend(
     const source = admittedRunAbort.entry;
     source.input.abortSignal.addEventListener(
       "abort",
-      () => cancelUnclaimedChatInput(source, () => recovery.cancelBeforeAdoption?.()),
+      () =>
+        cancelUnclaimedChatInput(
+          source,
+          () => recovery.cancelBeforeAdoption?.(),
+          recovery.onCancellation,
+        ),
       { once: true },
     );
   }

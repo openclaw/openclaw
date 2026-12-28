@@ -26,6 +26,8 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -39,6 +41,8 @@ import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -337,7 +341,7 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin },
+    recoverScriptWake: { row, origin, pendingStop },
     assertCurrent,
     abortSignal: signal,
   });
@@ -368,53 +372,88 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
-  const cancellations = new Map<string, Promise<void>>();
-  let stopped: { id: string; uncertain: boolean } | undefined;
+  let replayActive = false;
+  let settlingStops = 0;
+  type Stop = { id: string; uncertain: boolean };
+  const cancellations = new Map<
+    string,
+    {
+      settlement: Promise<void>;
+      release: () => void;
+      failed?: Stop;
+    }
+  >();
   const cancelInput = async (row: SessionPendingInputRow) => {
     const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
     if (withdrawn !== row.input_id) {
       throw new Error("Could not confirm cancellation of the recovering message.");
     }
   };
-  const settleStop = async (id: string, settlement: Promise<void>) => {
-    try {
-      await settlement;
-    } catch (error) {
-      stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
-      throw error;
-    }
-  };
-  const settleCancellations = async (preparing?: string) => {
-    for (const [id, settlement] of cancellations) {
+  const settleCancellations = async (preparing?: string, retry = false) => {
+    let failure: { error: unknown } | undefined;
+    for (const [id, cancellation] of cancellations) {
       if (id === preparing) {
-        break;
+        continue;
+      }
+      try {
+        await cancellation.settlement;
+      } catch (error) {
+        cancellation.failed ??= { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+        if (!retry) {
+          failure ??= { error };
+          continue;
+        }
+        try {
+          await reconcileStop(cancellation.failed);
+        } catch (retryError) {
+          failure ??= { error: retryError };
+          continue;
+        }
       }
       cancellations.delete(id);
-      try {
-        await settleStop(id, settlement);
-      } catch (error) {
-        if (!preparing) {
-          throw error;
-        }
-        return false;
-      }
+      cancellation.release();
       assertCurrent();
     }
-    return true;
+    if (failure && !preparing) {
+      throw failure.error;
+    }
+    return !failure;
   };
   const pendingStop = (preparing?: string) =>
     cancellations.size > 0 && !(preparing && cancellations.has(preparing))
       ? settleCancellations(preparing)
       : undefined;
-  const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
+  const reconcileStop = async (stop: Stop) => {
+    const { id, uncertain } = stop;
     const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
     if (row && !options.ownsInput?.(row)) {
-      await settleStop(id, cancelInput(row));
+      try {
+        await cancelInput(row);
+      } catch (error) {
+        stop.uncertain = hasSqliteWorkerOutcomeUnknown(error);
+        throw error;
+      }
     } else if (!row && (await readSessionPendingInput(target, id))?.state === "queued") {
       throw new Error("Waiting for the earlier message cancellation to settle.");
     }
-    stopped = undefined;
+  };
+  const recoverLateStop = async (id: string, settlement: Promise<void>) => {
+    try {
+      await settlement;
+    } catch (error) {
+      const stop = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+      let delay = 250;
+      while (!options.signal.aborted) {
+        try {
+          await sleepWithAbort(delay, options.signal, { ref: false });
+          await run(() => reconcileStop(stop));
+          return;
+        } catch {
+          delay = Math.min(delay * 2, 8_000);
+        }
+      }
+    }
   };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
@@ -553,14 +592,20 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
-            cancelBeforeAdoption: () => {
-              const settlement = cancelInput(row);
-              cancellations.set(row.input_id, settlement);
-              return settlement;
-            },
+            cancelBeforeAdoption: () => cancelInput(row),
             pendingStop: () => pendingStop(row.input_id),
             onCancellation: (settlement) => {
-              cancellations.set(row.input_id, settlement);
+              if (!replayActive) {
+                settlingStops++;
+                return runInDetachedAsyncContext(() =>
+                  recoverLateStop(row.input_id, settlement),
+                ).finally(() => {
+                  settlingStops--;
+                });
+              }
+              const hold = createDeferredCore();
+              cancellations.set(row.input_id, { settlement, release: hold.resolve });
+              return waitForAbortSignal(options.signal, hold.promise);
             },
             onAdmitted: () => {
               awaitingAdmission = false;
@@ -621,7 +666,10 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
-      if (stopped) {
+      if (
+        cancellations.size > 0 &&
+        [...cancellations.values()].some((cancellation) => cancellation.failed)
+      ) {
         throw error;
       }
       if (cancellations.has(row.input_id)) {
@@ -728,16 +776,21 @@ export async function continueSessionQueuedInputs(
       options.signal,
     );
   const advance = async () => {
+    replayActive = true;
     let failure: QueuedInputReplayFailure | undefined;
     try {
-      if (stopped) {
-        await reconcileStop(stopped);
+      if (cancellations.size > 0) {
+        await settleCancellations(undefined, true);
       }
       failure = await continuePage();
-      await settleCancellations();
+      while (cancellations.size > 0) {
+        await settleCancellations();
+      }
     } catch (error) {
       assertCurrent();
       failure = { error, retryScriptWake: false };
+    } finally {
+      replayActive = false;
     }
     for (const result of owedResults.splice(0)) {
       wakeForOwed(result);
@@ -753,12 +806,15 @@ export async function continueSessionQueuedInputs(
         return failure.retryScriptWake;
       },
       get retryInBackground() {
-        return stopped !== undefined || failure.retryScriptWake;
+        return cancellations.size > 0 || failure.retryScriptWake;
       },
       shouldRetry: (error) =>
-        (stopped !== undefined || failure.retryScriptWake) && failure.error === error,
+        (cancellations.size > 0 || failure.retryScriptWake) && failure.error === error,
       resume() {
         flight ??= run(async () => {
+          if (settlingStops > 0) {
+            throw failure.error;
+          }
           const remaining = await advance();
           if (remaining) {
             failure = remaining;
