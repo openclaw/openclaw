@@ -1806,9 +1806,23 @@ describe("qa mock openai server", () => {
       expect.objectContaining({ type: "function_call", name: "image_generate" }),
     );
   });
-  it.each(["wrapped", "nothing_pending", "yielded", "isError", "is_error"])(
-    "does not reopen a completed code mode yield or its answered poll (%s)",
-    async (status) => {
+  const waitingYield = { status: "waiting", runId: "yield" };
+  it.each([
+    {
+      name: "wrapped",
+      value: { status: "completed", value: { status: "nothing_pending" } },
+      flags: {},
+    },
+    { name: "nothing_pending", value: { status: "nothing_pending" }, flags: {} },
+    { name: "yielded", value: { status: "yielded" }, flags: {} },
+    ...["isError", "is_error"].flatMap((flag) => [
+      { name: flag, value: { status: "error" }, flags: { [flag]: true } },
+      { name: `outer ${flag}`, value: waitingYield, flags: { [flag]: true } },
+      { name: `inner ${flag}`, value: { ...waitingYield, [flag]: true }, flags: {} },
+    ]),
+  ])(
+    "does not reopen a completed code mode yield or its answered poll ($name)",
+    async ({ value, flags }) => {
       const server = await startMockServer();
       const prompt = "Subagent self yield QA worker.";
       const options = (session_id: string) => ({
@@ -1817,14 +1831,8 @@ describe("qa mock openai server", () => {
       });
       const fresh = options("yield");
       const exec = findToolCall(await respondOpenAi(server, prompt, fresh), "exec");
-      const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"yield"}');
-      const failed = status === "isError" || status === "is_error";
-      const done = JSON.stringify(
-        status === "wrapped"
-          ? { status: "completed", value: { status: "nothing_pending" } }
-          : { status: failed ? "error" : status },
-      );
-      const flags = failed ? { [status]: true } : {};
+      const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
+      const done = JSON.stringify(value);
       const direct = { ...toolResult(pending.call_id, done), ...flags };
       expectNoTool(await respondOpenAi(server, [direct], fresh));
       const reopened = await respondOpenAi(server, [pending], fresh);
@@ -1839,7 +1847,7 @@ describe("qa mock openai server", () => {
         expectNoTool(await respondOpenAi(server, [...running, wait, result], session));
         const late = await respondOpenAi(
           server,
-          [{ ...pending, call_id: result.call_id }],
+          [{ ...pending, call_id: `${result.call_id}|${String(wait.id)}` }],
           session,
         );
         expectNoTool(late);

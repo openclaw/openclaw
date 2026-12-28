@@ -200,9 +200,13 @@ function readWaitArguments(call: ResponsesInputItem) {
   return asWaitArguments(args?.cell_id, args?.runId);
 }
 
+function declaredWaitTarget(receipt: Record<string, unknown>) {
+  return asWaitArguments(receipt.cellId, receipt.runId);
+}
+
 function pendingWaitTarget(receipt: Record<string, unknown> | null) {
   return receipt?.status === "waiting" && !hasReceiptError(receipt)
-    ? asWaitArguments(receipt.cellId, receipt.runId)
+    ? declaredWaitTarget(receipt)
     : undefined;
 }
 
@@ -399,13 +403,13 @@ function conflictsWithToolPlan(
       }
       receipts.set(key, call);
       if (plan.plannedToolName === "sessions_yield" && plan.plannedWireToolName === "exec") {
-        const receipt = readControlReceipt(call);
-        if (prior.completed && receipt.status === "waiting") {
+        // Only a receipt that authorizes a wait keeps that call open.
+        // A waiting payload with an error still settles its own ID.
+        const pending = readPendingTarget(call);
+        if (prior.completed && pending) {
           return true;
         }
-        // A failed exec or poll still settled that call ID. Reopening it
-        // on a later pending reply would issue a second wait after the error.
-        if (receipt.status !== "waiting") {
+        if (!pending) {
           completedYields.add(key);
         }
       }
@@ -652,7 +656,9 @@ export function readScenarioToolCompletion(
   const changedTarget =
     expectedTarget &&
     codeModeControlJson?.status === "waiting" &&
-    !isDeepStrictEqual(pending, expectedTarget);
+    // Verify the reported identity even on errors. A failed waiting receipt
+    // has no pending target but still belongs to the poll it answered.
+    !isDeepStrictEqual(declaredWaitTarget(codeModeControlJson), expectedTarget);
   const completedYields = new Set<string>();
   return {
     rawToolOutput,
