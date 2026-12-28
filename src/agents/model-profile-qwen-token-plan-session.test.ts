@@ -1,13 +1,24 @@
-import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import {
+  createAiTransportHost,
+  createNodeLlmRuntime,
+  getAiTransportHost,
+  runWithAiTransportHost,
+} from "@openclaw/ai";
 import {
   streamOpenAICompletions,
   streamSimpleOpenAICompletions,
 } from "@openclaw/ai/internal/openai";
-import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
+import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
+import {
+  createOpenAICompletionsTransportStreamFn,
+  prepareModelForSimpleCompletion,
+} from "@openclaw/ai/transports";
+import * as fc from "fast-check";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
+import type { Model } from "../llm/types.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -21,12 +32,14 @@ import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "./model-thinking-default.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
+import type { StreamFn, ThinkingLevel } from "./runtime/index.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "./sessions/agent-session-loop-correctness.test-support.js";
 import { completionChunk } from "./simple-completion.test-support.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const provider = "qwen-token-plan";
@@ -73,6 +86,49 @@ function captureRequests() {
     );
   });
   return requests;
+}
+
+async function promptSession(
+  plugin: ProviderPlugin,
+  route: { provider: string; modelId: string },
+  model: Model,
+  thinking: ReturnType<typeof prepareEmbeddedThinking>,
+) {
+  const result = await createTestSession({
+    model,
+    thinkingLevel: thinking.agentCoreThinkingLevel,
+  });
+  const { agent } = result.session;
+  const wrapped = plugin.wrapStreamFn?.({
+    ...route,
+    model,
+    thinkingLevel: thinking.providerThinkingLevel,
+    streamFn: agent.streamFn,
+  });
+  assert(wrapped);
+  agent.streamFn = wrapped;
+  await result.session.prompt("hello");
+  return result;
+}
+
+function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
+  const requests: Request[] = [];
+  const host = captureHost(requests, model.id);
+  async function send(stream: StreamFn): Promise<unknown> {
+    const response = await runWithAiTransportHost(host, () =>
+      stream(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    assert(request);
+    return request.json();
+  }
+  return { host, send };
 }
 
 it.each([
@@ -178,19 +234,7 @@ it.each([
     expect(selection.level).toBe(effective);
     const thinking = prepareEmbeddedThinking(selection.level, model);
     const requests = captureRequests();
-    const { session } = await createTestSession({
-      model,
-      thinkingLevel: thinking.agentCoreThinkingLevel,
-    });
-    const wrapped = plugin.wrapStreamFn?.({
-      ...route,
-      model,
-      thinkingLevel: thinking.providerThinkingLevel,
-      streamFn: session.agent.streamFn,
-    });
-    assert(wrapped);
-    session.agent.streamFn = wrapped;
-    await session.prompt("hello");
+    const { session } = await promptSession(plugin, route, model, thinking);
     expect(requests).toHaveLength(1);
     const [request] = requests;
     assert(request);
@@ -222,6 +266,9 @@ const proxyMax = { supportsReasoningEffort: true, supportedReasoningEfforts: ["m
 const explicitMax = { reasoning_effort: "max" };
 const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
 const maxOnly = { supportedReasoningEfforts: ["max"] };
+const highAndMax = { supportedReasoningEfforts: ["high", "max"] };
+const noEfforts = { supportedReasoningEfforts: [] };
+const disabledMax = { ...maxOnly, supportsReasoningEffort: false };
 const disabledSwitch = { thinking: { type: "disabled" } };
 const binaryTemplate = {
   thinkingFormat: "qwen-chat-template" as const,
@@ -243,6 +290,75 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
+  "uses the unpinned MiMo request on a restricted account at %s and restores max on return",
+  async (baseUrl) => {
+    const providerId = "xiaomi";
+    const id = "mimo-v2.5-pro";
+    const plugin = requireRegisteredProvider(providers, providerId);
+    const pin = Object.freeze({ reasoning_effort: "max", tool_choice: "none" });
+    const requests: Request[] = [];
+    const runtime = createNodeLlmRuntime(undefined, captureHost(requests, id));
+    registerBuiltInApiProviders(runtime.registry);
+    const context = {
+      messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
+      tools: [createStubTool("lookup")],
+    };
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom<ThinkingLevel | undefined>(undefined, "off", "low", "high", "max"),
+        fc.constantFrom(highOnly, noEfforts, disabledMax),
+        fc.boolean(),
+        async (reasoning, restriction, copy) => {
+          async function send(
+            compat: Model<"openai-completions">["compat"],
+            saved = true,
+          ): Promise<unknown> {
+            const model = attachModelProviderRuntimePluginHandle(
+              makeProviderModelFixture<"openai-completions">({
+                id,
+                provider: providerId,
+                api: "openai-completions",
+                baseUrl,
+                reasoning: true,
+                compat,
+              }),
+              { provider: providerId, modelId: id, plugin },
+            );
+            const params = { extra_body: saved ? pin : { tool_choice: "none" } };
+            const prepared = prepareModelForSimpleCompletion({
+              apiRegistry: runtime.registry,
+              model,
+              cfg: { agents: { defaults: { params } } },
+            });
+            const result = await runtime.completeSimple(prepared, context, {
+              apiKey: "fixture",
+              reasoning,
+              onPayload: copy ? (payload) => structuredClone(payload) : undefined,
+            });
+            expect(result.stopReason, result.errorMessage).toBe("stop");
+            expect(requests).toHaveLength(1);
+            const request = requests.shift();
+            assert(request);
+            expect(request.url).toBe(`${baseUrl}/chat/completions`);
+            return request.json();
+          }
+          expect(await send(highAndMax)).toHaveProperty("reasoning_effort", "max");
+          const limited = await send(restriction);
+          expect(limited).toEqual(await send(restriction, false));
+          expect(limited).not.toHaveProperty("reasoning_effort", "max");
+          expect(limited).toMatchObject({
+            tools: [{ function: { name: "lookup" } }],
+            tool_choice: "none",
+          });
+          expect(await send(highAndMax)).toHaveProperty("reasoning_effort", "max");
+        },
+      ),
+      { seed: 26122026, numRuns: 16 },
+    );
+  },
+);
 
 it.each([
   [
@@ -277,6 +393,14 @@ it.each([
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
+  ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
+  ["xiaomi", "mimo-v2.6-pro-ultraspeed", "off", highOnly, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.5", undefined, highOnly, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-flash", "max", noEfforts, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-pro", "high", disabledMax, explicitMax, {}, undefined],
+  ["xiaomi", "mimo-v2.5", "high", highAndMax, explicitMax, {}, "max"],
+  ["xiaomi", "mimo-v2.5-pro", "high", {}, explicitMax, {}, "max"],
+  ["xiaomi-token-plan", "mimo-v2.6-pro-ultraspeed", "high", highOnly, explicitMax, {}, "max"],
   ["zai", "glm-5.3", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["xiaomi", "mimo-v2.5", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
@@ -396,9 +520,8 @@ it.each([
     const config = {
       agents: { entries: { worker: { params: { ...templateParams, extraBody } } } },
     };
-    const requests: Request[] = [];
-    const host = captureHost(requests, id);
-    const send = host.plugin.wrapSimpleCompletionStream({
+    const completion = captureCompletion(model, reasoning);
+    const stream = completion.host.plugin.wrapSimpleCompletionStream({
       provider: providerId,
       config,
       context: {
@@ -411,17 +534,8 @@ it.each([
           streamSimpleOpenAICompletions(model, context, options),
       },
     });
-    assert(send);
-    const response = await runWithAiTransportHost(host, () =>
-      send(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
-      ),
-    );
-    expect((await response.result()).stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    const body: unknown = await requests[0]!.json();
+    assert(stream);
+    const body = await completion.send(stream);
     expect(body).toMatchObject(expected);
     if (effort === undefined) {
       expect(body).not.toHaveProperty("reasoning_effort");
@@ -538,18 +652,8 @@ it.each([
       streamFn: createOpenAICompletionsTransportStreamFn(),
     });
     assert(wrapped);
-    const send = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-    const requests: Request[] = [];
-    const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
-      send(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
-      ),
-    );
-    expect((await response.result()).stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    const payload: unknown = await requests[0]!.json();
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const payload = await captureCompletion(model, reasoning).send(stream);
     expect(payload).toMatchObject(expected);
     if (!("reasoning_effort" in expected)) {
       expect(payload).not.toHaveProperty("reasoning_effort");
@@ -573,7 +677,6 @@ it.each([
       reasoning: true,
       compat: { supportsReasoningEffort: false },
     });
-    const requests: Request[] = [];
     const wrap = direct ? zai.wrapSimpleCompletionStreamFn : zai.wrapStreamFn;
     const wrapped = wrap?.({
       provider: model.provider,
@@ -589,18 +692,7 @@ it.each([
         : createOpenAICompletionsTransportStreamFn(),
     });
     assert(wrapped);
-    const response = await runWithAiTransportHost(captureHost(requests, id), () =>
-      wrapped(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning: level },
-      ),
-    );
-    expect((await response.result()).stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    const [request] = requests;
-    assert(request);
-    const body: unknown = await request.json();
+    const body = await captureCompletion(model, level).send(wrapped);
     expect(body).toMatchObject({ thinking: { type } });
     if (direct && level === "high") {
       expect(body).toMatchObject({ thinking: { clear_thinking: false } });
@@ -649,20 +741,12 @@ it.each([
     expect(thinking.providerThinkingLevel).toBe(requested);
 
     const requests = captureRequests();
-    const { session, sessionManager } = await createTestSession({
+    const { session, sessionManager } = await promptSession(
+      tokenPlan,
+      { provider, modelId },
       model,
-      thinkingLevel: thinking.agentCoreThinkingLevel,
-    });
-    const wrapped = tokenPlan.wrapStreamFn?.({
-      provider,
-      modelId,
-      model,
-      thinkingLevel: thinking.providerThinkingLevel,
-      streamFn: session.agent.streamFn,
-    });
-    assert(wrapped);
-    session.agent.streamFn = wrapped;
-    await session.prompt("hello");
+      thinking,
+    );
 
     expect(session.thinkingLevel).toBe(effective);
     expect(
@@ -724,9 +808,9 @@ it.each([
         baseUrl: "https://example.test/v1",
         reasoning: true,
       });
+      const route = { provider: plugin.id, modelId: id };
       const preparedModelProfile = prepareCandidateModelProfile({
-        provider: plugin.id,
-        modelId: id,
+        ...route,
         wireModelId: id,
         runtime: "openclaw",
       });
@@ -744,20 +828,7 @@ it.each([
         source === "automatic" || (source === "per-model low" && plugin === tokenPlan);
       expect(selection.requestedProfileDefault).toBe(automatic ? true : undefined);
       const thinking = prepareEmbeddedThinking(selection.level, model);
-      const { session } = await createTestSession({
-        model,
-        thinkingLevel: thinking.agentCoreThinkingLevel,
-      });
-      const wrapped = plugin.wrapStreamFn?.({
-        provider: plugin.id,
-        modelId: id,
-        model,
-        thinkingLevel: thinking.providerThinkingLevel,
-        streamFn: session.agent.streamFn,
-      });
-      assert(wrapped);
-      session.agent.streamFn = wrapped;
-      await session.prompt("hello");
+      const { session } = await promptSession(plugin, route, model, thinking);
       expect(session.agent.state.messages.at(-1)).toMatchObject({
         role: "assistant",
         stopReason: "stop",
@@ -773,7 +844,6 @@ it.each([
         expect(thinking.providerThinkingLevel).toBe("max");
         expect(session.thinkingLevel).toBe("high");
         expect(streamMocks.streamSimple.mock.calls.at(-1)?.[2]?.reasoning).toBe("high");
-        expect(body).toHaveProperty("reasoning_effort", "max");
       }
       expect(body).not.toHaveProperty("thinking");
       if (plugin === tokenPlan) {

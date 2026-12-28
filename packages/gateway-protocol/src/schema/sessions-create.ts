@@ -83,6 +83,12 @@ export const SessionsCreateParamsSchema = closedObject({
         "When sessions.create creates a distinct child, whether that child succeeds its parent and emits the parent's terminal session_end. Requires parentSessionKey and emitCommandHooks. False keeps the parent active; omission preserves legacy behavior.",
     }),
   ),
+  sidebarRoot: Type.Optional(
+    Type.Boolean({
+      description:
+        "Place the new session at the sidebar top level while keeping its parent link for inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.",
+    }),
+  ),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),

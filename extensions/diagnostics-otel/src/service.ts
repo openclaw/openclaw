@@ -1,4 +1,13 @@
-import { createNoopMeter, diag, metrics, trace } from "@opentelemetry/api";
+import {
+  createNoopMeter,
+  diag,
+  metrics,
+  ROOT_CONTEXT,
+  type SpanContext,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import * as otelCore from "@opentelemetry/core";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
@@ -6,7 +15,13 @@ import * as resources from "@opentelemetry/resources";
 import type { LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
+import {
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_NAME,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_SERVICE_VERSION,
+} from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -38,13 +53,39 @@ import { registerOwnedSdkRuntime } from "./service-propagation.js";
 import { createAuditHealthRecorder } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
-import { createOperationsRecorders } from "./service-recorders-operations.js";
+import { createOperationsRecorders, prepareRpcDispatch } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
+
+const mcpMethods = new Set([
+  "initialize",
+  "server/discover",
+  "subscriptions/listen",
+  "ping",
+  "tools/list",
+  "tools/call",
+  "tasks/list",
+  "tasks/get",
+  "tasks/result",
+  "tasks/cancel",
+  "resources/list",
+  "resources/read",
+  "resources/templates/list",
+  "resources/subscribe",
+  "resources/unsubscribe",
+  "prompts/list",
+  "prompts/get",
+  "completion/complete",
+  "logging/setLevel",
+]);
+
+function mcpName(value: string) {
+  return /^[a-zA-Z0-9_.-]{1,128}$/.test(value) ? value : "_OTHER";
+}
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
@@ -109,6 +150,30 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
   });
 }
 
+const CONTROL_UI_RESOURCE_KEYS = new Set([
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_VERSION,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  "host.name",
+  "process.pid",
+]);
+
+function controlUiResource(traceResource: resources.Resource, serviceName: string) {
+  const attributes: Record<string, string | number> = {
+    [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
+  };
+  for (const [key, value] of traceResource.getRawAttributes()) {
+    if (
+      CONTROL_UI_RESOURCE_KEYS.has(key) &&
+      (typeof value === "string" || typeof value === "number")
+    ) {
+      attributes[key] ??= value;
+    }
+  }
+  return resources.resourceFromAttributes(attributes);
+}
+
 function createStartupRollbackError(startupError: unknown, cleanupError: unknown) {
   return new AggregateError(
     [startupError, cleanupError],
@@ -151,6 +216,7 @@ type DiagnosticsOtelState = {
 
 export function createDiagnosticsOtelService(
   controlUiRelay?: ControlUiTelemetryRelay,
+  serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
@@ -390,6 +456,7 @@ export function createDiagnosticsOtelService(
         metricsToOtlp,
       );
       let spanProcessor: BatchSpanProcessor | undefined;
+      let traceResource = resource;
       if (tracesToOtlp || metricsToOtlp) {
         try {
           const detectedResource = resources
@@ -446,6 +513,13 @@ export function createDiagnosticsOtelService(
               )
             : undefined;
           if (traceExporter) {
+            const identity = internalDiagnostics?.getRuntimeIdentity?.();
+            traceResource = resources
+              .resourceFromAttributes({
+                [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
+                [ATTR_SERVICE_VERSION]: serviceVersion,
+              })
+              .merge(detectedResource);
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
             spanProcessor = new BatchSpanProcessor({
               exporter: traceExporter,
@@ -464,7 +538,7 @@ export function createDiagnosticsOtelService(
                 : {}),
             });
             active.traceProvider = new TracerProvider({
-              resource: detectedResource,
+              resource: traceResource,
               spanProcessors: [spanProcessor],
               ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
@@ -511,7 +585,13 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
-      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const dispatchSpans = createRpcDispatchSpans();
+      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        dispatchSpans,
+        captureContent,
+        sdkPreloaded,
+      });
+      const mcpTaskParents = new WeakMap<object, SpanContext>();
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -534,9 +614,7 @@ export function createDiagnosticsOtelService(
         const processor = spanProcessor;
         const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
         controlUiRelay?.bind({
-          resource: resources.resourceFromAttributes({
-            [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
-          }),
+          resource: controlUiResource(traceResource, serviceName),
           captureContent,
           exportSpan: (span) => processor.onEnd(span),
           ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),
@@ -550,14 +628,17 @@ export function createDiagnosticsOtelService(
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
-      const dispatchSpans = createRpcDispatchSpans();
       active.stopActiveTrustedSpans = () => {
         dispatchSpans.endAll(Date.now());
         diagnosticsTrace.stopActiveTrustedSpans();
       };
       const recorders = {
         ...createUsageRecorders(recorderRuntime),
-        ...createOperationsRecorders(recorderRuntime, dispatchSpans),
+        ...createOperationsRecorders(
+          recorderRuntime,
+          dispatchSpans,
+          Boolean(ctx.internalDiagnostics?.registerTracePropagationBridge),
+        ),
         ...createHarnessRecorders(recorderRuntime),
         ...createModelRecorders(recorderRuntime),
         ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),
@@ -596,24 +677,128 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            startSessionObserver(context, purpose) {
+              const { spanId } = context;
+              if (!spanId) {
+                return undefined;
+              }
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.session_observer.run",
+                { "openclaw.purpose": purpose },
+                undefined,
+                { parentContext: ROOT_CONTEXT },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              return (failed) => {
+                if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
+                  return;
+                }
+                if (failed) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                diagnosticsTrace.completeTrackedLifecycleSpan(context, span, Date.now());
+              };
+            },
+            postgresTraceComment: otel.postgresTraceComment === true,
+            startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
-              return event.type === "model.call.started" || event.type === "tool.execution.started";
+              return (
+                event.type === "model.call.started" ||
+                event.type === "tool.execution.started" ||
+                (event.type === "gateway.rpc" && event.phase === "received")
+              );
             },
             prepareEvent(event, metadata) {
-              if (event.type === "model.call.started") {
+              if (event.type === "gateway.rpc" && event.phase === "received") {
+                prepareRpcDispatch(recorderRuntime, dispatchSpans, event, metadata);
+              } else if (event.type === "model.call.started") {
                 recorders["model.call.started"](event, metadata);
               } else if (event.type === "tool.execution.started") {
                 recorders["tool.execution.started"](event, metadata);
               }
             },
-            resolveTraceContext(traceContext) {
+            startMcpRequest(child, request, owner) {
+              const id = child.spanId;
+              const parent =
+                mcpTaskParents.get(owner) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(owner);
+              if (!id || !parent) {
+                return undefined;
+              }
+              if (request.method === "tools/call") {
+                mcpTaskParents.set(owner, parent);
+              }
+              const method = mcpMethods.has(request.method) ? request.method : "_OTHER";
+              const span = diagnosticsTrace.spanWithDuration(
+                method,
+                {
+                  "mcp.method.name": method,
+                  "openclaw.mcp.server": /^[\p{L}\p{N} _.-]{1,128}$/u.test(request.serverName)
+                    ? request.serverName
+                    : "_OTHER",
+                  "openclaw.mcp.transport": request.transport,
+                  "network.transport": request.transport === "stdio" ? "pipe" : "tcp",
+                  ...(request.toolName
+                    ? {
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": mcpName(request.toolName),
+                      }
+                    : {}),
+                },
+                undefined,
+                {
+                  kind: SpanKind.CLIENT,
+                  parentContext: trace.setSpanContext(ROOT_CONTEXT, parent),
+                },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(id, span);
+              return (failure) => {
+                if (!diagnosticsTrace.activeTrustedSpans.delete(id)) {
+                  return;
+                }
+                span.setAttributes({
+                  "openclaw.outcome":
+                    failure?.type === "cancelled" ? "cancelled" : failure ? "error" : "success",
+                  ...(failure ? { "error.type": failure.type } : {}),
+                  ...(failure?.rpcCode ? { "rpc.status_code": failure.rpcCode } : {}),
+                });
+                if (failure) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                span.end();
+              };
+            },
+            resolveTraceContext(traceContext, purpose) {
+              const dispatch =
+                purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
+              const retained =
+                purpose === "postgres" && !dispatch
+                  ? dispatchSpans.parentContext(traceContext)
+                  : undefined;
               const spanContext =
-                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext);
+                (dispatch && trace.getSpanContext(dispatch)) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
+                (retained && trace.getSpanContext(retained)) ??
+                (purpose === "postgres" && !traceContext.httpRequest && traceContext.parentSpanId
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(
+                      traceContext,
+                      "parent",
+                    )
+                  : undefined);
               return spanContext
                 ? {
                     traceId: spanContext.traceId,
                     spanId: spanContext.spanId,
                     traceFlags: spanContext.traceFlags.toString(16).padStart(2, "0"),
+                    ...(purpose === "mcp"
+                      ? { traceState: spanContext.traceState?.serialize() }
+                      : {}),
+                    exportEligible:
+                      spanProcessor !== undefined &&
+                      traceContext.spanId !== undefined &&
+                      diagnosticsTrace
+                        .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)
+                        ?.isRecording() === true,
                   }
                 : undefined;
             },

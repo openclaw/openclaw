@@ -404,6 +404,88 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
+  it.each([
+    {
+      name: "already delivered status",
+      delivery: {
+        status: "delivered" as const,
+        deliveredAt: 5_000,
+        announcedAt: 5_000,
+      },
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: undefined,
+    },
+    {
+      name: "already delivered disposition",
+      delivery: {
+        status: "pending" as const,
+        disposition: "delivered" as const,
+      },
+      delivered: true,
+      expectedStatus: "pending",
+      expectedDisposition: "delivered",
+    },
+    {
+      name: "requester-consumed input",
+      delivery: {
+        status: "pending" as const,
+        requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 },
+      },
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: "delivered",
+    },
+    {
+      name: "undelivered result",
+      delivery: { status: "pending" as const },
+      delivered: false,
+      expectedStatus: "not_required",
+      expectedDisposition: undefined,
+    },
+  ] as const)(
+    "preserves delivered state and retireAfterSettle on yielded cleanup:delete wake retirement ($name)",
+    async ({ delivery, delivered, expectedStatus, expectedDisposition }) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.cleanup = "delete";
+        input.subagent.retireAfterSettle = true;
+        input.subagent.archiveAtMs = undefined;
+        input.subagent.requesterSettleWake!.requesterYieldBatch = true;
+        input.subagent.delivery = delivery;
+        const driver = seedDriver(database, input);
+        try {
+          expect(
+            await driver.controller.retireSubagentObligations(
+              currentCompletionRun(input),
+              () => {},
+              {
+                requesterNotified: true,
+                retirePendingDelivery: true,
+                keepUndeliveredResult: true,
+              },
+            ),
+          ).toBe(true);
+          const stored = storedRun(input);
+          expect(stored?.requesterSettleWake).toBeUndefined();
+          expect(stored?.delivery?.status).toBe(expectedStatus);
+          expect(stored?.delivery?.disposition).toBe(expectedDisposition);
+          if (delivered) {
+            expect(stored?.delivery?.discardedAt).toBeUndefined();
+            expect(stored?.retireAfterSettle).toBe(true);
+            expect(stored?.archiveAtMs).toBeUndefined();
+          } else {
+            expect(stored?.delivery?.discardedAt).toBeTypeOf("number");
+            expect(stored?.retireAfterSettle).toBeUndefined();
+            expect(stored?.archiveAtMs).toBeTypeOf("number");
+          }
+        } finally {
+          driver.controller.clearRuntimeState();
+        }
+      });
+    },
+  );
+
   it("retains a descendant event arriving before an in-flight read records its wait", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());

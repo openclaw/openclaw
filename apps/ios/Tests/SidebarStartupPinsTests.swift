@@ -547,6 +547,10 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.cachedSidebarOwner?.profileID, "viewer")
         XCTAssertEqual(cold.displayedSidebarPins?.orderedKeys, [pin.key])
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
+        cold.chatPresentation.sync(appModel: cold)
+        let chat = try XCTUnwrap(cold.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+        XCTAssertEqual(chat.transcriptViewerProfileID, "viewer", "Saved messages keep their side while offline")
     }
 
     func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {

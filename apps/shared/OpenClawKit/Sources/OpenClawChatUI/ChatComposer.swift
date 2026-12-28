@@ -188,7 +188,7 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
-            self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
+            self.viewModel.inlineComposerNotice.map(ChatComposerRestoredNotice.init)
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -319,6 +319,11 @@ struct OpenClawChatComposer: View {
     #else
     private var platformComposer: some View {
         self.styledComposer
+            .onDrop(of: [.image], isTargeted: nil) { providers in
+                guard self.isAttachmentInputEnabled else { return false }
+                return OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel)
+                    .addDroppedImages(providers) != nil
+            }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
             .onChange(of: self.isComposerEnabled) { _, isEnabled in
                 if !isEnabled {
@@ -924,6 +929,7 @@ struct OpenClawChatComposer: View {
                     self.focusedEditor = editor
                     self.isFocused = editor != nil
                 },
+                panels: self.composerPanels,
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
                 },
@@ -1562,6 +1568,14 @@ extension OpenClawChatComposer {
     }
 
     private var textMaxHeight: CGFloat {
+        #if os(iOS)
+        if self.dynamicTypeSize.isAccessibilitySize {
+            let statuses = self.viewModel.composerStatuses
+            if statuses.pill != nil || (self.isFocused && statuses.strip?.id == OpenClawChatStatus.restoredDraftID) {
+                return self.scaledBodyLineHeight * (self.viewModel.replyTarget == nil ? 2 : 1)
+            }
+        }
+        #endif
         #if os(macOS)
         if self.isDesktopLayout {
             return 160

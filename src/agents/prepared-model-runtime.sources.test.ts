@@ -8,13 +8,13 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../config/io.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import type { AgentCredentialMap } from "./agent-auth-credentials.js";
@@ -56,7 +56,7 @@ import {
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -65,9 +65,10 @@ afterEach(() => {
 const providerId = "prepared-source-fixture";
 const pluginId = "prepared-source-owner";
 const endpoint = "https://prepared.example.invalid/v1";
-const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: pluginId, providers: [providerId] }],
-});
+const createSourceMetadataSnapshot = () =>
+  createPluginMetadataSnapshotFixture({
+    plugins: [{ id: pluginId, providers: [providerId] }],
+  });
 
 const model = (id: string) =>
   modelDefinition(id, { reasoning: false, contextWindow: 32000, maxTokens: 2048 });
@@ -83,7 +84,7 @@ const catalogJson = (provider: ModelProviderConfig, generated = false) =>
 const registryFrom = (options: Parameters<typeof ModelRegistry.create>[2]) =>
   ModelRegistry.create(AuthStorage.inMemory({}), "captured:models.json", {
     pluginCatalogs: [],
-    pluginMetadataSnapshot: metadata,
+    pluginMetadataSnapshot: createSourceMetadataSnapshot(),
     ...options,
   });
 const runtimeModel = (id: string) => ({
@@ -118,7 +119,7 @@ function fixture(mode: "merge" | "replace" = "merge") {
     models: [model("curated-only"), { ...model("shared"), maxTokens: 8192 }],
   };
   const generation = {
-    pluginMetadataSnapshot: metadata,
+    pluginMetadataSnapshot: createSourceMetadataSnapshot(),
     inlineProviderModels: [],
     remoteCatalog: null,
     configuredCatalogEntries: [],

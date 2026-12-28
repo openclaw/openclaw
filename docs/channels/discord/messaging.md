@@ -158,6 +158,8 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
     | `"group-mentions"` (default) | Group messages that mention the bot; no DMs                  |
     | `"off"` / `"none"`           | Nothing                                                      |
 
+    With the default scope, a message that joins a running task gets 👍 if it has no other reaction from the bot. This includes DMs. With an empty `ackReaction`, any other scope, or replies sent only through the message tool, it does not appear.
+
     <Note>
     To get ack reactions on Discord DMs and quiet room events, set `messages.ackReactionScope` to `"all"`.
     </Note>
