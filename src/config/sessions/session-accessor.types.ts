@@ -232,7 +232,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;
-  idempotencyLookup?: "scan" | "keep-existing" | "scan-assistant" | "caller-checked";
+  idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
   expectedMutationAt?: number | null;
   message: TMessage;
   now?: number;
@@ -312,7 +312,8 @@ export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<
   };
   predicate?:
     | { kind: "latest-assistant-differs"; runId: string; text: string }
-    | { kind: "active-entry"; entryId: string; errorMessage: string };
+    | { kind: "active-entry"; entryId: string; errorMessage: string }
+    | { kind: "message-unsaved"; idempotencyKey: string };
   shouldAppend?: (context: SessionTranscriptTurnWriteContext) => Promise<boolean> | boolean;
   shouldAppendInTransaction?: (readLatestAssistantMessage: () => unknown) => boolean;
 };

@@ -7,6 +7,7 @@ import type {
   TranscriptMessageAppendResult,
   TranscriptUpdatePayload,
 } from "./session-accessor.types.js";
+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 export type SessionTranscriptMirrorTurn<TMessage = unknown> = {
   assertCurrent?: () => void;
@@ -38,7 +39,14 @@ export async function appendSessionTranscriptMirrorTurn(
     expectedSessionId: scope.sessionId,
     expectedWriterRunId: scope.expectedWriterRunId,
     keyFormat: "agent-qualified",
-    messages: messages.map((message) => ({ message, idempotencyLookup: "keep-existing" as const })),
+    messages: messages.map((message) => {
+      const idempotencyKey = readMessageIdempotencyKey(message);
+      return {
+        message,
+        idempotencyLookup: "caller-checked",
+        ...(idempotencyKey ? { predicate: { kind: "message-unsaved", idempotencyKey } } : {}),
+      };
+    }),
     onMessageCommitted: (receipt, acceptCompletion, committed) =>
       acceptCompletion(async () => {
         const update = onCommitted({

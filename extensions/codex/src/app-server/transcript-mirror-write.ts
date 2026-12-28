@@ -462,7 +462,7 @@ async function checkpointBatch(
     cwd: params.cwd,
     messages: prepared.map(({ message }) => message),
     onPublishError: reportPublishFailure,
-    onCommitted({ anchor, appended, lifecycleRevision, message, messageId, messageSeq }) {
+    onCommitted({ anchor, lifecycleRevision, message, messageId, messageSeq }) {
       if (!isMirroredAgentMessage(message)) {
         return undefined;
       }
@@ -472,15 +472,13 @@ async function checkpointBatch(
           candidate.sourceFingerprint === fingerprint &&
           candidate.idempotencyKey === Reflect.get(message, "idempotencyKey"),
       )?.assistantItemIds;
-      return appended || (anchor && assistantItemIds)
-        ? createCommittedUpdate(params, {
-            lifecycleRevision,
-            messageId,
-            message,
-            ...(anchor ? { anchor } : { messageSeq }),
-            ...(assistantItemIds ? { assistantItemIds } : {}),
-          })
-        : undefined;
+      return createCommittedUpdate(params, {
+        lifecycleRevision,
+        messageId,
+        message,
+        ...(anchor ? { anchor } : { messageSeq }),
+        ...(assistantItemIds ? { assistantItemIds } : {}),
+      });
     },
   });
 }

@@ -211,17 +211,7 @@ it("commits a mirror batch and its replay in one worker transaction each", async
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     setRuntimeConfigSnapshot({});
     const scope = await seed(env);
-    const chatWithLargeMessage = {
-      ...scope,
-      sessionId: "large-session",
-      sessionKey: "agent:main:large",
-    };
-    await replaceSessionEntry(chatWithLargeMessage, { sessionId: "large-session", updatedAt: 1 });
-    const message = (key: string) => ({
-      role: "assistant",
-      content: key,
-      idempotencyKey: key.slice(0, 64),
-    });
+    const message = (key: string) => ({ role: "assistant", content: key, idempotencyKey: key });
     let commits = 0;
     let current = true;
     using _ = probe.admission(admission, (request, grant, authorize) => {
@@ -273,19 +263,7 @@ it("commits a mirror batch and its replay in one worker transaction each", async
       expect(await append(["b", "c", "d"])).toMatchObject({
         accepted: true,
         commits: 1,
-        receipts: [
-          [message("b"), false, undefined],
-          [message("c"), false, undefined],
-          [message("d"), true, 4],
-        ],
-      });
-      const large = "x".repeat(1024 * 1024);
-      await persistSessionTranscriptTurn(chatWithLargeMessage, {
-        messages: [{ message: message(large) }],
-      });
-      expect(await append([large], chatWithLargeMessage)).toMatchObject({
-        accepted: true,
-        receipts: [],
+        receipts: [[message("d"), true, 4]],
       });
       expect(await append(["other"], { ...scope, sessionId: "replaced-session" })).toMatchObject({
         accepted: false,

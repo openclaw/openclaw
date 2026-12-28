@@ -189,15 +189,14 @@ export function createSessionActorMemoryMessages(
     }
     if (replay && typeof replay.id === "string") {
       if (
-        input.idempotencyLookup !== "keep-existing" &&
-        (((!input.preparedMessage || usesCustody) &&
+        ((!input.preparedMessage || usesCustody) &&
           !messagesMatchForIdempotentReplay(
             replay.message,
             acceptedMessage
               ? pendingInputWithStoredProjection(acceptedMessage, replay.message)
               : input.message,
           )) ||
-          (usesCustody && (relocating ? input.eventId : facts?.transcriptInputId) !== replay.id))
+        (usesCustody && (relocating ? input.eventId : facts?.transcriptInputId) !== replay.id)
       ) {
         throw new Error(
           `Transcript idempotency key "${key ?? input.eventId}" conflicts with the admitted message.`,

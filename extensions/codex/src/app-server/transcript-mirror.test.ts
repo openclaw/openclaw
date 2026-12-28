@@ -10,15 +10,11 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
-import { onInternalSessionTranscriptUpdate } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   createMockPluginRegistry,
   loadUserTurnTranscriptRecorderFactoryForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import {
-  appendSessionTranscriptMessageByIdentity,
-  readSessionTranscriptEvents,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   castAgentMessage,
@@ -289,34 +285,6 @@ describe("mirrorTranscript", () => {
     expect(openMirrorSequence).toHaveBeenCalledOnce();
     expect(publishTranscript).not.toHaveBeenCalled();
     expect(await readMirrorMessages(target)).toEqual(saved);
-  });
-
-  it("does not publish a saved checkpoint again once its branch is no longer active", async () => {
-    const target = await createTarget("openclaw-codex-mirror-checkpoint-branch-");
-    const messages = [
-      attachCodexAssistantItemIds(mirroredAssistant("first step", "turn-1:commentary:1", 1), [
-        "item-1",
-      ]),
-    ];
-    const checkpoint = { state: { tainted: false }, advance: vi.fn() };
-    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
-    const updates: unknown[] = [];
-    const unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
-    try {
-      await mirrorTranscript({ ...params, messages, checkpoint });
-      await mirrorTranscript({ ...params, messages, checkpoint });
-      expect(updates).toHaveLength(2);
-      await appendSessionTranscriptMessageByIdentity({
-        ...target,
-        message: mirroredUser("another branch", "turn-2:prompt", 2),
-        parentId: null,
-      });
-      await mirrorTranscript({ ...params, messages, checkpoint });
-      expect(updates).toHaveLength(2);
-    } finally {
-      unsubscribe();
-    }
-    expect(openMirrorSequence).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

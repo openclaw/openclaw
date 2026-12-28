@@ -415,7 +415,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
     consumeSessionPendingInput(database, input);
   };
-  const keepExisting = options.idempotencyLookup === "keep-existing";
   const storagePreparation = pending ? undefined : preparedMessage;
   if (
     pending &&
@@ -446,7 +445,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       readAnchor(found),
       found,
     );
-    if (pending && !keepExisting) {
+    if (pending) {
       if (
         found.messageId !== pending.inputId ||
         !messagesMatchForIdempotentReplay(
@@ -489,7 +488,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (existing) {
       if (
         !pending &&
-        !keepExisting &&
         !options.prepareMessageAfterIdempotencyCheck &&
         !messagesMatchForIdempotentReplay(existing.message, serializeForStorage(options.message))
       ) {
@@ -620,7 +618,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         : undefined) ?? readTranscriptMessageByEventId(database, resolved, messageId);
     if (existing) {
       if (
-        !keepExisting &&
         !options.prepareMessageAfterIdempotencyCheck &&
         !messagesMatchForIdempotentReplay(existing.message, finalMessage)
       ) {

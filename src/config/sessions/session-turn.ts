@@ -152,7 +152,7 @@ export async function appendSessionTurnInWorker(
         !message.prepareMessageAfterIdempotencyCheck &&
         !message.beforeFreshMessageCommit &&
         !message.shouldAppendInTransaction &&
-        !message.predicate,
+        (!message.predicate || message.predicate.kind === "message-unsaved"),
     );
   const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
