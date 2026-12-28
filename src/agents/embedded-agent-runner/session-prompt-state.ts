@@ -408,9 +408,12 @@ function savedToolBindings(
   sameRoute: boolean,
 ) {
   let bindings: Map<string, string | undefined> | undefined;
-  for (const name of pin.unresolvedToolNames ?? []) {
+  const missingIdentity = (name: string) => {
     const identity = sameRoute ? pin.missingToolIdentities?.[name] : undefined;
-    (bindings ??= new Map()).set(name, typeof identity === "string" ? identity : undefined);
+    return typeof identity === "string" ? identity : undefined;
+  };
+  for (const name of pin.unresolvedToolNames ?? []) {
+    (bindings ??= new Map()).set(name, missingIdentity(name));
   }
   for (const name of pin.reservedNodeNames ?? []) {
     (bindings ??= new Map()).set(name, reservedMcpIdentity);
@@ -423,7 +426,7 @@ function savedToolBindings(
     ) {
       (bindings ??= new Map()).set(name, reservedMcpIdentity);
     } else if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
-      (bindings ??= new Map()).set(name, undefined);
+      (bindings ??= new Map()).set(name, mcpIdentity && missingIdentity(name));
     } else if (mcpIdentity !== null) {
       (bindings ??= new Map()).set(name, sameRoute ? mcpIdentity : reservedMcpIdentity);
     }
@@ -579,8 +582,15 @@ export function prepareSessionToolSurface(
     : new Set<string>();
   const savedTools = pinned ?? [];
   for (const [i, pin] of savedTools.entries()) {
-    const tool = built.get(pin.mcpIdentity ?? pin.name);
-    if (tool && pending?.has(pin.name) && pin.mcpIdentity === sessionToolMcpIdentity(tool)) {
+    const verified =
+      pin.mcpIdentity === unavailableIdentity && !params.legacyRefusalAliases?.has(pin.name)
+        ? snapshot.bindings?.get(pin.name)
+        : undefined;
+    const tool = built.get(verified ?? pin.mcpIdentity ?? pin.name);
+    if (
+      tool &&
+      (verified || (pending?.has(pin.name) && pin.mcpIdentity === sessionToolMcpIdentity(tool)))
+    ) {
       (recovered ??= savedTools.slice())[i] = {
         ...describeSessionToolDefinition(tool),
         name: pin.name,
@@ -608,13 +618,13 @@ export function prepareSessionToolSurface(
   let unverified: string[] | undefined;
   if (pinned && !legacy && snapshot.bindings) {
     for (const [name, identity] of snapshot.bindings) {
-      if (isUnverifiedMcpName(name, identity)) {
+      if (known?.missingToolIdentities?.[name] || isUnverifiedMcpName(name, identity)) {
         (unverified ??= []).push(name);
       }
     }
   }
   if (pinned && !legacy && (unverified || params.legacyRefusalAliases?.size || pending?.size)) {
-    const listed = new Set(pinned.map((tool) => tool.mcpIdentity ?? tool.name));
+    const listed = new Set((recovered ?? pinned).map((tool) => tool.mcpIdentity ?? tool.name));
     for (const [identity, tool] of built) {
       if (listed.has(identity)) {
         continue;
@@ -705,8 +715,13 @@ export function prepareSessionToolSurface(
       if (rebound?.has(tool)) {
         continue;
       }
-      if (!reserved.has(tool.name.toLowerCase())) {
-        pinned.push(describeSessionToolDefinition(tool));
+      const saved = [...(bindings ?? [])].filter(([, id]) => id === sessionToolMcpIdentity(tool));
+      const own = saved.map(([key]) => key).filter((key) => !reserved.has(key.toLowerCase()));
+      if (own.length || !reserved.has(tool.name.toLowerCase())) {
+        const definition = describeSessionToolDefinition(tool);
+        for (const name of own.length ? own : [tool.name]) {
+          pinned.push(name === tool.name ? definition : { ...definition, name });
+        }
         continue;
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
@@ -745,11 +760,13 @@ export function prepareSessionToolSurface(
     const reservedNodeNames = unresolvedToolNames?.filter(
       (name) => bindings?.get(name) !== undefined && !isUnverifiedMcpName(name),
     );
-    const listed = new Set(pinned.map((tool) => tool.name));
-    const missing = [...unresolved].flatMap((name) => {
-      const id = bindings?.get(name);
-      return id && id !== reservedMcpIdentity && !listed.has(name) ? [[name, id] as const] : [];
-    });
+    const listed = new Map(pinned.map((tool) => [tool.name, tool.mcpIdentity]));
+    const missing = [...(bindings ?? [])].filter(
+      ([name, id]) =>
+        id &&
+        id !== reservedMcpIdentity &&
+        (listed.has(name) ? listed.get(name) === unavailableIdentity : unresolved.has(name)),
+    );
     params.state.pendingToolSurface = {
       missingToolIdentities: missing.length ? Object.fromEntries(missing) : undefined,
       routeKey: params.routeKey,

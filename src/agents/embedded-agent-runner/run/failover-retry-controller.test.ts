@@ -417,6 +417,48 @@ it("waits for the provider floor before exhausting recovery and rotating credent
   expect(advance).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the spent account rotation across a runtime refresh", async () => {
+  const advance = vi.fn(async () => true);
+  const options = {
+    retryState: createProviderRetryState(),
+    runtime: { advanceAttemptAuthProfile: advance },
+    fallbackConfigured: true,
+  };
+  controller = createRetryController(options);
+  await expect(rotate()).resolves.toBe(true);
+  controller = createRetryController(options);
+  expect(controller.rateLimitProfileRotations).toBe(1);
+  await expect(rotate()).rejects.toMatchObject({ reason: "rate_limit", status: 429 });
+  expect(advance).toHaveBeenCalledOnce();
+});
+
+it("remembers the latest account when overload follows an account limit", async () => {
+  const retryState = createProviderRetryState();
+  let account = 1;
+  controller = createRetryController({
+    retryState,
+    fallbackConfigured: true,
+    runtime: {
+      snapshot: () => ({
+        lastProfileId: `fixture:${account}`,
+        pluginHarnessOwnsTransport: false,
+        agentHarness: { id: "embedded" },
+      }),
+      advanceAttemptAuthProfile: async () => {
+        account += 1;
+        return true;
+      },
+    },
+  });
+  await expect(rotate()).resolves.toBe(true);
+  await expect(rotate("overloaded")).resolves.toBe(true);
+  expect(retryState.rateLimitRotation).toMatchObject({
+    previousProfileId: "fixture:2",
+    profileId: "fixture:3",
+  });
+  expect(retryState.rateLimitProfileRotations).toBe(1);
+});
+
 it("drops the shared TPM deadline but not the spent retry when a refresh removes fallback", async () => {
   const advanceTime = clock();
   const retryState = createProviderRetryState();

@@ -123,20 +123,23 @@ export async function runCliRecovery<TAttempt>(params: {
       isFailoverError(err) &&
       isCliSessionInvalidatingFailoverReason(err.reason);
     const prepareForkHistory = async (signal?: AbortSignal) => {
-      const { reseedMessages } = await loadCliSessionPromptContext({
-        sessionManager: runParams.sessionManager,
-        abortSignal: signal,
-        recoverForkImages: context.executionTarget.kind === "plugin",
-        rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
-          binding: runParams.cliSessionBinding,
-          authProfileId: context.effectiveAuthProfileId,
-          authEpoch: context.authEpoch,
-          authEpochVersion: context.authEpochVersion,
-        }),
-      });
+      const history = context.freshForkRetry
+        ? await context.freshForkRetry.recover(signal)
+        : await loadCliSessionPromptContext({
+            sessionManager: runParams.sessionManager,
+            claudeForkHistory: context.claudeForkHistory,
+            abortSignal: signal,
+            recoverForkImages: context.executionTarget.kind === "plugin",
+            rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
+              binding: runParams.cliSessionBinding,
+              authProfileId: context.effectiveAuthProfileId,
+              authEpoch: context.authEpoch,
+              authEpochVersion: context.authEpochVersion,
+            }),
+          });
       const historyInput = await prepareCliSessionHistoryInput({
-        messages: reseedMessages,
-        prompt: runParams.prompt,
+        messages: history.reseedMessages,
+        prompt: context.freshForkRetry?.prompt ?? runParams.prompt,
         workspaceDir: context.workspaceDir,
         config: runParams.config,
         abortSignal: signal,
@@ -146,6 +149,9 @@ export async function runCliRecovery<TAttempt>(params: {
       });
       if (!historyInput) {
         throw err;
+      }
+      if (context.freshForkRetry) {
+        context.contextHandoff = history.contextHandoff;
       }
       Object.assign(context, historyInput);
     };
@@ -192,7 +198,7 @@ export async function runCliRecovery<TAttempt>(params: {
           return remaining;
         };
         let retryTimeoutMs = remainingBudget();
-        if (restoreFork && !forkResume) {
+        if (!forkResume && (restoreFork || (context.freshForkRetry && !resumeRefused))) {
           if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
             throw new Error(CLI_FORK_HISTORY_REFUSAL, { cause: err });
           }

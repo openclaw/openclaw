@@ -15,6 +15,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
+  CONTROL_UI_DASHBOARD_PANELS: "control-ui-dashboard-panels",
   GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
   IOS_AGENT_FINISHED: "ios-agent-finished-v1",

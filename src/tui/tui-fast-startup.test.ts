@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as toolsManager from "../agents/utils/tools-manager.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -142,7 +143,7 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
   };
 }
 
-async function startTui(session: string) {
+async function startTui(session?: string) {
   const ctrl = createControlledBackend();
   const runPromise = runTui({ backend: ctrl.backend, config: {}, session });
   await vi.waitFor(() => {
@@ -245,6 +246,43 @@ describe("runTui progressive non-blocking startup", () => {
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
   });
 
+  it.for([
+    { entry: "is damaged", previewFails: false, remembered: undefined },
+    { entry: "names a chat that is gone", previewFails: true, remembered: "agent:main:gone" },
+  ])(
+    "sends a prompt queued for Home once when the remembered entry $entry",
+    async ({ previewFails, remembered }) => {
+      const read = vi.spyOn(tuiLastSession, "readTuiLastSessionKey").mockResolvedValue(remembered);
+      if (previewFails) {
+        read.mockRejectedValueOnce(new Error("preview read failed"));
+      }
+      const { ctrl, runPromise, term } = await startTui();
+
+      term.emitInput("typed for Home");
+      term.emitInput("\r");
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("queued — will send once connected");
+      });
+
+      ctrl.backend.onConnected?.();
+      ctrl.resolveAgents();
+      ctrl.resolveMainHistory();
+
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("local ready");
+      });
+      await vi.waitFor(() => {
+        expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionKey: "agent:main:main", message: "typed for Home" }),
+        );
+      });
+      expect(ctrl.backend.describeSession).toHaveBeenCalledTimes(remembered ? 1 : 0);
+
+      term.emitInput("\u0004");
+      await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    },
+  );
+
   it("cancels a queued startup prompt on Escape and restores it to the editor without sending", async () => {
     const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
@@ -304,6 +342,21 @@ describe("runTui progressive non-blocking startup", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("cancels an unfinished tool download on exit", async () => {
+    const ensureTool = vi.spyOn(toolsManager, "ensureTool").mockImplementation(
+      async (_tool, signal) =>
+        await new Promise((resolve) => {
+          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+    );
+    const { runPromise, term } = await startTui("agent:main:main");
+    await vi.waitFor(() => expect(ensureTool).toHaveBeenCalledOnce());
+    term.emitInput("\u0003");
+    term.emitInput("\u0003");
+    await runPromise;
+    expect(term.stopped).toBe(true);
   });
 
   it("stays responsive and sends messages when background metadata RPCs fail", async () => {

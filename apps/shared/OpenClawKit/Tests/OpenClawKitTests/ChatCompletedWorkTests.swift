@@ -510,18 +510,23 @@ struct ChatCompletedWorkTests {
         let merged = ChatTranscriptRow.mergeToolResults(in: source)
         let rows = ChatTranscriptRow.collapseCompletedWork(ChatTranscriptRow.build(from: merged), runWorking: false)
         let logs = Self.work(in: rows)
-        #expect(logs.map(\.isActivityRun) == [true, true])
         #if os(iOS)
+        // Narration stays in place, and its own command joins the log after it.
+        #expect(logs.map(\.isActivityRun) == [true, true, true])
         #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == [
             "Ran 2 commands",
-            "Read 1 file, ran 1 command",
+            "Read 1 file, ran 2 commands",
+            "Ran 2 commands",
         ])
+        #expect(Self.visibleIDs(rows) == [user.id, merged[3].id, merged[6].id])
+        #expect(logs[1].messages.flatMap { ChatToolActivity.items(message: $0).map(\.isError) } == [false, true, false])
         #else
+        #expect(logs.map(\.isActivityRun) == [true, true])
         #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == ["Ran commands", "Read files, ran commands"])
-        #endif
         // Narration and a lone command between it stay in place; a failure stays inside its log.
         #expect(Self.visibleIDs(rows) == [user.id, merged[3].id, merged[6].id, merged[7].id])
         #expect(logs.last.map { ChatToolActivity.items(message: $0.messages[0]).map(\.isError) } == [true])
+        #endif
     }
 
     @Test func `a subagent launch stays a visible row while the tools around it collapse`() throws {
