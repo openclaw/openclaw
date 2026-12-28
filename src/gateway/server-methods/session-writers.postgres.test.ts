@@ -421,7 +421,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await Promise.all([board, cohort, held.done]);
     expect(log.toSorted()).toEqual(["board", "cohort:2", "independent"]);
   });
-  it.each(["explicit", "implicit", "append", "noop", "evicted"])(
+  it.each(["explicit", "implicit", "append", "noop", "evicted", "issuer"])(
     "keeps actor continuity for %s",
     async (mode) => {
       const [a, b] = pair("secondary");
@@ -442,7 +442,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const messageJson = JSON.stringify({ role: "user", content: "handoff", timestamp: 1 });
       const input = { scope: a.scope, cwd: "/synthetic", messageJson };
       const append = { kind: "message" as const, input };
-      const noop = mode === "noop" || mode === "evicted";
+      const issuer = mode === "issuer";
+      const noop = mode === "noop" || mode === "evicted" || issuer;
       const write = async () => {
         using busy = await reserve(chat(), version.postgresWriter);
         const same = [{ kind: "activity" as const, updatedAt: entry!.updatedAt }];
@@ -460,13 +461,39 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(result).toMatchObject({ kind: "committed", receipt: { beforeVersion: version } });
       const retry = { ...cmd, commandId: randomUUID(), reducers, expected: version };
       const committed = actor.snapshot(authority)!.version;
-      if (mode === "evicted") {
+      if (mode === "evicted" || issuer) {
+        const source = issuer ? a : b;
+        const peers = [0, 1, 2].filter((i) => i !== committed.postgresWriter);
+        using left = issuer ? await reserve(b, peers[0]) : undefined,
+          right = issuer ? await reserve(chat(), peers[1]) : undefined;
         for (let i = 0; i < 128; i++) {
-          const scope = { ...b.scope, sessionKey: "agent:secondary:" + randomUUID() };
-          await using sibling = await actorFor({ ...b, scope });
-          await sibling.actor.read(authority);
+          const scope = {
+            ...source.scope,
+            sessionKey: "agent:" + source.scope.agentId + ":" + randomUUID(),
+          };
+          await using sibling = await actorFor({ ...source, scope });
+          const { version: current } = await sibling.actor.read(authority);
+          if (left && right) {
+            expect(current.postgresWriter).toBe(committed.postgresWriter);
+          }
         }
         expect(actor.snapshot(authority)).toBeUndefined();
+      }
+      if (issuer) {
+        const readPeer = async () => {
+          using busy = await reserve(chat(), committed.postgresWriter);
+          expect(busy.index).toBe(committed.postgresWriter);
+          return inTime(actor.read(authority));
+        };
+        const fresh = await readPeer();
+        assert(typeof fresh !== "string");
+        const current = await actor.patch({ ...retry, expected: fresh.version }, authority);
+        expect(current).toMatchObject({
+          kind: "committed",
+          receipt: { beforeVersion: fresh.version },
+        });
+        expect((await exact(a))?.updatedAt).toBe(reducers[0]!.updatedAt);
+        return;
       }
       const stale = await actor.patch(retry, authority);
       const snapshot = actor.snapshot(authority)!.version;

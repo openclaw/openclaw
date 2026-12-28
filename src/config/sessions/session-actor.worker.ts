@@ -358,7 +358,7 @@ export function createSessionActorWorker(
   };
   const read = (
     database: OpenClawAgentDatabase,
-    target: SessionActorTarget,
+    { target, handoff }: SessionActorOperations["session.actor.read"]["input"],
   ): SessionActorStoredState => {
     const resident = residents.get(target.sessionKey);
     const currentToken = token(database, target, resident?.hot.dependencySessionIds);
@@ -383,6 +383,14 @@ export function createSessionActorWorker(
     );
     const hydratedToken = token(database, target, hydrated.hot.dependencySessionIds);
     hydrated.hot.writeToken = hydratedToken!;
+    if (
+      context.postgresWriter !== undefined &&
+      handoff?.version.postgresWriter === context.postgresWriter &&
+      handoff.writeToken === hydratedToken &&
+      isDeepStrictEqual(hydrated.hot.target, target)
+    ) {
+      hydrated.hot.version = handoff.version;
+    }
     residents.remember(hydrated);
     return hydrated;
   };
@@ -419,13 +427,7 @@ export function createSessionActorWorker(
       let stale: Extract<SessionActorOutcome<never>, { kind: "stale-version" }> | undefined;
       try {
         requireTarget(target);
-        // Without a live scope owner, an old worker must not reissue a superseded epoch.
-        if (
-          context.postgresWriter !== undefined &&
-          !(command.type === "session.actor.read"
-            ? command.input.hasPostgresOwner
-            : command.input.handoff)
-        ) {
+        if (context.postgresWriter !== undefined && !command.input.handoff) {
           residents.drop(target.sessionKey);
         }
         if (command.type === "session.actor.read") {
@@ -433,7 +435,7 @@ export function createSessionActorWorker(
           registerSessionActorEntryPatchOwner(database, prepareEntryPatch);
           registerParticipantOwner(database);
           registerTranscriptRewriteOwner(database);
-          const before = read(database, target);
+          const before = read(database, command.input);
           context.admit("transaction", {
             kind: "session-actor-admission",
             snapshot: { target: before.hot.target, entry: before.hot.entry },
@@ -458,7 +460,7 @@ export function createSessionActorWorker(
             phaseStarted = now;
           };
           const resident = residents.get(target.sessionKey);
-          const before = read(opened, target);
+          const before = read(opened, command.input);
           const preimage = before.hot;
           const { target: preimageTarget, entry, writeToken } = preimage;
           const projectAuthority = (state: SessionActorAuthorityFacts) =>

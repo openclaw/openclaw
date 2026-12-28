@@ -481,8 +481,6 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return readScopedWriteToken(sqlPublicationAnchor(connection), scope);
   }
 
-  // A weak key for host metadata with the same lifetime as an admitted write scope.
-  // Looking it up must neither create the scope nor extend its retention.
   function sqliteDatabaseWriteScopeOwnerForPath(
     location: string,
     sessionKey: string,

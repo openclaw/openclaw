@@ -277,8 +277,6 @@ function retainSnapshot(
   Object.freeze(state.transcript.watermark);
   cell.snapshot = state;
   cell.generation = generation;
-  // A committed no-op advances the actor version without changing the row token.
-  // Keep only the version witness, not the evictable entry or transcript, on its scope.
   if (
     generation &&
     state.version.postgresWriter !== undefined &&
@@ -673,7 +671,10 @@ export function createSessionActorReplica(params: {
       ? owner
       : undefined;
   };
-  // Cold reads and stale replies prove row contents, not a transfer of ownership.
+  const postgresHandoff = () => {
+    const owner = postgresOwner();
+    return owner && { version: owner.version, writeToken: owner.writeToken };
+  };
   const reconcile = (state: SessionActorHotState, expectedGeneration: string | undefined) => {
     const owner = postgresOwner();
     if (
@@ -723,7 +724,7 @@ export function createSessionActorReplica(params: {
       return owned.snapshot;
     },
     readEntry: () => (!closed ? readCurrentEntryCell(target)?.state : undefined),
-    postgresOwner,
+    postgresHandoff,
     beginRead() {
       const expectedGeneration = begin();
       return (state: SessionActorHotState) => {
@@ -737,11 +738,10 @@ export function createSessionActorReplica(params: {
       const reference = previous ?? (owned.entry?.snapshots === "full" ? owned.entry : undefined);
       const previousGeneration = owned.generation;
       const expectedGeneration = begin();
-      const owner = postgresOwner();
       let staleGeneration = expectedGeneration;
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
-        handoff: owner && { version: owner.version, writeToken: owner.writeToken },
+        handoff: postgresHandoff(),
         accountingSeed:
           previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
         stalePostimage(state: SessionActorHotState): SessionActorHotState {
