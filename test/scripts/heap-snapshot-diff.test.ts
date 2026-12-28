@@ -227,13 +227,13 @@ it("validates the whole saved JSON document across array batches and property or
     nodes: data.nodes,
     snapshot: data.snapshot,
   });
-  const run = (contents: string | Buffer) => {
+  const analyzeSnapshot = (contents: string | Buffer) => {
     writeFileSync(file, contents);
     return spawnSync(process.execPath, ["scripts/perf/run-tool-retention-counts.mjs", file], {
       encoding: "utf8",
     });
   };
-  const valid = run(reordered);
+  const valid = analyzeSnapshot(reordered);
   expect(valid.status).toBe(0);
   expect(JSON.parse(valid.stdout)).toMatchObject({
     nodes: 1,
@@ -251,7 +251,7 @@ it("validates the whole saved JSON document across array batches and property or
       Buffer.from('",' + reordered.slice(1)),
     ]),
   ]) {
-    const failed = run(invalid);
+    const failed = analyzeSnapshot(invalid);
     expect(failed.status).toBe(1);
     expect(failed.stdout).toBe("");
     expect(failed.stderr).not.toContain("synthetic-only");
