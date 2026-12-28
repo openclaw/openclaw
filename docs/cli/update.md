@@ -79,8 +79,8 @@ There is no `--verbose` flag. For Gateway verbosity, see [Gateway logging](/gate
 **Older versions need confirmation.** A target that is older than the installed version,
 or whose version is unknown, asks for confirmation or needs `--yes`. `--dry-run --json`
 shows `currentVersion`, `targetVersion`, and `downgradeRisk` (`null` means unknown).
-`/update` in chat and other Gateway-started updates cannot ask, so they do not install an
-older npm release.
+`/update` in chat and the update button in the Control UI cannot ask, so they do not
+install an older npm release. They show the terminal command for it instead.
 
 **On a Git checkout,** `--tag v2026.12.7` selects that release tag; the `v` is optional.
 `--sha <commit>` selects an exact commit and cannot be combined with

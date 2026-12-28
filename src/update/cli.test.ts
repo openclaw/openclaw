@@ -1438,30 +1438,6 @@ it.each([
   },
 );
 
-it.each([
-  { yes: true, version: "2000.1.1", local: true },
-  { yes: false, version: "2000.1.1", local: true },
-  { yes: true, version: "9999.1.1", local: false },
-])(
-  "keeps a confirmed downgrade out of the Gateway (yes=$yes, target=$version)",
-  async ({ yes, version, local }) => {
-    install.kind = "package";
-    packageTarget.version = version;
-    confirmDowngrade.mockResolvedValueOnce("confirmed");
-    runsGet.push(() => ({ run: { status: "succeeded", phase: "finished" } }));
-    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    await runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      yes,
-    });
-    expect(confirmDowngrade).toHaveBeenCalledTimes(yes ? 0 : 1);
-    expect(prepared).toEqual(local ? [expect.objectContaining({ allowDowngrade: true })] : []);
-    expect(sent).toHaveLength(local ? 0 : 1);
-  },
-);
-
 it("prepares locally when the local Gateway has no usable credentials", async () => {
   missingCredentials.enabled = true;
   install.kind = "package";

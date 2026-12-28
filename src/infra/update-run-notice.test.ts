@@ -130,11 +130,6 @@ describe("update conversation notices", () => {
       "gateway-readiness-unverified",
       "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
     ],
-    [
-      "skipped",
-      "downgrade-confirmation-required",
-      "OpenClaw wasn’t updated because the available version is older than the running one. To downgrade, run `openclaw update` in a terminal on the Gateway host.",
-    ],
   ] as const)("keeps %s (%s) distinct in a short notice", (status, reason, text) => {
     const notice = renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished");
     expect(notice).toBe(
@@ -143,6 +138,23 @@ describe("update conversation notices", () => {
         : text + " Ask the Gateway operator to check its update status.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("shows why an older release was refused and keeps that notice final", () => {
+    const nextAction =
+      "2026.12.23 is older than the running 2026.12.30, so nothing was changed. To go back on purpose, run `openclaw update --tag 2026.12.23` in a terminal on the Gateway host.";
+    const notice = renderUpdateRunNotice(
+      {
+        status: "skipped",
+        phase: "finished",
+        reason: "downgrade-confirmation-required",
+        origin: { nextAction },
+      },
+      "finished",
+      { detailsUrl: "/settings/updates" },
+    );
+    expect(notice).toContain(`OpenClaw wasn’t updated. ${nextAction}`);
+    expect(isUpdateRunTerminalNoticeText(notice ?? "")).toBe(true);
   });
 
   it("points to Updates when an earlier update is still blocking this request", () => {

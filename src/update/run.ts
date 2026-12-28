@@ -109,15 +109,13 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  /** The caller confirmed installing a package older than the serving release. */
-  allowDowngrade?: boolean;
   gitPin?: { ref: string; yes?: boolean; json: boolean };
   requestedChannel?: UpdateChannel;
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
-  admitTarget?: (current: boolean) => Promise<void>;
+  admitTarget?: (current: boolean, version?: string) => Promise<void>;
   restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -416,19 +414,9 @@ export async function prepareUpdate(params: {
       if (alreadyCurrent) {
         return await current(target.version);
       }
-      if (
-        packageTarget &&
-        !params.allowDowngrade &&
-        (compareSemverStrings(serving.version, packageTarget.version) ?? 0) > 0
-      ) {
-        return await fail(
-          "downgrade-confirmation-required",
-          `OpenClaw ${packageTarget.version} is older than the running ${serving.version}, so it was not installed. To downgrade anyway, run \`openclaw update\` in a terminal on the Gateway host.`,
-        );
-      }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {
-        await params.admitTarget?.(false);
+        await params.admitTarget?.(false, packageTarget?.version);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(

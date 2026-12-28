@@ -77,10 +77,6 @@ const CONVERSATION_SKIPPED = new Map<string, string>([
   ["already-current", "OpenClaw is already up to date."],
   ["still-starting", "OpenClaw is installed and still starting."],
   [
-    "downgrade-confirmation-required",
-    "OpenClaw wasn’t updated because the available version is older than the running one. To downgrade, run `openclaw update` in a terminal on the Gateway host.",
-  ],
-  [
     "gateway-readiness-unverified",
     "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
   ],
@@ -145,7 +141,9 @@ export function renderUpdateRunConversationOutcome(
       ? repair
         ? `OpenClaw completed the repair${version ? ` for ${version}` : ""}.`
         : `OpenClaw updated${version ? ` to ${version}` : ""}.`
-      : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
+      : run.reason === "downgrade-confirmation-required" && run.origin?.nextAction
+        ? `${CONVERSATION_NOT_UPDATED} ${run.origin.nextAction}`
+        : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
   if (run.status === "skipped" && run.reason === "managed-service-handoff-unavailable") {
     // Render only the supported update command shape, never prose or arbitrary shell arguments.
     const command = /^openclaw update(?: --channel ([a-z-]+))?$/u.exec(manualCommand ?? "");
@@ -181,6 +179,7 @@ const CONVERSATION_SERVING = new RegExp(
   ` The (?:current|previous) version \\(${VERSION_TOKEN}\\) is still running\\.$`,
   "u",
 );
+const CONVERSATION_OLDER = new RegExp(`^${CONVERSATION_NOT_UPDATED} ${VERSION_TOKEN} is older than `);
 const CONVERSATION_SUCCESS = new RegExp(
   `^OpenClaw (?:updated(?: to ${VERSION_TOKEN})?|completed the repair(?: for ${VERSION_TOKEN})?)\\.$`,
   "u",
@@ -198,6 +197,7 @@ function isUpdateRunConversationOutcome(text: string): boolean {
     CONVERSATION_SUCCESS.test(outcome) ||
     [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
     outcome === CONVERSATION_NOT_UPDATED ||
+    CONVERSATION_OLDER.test(outcome) ||
     outcome === "A previous update still holds this installation." ||
     (!partial &&
       (outcome === CONVERSATION_ABANDONED ||

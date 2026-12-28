@@ -23,6 +23,7 @@ import {
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -1241,12 +1242,12 @@ describe("package release conversion", () => {
   });
 
   it.each([
-    { version: "2026.11.6", allowDowngrade: undefined, reason: "downgrade-confirmation-required" },
-    { version: "2026.11.6", allowDowngrade: true, reason: "package-not-writable" },
-    { version: "2026.11.22", allowDowngrade: undefined, reason: "package-not-writable" },
+    { version: "2026.11.6", refuse: true, reason: "downgrade-confirmation-required" },
+    { version: "2026.11.6", refuse: false, reason: "package-not-writable" },
+    { version: "2026.11.22", refuse: false, reason: "package-not-writable" },
   ])(
-    "stops at $reason for npm target $version (allowDowngrade=$allowDowngrade)",
-    async ({ version, allowDowngrade, reason }) => {
+    "stops at $reason for npm target $version (refuse=$refuse)",
+    async ({ version, refuse, reason }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningRoot = path.join(root, "global-package");
       await fs.mkdir(runningRoot);
@@ -1262,7 +1263,14 @@ describe("package release conversion", () => {
         }
         return access(file, mode);
       });
-      const admitTarget = vi.fn(async () => {});
+      const admitTarget = vi.fn(async (_current: boolean, target?: string) => {
+        if (refuse) {
+          throw new UpdatePreMutationError(
+            "downgrade-confirmation-required",
+            `${target} is older`,
+          );
+        }
+      });
       try {
         openOpenClawStateDatabase({ env: process.env });
         const run = await createUpdateRunAsync({
@@ -1275,16 +1283,18 @@ describe("package release conversion", () => {
           runningVersion: "2026.11.21",
           channel: "stable",
           node: requireNodeTool("node"),
-          allowDowngrade,
           admitTarget,
         });
-        const refused = reason === "downgrade-confirmation-required";
         expect(outcome).toMatchObject({
           status: "failed",
           reason,
-          record: { status: refused ? "skipped" : "failed" },
+          record: { status: refuse ? "skipped" : "failed" },
         });
-        expect(admitTarget).toHaveBeenCalledTimes(refused ? 0 : 1);
+        expect(admitTarget).toHaveBeenCalledExactlyOnceWith(false, version);
+        expect(outcome).toMatchObject(refuse ? { message: `${version} is older` } : {});
+        expect(await fs.readdir(path.join(resolvePrefix(), "releases")).catch(() => [])).toEqual(
+          [],
+        );
         expect(await readTrial()).toBeNull();
       } finally {
         await closeOpenClawStateDatabaseAsync();
@@ -1325,7 +1335,6 @@ describe("package release conversion", () => {
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
-          allowDowngrade: true,
           node: kind === "git" ? node : requireNodeTool("node"),
           onProgress: (record) => {
             const last = record.steps.at(-1);
