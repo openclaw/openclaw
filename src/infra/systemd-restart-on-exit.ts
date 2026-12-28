@@ -25,6 +25,8 @@ const UNIT_PROPERTIES = [
   "BoundBy",
   "StartLimitBurst",
   "StartLimitIntervalUSec",
+  "JobTimeoutUSec",
+  "JobRunningTimeoutUSec",
 ].join(",");
 
 function systemctlUser(args: string[]) {
@@ -69,6 +71,9 @@ function restartOwnSystemdUserUnit(): void {
     Boolean(unit.execstop) ||
     Boolean(unit.execstoppost) ||
     Boolean(unit.boundby) ||
+    // A queued restart job can expire while cgroup cleanup is still stopping the unit.
+    unit.jobtimeoutusec !== "infinity" ||
+    unit.jobrunningtimeoutusec !== "infinity" ||
     !canStartWithoutRateLimit(unit)
   ) {
     return;

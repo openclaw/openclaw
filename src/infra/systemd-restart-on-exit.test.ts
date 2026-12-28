@@ -31,6 +31,8 @@ const generated = {
   ExitType: "main",
   StartLimitBurst: "10",
   StartLimitIntervalUSec: "5min",
+  JobTimeoutUSec: "infinity",
+  JobRunningTimeoutUSec: "infinity",
 };
 const reply = (properties: Record<string, string>) => ({
   status: 0,
@@ -80,7 +82,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
           "--user",
           "--no-ask-password",
           "show",
-          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop,ExecStopPost,BoundBy,StartLimitBurst,StartLimitIntervalUSec",
+          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop,ExecStopPost,BoundBy,StartLimitBurst,StartLimitIntervalUSec,JobTimeoutUSec,JobRunningTimeoutUSec",
           "--",
           UNIT,
         ],
@@ -148,6 +150,9 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     ["runs a hook after it stops", { ExecStopPost: "{ path=/bin/true ; argv[]=/bin/true }" }],
     ["runs a stop hook", { ExecStop: "{ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no }" }],
     ["has a unit bound to it", { BoundBy: "openclaw-companion.service" }],
+    ["has a job deadline", { JobTimeoutUSec: "5s" }],
+    ["has a running job deadline", { JobRunningTimeoutUSec: "5s" }],
+    ["does not report a job deadline", { JobTimeoutUSec: "" }],
     ["may still be inside its start limit window", { StartLimitIntervalUSec: "5min 1s" }],
     ["never closes its start limit window", { StartLimitIntervalUSec: "infinity" }],
     ["does not report its start limit", { StartLimitIntervalUSec: "" }],
