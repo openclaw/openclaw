@@ -637,15 +637,15 @@ export function createProcessTool(
             totalChars,
             truncated: record.truncated,
           });
-          return ended
-            ? markShellPollResult(
-                attachInternalToolResultAcknowledgement(result, () =>
-                  acknowledgeNotifyOnExitFrom(record, defaults),
-                ),
-                record,
-                toolCallId,
-              )
-            : result;
+          if (!ended) {
+            return result;
+          }
+          const acknowledged = attachInternalToolResultAcknowledgement(result, () =>
+            acknowledgeNotifyOnExitFrom(record, defaults),
+          );
+          return record.finalizing
+            ? acknowledged
+            : markShellPollResult(acknowledged, record, toolCallId);
         }
 
         case "write":

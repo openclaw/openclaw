@@ -273,6 +273,12 @@ it
           waitForExecSession(session).then(() => "released"),
         ]),
       ).toBe("recording");
+      const finalizingLog = await createProcessTool({
+        agentId: "main",
+        sessionKey: target.sessionKey,
+      }).execute("log", { action: "log", sessionId });
+      expect(finalizingLog.details).toMatchObject({ status: "completed" });
+      expect(shellCallResultKey(finalizingLog, runId, "log")).toBeUndefined();
       const savePoll = async () => {
         const result = await createProcessTool({
           agentId: "main",
