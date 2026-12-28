@@ -37,6 +37,7 @@ type UpdateManagedServiceInspectionParams = {
   roots: readonly string[];
   updateInstallKind: "package" | "git";
   packageAlreadyCurrent?: boolean;
+  preparesRelease?: boolean;
   shouldRestart: boolean;
   jsonMode: boolean;
   timeoutMs: number;
@@ -105,6 +106,7 @@ async function inspectUpdateManagedServicesInScope(params: UpdateManagedServiceI
     if (
       params.updateInstallKind === "package" &&
       !params.packageAlreadyCurrent &&
+      !params.preparesRelease &&
       inspected.serviceUpdateVerdict?.kind === "unavailable"
     ) {
       await inspectGatewayArtifactConsumer({

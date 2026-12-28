@@ -552,6 +552,46 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the first completed effort offer while remembering cold rejections (aborted=%s)",
+    async (aborted) => {
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            compat: {
+              thinkingLevels: ["low", "medium", "high"],
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            },
+          },
+        };
+      });
+      const first = "Unsupported reasoning_effort. Supported values are: medium.";
+      const second = "Unsupported reasoning_effort. Supported values are: low.";
+      sessionCompactImpl
+        .mockRejectedValueOnce(
+          new CheckpointSummaryError(second, [
+            { message: first, aborted },
+            { message: second, requestKey: "cold" },
+          ]),
+        )
+        .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
+      expect(await compactDirect()).toMatchObject(compacted);
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+        { thinkingLevel: "high" },
+        {
+          thinkingLevel: aborted ? "low" : "medium",
+          rejectedCompactionRequests: new Map([["cold", new Error(second)]]),
+        },
+      ]);
+    },
+  );
+
   it.each(["openai-responses", "openai-completions"])(
     "compares summary retries on the responding %s API",
     async (responseApi) => {
@@ -577,8 +617,8 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       const message = "Unsupported reasoning_effort. Supported values are: xhigh.";
       sessionCompactImpl.mockRejectedValueOnce(
         new CheckpointSummaryError(message, [
-          { message: "busy", responseApi: "openai-completions" },
-          { message, responseApi },
+          { message: "busy", responseApi: "openai-completions", requestKey: "unrelated" },
+          { message, responseApi, requestKey: "effort" },
         ]),
       );
       const redirected = responseApi === "openai-responses";
@@ -613,7 +653,13 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
       expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
         redirected
-          ? [{ thinkingLevel: "max" }, { thinkingLevel: "xhigh" }]
+          ? [
+              { thinkingLevel: "max" },
+              {
+                thinkingLevel: "xhigh",
+                rejectedCompactionRequests: new Map([["effort", new Error(message)]]),
+              },
+            ]
           : [{ thinkingLevel: "max" }],
       );
       expect(result).toMatchObject(redirected ? compacted : notCompacted);
@@ -1119,6 +1165,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       conversationCapabilityProfile: {
         policy: { explicitToolAllowlist: expect.arrayContaining([toolName]) },
       },
+      skillEnv: { SKILL_FIXTURE_KEY: "own" },
     });
     expect(mockCallArg(createAgentSessionMock)).toMatchObject({
       tools: expect.arrayContaining([toolName]),
@@ -1244,6 +1291,74 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       resolveModelAsyncMock.mockImplementation(resolveModel);
       vi.mocked(shouldPreferProviderRuntimeResolvedModel).mockImplementation(preferRuntime);
     }
+  });
+
+  it.each([
+    { outcome: "a listed fallback", models: ["claude-fallback"] },
+    { outcome: "no request to a fallback the operator may not use", deny: true, models: [] },
+    {
+      outcome: "/compact asks the primary and announces its own compaction",
+      manual: true,
+      models: ["gpt-primary", "claude-fallback"],
+    },
+    { outcome: "no request without a fallback", fallbacks: [], models: [] },
+  ])("after the turn's own summary failed: $outcome", async (testCase) => {
+    const [bridge, { FailoverError }, authority, policy] = await Promise.all([
+      import("./run/compaction-accounting-bridge.js"),
+      import("../failover/error.js"),
+      import("../admitted-run-context.test-support.js"),
+      import("../operator-model-policy.js"),
+    ]);
+    const fallback = "anthropic/claude-fallback";
+    const config: OpenClawConfig = defaultsConfig({});
+    if (testCase.manual) {
+      sessionCompactImpl.mockRejectedValueOnce(rateLimited());
+    }
+    const contextEngineRuntimeContext = {};
+    bridge.attachCompactionAccountingRecorder(contextEngineRuntimeContext, {
+      ...(testCase.manual
+        ? {}
+        : {
+            primaryFailure: new FailoverError("primary summary rate limited", {
+              reason: "rate_limit",
+            }),
+          }),
+      operatorAuthority: authority.createTestOperatorAuthority({
+        profileId: "fallback-operator",
+        scopes: ["operator.write"],
+        modelPolicy: policy.prepareOperatorModelPolicy({
+          cfg: config,
+          policy: {
+            sourceAgent: "main",
+            allow: testCase.deny ? ["openai/*"] : ["openai/*", fallback],
+          },
+          manifestPlugins: [],
+        }),
+      }),
+    });
+
+    const result = await compactDirect({
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      modelFallbacksOverride: testCase.fallbacks ?? [fallback],
+      config,
+      contextEngineRuntimeContext,
+    });
+
+    expect(result, result.reason).toMatchObject(testCase.models.length ? compacted : notCompacted);
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+      testCase.models.map((id) => ({ model: { id } })),
+    );
+    expect(
+      triggerInternalHookMock.mock.calls.some(
+        ([event]) =>
+          typeof event === "object" &&
+          event !== null &&
+          "action" in event &&
+          event.action === "compact:before",
+      ),
+    ).toBe(testCase.manual === true);
   });
 
   registerSessionCompactionTests({

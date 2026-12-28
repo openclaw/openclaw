@@ -622,7 +622,7 @@ describe("session organizer destructive confirmations", () => {
         deleteTranscript: true,
       })),
     );
-    expectError(h, retryError);
+    expectError(h, `${rows[0]!.label}: ${retryError}`);
     expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nopenclaw/busy — workspace is busy");
     alertSpy.mockRestore();
   });

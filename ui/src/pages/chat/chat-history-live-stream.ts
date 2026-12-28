@@ -5,7 +5,7 @@ import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.t
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
-import { replaceChatStream, retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import { replaceChatStream } from "./stream-causal-boundary.ts";
 
 export function prepareHistoryStream(
   run: NonNullable<ChatHistoryResult["inFlightRun"]>,
@@ -66,4 +66,28 @@ export function prepareHistoryStream(
       markObservedActivity(false);
     }
   };
+}
+
+export function retainPersistedStreamPrefix(
+  host: Pick<
+    ChatHistoryHost,
+    "chatRunId" | "chatStream" | "chatStreamStartedAt" | "chatStreamSegments"
+  >,
+  text = host.chatStream,
+): void {
+  if (text?.trim() && host.chatRunId) {
+    host.chatStreamSegments = [
+      ...(host.chatStreamSegments ?? []),
+      {
+        text,
+        ts: host.chatStreamStartedAt ?? Date.now(),
+        runId: host.chatRunId,
+        persisted: true,
+      },
+    ];
+  }
+  if (text === host.chatStream) {
+    host.chatStream = null;
+    host.chatStreamStartedAt = null;
+  }
 }

@@ -37,6 +37,7 @@ import { resolveUncheckedFileChanges } from "./attempt-completion-check.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
+import { normalizeAssistantUsageForContext, resolveLatestCallUsage } from "./helpers.js";
 import {
   isSettledTurnCutOffByLengthLimit,
   resolveSettledTurnFinalizationRequest,
@@ -266,7 +267,14 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
       attempt = finalization.attempt;
       mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, attempt.attemptUsage);
       mergeAttemptRunStatsIntoAccumulator(input.terminalBase.usageAccumulator, attempt);
-      lastRunPromptUsage = attempt.attemptUsage ?? lastRunPromptUsage;
+      lastRunPromptUsage = resolveLatestCallUsage({
+        currentAttemptCandidates: [
+          attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
+          normalizeAssistantUsageForContext(attempt.currentAttemptCompletedAssistant),
+        ],
+        carriedUsage: lastRunPromptUsage,
+        transcriptFallback: undefined,
+      }).latest;
       if (
         finalization.outcome === "empty" &&
         shouldTreatEmptyAssistantReplyAsSilent({

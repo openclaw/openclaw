@@ -15,12 +15,17 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecTarget } from "../../infra/exec-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+} from "../../security/dangerous-tools.js";
+import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
   toolGrantNames,
 } from "../../shared/tool-grant.js";
 import { formatAgentRuntimeName } from "../../status/agent-runtime-label.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -239,7 +244,8 @@ type ExecutionEnvironmentParams = Pick<
   | "swarmCollector"
   | "senderIsOwner"
   | "scheduledToolPolicy"
-> & { toolsAllow?: ToolGrant };
+> &
+  Parameters<typeof readRunExecutionGrant>[0] & { toolsAllow?: ToolGrant };
 
 /**
  * `consented`: the turn may use the runtime's own permissions (remembered or per-chat
@@ -394,9 +400,14 @@ function assertPreparedAgentHarnessExecutionEnvironment(
         : params.permissionMode,
   });
   if (restriction) {
-    const error = new AgentHarnessPreflightError(restriction.message, {
+    const message =
+      restriction.reason === "permission-mode" &&
+      readRunExecutionGrant(params)?.scheduledOwnerReadOnly
+        ? `${harness.label} requires Full access, but the scheduling conversation is Read only. If no fallback can run, choose a model that supports Read only for this job: openclaw automations edit <jobId> --model <provider/model>`
+        : restriction.message;
+    const error = new AgentHarnessPreflightError(message, {
       scope: "harness",
-      userMessage: restriction.message,
+      userMessage: message,
     });
     recordAgentHarnessPreflightOwner(error, harness.id);
     throw error;
@@ -421,6 +432,7 @@ const PLUGIN_HARNESS_RUNTIME_DENY_ALL_PROMPT =
 
 type PluginHarnessToolPolicyContext = Pick<
   EmbeddedRunAttemptParams,
+  | "agentHarnessId"
   | "config"
   | "sessionKey"
   | "sandboxSessionKey"
@@ -494,7 +506,7 @@ export async function prepareAgentHarnessNativeToolPolicies(
   harness: AgentHarnessExecutionMetadata,
 ): Promise<ResolvedPluginHarnessToolPolicies> {
   return preparePluginHarnessToolPolicies(
-    params,
+    { ...params, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -603,7 +615,7 @@ function resolveAgentHarnessNativeToolPolicyRestricted(
   harness: AgentHarnessExecutionMetadata,
 ): boolean {
   return resolvePluginHarnessToolPolicies(
-    params,
+    { ...params, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -708,7 +720,7 @@ export function resolvePluginHarnessToolPolicies(
     disableTools: params.disableTools,
     toolsAllow: grant,
   });
-  const explicitPolicies = [
+  const currentPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
     policy.agentPolicy,
@@ -717,10 +729,10 @@ export function resolvePluginHarnessToolPolicies(
     policy.senderPolicy,
     policy.sandboxPolicy,
     policy.subagentPolicy,
-    policy.inheritedToolPolicy,
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
+  const explicitPolicies = [...currentPolicies, policy.inheritedToolPolicy];
   const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
@@ -733,6 +745,61 @@ export function resolvePluginHarnessToolPolicies(
     groupPolicyParams,
     policy.groupPolicy,
   );
+  const currentRestricted =
+    Boolean(policy.delegatedToolPolicy) ||
+    params.swarmCollector === true ||
+    nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
+      true ||
+    currentPolicies.some((explicitPolicy) =>
+      toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
+    );
+  function canReuseCodexConversation() {
+    if (
+      params.agentHarnessId !== "codex" ||
+      !safeDenyToolNameSet ||
+      policy.requesterPolicySource !== "completion-handoff" ||
+      !policy.inheritedToolPolicyScope
+    ) {
+      return false;
+    }
+    if (
+      policy.inheritedToolPolicyScope === "restricted-conversation" &&
+      (!currentRestricted || toolPolicyRestrictsTools({ allow: policy.inheritedToolPolicy?.allow }))
+    ) {
+      return false;
+    }
+    const senderRoleDenies = new Set([
+      ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
+      ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
+    ]);
+    const currentSafeDenies = collectHarnessSafeDeniedToolNames(
+      currentPolicies,
+      safeDenyToolNameSet,
+    );
+    return expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
+      const name = normalizeToolPolicyName(entry);
+      return (
+        (!currentRestricted && senderRoleDenies.has(name)) ||
+        (name !== "*" &&
+          !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]) &&
+          (!currentRestricted ||
+            !safeDenyToolNameSet.has(name) ||
+            currentSafeDenies.includes(name)))
+      );
+    });
+  }
+  const helperLimitsFollowConversation = canReuseCodexConversation();
+  const scopePolicy = helperLimitsFollowConversation
+    ? { ...policy, inheritedToolPolicy: undefined }
+    : policy;
+  const nativeSurfacePolicy = helperLimitsFollowConversation
+    ? {
+        ...policy,
+        inheritedToolPolicy: policy.inheritedToolPolicy?.deny
+          ? { deny: policy.inheritedToolPolicy.deny }
+          : undefined,
+      }
+    : policy;
   return {
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
@@ -744,7 +811,7 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy,
+      policy: scopePolicy,
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
@@ -761,7 +828,7 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
-    requesterPolicy: policy,
+    requesterPolicy: nativeSurfacePolicy,
     runtimePolicies: [
       ...profilePolicies,
       policy.globalPolicy,
@@ -776,13 +843,9 @@ export function resolvePluginHarnessToolPolicies(
     safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
-      Boolean(policy.delegatedToolPolicy) ||
-      params.swarmCollector === true ||
-      nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
-        true ||
-      explicitPolicies.some((explicitPolicy) =>
-        toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
-      ),
+      currentRestricted ||
+      (!helperLimitsFollowConversation &&
+        toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }

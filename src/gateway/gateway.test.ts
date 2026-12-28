@@ -890,6 +890,7 @@ module.exports = {
       });
 
       try {
+        const initialConfigText = await fs.readFile(configPath, "utf8");
         for (const channel of [" \t ", "unknown-channel"]) {
           const expectedChannel = channel.trim();
           const result = await client.request<WizardStartResult>("wizard.start", {
@@ -905,7 +906,7 @@ module.exports = {
         }
 
         await expect(client.request("health", {})).resolves.toBeDefined();
-        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}\n");
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe(initialConfigText);
       } finally {
         await disconnectGatewayClient(client);
         await server.close({ reason: "wizard channel target validation E2E complete" });

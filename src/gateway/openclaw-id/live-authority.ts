@@ -78,7 +78,7 @@ export async function createLiveAuthority(
   inputs: LiveAuthorityInputs,
   stateDir: string,
   active: () => boolean,
-  onReduced: (id: string) => Promise<void>,
+  onReduced: (id: string, activeGrantIds?: ReadonlySet<string>) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
 ) {

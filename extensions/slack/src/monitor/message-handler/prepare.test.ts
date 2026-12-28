@@ -1714,6 +1714,177 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
+  it.each([
+    {
+      kind: "link preview",
+      thread: 720,
+      extra: {
+        attachments: [
+          {
+            from_url: "https://example.com/rollout",
+            original_url: "https://example.com/rollout",
+            title: "Rollout plan",
+            text: "Phased rollout for the new billing service",
+            image_url: "https://example.com/preview.png",
+            service_name: "example.com",
+          },
+        ],
+      },
+      repeated: false,
+    },
+    {
+      kind: "file",
+      thread: 730,
+      extra: { files: [{ id: "F1", name: "rollout.pdf", mimetype: "application/pdf" }] },
+      repeated: true,
+    },
+    {
+      kind: "forwarded message",
+      thread: 740,
+      stored: "[Forwarded message from Alice]\nbilling cutover is Friday",
+      extra: {
+        attachments: [{ is_share: true, text: "billing cutover is Friday", author_name: "Alice" }],
+      },
+      repeated: true,
+    },
+  ])("handles an answered DM request with a $kind in a later thread reply", async (testCase) => {
+    const { storePath } = storeFixture.makeTmpStorePath();
+    const now = Date.now();
+    const target = {
+      agentId: "main",
+      sessionId: "answered-attachment-session",
+      sessionKey: "agent:main:main",
+      storePath,
+    };
+    await seedSessionEntries(storePath, {
+      [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now, lastInteractionAt: now },
+    });
+    const root = {
+      text: "summarize <https://example.com/rollout>",
+      user: "U1",
+      ts: `${testCase.thread}.000`,
+      ...testCase.extra,
+    };
+    const replyTs = `${testCase.thread + 1}.000`;
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: testCase.stored ? `${root.text}\n${testCase.stored}` : root.text,
+        timestamp: now,
+        __openclaw: { transport: { channel: "slack", messageId: root.ts } },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Here is the summary" }],
+        stopReason: "stop",
+      },
+    });
+    const replies = vi
+      .fn()
+      .mockResolvedValueOnce(slackReply([root]))
+      .mockResolvedValueOnce(
+        slackReply([
+          root,
+          { text: "Here is the summary", bot_id: "B1", ts: `${testCase.thread}.500` },
+          { text: "thanks, what about step 2?", user: "U1", ts: replyTs },
+        ]),
+      );
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({}, { session: { store: storePath } }),
+      appClient: { conversations: { replies } } as unknown as App["client"],
+    });
+    setRuntimeConfigSnapshot(ctx.cfg);
+    const prepared = await prepareInbound(ctx, {
+      text: "thanks, what about step 2?",
+      ts: replyTs,
+      thread_ts: root.ts,
+    });
+    assert(prepared);
+    expect(replies).toHaveBeenCalledTimes(2);
+    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+    const reused = prepared.ctxPayload.ThreadHistoryBodyForReusedSession;
+    if (testCase.repeated) {
+      expect(reused).toBeUndefined();
+    } else {
+      expect(reused).toEqual({ sessionKey: target.sessionKey, body: "" });
+    }
+  });
+
+  it("refreshes an answered DM opener that is edited while its reply waits", async () => {
+    const { storePath } = storeFixture.makeTmpStorePath();
+    const now = Date.now();
+    const target = {
+      agentId: "main",
+      sessionId: "answered-opener-session",
+      sessionKey: "agent:main:main",
+      storePath,
+    };
+    await seedSessionEntries(storePath, {
+      [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now, lastInteractionAt: now },
+    });
+    const root = { text: "the service uses port 3000", user: "U1", ts: "700.000" };
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: root.text,
+        timestamp: now,
+        __openclaw: { transport: { channel: "slack", messageId: root.ts } },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Noted" }],
+        stopReason: "stop",
+      },
+    });
+    const replies = vi
+      .fn()
+      .mockResolvedValueOnce(slackReply([root]))
+      .mockResolvedValueOnce(
+        slackReply([
+          root,
+          { text: "Noted", bot_id: "B1", ts: "700.500" },
+          { text: "which port?", user: "U1", ts: "701.000" },
+        ]),
+      );
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({}, { session: { store: storePath } }),
+      appClient: { conversations: { replies } } as unknown as App["client"],
+    });
+    setRuntimeConfigSnapshot(ctx.cfg);
+    const prepared = await prepareInbound(ctx, {
+      text: "which port?",
+      ts: "701.000",
+      thread_ts: root.ts,
+    });
+    assert(prepared);
+    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+    expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+      sessionKey: target.sessionKey,
+      body: "",
+    });
+    const read = prepared.readQueuedThreadStarter;
+    assert(read, "queued opener refresh");
+    const { invalidateSlackThreadStarter } = await import("../thread.js");
+    await invalidateSlackThreadStarter({
+      channelId: "D123",
+      threadTs: root.ts,
+      workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+    });
+    replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+    const latest = await read(new AbortController().signal);
+    expect(latest?.body).toBe(
+      prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+    );
+  });
+
   it("keeps unavailable thread-root files visible beside hydrated media", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
       (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(

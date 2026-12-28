@@ -78,6 +78,23 @@ For ClawRouter operators, these catalog fields affect what users see:
 On OpenAI Responses routes, OpenClaw uses the fastest speed your key allows, up to
 your selection: Ultrafast, Fast, then Standard. Your saved speed does not change.
 
+## Reply length
+
+Agent replies from `openai/` GPT-5 and later models use `low` text verbosity by
+default, as they do with a direct OpenAI key. To change it for one model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "clawrouter/openai/gpt-6.3-astra": { params: { textVerbosity: "medium" } }, // or "high"
+      },
+    },
+  },
+}
+```
+
 ## Utility model
 
 When `agents.defaults.utilityModel` is unset, a ClawRouter primary model uses a small
