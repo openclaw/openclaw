@@ -150,8 +150,10 @@ When you update from a version before July 2026, OpenClaw moves
 `discord/model-picker-preferences.json` and `discord/thread-bindings.json` into
 `discord/retired-before-july-2026/` in the state folder and keeps them there. Current
 versions don't read these files, so recent models and thread bindings saved by that
-version aren't carried over. To import them instead, restore a backup from before the
-update and [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions).
+version aren't carried over. If OpenClaw can't move a file, for example because it's
+a symbolic link, it leaves the file in place and warns you. Move it out of the state
+folder yourself. To import them instead, restore a backup from before the update and
+[upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions).
 
 ## Related
 
