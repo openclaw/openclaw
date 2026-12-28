@@ -544,8 +544,6 @@ export function projectTranscriptIndex(
       if (chain.continuations.has(item.key) || streaming) {
         return { kind: "item", key, item, streaming };
       }
-      // Reader-kept work is absent from the shared presentation key. Only inline
-      // details change this row's height. Fragments render them in separate rows.
       if (
         expandedToolCards !== sharedExpansion &&
         item.kind === "agent-run-frame" &&
