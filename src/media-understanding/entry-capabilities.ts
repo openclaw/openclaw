@@ -4,7 +4,7 @@ import {
   normalizeMediaProviderId,
 } from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
-import { loadBundledPluginPublicArtifactModuleSync } from "../plugins/public-surface-loader.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { stripRedundantProviderPrefix } from "../shared/model-key.js";
 import type {
   MediaUnderstandingCapability,
@@ -74,10 +74,13 @@ export function mediaModelMatchRank(
     return 2;
   }
   if (provider === "ollama" && (/:latest$/iu.test(configured) || /:latest$/iu.test(wanted))) {
-    const { getOllamaLatestDedupeKey } = loadBundledPluginPublicArtifactModuleSync<{
+    const ollama = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
       getOllamaLatestDedupeKey: (name: string) => string;
-    }>({ dirName: "ollama", artifactBasename: "provider-policy-api.js" });
-    if (getOllamaLatestDedupeKey(configured) === getOllamaLatestDedupeKey(wanted)) {
+    }>({ dirName: "ollama", artifactCandidates: ["provider-policy-api.js"] });
+    if (
+      ollama &&
+      ollama.getOllamaLatestDedupeKey(configured) === ollama.getOllamaLatestDedupeKey(wanted)
+    ) {
       return 1;
     }
   }
