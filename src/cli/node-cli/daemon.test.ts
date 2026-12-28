@@ -66,6 +66,7 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
+    gatewayTlsEnabled: false,
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -121,6 +122,12 @@ vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
   loadDeviceIdentityIfPresentAsync: async () => null,
 }));
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => async () => ({
+    gateway: { tls: { enabled: mocks.gatewayTlsEnabled } },
+  }),
+}));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
   loadNodeHostConfig: mocks.loadNodeHostConfig,
@@ -171,6 +178,7 @@ function expectJson(payload: object) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.gatewayTlsEnabled = false;
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
@@ -328,6 +336,8 @@ describe("runNodeDaemonInstall", () => {
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    mocks.gatewayTlsEnabled = true;
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: ["/override/wrapper", "node", "run"],
@@ -349,6 +359,7 @@ describe("runNodeDaemonInstall", () => {
         selected === "" ? NODE_RUNTIME_PATH : path.resolve(selected),
       );
     }
+    expect(installedCommand()).toContain(selected ? "--no-tls" : "--tls");
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
     expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
       selected ? path.resolve(selected) : undefined,
@@ -379,18 +390,44 @@ describe("runNodeDaemonInstall", () => {
     };
   };
 
-  it("keeps a config path read from an env file in that file", async () => {
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+  it.each([
+    [undefined, path.resolve("node.json")],
+    ["/opt/wrap/openclaw-node", "./node.json"],
+  ])("saves the config path for a new service with wrapper %s", async (wrapper, expected) => {
+    vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+  });
+
+  function useRelativeDotEnvConfig() {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    return stateDir;
+  }
+
+  it("keeps the absolute path in the managed env file over a relative path in .env", async () => {
+    const stateDir = useRelativeDotEnvConfig();
+    const config = path.resolve("node.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
-      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
-      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: config },
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
-    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    const plan = installedPlan();
+    expect(plan.environment?.OPENCLAW_CONFIG_PATH).toBe(config);
+    expect(plan.environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(plan.env.OPENCLAW_CONFIG_PATH).toBe("./node.json");
+  });
+
+  it("keeps the relative config path supplied by the state directory's .env", async () => {
+    useRelativeDotEnvConfig();
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
   it("restores the PowerShell config path even if the node update fails", async () => {
@@ -525,6 +562,10 @@ describe("runNodeDaemonInstall", () => {
     ],
     ["a relative config path has no working directory", () => ({ command: relativeService() })],
     [
+      "the same relative path has no confirmed service directory",
+      () => ({ shell: "./node.json", command: relativeService() }),
+    ],
+    [
       "a drop-in clears the working directory of a relative config path",
       () => ({ command: relativeService("/srv/base", null) }),
     ],
@@ -588,7 +629,7 @@ describe("runNodeDaemonInstall", () => {
       ...command,
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
   });
 
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
@@ -775,6 +816,203 @@ describe("runNodeDaemonInstall", () => {
     }
   });
 
+  it.each([
+    [undefined, undefined, ["--no-tls"]],
+    [true, undefined, ["--tls"]],
+    [false, undefined, ["--no-tls"]],
+    [undefined, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--no-tls"]],
+    [undefined, ["--host", "gateway.internal", "--port", "18789", "--tls"], ["--tls"]],
+    [undefined, ["--host", "other.internal", "--port", "18789", "--tls"], ["--no-tls"]],
+    [true, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--tls"]],
+  ] as const)(
+    "records TLS only when chosen or already installed (tls=%s, installed=%j)",
+    async (tls, installed, flags) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", undefined);
+      mocks.loadNodeHostConfig.mockResolvedValue(
+        installed ? { gateway: { host: "gateway.internal", port: 18789 } } : null,
+      );
+      if (installed) {
+        mocks.service.isLoaded.mockResolvedValue(true);
+        mocks.service.readCommand.mockResolvedValue({
+          programArguments: [
+            NODE_RUNTIME_PATH,
+            "/opt/openclaw/dist/index.js",
+            "node",
+            "run",
+            ...installed,
+          ],
+          environment: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1" },
+        });
+      }
+      await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", tls, force: true });
+      const command = installedCommand();
+      const endpoint = ["--host", "gateway.internal", "--port", "18789", ...flags];
+      expect(command.slice(command.indexOf("run") + 1)).toEqual(endpoint);
+      if (installed) {
+        expect(installedPlan().environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(
+          JSON.stringify(endpoint) === JSON.stringify(installed) ? "1" : undefined,
+        );
+      }
+    },
+  );
+
+  it.each([
+    { installed: { host: "::1", contextPath: undefined }, reinstall: { host: "0:0:0:0:0:0:0:1" } },
+    { installed: { host: "localhost", contextPath: undefined }, reinstall: { host: "LOCALHOST" } },
+    {
+      installed: { host: "gateway.internal", contextPath: "gw" },
+      reinstall: { host: "gateway.internal", contextPath: "/gw" },
+    },
+  ])(
+    "keeps the installed TLS flag for another spelling of the same endpoint ($reinstall.host)",
+    async ({ installed, reinstall }) => {
+      mocks.loadNodeHostConfig.mockResolvedValue({ gateway: { ...installed, port: 18790 } });
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          "--host",
+          installed.host,
+          "--port",
+          "18790",
+          ...(installed.contextPath ? ["--context-path", installed.contextPath] : []),
+          "--no-tls",
+        ],
+      });
+      await runNodeDaemonInstall({ ...reinstall, port: "18790", force: true });
+      expect(installedCommand()).toContain("--no-tls");
+    },
+  );
+
+  it("writes --tls for a new Gateway when the local Gateway uses TLS", async () => {
+    mocks.gatewayTlsEnabled = true;
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "gateway.internal",
+      "--port",
+      "18789",
+      "--tls",
+    ]);
+  });
+
+  it.each([
+    {
+      name: "the pin a newer enrollment saved over the installed pin",
+      installed: ["--tls", "--tls-fingerprint", "cd".repeat(32)],
+    },
+    { name: "the saved pin for an installed --tls service without one", installed: ["--tls"] },
+  ])("writes $name", async ({ installed }) => {
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "gateway.internal",
+        port: 18789,
+        tls: true,
+        tlsFingerprint: TLS_FINGERPRINT,
+      },
+    });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
+        "--host",
+        "gateway.internal",
+        "--port",
+        "18789",
+        ...installed,
+      ],
+    });
+    await runNodeDaemonInstall({ force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "gateway.internal",
+      "--port",
+      "18789",
+      "--tls",
+      "--tls-fingerprint",
+      TLS_FINGERPRINT,
+    ]);
+  });
+
+  it("accepts Cloudflare Access when the local TLS default selects TLS", async () => {
+    mocks.gatewayTlsEnabled = true;
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    vi.stubEnv("CF_ACCESS_CLIENT_ID", "fixture-client");
+    vi.stubEnv("CF_ACCESS_CLIENT_SECRET", "fixture-secret");
+    await runNodeDaemonInstall({ host: "gateway.internal", port: "443", force: true });
+    expect(installedCommand()).toContain("--tls");
+  });
+
+  it.each([
+    { host: "GW.EXAMPLE", port: "443", flags: ["--tls", "--tls-fingerprint", TLS_FINGERPRINT] },
+    { host: "gw.example", port: "80", flags: ["--no-tls"] },
+  ])("scopes the saved TLS pin to its endpoint on reinstall at $host:$port", async (target) => {
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "gw.example",
+        port: 443,
+        contextPath: "/gw",
+        tls: true,
+        tlsFingerprint: TLS_FINGERPRINT,
+      },
+    });
+    await runNodeDaemonInstall({ host: target.host, port: target.port, force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      target.host,
+      "--port",
+      target.port,
+      ...target.flags,
+    ]);
+  });
+
+  it("keeps an older loopback pairing without a saved host on plaintext", async () => {
+    mocks.loadNodeHostConfig.mockResolvedValue({ gateway: { port: 18789 } });
+    await runNodeDaemonInstall({ force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "18789",
+      "--no-tls",
+    ]);
+  });
+
+  it("keeps the private plaintext opt-in when a flagless service is reinstalled", async () => {
+    vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", undefined);
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: { host: "gateway.internal", port: 18789, tls: false },
+    });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
+        "--host",
+        "gateway.internal",
+        "--port",
+        "18789",
+      ],
+      environment: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedCommand()).toContain("--no-tls");
+    expect(installedPlan().environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe("1");
+  });
+
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {
     await withEnvAsync(
       { OPENCLAW_GATEWAY_TOKEN: "node-token", OPENCLAW_GATEWAY_PASSWORD: "node-password" },
@@ -852,6 +1090,17 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed CA", expected: "/opt/installed.pem" },
     { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
     {
+      name: "stores a relative shell CA as an absolute path",
+      ca: "./package.json",
+      expected: path.resolve("package.json"),
+    },
+    {
+      name: "keeps a relative CA loaded from .env as written",
+      ca: "./package.json",
+      fromDotEnv: true,
+      expected: "./package.json",
+    },
+    {
       name: "drops the CA when the shell clears it",
       ca: "",
       expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
@@ -872,7 +1121,7 @@ describe("runNodeDaemonInstall", () => {
       source: "file" as const,
       expected: "/opt/installed.pem",
     },
-  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+  ])("on reinstall $name", async ({ ca, ready, source, fromDotEnv, expected }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
@@ -882,11 +1131,79 @@ describe("runNodeDaemonInstall", () => {
 
     await withEnvAsync(
       { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
-      () => runNodeDaemonInstall({ force: true }),
+      () => runNodeDaemonInstall({ force: true, shellExtraCaCerts: fromDotEnv ? undefined : ca }),
     );
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
     expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
+  });
+
+  it.each([
+    ["rotates inline URL", "inline", undefined, "http://gateway.local", undefined, false],
+    ["rotates file URL", "file", undefined, "http://gateway.local", undefined, false],
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", true],
+    ["clears the saved URL", "inline", "", undefined, "inline", true],
+    ["leaves the file alone", "file", undefined, undefined, undefined, true],
+    ["replaces file URL", "file", "http://new.local", "http://new.local", "file", false],
+    ["clears the URL in the file", "file", "", undefined, "file", true],
+  ] as const)(
+    "node proxy on reinstall: %s",
+    async (_case, source, shell, expected, expectedSource, managed) => {
+      useLinuxPlatform();
+      vi.stubEnv("OPENCLAW_PROXY_URL", shell ?? "http://gateway.local");
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: {
+          OPENCLAW_PROXY_URL: "http://proxy.local",
+          ...(managed ? { OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_PROXY_URL" } : {}),
+        },
+        environmentValueSources: { OPENCLAW_PROXY_URL: source },
+      });
+
+      await runNodeDaemonInstall({ force: true, shellProxyUrl: shell });
+
+      const plan = installedPlan();
+      expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);
+      expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+      expect(plan.environment?.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe(
+        (shell ?? managed) ? "OPENCLAW_PROXY_URL" : undefined,
+      );
+    },
+  );
+
+  it("leaves a Linux proxy supplied by gateway.env out of the launcher", async () => {
+    useLinuxPlatform();
+    const home = launcherDirs.make("openclaw-node-proxy-");
+    const dir = path.join(home, ".config", "openclaw");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "gateway.env"), "OPENCLAW_PROXY_URL=http://gateway.local\n");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_PROXY_URL", "http://gateway.local");
+
+    await runNodeDaemonInstall({ force: true });
+
+    expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBeUndefined();
+  });
+
+  it.each([
+    ["darwin", "http://gateway.local"],
+    ["win32", "http://gateway.local"],
+    ["darwin", undefined],
+    ["win32", undefined],
+  ] as const)("uses the current proxy on %s when it is %s", async (platform, current) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    vi.stubEnv(platform === "win32" ? "OpenClaw_Proxy_Url" : "OPENCLAW_PROXY_URL", current);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
+      environmentValueSources: { OPENCLAW_PROXY_URL: platform === "darwin" ? "file" : "inline" },
+    });
+
+    await runNodeDaemonInstall({ force: true });
+
+    expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBe(current);
   });
 
   it.each([

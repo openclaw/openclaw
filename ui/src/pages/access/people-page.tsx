@@ -1,4 +1,5 @@
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
   type IrohEndpointKey,
@@ -10,11 +11,13 @@ import {
   usesMembership,
   type Membership,
 } from "../../lib/openclaw-id/membership.ts";
+import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
+import { DeviceRequest, readPendingDevice, type PendingDevice } from "./device-request.tsx";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -78,10 +81,14 @@ function memberRole(status: StatusResult): string {
   return status.connection?.kind === "member" ? status.connection.role : "";
 }
 
+const MEMBER_REFRESH_MS = 10_000;
+const PENDING_RETRY_MS = 5_000;
+
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = () => props.host;
   const motion = createPeopleMotion();
   const [state, setState] = createSignal<(StatusResult & { inventory?: Membership }) | null>(null);
+  const [pendingDevice, setPendingDevice] = createSignal<PendingDevice | null>(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -92,8 +99,51 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const [readError, setReadError] = createSignal<PeopleError | null>(null);
   let observer: ReturnType<typeof observePeople> | undefined;
   let disposed = false;
+  let pendingLookups = 0;
+  let pendingShown = 0;
+  let pendingFailure = 0;
+  let checksDevices = false;
+  let page: HTMLElement | undefined;
+  let pendingRow: HTMLElement | undefined;
+  const [pendingFailed, setPendingFailed] = createSignal(false);
+  const [viewer, setViewer] = createSignal<"owner" | "member" | null>(null);
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
+
+  // The only thing that decides whether the row shows. Whatever takes the row away takes its button
+  // too, so a keyboard user who is in it moves to the page, which every layout shows.
+  const waitingDevice = createMemo(() => {
+    const device = viewer() && !props.params?.member ? pendingDevice() : null;
+    if (!device && pendingRow?.contains(document.activeElement)) {
+      page?.focus({ preventScroll: true });
+    }
+    return device;
+  });
+
+  // Separate from the inventory, so neither waits for the other. Later answers win.
+  const checkPendingDevice = async () => {
+    const lookup = ++pendingLookups;
+    try {
+      const device = await readPendingDevice(host().bindRequest());
+      if (!disposed && lookup > pendingShown) {
+        pendingShown = lookup;
+        setPendingDevice(device);
+        if (lookup > pendingFailure) {
+          setPendingFailed(false);
+        }
+      }
+    } catch {
+      // A failed check says nothing about the request, so what is shown stays until one succeeds.
+      if (!disposed && lookup > pendingShown) {
+        pendingFailure = Math.max(pendingFailure, lookup);
+        setPendingFailed(true);
+      }
+    }
+  };
+  const refreshMembership = () => {
+    void checkPendingDevice();
+    return observer?.refresh();
+  };
 
   const read = async (isCurrent: () => boolean) => {
     try {
@@ -110,6 +160,11 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "member" ||
           summary.connection?.kind === "owner")
       ) {
+        if (!checksDevices) {
+          checksDevices = true;
+          setViewer(summary.connection?.kind === "member" ? "member" : "owner");
+          void checkPendingDevice();
+        }
         const inventory = await readMembership(
           gateway,
           summary.link,
@@ -171,14 +226,35 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   onSettled(() => {
     observer = observePeople(host(), read, () => {
       setState(null);
+      setPendingDevice(null);
+      // Answers from the old connection must not reach the new one.
+      pendingShown = pendingLookups;
+      setPendingFailed(false);
+      setViewer(null);
+      checksDevices = false;
       setError(null);
       setNotice(null);
       setReadError(null);
     });
+    const stopRequests = host().onEvent("openclawId.people.changed", (payload) => {
+      if (checksDevices && asNullableRecord(payload)?.activityOnly !== true) {
+        void checkPendingDevice();
+      }
+    });
     return () => {
       disposed = true;
+      stopRequests();
       observer?.dispose();
     };
+  });
+
+  // The Gateway tells only owners when people or requests change.
+  useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
+    enabled: () => latest(viewer) === "member",
+  });
+
+  useVisiblePoll(PENDING_RETRY_MS, () => void checkPendingDevice(), {
+    enabled: () => latest(pendingFailed),
   });
 
   const run = async <T,>(
@@ -334,7 +410,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       : undefined;
 
   return (
-    <section class="ocid-access">
+    <section class="ocid-access" tabindex={-1} ref={(element) => (page = element)}>
       <header class="ocid-access__header">
         <h1 class="plugin-page-title">Remote access</h1>
         <p class="ocid-access__hint">
@@ -512,6 +588,19 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         )}
       </Show>
+      <Show when={waitingDevice()}>
+        {(device) => (
+          <DeviceRequest
+            device={device()}
+            member={viewer() === "member"}
+            inventory={latest(state)?.inventory}
+            review={host().reviewDevice}
+            refresh={() => void refreshMembership()}
+            home={() => page}
+            mounted={(row) => (pendingRow = row)}
+          />
+        )}
+      </Show>
       <Show when={latest(state)?.inventory}>
         {(inventory) => (
           <Show
@@ -529,7 +618,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               host={host()}
               motion={motion}
               sandboxSetup={sandboxSetup}
-              refresh={() => observer?.refresh()}
+              refresh={refreshMembership}
             />
           </Show>
         )}

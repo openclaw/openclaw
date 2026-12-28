@@ -446,7 +446,7 @@ struct CommandSessionsScreen: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Capsule())
-                .disabled(!self.appModel.isOperatorGatewayConnected)
+                .disabled(!self.appModel.canStartNewChat)
                 .accessibilityIdentifier("Sessions.NewChat")
             }
         }
@@ -629,7 +629,7 @@ struct CommandSessionsScreen: View {
     // MARK: Data
 
     private var sourceSessions: [OpenClawChatSessionEntry] {
-        self.statusScope == .archived ? self.archived : self.sidebarModel.sessions
+        self.statusScope == .archived ? self.archived : self.sidebarModel.listedSessions
     }
 
     private func visibleSessions(mainSessionKey: String) -> [OpenClawChatSessionEntry] {

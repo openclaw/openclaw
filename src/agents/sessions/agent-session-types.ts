@@ -24,6 +24,13 @@ export const agentSessionRunWarmCompaction: unique symbol = Symbol(
   "openclaw.agent-session.run-warm-compaction",
 );
 
+/** Shows a compaction as started while its request waits for a summary already being written. */
+export const agentSessionAnnounceCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.announce-compaction",
+);
+
+export type AnnouncedCompaction = Disposable & { itemId: string; open: boolean };
+
 export const agentSessionRecoverPreparedCompaction: unique symbol = Symbol(
   "openclaw.agent-session.recover-prepared-compaction",
 );

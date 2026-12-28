@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenClawProtocol
 import SwiftUI
 import XCTest
 @testable import OpenClaw
@@ -24,13 +25,13 @@ private actor ChatSendHydrationGateway {
     private(set) var bundledHistoryMaxBytes: [Int] = []
     private var releaseStarted: XCTestExpectation?
     private var heldRelease: (GatewayTestWebSocketTask, String)?
+    private var omitsConfig = false
     private var agentsStarted: XCTestExpectation?
     private var heldAgents: (GatewayTestWebSocketTask, String)?
     private var holdNextHealth = false
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
     private var healthEntered: CheckedContinuation<Void, Never>?
-    private var nextHealth: XCTestExpectation?
     private var messages: [SentMessage] = []
     private let acknowledgesStartedRun: Bool
     private var runCompleted = false
@@ -111,6 +112,10 @@ private actor ChatSendHydrationGateway {
         self.agentsStarted = started
     }
 
+    func setOmitsConfig(_ omits: Bool) {
+        self.omitsConfig = omits
+    }
+
     func releaseAgents() throws {
         let (socket, id) = try XCTUnwrap(self.heldAgents)
         self.heldAgents = nil
@@ -128,11 +133,10 @@ private actor ChatSendHydrationGateway {
         await withCheckedContinuation { self.healthEntered = $0 }
     }
 
-    func releaseHealth(ok: Bool = true, nextHealth: XCTestExpectation? = nil) throws {
+    func releaseHealth(ok: Bool = true) throws {
         self.healthReleased = true
         guard let (socket, id) = self.heldHealth else { return }
         self.heldHealth = nil
-        self.nextHealth = nextHealth
         try self.respond(socket: socket, id: id, payload: ["ok": ok])
     }
 
@@ -168,8 +172,6 @@ private actor ChatSendHydrationGateway {
         var payload: [String: Any]
         switch method {
         case "health":
-            self.nextHealth?.fulfill()
-            self.nextHealth = nil
             if self.holdNextHealth {
                 self.holdNextHealth = false
                 self.heldHealth = (socket, id)
@@ -213,7 +215,7 @@ private actor ChatSendHydrationGateway {
         case "models.list":
             payload = ["models": []]
         case "config.get":
-            payload = ["config": ["session": ["scope": "per-sender", "mainKey": "main"]]]
+            payload = self.omitsConfig ? [:] : ["config": ["session": ["scope": "per-sender", "mainKey": "main"]]]
         case "agents.list" where self.agentsStarted != nil:
             self.heldAgents = (socket, id)
             self.agentsStarted?.fulfill()
@@ -982,9 +984,7 @@ final class ChatSendHydrationTests: XCTestCase {
         app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
         app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
         XCTAssertTrue(app.isOperatorGatewayConnected)
-        let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
-        try await fixture.releaseHealth(ok: false, nextHealth: monitor)
-        await self.fulfillment(of: [monitor], timeout: 3)
+        try await fixture.releaseHealth(ok: false)
 
         let pending = expectation(description: "The first activation is waiting for its agent list")
         await fixture.holdNextAgents(pending)
@@ -992,12 +992,35 @@ final class ChatSendHydrationTests: XCTestCase {
         await self.fulfillment(of: [pending], timeout: 3)
         app.setScenePhase(.inactive)
         app.setScenePhase(.active)
+        XCTAssertTrue(app.isGatewayOverviewStale)
         await app.refreshGatewayOverviewIfConnected()
         XCTAssertEqual(app.chatSessionRoutingContract, "per-sender|main|main")
+        app.setScenePhase(.inactive)
+        app.setScenePhase(.active)
+        XCTAssertFalse(app.isGatewayOverviewStale)
 
         try await fixture.releaseAgents()
         await earlier.value
         XCTAssertEqual(app.chatSessionRoutingContract, "per-sender|main|main")
+        app.setScenePhase(.background)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertTrue(app.isGatewayOverviewStale)
+        app.setScenePhase(.active)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertFalse(app.isGatewayOverviewStale)
+        await fixture.setOmitsConfig(true)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertTrue(app.isGatewayOverviewStale)
+        await fixture.setOmitsConfig(false)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertFalse(app.isGatewayOverviewStale)
+        await app.handleOperatorGatewayServerEvent(EventFrame(
+            type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": ["agents.entries"]])))
+        XCTAssertTrue(app.isGatewayOverviewStale)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertFalse(app.isGatewayOverviewStale)
+        app.prepareForGatewayConnect(stableID: "other")
+        XCTAssertTrue(app.isGatewayOverviewStale)
     }
 
     func testDefaultAgentHydrationPreservesAcceptedSend() async throws {
