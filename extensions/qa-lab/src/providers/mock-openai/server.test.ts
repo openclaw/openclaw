@@ -1329,6 +1329,18 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      const redelivery = options("pending-redelivery");
+      findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], redelivery), "wait");
+      expect(await openAiReply(server, [resumed], redelivery)).toBe(marker);
+      const premature = options("premature-wait");
+      const unordered = await respondOpenAi(
+        server,
+        userInputs(compactionPrompt, wait, exec, pending, wait, resumed),
+        premature,
+      );
+      expectNoTool(unordered);
+      expect(outputText(unordered)).toBe("");
+      expect(await openAiReply(server, [resumed], premature)).not.toBe(marker);
       const concurrent = options("concurrent");
       const poll = async (input: typeof running) => {
         const call = findToolCall(await respondOpenAi(server, input, concurrent), "wait");

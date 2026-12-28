@@ -236,7 +236,7 @@ function findGeneratedCodeModeWaitTarget(
     if (isDeepStrictEqual(readPendingTarget(item), args)) {
       const target = findToolCallByCallId(input.slice(0, i), item.call_id);
       if (target && isGeneratedCodeModeExecCall(target)) {
-        return { root: target, last: input.lastIndexOf(toolCall), args };
+        return { root: target, wait: toolCall, args };
       }
     }
   }
@@ -422,6 +422,7 @@ function conflictsWithToolPlan(
     }
     if (expected.plannedToolName === "wait") {
       return (
+        unseen?.has(plan.plannedToolCallId) === true ||
         call.name !== "wait" ||
         !isDeepStrictEqual(readWaitArguments(call), expected.plannedToolArgs)
       );
@@ -454,7 +455,11 @@ function conflictsWithToolPlan(
 
 function readEchoedWaits(
   input: ResponsesInputItem[],
-  chain: NonNullable<ReturnType<typeof findGeneratedCodeModeWaitTarget>>,
+  chain: {
+    root: ResponsesInputItem;
+    args: NonNullable<ReturnType<typeof readWaitArguments>>;
+    wait?: ResponsesInputItem;
+  },
 ) {
   // Other tools can be polled in this turn. A pending receipt and its call
   // must agree on the target before either can link the next wait.
@@ -522,8 +527,8 @@ function readEchoedWaits(
     }
   }
   const waits = [...polls.values()].slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
-  const matchedWait = waits.find((poll) => poll.plannedToolCallId === input[chain.last]?.call_id);
-  return matchedWait ? { matchedWait, waits } : null;
+  const matchedWait = waits.find((poll) => poll.plannedToolCallId === chain.wait?.call_id);
+  return chain.wait && !matchedWait ? null : { matchedWait, waits };
 }
 
 export function readScenarioToolCompletion(
@@ -601,7 +606,9 @@ export function readScenarioToolCompletion(
             : {}),
         }
       : undefined;
-  const recovered = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : undefined;
+  const pending = pendingWaitTarget(codeModeControlJson);
+  const replay = chain ?? (rootCall && pending && { root: rootCall, args: pending });
+  const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
   // Use the same validation for an in-memory plan and one rebuilt from a replay.
   const validationPlan =
     plan ?? (echoedPlan && { ...echoedPlan, plannedToolArgs: completedTool?.args, ...recovered });
@@ -612,7 +619,7 @@ export function readScenarioToolCompletion(
   const changedTarget =
     expectedTarget &&
     codeModeControlJson?.status === "waiting" &&
-    !isDeepStrictEqual(pendingWaitTarget(codeModeControlJson), expectedTarget);
+    !isDeepStrictEqual(pending, expectedTarget);
   return {
     rawToolOutput,
     hasCodeModeControlOutput,
