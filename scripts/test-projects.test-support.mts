@@ -803,6 +803,7 @@ const MARKDOWN_RENDER_CHUNKING_TEST_TARGETS = [
 ];
 const SOURCE_TEST_TARGETS = new Map([
   ...PRECISE_SOURCE_TEST_TARGETS,
+  [EVERY_FILE_VITEST_CONFIG, ["test/scripts/ci-scheduled-coverage.test.ts"]],
   [
     "src/agents/live-provider-owner.ts",
     [
@@ -1075,7 +1076,7 @@ const RUNNABLE_VITEST_CONFIG_TARGETS = new Set([
   "ui/vitest.config.ts",
   "vitest.config.ts",
   DEFAULT_VITEST_CONFIG,
-  ...Object.values(VITEST_CONFIG_BY_KIND).filter((config) => config !== EVERY_FILE_VITEST_CONFIG),
+  ...Object.values(VITEST_CONFIG_BY_KIND),
   ...fullSuiteVitestShards.flatMap((shard) => [shard.config, ...shard.projects]),
 ]);
 export const CHANNEL_CONTRACT_CONFIG_PATTERNS = new Map<string, readonly string[]>([
