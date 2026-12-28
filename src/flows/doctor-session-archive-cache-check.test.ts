@@ -123,6 +123,23 @@ it("preserves shared host cache for named profiles but cleans default profile", 
   await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("keeps the selected profile in the repair hint", async () => {
+  for (const [profile, command] of [
+    ["work", "openclaw --profile work doctor --fix"],
+    ["default", "openclaw --profile default doctor --fix"],
+    [undefined, "openclaw doctor --fix"],
+  ] as const) {
+    const findings = await check.detect({
+      ...ctx,
+      mode: "lint",
+      env: { OPENCLAW_STATE_DIR: root, ...(profile ? { OPENCLAW_PROFILE: profile } : {}) },
+    });
+    expect(findings).toMatchObject([
+      { fixHint: expect.stringContaining(`Run \`${command}\` to remove recognized cache files`) },
+    ]);
+  }
+});
+
 it.each(["tmp", "..owned"])("cleans state-owned cache under %s", async (component) => {
   const isolatedState = await fs.mkdtemp(path.join(tmpdir(), "isolated-state-fallback-"));
   try {
