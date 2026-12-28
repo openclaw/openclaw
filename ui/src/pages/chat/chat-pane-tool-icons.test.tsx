@@ -278,16 +278,14 @@ it("refreshes retained tool artwork when Worked reopens after reconnect", async 
   await waitForSolid(() => counts(1));
   row()!.click();
   await waitForSolid(() => counts(2, 1));
-  expect(icon()).not.toBeNull();
-  expect(row()?.getAttribute("aria-expanded")).toBe("true");
+  expect(row()?.contains(icon()) && row()?.ariaExpanded).toBe("true");
   work()!.click();
   await waitForSolid(() => expect(row()).toBeNull());
   reconnect(fixture);
   await vi.dynamicImportSettled();
   counts(2, 1);
   work()!.click();
-  await waitForSolid(() => expect(row()?.getAttribute("aria-expanded")).toBe("true"));
-  await waitForSolid(() => expect(icon()).not.toBeNull());
+  await waitForSolid(() => expect(row()?.contains(icon()) && row()?.ariaExpanded).toBe("true"));
   counts(3, 2);
 });
 

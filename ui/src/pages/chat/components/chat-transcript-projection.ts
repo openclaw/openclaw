@@ -186,6 +186,7 @@ export function projectChatTranscript(
     searchFiltering,
   );
   const chatItems = snapshot.items;
+  state.transcriptRenderContext.artworkFrame = chatItems;
   const activeInputRunId =
     props.runActive && !props.runFinishing
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
@@ -279,7 +280,7 @@ export function projectChatTranscript(
   const toggleToolCardExpanded = (id: string, expanded?: boolean, item?: MessageGroup) => {
     if (!expanded) {
       const groups = item ? [item] : transcriptChain.workGroups.find((g) => g.key === id)?.groups;
-      props.pluginToolIcons?.reveal?.(groups ?? [], chatItems);
+      props.pluginToolIcons?.reveal?.(groups ?? [], state.transcriptRenderContext.artworkFrame!);
     }
     toggleExpansionState(expandedToolCards, id, expanded);
   };
