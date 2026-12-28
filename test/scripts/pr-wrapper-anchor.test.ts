@@ -329,6 +329,7 @@ exec "$anchor/scripts/pr" "$@"
       expect(result.stderr).toContain("running wrapper code materialized from");
       expect(result.stderr).toContain(reachedPrepare);
       expect(fixture.gitText(["rev-parse", binding])).toBe(retained);
+      collectFinishedDependencies(fixture);
       expect(matchingEntries(fixture.root, ANCHOR_PREFIX)).toEqual([]);
     },
   );
