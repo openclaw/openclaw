@@ -14,7 +14,10 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigReferences,
 } from "./shared/config-flow-steps.js";
-import { containsAuthoredInclude } from "./shared/include-migration-ownership.js";
+import {
+  canRepairMainConfig,
+  containsAuthoredInclude,
+} from "./shared/include-migration-ownership.js";
 import { migrateLegacyConfig } from "./shared/legacy-config-migrate.js";
 
 type ConfigSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshot>>;
@@ -74,7 +77,8 @@ export function planLegacyConfigWithPluginContracts(
 
   if (
     hasAuthoredIncludes &&
-    !resolveConfigIncludeWriteBoundary({ snapshot: configSnapshot, nextConfig })
+    !resolveConfigIncludeWriteBoundary({ snapshot: configSnapshot, nextConfig }) &&
+    !canRepairMainConfig(configSnapshot, nextConfig)
   ) {
     return undefined;
   }

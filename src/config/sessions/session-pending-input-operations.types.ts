@@ -95,6 +95,12 @@ export type PendingInputCustodyGrant = {
   authority?: SessionPendingInputAuthorityFacts;
 };
 
+export type PendingInputMutationGuard = (
+  stage: "transaction" | "commit",
+  facts: PendingInputCustodyGrant,
+  assertSourceCurrent: () => void,
+) => void;
+
 export function readPendingInputMutationReceipt(
   facts: unknown,
 ): PendingInputMutationReceipt | undefined {

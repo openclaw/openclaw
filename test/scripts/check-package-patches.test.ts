@@ -67,7 +67,8 @@ it.each([
   ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
   ["matrix-js-sdk@42.4.1", "patches/matrix-js-sdk@42.4.1.patch"],
   ["matrix-js-sdk@43.0.0", "patches/matrix-js-sdk@43.0.0.patch"],
-  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0-other.patch"],
+  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
+  ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0-other.patch"],
   ["tinyglobby@0.2.16", "patches/tinyglobby@0.2.16.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17-other.patch"],
 ])("rejects unapproved workspace patch %s -> %s", (specifier, patchPath) => {

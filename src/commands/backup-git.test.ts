@@ -215,6 +215,22 @@ describe("Git backup command agent selection", () => {
     },
   );
 
+  it.each(["", "   "])("rejects blank --ref %j before Git verification or restore", async (ref) => {
+    const options = { global: true, ref };
+    const error = { name: "ExpectedCliError", message: "--ref must not be blank" };
+    await expect(verify(options)).rejects.toMatchObject(error);
+    await expect(restore({ ...options, target: "restored.sqlite" })).rejects.toMatchObject(error);
+    expect(mocks.verifyGitBackupRef).not.toHaveBeenCalled();
+    expect(mocks.restoreGitBackupRef).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "HEAD~1"])("passes through Git backup ref %j", async (ref) => {
+    await verify({ global: true, ref });
+    await restore({ global: true, ref, target: "restored.sqlite" });
+    expect(mocks.verifyGitBackupRef).toHaveBeenCalledWith(expect.objectContaining({ ref }));
+    expect(mocks.restoreGitBackupRef).toHaveBeenCalledWith(expect.objectContaining({ ref }));
+  });
+
   it.each(["success", "failure", "uncertain"] as const)(
     "retains backup custody through artifact and outcome settlement: %s",
     async (outcome) => {
