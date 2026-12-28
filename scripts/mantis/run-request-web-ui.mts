@@ -45,8 +45,6 @@ try {
 assertPodmanProofStorage();
 const output = path.resolve(outputArg);
 mkdirSync(path.dirname(output), { recursive: true });
-mkdirSync(output);
-chmodSync(output, 0o777);
 const scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
 const name = `mantis-candidate-${randomUUID()}`;
 const observer = `mantis-observer-${randomUUID()}`;
@@ -72,6 +70,8 @@ function container(args: string[], options: { input?: Buffer; timeout?: number }
 const ownedContainers: string[] = [];
 try {
   const exportUiBundle = prepareUiBundleReader(scratch);
+  mkdirSync(output);
+  chmodSync(output, 0o777);
   ownedContainers.push(observer, name);
   container([
     "create",
