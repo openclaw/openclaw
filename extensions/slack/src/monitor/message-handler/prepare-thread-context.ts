@@ -453,7 +453,7 @@ export async function resolveSlackThreadContextData(params: {
         }
         const retained = Boolean(
           historyMsg.files?.length ||
-          historyMsg.attachments?.length ||
+          historyMsg.attachments?.some((attachment) => attachment.is_share === true) ||
           remainingMessageIds?.has(historyMsg.ts),
         );
         const index = retained ? reusedHistoryParts.push(formatted) - 1 : reusedHistoryParts.length;
