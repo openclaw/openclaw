@@ -891,7 +891,7 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
-  it("preserves the provider dispatch window under a short first-event watchdog", async () => {
+  it("bypasses optional provider capacity waiting under a short first-event watchdog", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const payload = { input: "short first-event window", model: model.id };
     const capacity = createDeferred();
@@ -903,31 +903,32 @@ describe("provider prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      setTimeout(() => controller.abort(watchdogReason), 1_000);
+      const watchdog = setTimeout(() => controller.abort(watchdogReason), 1_000);
+      let done = false;
       const pending = submitProviderPrompt(payload, {
         signal: controller.signal,
         firstEventTimeoutMs: 1_000,
+      }).then(() => {
+        done = true;
       });
       const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
 
-      await vi.advanceTimersByTimeAsync(749);
-      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
-      expect(worker).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toBeDefined();
-
-      // The optional capacity wait must expire before the watchdog so inline
-      // preparation leaves a real dispatch window for a fast provider.
-      expect(performance.now() - startedAt).toBe(750);
+      // Keeping ordinary admission must not spend a short watchdog window on
+      // an optional capacity wait before inline preparation and dispatch.
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
       expect(controller.signal.aborted).toBe(false);
-      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
       expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
       expect(state.lastAttempt?.digest).toBe(
         vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
       );
+      clearTimeout(watchdog);
       await settled;
     } finally {
+      await vi.advanceTimersByTimeAsync(2_000);
       capacity.resolve();
       worker.mockRestore();
       vi.useRealTimers();
@@ -959,9 +960,9 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
-  it("caps provider capacity waiting by the remaining turn deadline", async () => {
+  it("bypasses optional provider capacity waiting when the turn deadline is too short for the wait window", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
-    const payload = { input: "turn deadline bounded provider", model: model.id };
+    const payload = { input: "short turn deadline provider", model: model.id };
     const capacity = createDeferred();
     const worker = vi
       .spyOn(promptPool(), "run")
@@ -970,22 +971,59 @@ describe("provider prompt worker capacity handling", () => {
     try {
       const startedAt = performance.now();
       const turnDeadlineAtMs = Date.now() + 1_000;
+      let done = false;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 30_000,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+      }).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Keep ordinary admission, but do not spend the one-second turn on an
+      // optional capacity wait before inline preparation and provider dispatch.
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      expect(state.lastAttempt?.digest).toBe(
+        vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
+      );
+      await settled;
+    } finally {
+      await vi.advanceTimersByTimeAsync(2_000);
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the full provider capacity wait when the remaining turn budget absorbs it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "affordable turn deadline provider", model: model.id };
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 2_250;
       const pending = submitProviderPrompt(payload, {
         firstEventTimeoutMs: 30_000,
         getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
       });
       const settled = Promise.allSettled([pending]);
-      await vi.advanceTimersByTimeAsync(0);
-
+      await vi.advanceTimersByTimeAsync(1_999);
       expect(worker).toHaveBeenCalledTimes(1);
-      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
-
-      await vi.advanceTimersByTimeAsync(749);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+
       await vi.advanceTimersByTimeAsync(1);
       await pending;
 
-      expect(performance.now() - startedAt).toBe(750);
+      expect(performance.now() - startedAt).toBe(2_000);
       expect(Date.now()).toBe(turnDeadlineAtMs - 250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
@@ -1153,7 +1191,7 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
-  it("stops waiting on turn cancellation during a short first-event window", async () => {
+  it("stops waiting on turn cancellation before provider fallback", async () => {
     const payload = { input: "short window cancellation", model: model.id };
     const capacity = createDeferred();
     const controller = new AbortController();
@@ -1165,7 +1203,7 @@ describe("provider prompt worker capacity handling", () => {
     try {
       const pending = submitProviderPrompt(payload, {
         signal: controller.signal,
-        firstEventTimeoutMs: 1_000,
+        firstEventTimeoutMs: 30_000,
       });
       const outcome = Promise.allSettled([pending]);
       await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
@@ -1606,9 +1644,9 @@ describe("history prompt worker capacity handling", () => {
     }
   });
 
-  it("caps history capacity waiting by the remaining turn deadline", async () => {
+  it("bypasses optional history capacity waiting when the turn deadline is too short for the wait window", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
-    const messages = historyMessages(3, "turn deadline history");
+    const messages = historyMessages(3, "short turn deadline history");
     vi.mocked(fingerprintMessage).mockClear();
     const capacity = createDeferred();
     const worker = vi
@@ -1628,18 +1666,56 @@ describe("history prompt worker capacity handling", () => {
       const settled = Promise.allSettled([pending]);
       await vi.advanceTimersByTimeAsync(0);
 
+      // Keep ordinary admission while leaving the one-second turn available
+      // for inline history preparation and provider dispatch.
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(0);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toMatch(/budget expired; preparing locally/);
+      expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
+      await settled;
+    } finally {
+      await vi.advanceTimersByTimeAsync(2_000);
+      capacity.resolve();
+      worker.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
-      await vi.advanceTimersByTimeAsync(749);
-      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+  it("keeps the full history capacity wait when the remaining turn budget absorbs it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const messages = historyMessages(3, "affordable turn deadline history");
+    vi.mocked(fingerprintMessage).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 2_250;
+      let done = false;
+      const pending = preparePromptCacheHistory(messages, undefined, false, turnDeadlineAtMs).then(
+        () => {
+          done = true;
+        },
+      );
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(worker).toHaveBeenCalledTimes(1);
       expect(done).toBe(false);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
       await pending;
 
       expect(done).toBe(true);
-      expect(performance.now() - startedAt).toBe(750);
+      expect(performance.now() - startedAt).toBe(2_000);
       expect(Date.now()).toBe(turnDeadlineAtMs - 250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);

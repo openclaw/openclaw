@@ -87,6 +87,7 @@ const workerHandles = new Map<number, Worker>();
 const cleanupCallbacks = new Set<() => void>();
 let activeScenario: string | undefined;
 let scenarioStartedAt = 0;
+let providerResponseDelayMs = 0;
 
 function roundedMs(value: number): number {
   return Math.round(value * 10) / 10;
@@ -119,6 +120,7 @@ function resetCounters() {
   counters.inlineProvider = 0;
   counters.inlineHistory = 0;
   counters.providerRequests = 0;
+  providerResponseDelayMs = 0;
   workerTaskEvents = [];
   promptSubmissions.length = 0;
 }
@@ -382,7 +384,15 @@ describe("gateway prompt worker capacity behavior", () => {
       }),
       respond: async () => {
         counters.providerRequests++;
-        traceEvent("provider_request", { count: counters.providerRequests });
+        traceEvent("provider_request", {
+          count: counters.providerRequests,
+          replyDelayMs: providerResponseDelayMs,
+        });
+        if (providerResponseDelayMs > 0) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, providerResponseDelayMs);
+          });
+        }
         return "Gateway worker capacity reply.";
       },
     });
@@ -623,7 +633,8 @@ describe("gateway prompt worker capacity behavior", () => {
         );
         resetCounters();
         await patchAgentTimeoutSeconds(1);
-        beginScenario("D", { timeoutSeconds: 1 });
+        beginScenario("D", { timeoutSeconds: 1, providerReplyDelayMs: 400 });
+        providerResponseDelayMs = 400;
         try {
           const blocker = await startBudgetBlocker();
           try {
@@ -665,23 +676,23 @@ describe("gateway prompt worker capacity behavior", () => {
             );
             expect(historySubmissions).toHaveLength(1);
             const historySubmission = historySubmissions[0]!;
-            // The first admission of sealed history is not capped by the
-            // two-second capacity window; the wait itself is bounded by the
-            // remaining turn deadline.
+            // Ordinary admission is kept, but a one-second turn must not spend
+            // its budget waiting for capacity before inline preparation and a
+            // provider whose response headers arrive after 400 ms.
             expect(historySubmission.timeoutMs).toBeUndefined();
-            expect(performance.now() - refusedAt).toBeLessThan(1_800);
-            // The provider prompt also attempts its ordinary first admission
-            // without an execution timeout; with the short-turn wait budget
-            // spent it must fall back inline instead of waiting again.
+            expect(counters.inlineProvider).toBe(1);
+            expect(performance.now() - refusedAt).toBeLessThan(1_000);
             const providerSubmissions = promptSubmissions.filter(
               (entry) => entry.kind === "provider",
             );
             expect(providerSubmissions).toHaveLength(1);
             expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
           } finally {
+            providerResponseDelayMs = 0;
             blocker.release();
           }
         } finally {
+          providerResponseDelayMs = 0;
           await patchAgentTimeoutSeconds(30);
         }
       }, 90_000);

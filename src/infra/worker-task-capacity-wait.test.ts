@@ -79,17 +79,24 @@ describe("runSessionReadWithCapacityWait", () => {
       "overloaded",
       { capacityAvailable: capacity.promise },
     );
-    const controller = new AbortController();
+    const firstController = new AbortController();
+    const cancelController = new AbortController();
+    const firstRemove = vi.spyOn(firstController.signal, "removeEventListener");
+    const cancelRemove = vi.spyOn(cancelController.signal, "removeEventListener");
     const abortReason = new Error("waiter aborted");
     let firstRuns = 0;
     let secondRuns = 0;
     let cancelledRuns = 0;
 
     try {
-      const first = runSessionReadWithCapacityWait(() => {
-        firstRuns += 1;
-        return Promise.reject(refusal);
-      }, 20);
+      const first = runSessionReadWithCapacityWait(
+        () => {
+          firstRuns += 1;
+          return Promise.reject(refusal);
+        },
+        20,
+        firstController.signal,
+      );
       const second = runSessionReadWithCapacityWait(() => {
         secondRuns += 1;
         return secondRuns === 1 ? Promise.reject(refusal) : Promise.resolve("second-ok");
@@ -100,25 +107,33 @@ describe("runSessionReadWithCapacityWait", () => {
           return Promise.reject(refusal);
         },
         500,
-        controller.signal,
+        cancelController.signal,
       );
 
       await vi.advanceTimersByTimeAsync(0);
       expect(attachments()).toBe(1);
 
+      const firstRejection = expect(first).rejects.toBe(refusal);
       await vi.advanceTimersByTimeAsync(25);
-      await expect(first).rejects.toBe(refusal);
+      await firstRejection;
       expect(firstRuns).toBe(1);
+      expect(firstRemove).toHaveBeenCalledTimes(1);
 
-      controller.abort(abortReason);
-      await expect(cancelled).rejects.toBe(abortReason);
+      const cancelledRejection = expect(cancelled).rejects.toBe(abortReason);
+      cancelController.abort(abortReason);
+      await cancelledRejection;
       expect(cancelledRuns).toBe(1);
+      expect(cancelRemove).toHaveBeenCalledTimes(1);
       expect(attachments()).toBe(1);
 
       capacity.resolve();
       await expect(second).resolves.toBe("second-ok");
       expect(secondRuns).toBe(2);
       expect(attachments()).toBe(1);
+      // Notification settlement must not run the expired or cancelled
+      // waiters' cleanup a second time.
+      expect(firstRemove).toHaveBeenCalledTimes(1);
+      expect(cancelRemove).toHaveBeenCalledTimes(1);
     } finally {
       capacity.resolve();
       thenSpy.mockRestore();

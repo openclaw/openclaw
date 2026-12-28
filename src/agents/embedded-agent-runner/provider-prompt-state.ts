@@ -367,7 +367,10 @@ async function recordProviderPrompt(params: {
         : (params.getTurnDeadlineAtMs() ?? Number.POSITIVE_INFINITY) -
           Date.now() -
           PROVIDER_DISPATCH_RESERVE_MS;
-    return Math.min(SESSION_READ_CAPACITY_WAIT_MS, firstEventBudget, turnBudget);
+    const remainingBudget = Math.min(firstEventBudget, turnBudget);
+    // Optional backpressure is only safe when the caller can absorb the whole
+    // wait window; otherwise keep ordinary admission and fail inline at once.
+    return remainingBudget >= SESSION_READ_CAPACITY_WAIT_MS ? SESSION_READ_CAPACITY_WAIT_MS : 0;
   };
   let payload;
   if (inputBytes === undefined) {
@@ -776,14 +779,15 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
-  const capacityWaitDeadline =
+  const remainingTurnBudget =
     turnDeadlineAtMs === undefined
-      ? performance.now() + SESSION_READ_CAPACITY_WAIT_MS
-      : performance.now() +
-        Math.min(
-          SESSION_READ_CAPACITY_WAIT_MS,
-          Math.max(0, turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS),
-        );
+      ? Number.POSITIVE_INFINITY
+      : turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
+  // Do not spend a short turn on optional backpressure; ordinary admission
+  // still runs and a capacity refusal falls back inline immediately.
+  const capacityWaitDeadline =
+    performance.now() +
+    (remainingTurnBudget >= SESSION_READ_CAPACITY_WAIT_MS ? SESSION_READ_CAPACITY_WAIT_MS : 0);
   // Preserve the sealed-history contract from #173913: ordinary admission
   // still prepares off-thread, cancellation aborts without local fallback,
   // and non-capacity worker failures warn and keep requests available. Only
