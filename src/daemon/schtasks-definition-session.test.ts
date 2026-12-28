@@ -24,8 +24,14 @@ function fixture(source: string, ...argv: string[]) {
   vi.mocked(spawn).mockImplementationOnce((_exe, args) => {
     const script = Buffer.from(String(args.at(-1)), "base64").toString("utf16le");
     expect(script.match(/\$service\.Connect\(\)/gu)).toHaveLength(1);
-    expect(script).toContain("$folder.GetTasks(1)");
-    expect(script).toContain("$folder.GetFolders(0)");
+    if (script.includes("Read-SelectedTask")) {
+      expect(script).toContain("$folder.GetTask($taskName)");
+      expect(script).toContain("$cause.HResult -in @(-2147024894,-2147024893)");
+      expect(script).not.toContain("$folder.GetTasks(");
+    } else {
+      expect(script).toContain("$folder.GetTasks(1)");
+      expect(script).toContain("$folder.GetFolders(0)");
+    }
     expect(script.indexOf("Write-Snapshot 'OPEN'")).toBeLessThan(
       script.indexOf("[Console]::In.ReadLine()"),
     );
@@ -44,6 +50,36 @@ function fixture(source: string, ...argv: string[]) {
     expect(spawn).toHaveBeenCalledTimes(1);
   };
 }
+
+it.each(["missing", "appeared", "different", "duplicate"] as const)(
+  "checks a %s named registration twice on one connection",
+  async (result) => {
+    const name = "Example\\Selected Task";
+    const row = { taskPath: name, actions: [], state: null };
+    const closing =
+      result === "missing"
+        ? []
+        : result === "different"
+          ? [{ ...row, taskPath: "Other" }]
+          : result === "duplicate"
+            ? [row, row]
+            : [row];
+    const settled = fixture(
+      "process.stdout.write('OPEN []\\n'); process.stdin.once('data', chunk => " +
+        "process.stdout.write(chunk.toString().trim() + ' ' + process.argv[1] + '\\n'));",
+      JSON.stringify(closing),
+    );
+    const session = await openScheduledTaskDefinitionSession(performance.now() + 5_000, name);
+    expect(session.tasks).toEqual([]);
+    const current = session.readClosing();
+    if (result === "different" || result === "duplicate") {
+      await expect(current).rejects.toMatchObject({ cause: { kind: "invalid-response" } });
+    } else {
+      await expect(current).resolves.toEqual(closing);
+    }
+    settled();
+  },
+);
 
 it("rechecks registrations through one acknowledged child after the local reads", async () => {
   const file = path.join(tempDirs.make("scheduler-session-"), "registrations.json");

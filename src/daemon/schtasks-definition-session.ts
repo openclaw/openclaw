@@ -12,8 +12,10 @@ import {
   awaitWithinDeadline,
   scheduleAbsoluteDeadline,
 } from "../utils/absolute-deadline.js";
+import { normalizeWindowsTaskIdentity } from "./constants.js";
 import {
   decodeScheduledTaskList,
+  MISSING_TASK_HRESULTS,
   readSchedulerTaskScript,
   READ_SCHEDULER_FOLDER,
   ScheduledTaskInspectionError,
@@ -23,19 +25,36 @@ import { resolveServiceManagerEnv } from "./service-process-env.js";
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const CHILD_CLOSE_GRACE_MS = 1_000;
-const script = [
-  "$ErrorActionPreference='Stop'",
-  "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
-  readSchedulerTaskScript(true),
-  READ_SCHEDULER_FOLDER,
-  "function Write-Snapshot($tag) { $rows=@(Read-Folder ($service.GetFolder('\\'))); $json=ConvertTo-Json -InputObject $rows -Depth 4 -Compress; [Console]::Out.WriteLine($tag+' '+$json); [Console]::Out.Flush() }",
-  "try {",
-  "$service=New-Object -ComObject 'Schedule.Service'; $service.Connect()",
-  "Write-Snapshot 'OPEN'",
-  "$ack=[Console]::In.ReadLine(); if($ack -cnotmatch '^CLOSE [0-9a-f-]{36}$'){ exit 3 }",
-  "Write-Snapshot $ack; exit 0",
-  "} catch { [Console]::Out.WriteLine('ERROR '+[int]$_.Exception.HResult); exit 2 }",
-].join("\n");
+
+function snapshotScript(taskName?: string) {
+  const selection =
+    taskName === undefined
+      ? READ_SCHEDULER_FOLDER
+      : [
+          `$taskName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(taskName, "utf8").toString("base64")}'))`,
+          "function Read-SelectedTask {",
+          "$folder=$service.GetFolder('\\')",
+          "try { $task=$folder.GetTask($taskName) } catch {",
+          "$cause=$_.Exception; while($null -ne $cause.InnerException){$cause=$cause.InnerException}",
+          `if($cause.HResult -in @(${[...MISSING_TASK_HRESULTS].join(",")})){return}; throw`,
+          "}; Read-Task $task }",
+        ].join("\n");
+  const read =
+    taskName === undefined ? "Read-Folder ($service.GetFolder('\\'))" : "Read-SelectedTask";
+  return [
+    "$ErrorActionPreference='Stop'",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    readSchedulerTaskScript(true),
+    selection,
+    `function Write-Snapshot($tag) { $rows=@(${read}); $json=ConvertTo-Json -InputObject $rows -Depth 4 -Compress; [Console]::Out.WriteLine($tag+' '+$json); [Console]::Out.Flush() }`,
+    "try {",
+    "$service=New-Object -ComObject 'Schedule.Service'; $service.Connect()",
+    "Write-Snapshot 'OPEN'",
+    "$ack=[Console]::In.ReadLine(); if($ack -cnotmatch '^CLOSE [0-9a-f-]{36}$'){ exit 3 }",
+    "Write-Snapshot $ack; exit 0",
+    "} catch { [Console]::Out.WriteLine('ERROR '+[int]$_.Exception.HResult); exit 2 }",
+  ].join("\n");
+}
 
 function inspectionFailure(diagnostic: ServiceInspectionDiagnostic) {
   return new ScheduledTaskInspectionError({ status: "unknown", detail: "", diagnostic });
@@ -82,14 +101,14 @@ async function* readFrames(stdout: Readable) {
   }
 }
 
-export async function openScheduledTaskDefinitionSession(deadline: number) {
+export async function openScheduledTaskDefinitionSession(deadline: number, taskName?: string) {
   const executable = getWindowsPowerShellExePath(process.env, deadline);
   const budgetMs = Math.floor(deadline - performance.now());
   const timeout = () => inspectionFailure({ kind: "timeout", timeoutMs: Math.max(0, budgetMs) });
   if (budgetMs < 1) {
     throw timeout();
   }
-  const child = spawn(executable, buildEncodedPowerShellArgs(script), {
+  const child = spawn(executable, buildEncodedPowerShellArgs(snapshotScript(taskName)), {
     env: resolveServiceManagerEnv(),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -192,7 +211,16 @@ export async function openScheduledTaskDefinitionSession(deadline: number) {
         throw invalid();
       }
       const batch = decodeScheduledTaskList(value);
-      if (!batch) {
+      if (
+        !batch ||
+        (taskName !== undefined &&
+          (batch.length > 1 ||
+            batch.some(
+              (task) =>
+                normalizeWindowsTaskIdentity(task.taskPath ?? "") !==
+                normalizeWindowsTaskIdentity(taskName),
+            )))
+      ) {
         throw invalid();
       }
       if (pass === "closing") {
