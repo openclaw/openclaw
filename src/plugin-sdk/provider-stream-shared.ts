@@ -34,7 +34,10 @@ import {
   type GoogleThinkingInputLevel,
 } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
-import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  REASONING_GENERATION_KEYS,
+  streamWithPayloadPatch,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -473,9 +476,9 @@ export function retainOpenAICompatibleReasoningOptions(
   source: unknown = payload.reasoning,
 ) {
   const options = { ...asOptionalRecord(source) };
-  delete options.enabled;
-  delete options.effort;
-  delete options.max_tokens;
+  for (const key of REASONING_GENERATION_KEYS) {
+    delete options[key];
+  }
   if (Object.keys(options).length) {
     payload.reasoning = options;
   } else {
@@ -762,7 +765,6 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
     | DeepSeekV4ThinkingLevel
     | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
-  preserveCopiedClear?: boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
 }): StreamFn | undefined {
@@ -800,7 +802,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       });
     };
     return streamWithPayloadPatch(underlying, model, context, options, patchThinking, undefined, {
-      preserveCopiedClear: params.preserveCopiedClear,
+      preserveCopiedClear: true,
       onCopiedClear: (payload) => patchThinking(payload, true),
     });
   };

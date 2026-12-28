@@ -24,6 +24,8 @@ export function wrapProviderPayloadHook(
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
 
+export const REASONING_GENERATION_KEYS = ["enabled", "effort", "max_tokens"] as const;
+
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
 export const observePayloadCopies = Symbol("observePayloadCopies");
 

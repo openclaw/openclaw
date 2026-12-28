@@ -56,6 +56,7 @@ registerAgentSessionLoopTestLifecycle();
 beforeAll(async () => {
   providers = await registerProviderPlugins(
     await loadBundledProviderPlugin("deepseek"),
+    await loadBundledProviderPlugin("opencode-go"),
     await loadBundledProviderPlugin("kimi"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
@@ -1149,6 +1150,9 @@ it.each([
     { enable_thinking: true },
   ],
   ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4-flash", "high", "extraBody", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4.1-flash", "off", "extra_body", highOnly, clearEffort],
   [
     "qwen-token-plan",
     "qwen4-max",
@@ -1276,6 +1280,25 @@ it.each([
       expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });
       if ("thinking_budget" in body && compat === binaryTemplate) {
         expect(payload).toHaveProperty("reasoning_effort", null);
+      }
+      if ((providerId === "deepseek" || providerId === "opencode-go") && reasoning === "high") {
+        for (const [options, expectedEffort] of [
+          [{ exclude: true }, null],
+          [{ exclude: false }, null],
+          [{ exclude: true, enabled: false }, "high"],
+          [{ exclude: true, effort: "low" }, "high"],
+          [{ exclude: true, max_tokens: 128 }, "high"],
+        ] as const) {
+          const edited = await completion.send(stream, (input) => {
+            assert(input && typeof input === "object");
+            return { ...input, reasoning: options };
+          });
+          expect(edited).toMatchObject({
+            reasoning_effort: expectedEffort,
+            reasoning: options,
+            thinking: { type: "enabled" },
+          });
+        }
       }
       if (providerId === "deepseek") {
         const plain = await completion.send(stream, (input) => {

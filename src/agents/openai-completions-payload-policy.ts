@@ -4,6 +4,7 @@ import type { TransportStream } from "@openclaw/ai/transports";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  REASONING_GENERATION_KEYS,
   observePayloadCopies,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -72,13 +73,12 @@ const REASONING_FIELDS = [
 ];
 
 function reasoningInput(payload: Record<string, unknown>) {
-  // Inspect only wire fields. Reading a hook's getter or toJSON here would run it twice.
   const seen = new Set<object>();
-  function readable(value: unknown, fields?: string[]): boolean {
+  function readable(value: unknown, fields?: readonly string[]): boolean {
     if (!value || typeof value !== "object") {
       return typeof value !== "function";
     }
-    if (value === payload && !fields) {
+    if (value === payload && fields !== REASONING_FIELDS) {
       return false;
     }
     if (seen.has(value)) {
@@ -102,7 +102,12 @@ function reasoningInput(payload: Record<string, unknown>) {
       if (!entry) {
         return true;
       }
-      return "value" in entry && readable(entry.value);
+      if (!("value" in entry)) {
+        return false;
+      }
+      const generationOnly =
+        value === payload && key === "reasoning" && !Array.isArray(entry.value);
+      return readable(entry.value, generationOnly ? REASONING_GENERATION_KEYS : undefined);
     });
   }
   try {
@@ -113,7 +118,15 @@ function reasoningInput(payload: Record<string, unknown>) {
     ) {
       return undefined;
     }
-    return JSON.stringify(Object.fromEntries(REASONING_FIELDS.map((key) => [key, payload[key]])));
+    const controls = Object.fromEntries(REASONING_FIELDS.map((key) => [key, payload[key]]));
+    const reasoning = asOptionalRecord(controls.reasoning);
+    if (reasoning) {
+      const keys = REASONING_GENERATION_KEYS.filter((key) => reasoning[key] !== undefined);
+      controls.reasoning = keys.length
+        ? Object.fromEntries(keys.map((key) => [key, reasoning[key]]))
+        : undefined;
+    }
+    return JSON.stringify(controls);
   } catch {
     return undefined;
   }
