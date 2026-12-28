@@ -40,6 +40,13 @@ import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
+export type ClaudeCliForkHistory = {
+  abortSignal?: AbortSignal;
+  projectsDir: string;
+  cliSessionId: string;
+  throughCheckpointId: string;
+};
+
 export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
@@ -135,6 +142,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  execCompletion?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
@@ -249,6 +257,14 @@ export type PreparedCliRunContext = {
     "args" | "skillCommands"
   >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
+  claudeForkHistory?: ClaudeCliForkHistory;
+  freshForkRetry?: {
+    prompt: string;
+    recover: (signal?: AbortSignal) => Promise<{
+      reseedMessages: import("./session-history.js").CliSessionReseedMessage[];
+      contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
+    }>;
+  };
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
   resumeContext?: string;

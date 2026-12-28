@@ -106,6 +106,28 @@ async function visitSession(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("sends the saved correction after an offline reload during reconnect history loading", async () => {
+    const page = await newChatPage(suite);
+    const gateway = await installQueueGateway(page);
+    await page.goto(`${suite.server.baseUrl}chat?session=main`);
+    await waitForControlUiGatewayReady(page);
+    await stageCorrection(page, gateway, ".chat-queue__edit-input");
+
+    const previousSubscriptions = await gateway.deferNext("sessions.messages.subscribe");
+    await resumeGateway(page, gateway);
+    await gateway.waitForRequest("sessions.messages.subscribe", { after: previousSubscriptions });
+    await disconnectGateway(page, gateway);
+    await page.locator(".chat-queue__edit-submit").click();
+    await page.clock.fastForward(500);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+    await page.reload();
+    await resumeGateway(page, gateway);
+    const send = await gateway.waitForRequest("chat.send");
+    expect(send.params).toMatchObject({ message: "Reply exactly CORRECTED-RELOAD" });
+    expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+  });
+
   it.each([
     { resolution: "save", split: false, cachedSplit: false, narrow: false, otherPage: false },
     { resolution: "cancel", split: false, cachedSplit: false, narrow: false, otherPage: false },

@@ -76,7 +76,7 @@ describe("FaceTime doctor config compatibility", () => {
     });
     expect(result.changes).toEqual([
       "Moved plugins.entries.facetime.config.whitelistHandles to plugins.entries.facetime.config.allowedCallers.",
-      expect.stringContaining("Added FaceTime callers to commands.ownerAllowFrom"),
+      "Added 2 FaceTime caller(s) to commands.ownerAllowFrom, because plugins.entries.facetime.config.whitelistHandles gave every caller owner tools. plugins.entries.facetime.config.allowedCallers only lists who may call; remove an entry from commands.ownerAllowFrom to take away owner tools.",
       "Removed retired plugins.entries.facetime.config.helperHost.",
       "Removed retired plugins.entries.facetime.config.helperPort.",
       "Removed retired plugins.entries.facetime.config.realtime.brain.",
@@ -151,6 +151,10 @@ describe("FaceTime doctor config compatibility", () => {
     };
     expect(legacyConfigRules.some((rule) => rule.match?.(cfg))).toBe(true);
     const result = normalizeCompatibilityConfig({ cfg });
+    expect(result.changes).toEqual([
+      "Copied tools.toolsBySender policies for 1 FaceTime caller(s).",
+      "Copied agents.entries.main.tools.toolsBySender policies for 1 FaceTime caller(s).",
+    ]);
     for (const toolsBySender of [
       result.config.tools?.toolsBySender,
       result.config.agents?.entries?.main?.tools?.toolsBySender,

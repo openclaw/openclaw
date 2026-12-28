@@ -1,12 +1,12 @@
 import { expressionBuilder } from "kysely";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -48,7 +48,7 @@ export function readPendingInputHistoryInDatabase(
   if (query.includeTotal === false || query.id !== undefined) {
     return readPendingInputPageInDatabase(database, query, hasConsumption);
   }
-  return runSqliteReadSnapshotSync(database.db, () => {
+  return runOwnedReadSnapshotSync(database.db, () => {
     const row = query.includeQueueObservation
       ? getExactSessionEntryQueries(database.db).canonical(query.sessionKey, "list", false)
       : undefined;

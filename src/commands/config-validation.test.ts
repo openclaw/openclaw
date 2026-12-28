@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { requireValidConfig, requireValidConfigForWrite } from "./config-validation.js";
 import * as fixture from "./test-runtime-config-helpers.js";
 
@@ -62,4 +63,27 @@ it.each([
     ([line]) => typeof line === "string" && line.startsWith("Fix:"),
   );
   expect(advice).toEqual([[hint]]);
+});
+
+it.each([
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw"],
+  [{ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile work"],
+  [
+    { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+    "openclaw --profile default",
+  ],
+  [{ OPENCLAW_PROFILE: "dev", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile dev"],
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo"],
+])("keeps the active CLI context in text repair hints (%j)", async (env, cli) => {
+  const snapshot = {
+    ...fixture.baseConfigSnapshot,
+    sourceConfig: {},
+    valid: false,
+    issues: [{ path: "gateway.mode", message: "Invalid input" }],
+  };
+  reads.readConfigFileSnapshot.mockResolvedValue(snapshot);
+  await withEnvAsync(env, () => requireValidConfig(runtime));
+  expect(runtime.error.mock.calls.map(([line]) => line)).toEqual(
+    expect.arrayContaining([`Fix: ${cli} doctor --fix`, `Inspect: ${cli} config validate`]),
+  );
 });

@@ -174,7 +174,8 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
-function startCursorWindow(supported = true) {
+const helloLimit = { beforeHelloMs: 20 };
+function startCursorWindow(supported = true, cutoff?: typeof helloLimit, ms: number | null = 10) {
   const acceptance = createDeferred();
   const timing = vi.fn();
   const controller = new AbortController();
@@ -194,11 +195,84 @@ function startCursorWindow(supported = true) {
     .request(
       method,
       { key: "main", initialHistory: { cursor: "saved" } },
-      { timeoutMs: 10, signal: controller.signal },
+      { timeoutMs: ms, signal: controller.signal, initialHistoryResponseWindow: cutoff },
     )
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
 }
+const parse = JSON.parse;
+function receiveAfter(ms: number, skew = 0) {
+  const at = performance.now() + ms;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(at);
+  vi.setSystemTime(Date.now() + ms + skew);
+  vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
+    clock.mockReturnValue(at + 2);
+    vi.setSystemTime(Date.now() + 2);
+    return parse(text);
+  });
+}
+it.each([5, 9, 10, 11])("times replies from dispatch to receipt (%i ms)", async (ms) => {
+  const { client, connection: socket } = startProtocolHarness({ connectTimeoutMs: 200 });
+  socket.handlers.open();
+  const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
+  const request = () => client.request("sessions.messages.subscribe", { key: "main" }, options);
+  const held = request();
+  const parked = client.request("sessions.list", {}, options);
+  await vi.advanceTimersByTimeAsync(90);
+  receive(socket, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
+  await vi.advanceTimersByTimeAsync(150);
+  const snapshot = { suspension: { phase: "draining" } };
+  respond(socket, lastFrame(socket).id, { type: "hello-ok", snapshot });
+  await vi.advanceTimersByTimeAsync(0);
+  const check = async (result: Promise<unknown>) => {
+    receiveAfter(ms, ms === 5 ? 1_000 : ms === 11 ? -1_000 : 0);
+    respond(socket, lastFrame(socket).id, "history");
+    await (ms < 10
+      ? expect(result).resolves.toBe("history")
+      : expect(result).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true }));
+  };
+  await check(held);
+  await check(request());
+  expect.soft(client.hasUnboundedPendingRequests).toBe(true);
+  receive(socket, { type: "event", event: "gateway.suspension", payload: { phase: "accepting" } });
+  expect(lastFrame(socket).method).toBe("sessions.list");
+  expect(client.hasUnboundedPendingRequests).toBe(false);
+  await check(parked);
+});
+it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
+  const late = startCursorWindow(pipeline, helloLimit, null);
+  const ready = startCursorWindow(pipeline, helloLimit, null);
+  receiveAfter(19);
+  receiveHello(ready.connection);
+  setTimeout(() => ready.acceptance.resolve(), 21);
+  await vi.advanceTimersByTimeAsync(21);
+  expect(ready.client.hasUnboundedPendingRequests).toBe(true);
+  respond(ready.connection, lastFrame(ready.connection).id, "ok");
+  await expect(ready.result).resolves.toBe("ok");
+  expect(late.timing).toHaveBeenCalledOnce();
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: pipeline, timeoutMs: 20 };
+  await expect(late.result).resolves.toMatchObject(timeout);
+});
+it.each([19, 20, "now", "microtask", "decoded"])("cursor at hello: %s", async (when) => {
+  const { connection, result, acceptance, timing, method } = startCursorWindow(true, helloLimit);
+  if (typeof when === "number") {
+    await vi.advanceTimersByTimeAsync(when);
+    receiveHello(connection);
+  } else {
+    receiveAfter(when === "decoded" ? 19 : 21);
+    receiveHello(connection);
+    if (when === "microtask") {
+      await Promise.resolve();
+    }
+    respond(connection, lastFrame(connection).id, "history");
+  }
+  await vi.advanceTimersByTimeAsync(9);
+  expect(timing.mock.calls.filter(([e]) => e.method === method)).toHaveLength(when === 19 ? 0 : 1);
+  await vi.advanceTimersByTimeAsync(1);
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
+  expect(await result).toEqual(when === "decoded" ? "history" : expect.objectContaining(timeout));
+  acceptance.resolve();
+});
 it.each(["reply", "timeout"])(
   "starts the pipelined cursor response deadline at accepted hello: %s",
   async (outcome) => {

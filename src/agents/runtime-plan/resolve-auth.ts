@@ -5,6 +5,7 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { isProfileInCooldown } from "../auth-profiles/usage-state.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { getApiKeyForModelCore } from "../model-auth.js";
+import type { ProviderAuthAliasLookupParams } from "../provider-auth-aliases.js";
 import { providerModelRouteAcceptsAuthMode } from "../provider-model-route-auth.js";
 import { shouldForceDirectAuthFallbackModelResolve } from "./credential-scoped-model.js";
 import {
@@ -87,6 +88,7 @@ function listDistinctPreparedRuntimeAuthAttempts(
 export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
   store?: AuthProfileStore;
+  authAliasLookupParams?: ProviderAuthAliasLookupParams;
   modelId: string;
   model: Model;
   materializeModel(input: {
@@ -119,6 +121,7 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
       profileIds: params.attempts.flatMap((candidate) =>
         candidate.kind === "profile" ? [candidate.profileId] : [],
       ),
+      authAliasLookupParams: params.authAliasLookupParams,
     });
   let firstError: unknown;
   let priorProfileAttempted = false;
@@ -336,6 +339,7 @@ export async function resolvePreparedRuntimeModelAuth(
       provider: plan.providerForAuth,
       modelId: params.model.id,
       profileIds: candidates,
+      authAliasLookupParams: { config: params.cfg, workspaceDir: params.workspaceDir },
     });
   }
   const candidateStore = store
