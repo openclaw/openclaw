@@ -7,11 +7,13 @@ import type { PluginListResult } from "../../lib/plugins/index.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 
 const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
-export const loadIconDemand = lazyModule(() => import("./chat-tool-icon-demand.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
-  open?(...args: Parameters<Awaited<ReturnType<typeof loadIconDemand>>["artworkNames"]>): void;
+  open?(name: string): void;
+  shown?(name: string): void;
+  reveal?(groups: readonly object[]): void;
+  forGroup?(group: object): PluginToolIcons | undefined;
 };
 
 type View = { pane: { element: Node; conversationPresented: boolean }; live: () => boolean };
@@ -203,10 +205,8 @@ export function createChatToolIcons(readSource: () => ToolIconSource, ui?: View)
     };
   });
   const active = createMemo(() => {
-    const current = icons();
-    if (current && isPresented()) {
-      onCleanup(current.pause);
-    }
+    const current = isPresented() ? icons() : undefined;
+    onCleanup(() => current?.pause());
     return current;
   });
   return { get: (name: string, mode?: "open" | "cached") => active()?.get(name, mode) };

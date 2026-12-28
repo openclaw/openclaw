@@ -6,14 +6,17 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
+import { expectRequestCounts } from "./chat-host.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneView } from "./chat-pane.tsx";
+import { openAIMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { createAssistantMessage, createToolCall } from "./components/chat-message.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -24,13 +27,13 @@ afterEach(() => vi.restoreAllMocks());
 
 const sessionKey = "agent:main:older-chat";
 
-function mountHistory(messages: unknown[]) {
+function mountHistory(messages: unknown[], key = sessionKey) {
   const gate = Promise.withResolvers<void>();
   const misses: string[] = [];
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionInfo: GatewaySessionRow = {
-    key: sessionKey,
+    key,
     kind: "direct",
     updatedAt: 1,
     agentId: "main",
@@ -114,13 +117,18 @@ function mountHistory(messages: unknown[]) {
   const view = mountSolid(
     () => (
       <ApplicationProvider value={fixture.context}>
-        <ChatPaneView paneId="tool-icons" sessionKey={sessionKey} active />
+        <ChatPaneView paneId="tool-icons" sessionKey={key} active />
       </ApplicationProvider>
     ),
     { container },
   );
   onTestFinished(view.unmount);
-  return { view, request, artworkRequested, fixture, gate, misses, revoke };
+  const artwork = () => view.container.querySelector('img[src="blob:tool-icon"]');
+  const counts = (count: number, images = count, plugins = count) => {
+    expectRequestCounts(request, { "tools.effective": count, "plugins.list": plugins });
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
+  };
+  return { view, request, artworkRequested, fixture, gate, misses, revoke, counts, artwork };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -139,12 +147,6 @@ function mountTool() {
       content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
     },
   ]);
-  const calls = (rpc: string) => pane.request.mock.calls.filter(([method]) => method === rpc);
-  const counts = (count: number, images = count, plugins = count) => {
-    expect(calls("tools.effective")).toHaveLength(count);
-    expect(calls("plugins.list")).toHaveLength(plugins);
-    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
-  };
   const openRow = async (count = 0, images = count, plugins = count) => {
     const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
     const button = () => pane.view.container.querySelector<HTMLButtonElement>(selector);
@@ -154,11 +156,11 @@ function mountTool() {
       flush();
     }
     await vi.dynamicImportSettled();
-    await waitForSolid(() => counts(count, images, plugins));
+    await waitForSolid(() => pane.counts(count, images, plugins));
     button()!.click();
     flush();
   };
-  return { ...pane, openRow, counts };
+  return { ...pane, openRow };
 }
 
 it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
@@ -194,9 +196,8 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
 
 it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
   const setVisibility = mockDocumentVisibility();
-  const { view, fixture, openRow, counts, gate, revoke } = mountTool();
+  const { view, fixture, openRow, counts, gate, revoke, artwork } = mountTool();
   await openRow();
-  const artwork = () => view.container.querySelector('img[src="blob:tool-icon"]');
   const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
   const present = async (visible: boolean) => {
     if (scenario === "pane") {
@@ -262,6 +263,38 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
   }
   await waitForSolid(() => expect(artwork()).not.toBeNull());
   counts(scenario === "pane" ? 4 : 3, 4);
+});
+
+it("refreshes retained tool artwork when Worked reopens after reconnect", async () => {
+  const key = scopedSessionArtifactKey("dashboard:artwork-example", "main");
+  const messages = [
+    { role: "user", content: "Check the report", timestamp: 1_000 },
+    toolResult("report", "example_tool", "Report ready", 2_000),
+    openAIMessage("Done", 3_000),
+  ];
+  const { view, gate, fixture, counts, artwork } = mountHistory(messages, key);
+  gate.resolve();
+  const button = (selector: string) => view.container.querySelector<HTMLButtonElement>(selector);
+  const work = () => button(".chat-work-group > button");
+  const row = () => button("button.chat-tool-msg-summary[aria-expanded]");
+  await waitForSolid(() => expect(work()?.getAttribute("aria-expanded")).toBe("false"));
+  counts(0);
+  work()!.click();
+  await waitForSolid(() => expect(row()?.getAttribute("aria-expanded")).toBe("false"));
+  await waitForSolid(() => counts(1));
+  row()!.click();
+  await waitForSolid(() => counts(2, 1));
+  expect(artwork()).not.toBeNull();
+  expect(row()?.getAttribute("aria-expanded")).toBe("true");
+  work()!.click();
+  await waitForSolid(() => expect(row()).toBeNull());
+  reconnect(fixture);
+  await vi.dynamicImportSettled();
+  counts(2, 1);
+  work()!.click();
+  await waitForSolid(() => expect(row()?.getAttribute("aria-expanded")).toBe("true"));
+  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  counts(3, 2);
 });
 
 const note = (name: string) => createToolCall(name, name, { markdown: name });

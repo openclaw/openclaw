@@ -48,12 +48,8 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
         onOpenWorkspaceFile: context().onOpenWorkspaceFile,
         expanded: expanded(),
         hideSummary: props.hideSummary,
-        onToggleExpanded: () => {
-          if (!expanded() && props.group.children.length) {
-            props.options.pluginToolIcons?.open?.(props, true);
-          }
-          props.options.onToggleToolExpanded?.(context().disclosureId, expanded());
-        },
+        onToggleExpanded: () =>
+          props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
         activityCards: [props.group.card, ...descendantCards(props.group)],
         executionCards: props.group.executionCards,
       }}
@@ -248,14 +244,7 @@ export function LifecycleOperations(props: {
           type="button"
           aria-expanded={expanded() ? "true" : "false"}
           aria-label={label()}
-          onClick={() => {
-            if (!expanded()) {
-              for (const op of props.operations) {
-                op.options.pluginToolIcons?.open?.(op, props.operations.length === 1);
-              }
-            }
-            first().options.onToggleToolExpanded?.(disclosureId(), expanded());
-          }}
+          onClick={() => first().options.onToggleToolExpanded?.(disclosureId(), expanded())}
         />
         <Show
           when={

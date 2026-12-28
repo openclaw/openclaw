@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { omit, Show } from "solid-js";
+import { createMemo, omit, onSettled, Show } from "solid-js";
 import { iconData } from "../../../components/icon-data.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
@@ -27,7 +27,9 @@ export function ToolIcon(props: {
   name: string;
   tool?: { toolName: string; pluginToolIcons?: PluginToolIcons };
 }) {
-  const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName);
+  const tool = createMemo(() => props.tool);
+  onSettled(() => tool()?.pluginToolIcons?.shown?.(tool()!.toolName));
+  const activityIcon = () => tool()?.pluginToolIcons?.get(tool()!.toolName);
   const fallbackIcon = () => {
     // SAFETY: Own icon-data keys are the IconName union; unknown names use its puzzle entry.
     return (Object.hasOwn(iconData, props.name) ? props.name : "puzzle") as IconName;

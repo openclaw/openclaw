@@ -7,7 +7,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { createProps } from "../chat-thread.test-support.ts";
-import { artworkNames } from "../chat-tool-icon-demand.ts";
+import { disclosureIcons } from "../chat-tool-icon-demand.ts";
 import {
   createActivityGroupHarness,
   createMessageGroupHarness,
@@ -23,13 +23,16 @@ import {
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-const pluginToolIcons = { get: () => undefined, open: vi.fn<typeof artworkNames>() };
-const requested = () => pluginToolIcons.open.mock.calls.flatMap((args) => artworkNames(...args));
+const opened = vi.fn<(name: string) => void>();
+const pluginToolIcons = disclosureIcons(
+  () => undefined,
+  () => opened,
+);
 let summaryContainer: HTMLDivElement;
 let activityRoot: ReturnType<typeof createActivityGroupHarness>;
 let messageRoot: ReturnType<typeof createMessageGroupHarness>;
 beforeEach(() => {
-  pluginToolIcons.open.mockClear();
+  opened.mockClear();
   summaryContainer = document.body.appendChild(document.createElement("div"));
   activityRoot = createActivityGroupHarness(summaryContainer);
   messageRoot = createMessageGroupHarness(summaryContainer);
@@ -248,20 +251,29 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   const entries = items.map((item, i) => createMessageEntry(String(i), item));
   const groups = [createToolGroup("nested", entries)];
   const expanded = new Set<string>();
-  const toggle = (id: string) => (expanded.has(id) ? expanded.delete(id) : expanded.add(id));
-  async function click(selector: string) {
+  const toggle = (id: string) => {
+    if (!expanded.delete(id)) {
+      pluginToolIcons.reveal(groups);
+      expanded.add(id);
+    }
+  };
+  const draw = async () => {
     activityRoot.render(groups, {
       ...visibleTools,
-      pluginToolIcons,
+      pluginToolIcons: pluginToolIcons.forGroup(groups[0]!) ?? pluginToolIcons,
       isToolMessageExpanded: (id) => expanded.has(id),
       onToggleToolMessageExpanded: toggle,
       isToolExpanded: (id) => expanded.has(id),
       onToggleToolExpanded: toggle,
     });
     await settleToolBridges(summaryContainer);
-    pluginToolIcons.open.mockClear();
+  };
+  await draw();
+  async function click(selector: string) {
+    opened.mockClear();
     summaryContainer.querySelector<HTMLButtonElement>(`button${selector}`)!.click();
-    return requested().toSorted();
+    await draw();
+    return opened.mock.calls.map(([name]) => name).toSorted();
   }
   const group = ".chat-activity-group__summary";
   const details = ".chat-tool-msg-summary:not(.chat-tool-row)";
@@ -587,7 +599,7 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
   const toggle = alfaRow()?.querySelector("button");
   expect(toggle?.getAttribute("aria-expanded")).toBe("false");
   toggle!.click();
-  expect(requested()).toEqual([]);
+  expect(opened).not.toHaveBeenCalled();
   await draw();
   const historicalRow = alfaRow();
   expect(historicalRow).toBeDefined();

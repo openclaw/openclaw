@@ -26,7 +26,6 @@ import {
   readSubagentCancellation,
   type SpawnedSubagent,
 } from "../chat-spawned-subagent.ts";
-import { showsAvatar } from "./chat-activity-operations.ts";
 import { HighlightedCommand, shellCommandPreview } from "./chat-command-highlight.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
@@ -349,7 +348,8 @@ export function ToolCardRow(props: ToolCardProps) {
     (subagent()?.session?.listed && props.options.subagents?.onOpenSubagent) ||
     props.options.subagents?.onOpenSession;
   const canOpenSubagent = () => Boolean(launch()?.childKey && onOpenSubagent());
-  const hasSubagentAvatar = () => showsAvatar(launch());
+  const hasSubagentAvatar = () =>
+    launch()?.kind === "subagent" && Boolean(launch()?.label && launch()?.childKey);
   const handleOpenSubagent = () => {
     const childKey = launch()?.childKey;
     if (childKey) {
@@ -526,8 +526,8 @@ function ToolMessageSummary(props: {
       onPointerEnter={syncOverflow}
       onFocus={syncOverflow}
       onClick={() => {
-        if (!props.state.toolMessageExpanded) {
-          props.options.pluginToolIcons?.open?.(props.state);
+        if (!props.state.toolMessageExpanded && props.state.expandsSingleToolCard) {
+          props.options.pluginToolIcons?.open?.(summary().singleToolDisplay!.name);
         }
         props.options.onToggleToolMessageExpanded?.(
           props.state.toolMessageDisclosureId,

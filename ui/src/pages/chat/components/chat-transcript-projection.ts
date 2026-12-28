@@ -276,8 +276,15 @@ export function projectChatTranscript(
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
     expandedToolCards.get(id);
-  const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
+  const toggleToolCardExpanded = (id: string, expanded?: boolean, item?: MessageGroup) => {
+    if (!expanded) {
+      const groups = item
+        ? [item]
+        : transcriptChain.workGroups.find((work) => work.key === id)?.groups;
+      props.pluginToolIcons?.reveal?.(groups ?? []);
+    }
     toggleExpansionState(expandedToolCards, id, expanded);
+  };
   const showingSearchResults = searchFiltering && !props.loading;
   const noSearchHistoryRows =
     showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
@@ -384,9 +391,11 @@ export function projectChatTranscript(
     (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
   ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
   const renderGroupOptions = (item: MessageGroup) => {
+    const toggle = (id: string, expanded?: boolean) => toggleToolCardExpanded(id, expanded, item);
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      pluginToolIcons: props.pluginToolIcons?.forGroup?.(item) ?? props.pluginToolIcons,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
@@ -401,13 +410,13 @@ export function projectChatTranscript(
       isToolMessageExpanded: toolExpanded,
       isToolMessageExplicitlyExpanded: (id) =>
         getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolCardExpanded,
+      onToggleToolMessageExpanded: toggle,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
       isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolCardExpanded,
+      onToggleToolExpanded: toggle,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,

@@ -1,58 +1,24 @@
-import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
-import { resolveSessionLaunchPresentation } from "./chat-spawned-subagent.ts";
-import { artworkToolName, showsAvatar } from "./components/chat-activity-operations.ts";
-import type { segmentActivityGroup } from "./components/chat-activity-projection.ts";
-import type { ActivityOperationProps } from "./components/chat-message-bubble-options.ts";
-import { prepareGroupedMessage } from "./components/chat-message-bubble-presentation.ts";
+import type { PluginToolIcons as Icons } from "./chat-tool-icon-controller.ts";
 
-type ActivitySegment = ReturnType<typeof segmentActivityGroup>[number];
-type ToolMessage = ReturnType<typeof prepareGroupedMessage>;
-type IconTarget = string | ActivityOperationProps | ActivitySegment | ToolMessage | undefined;
-
-export function artworkNames(target: IconTarget, childrenOnly = false): string[] {
-  if (!target || typeof target === "string") {
-    return target && target.trim().toLowerCase() !== "progress_card" ? [target] : [];
-  }
-  if ("group" in target) {
-    const names: string[] = [];
-    const { group, options, contexts } = target;
-    const rows = childrenOnly ? [...group.children] : [group];
-    const peers = options.subagents?.subagentSessions;
-    for (const { card, children } of rows) {
-      const name = artworkToolName(card);
-      if (name === undefined) {
-        continue;
-      }
-      if (!showsAvatar(resolveSessionLaunchPresentation(card, undefined, peers))) {
-        names.push(...artworkNames(name));
-      }
-      if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
-        rows.push(...children);
-      }
-    }
-    return names;
-  }
-  if ("toolCards" in target) {
-    const inline = target.onlyToolCards || !target.expandsSingleToolCard;
-    return target.toolCards.flatMap((card) => {
-      const op = inline ? target.toolRenderOptions.toolCardOverrides?.get(card) : undefined;
-      return op === null ? [] : artworkNames(op ?? artworkToolName(card));
-    });
-  }
-  const { options } = target.context;
-  return target.entries.flatMap(({ key, operation, activity, message }) => {
-    if (operation) {
-      return artworkNames(operation);
-    }
-    if (activity) {
-      return activity.kind === "status" || activity.compaction ? [] : artworkNames(activity.name);
-    }
-    const { group, overrides } = message;
-    const rendered = prepareChatMessageRender(group.messages[0]!.message);
-    const opts = { ...options, isStreaming: group.isStreaming, toolCardOverrides: overrides };
-    const row = prepareGroupedMessage(rendered, key, opts);
-    return row.onlyToolCards || row.toolMessageExpanded
-      ? artworkNames(row)
-      : artworkNames(artworkToolName(row.singleToolCard));
-  });
+export function disclosureIcons(get: Icons["get"], capture: () => Icons["open"]) {
+  const groups = new WeakMap<object, Icons>();
+  const eligible = (name: string) => name.trim() && name.trim().toLowerCase() !== "progress_card";
+  const open = (name: string) => eligible(name) && capture()?.(name);
+  return {
+    get,
+    open,
+    forGroup: (group: object) => groups.get(group),
+    reveal(items: readonly object[]) {
+      const request = capture();
+      const seen = new Set<string>();
+      const shown = (name: string) => {
+        if (eligible(name) && !seen.has(name)) {
+          seen.add(name);
+          request?.(name);
+        }
+      };
+      const icons = { get, open, shown };
+      items.forEach((group) => groups.set(group, icons));
+    },
+  };
 }

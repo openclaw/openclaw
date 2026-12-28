@@ -306,7 +306,6 @@ type ActivityEntries = (
 
 function ActivityGroupBody(props: {
   state: ActivityState;
-  segment: ReturnType<typeof segmentActivityGroup>[number];
   groups: readonly MessageGroupData[];
   options: NativeMessageGroupOptions;
   renderEntries: () => JSX.Element;
@@ -358,15 +357,12 @@ function ActivityGroupBody(props: {
           }
           onPointerEnter={syncOverflow}
           onFocus={syncOverflow}
-          onClick={() => {
-            if (!state().activityExpanded) {
-              props.options.pluginToolIcons?.open?.(props.segment);
-            }
+          onClick={() =>
             props.options.onToggleToolMessageExpanded?.(
               state().activityDisclosureId,
               state().activityExpanded,
-            );
-          }}
+            )
+          }
         >
           <ChatActivityHeadline
             bubbleMode={liveBubble() && !state().activityExpanded}
@@ -545,7 +541,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                       groups={segment().context.groups}
                       options={segment().context.options}
                       state={state()}
-                      segment={segment()}
                       renderEntries={entries}
                       headlinePresentation={isTail() ? headlinePresentation : undefined}
                       inline={segment().inline}

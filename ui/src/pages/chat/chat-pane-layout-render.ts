@@ -23,6 +23,7 @@ import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { PluginToolIcons } from "./chat-tool-icon-controller.ts";
+import { disclosureIcons } from "./chat-tool-icon-demand.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -105,33 +106,33 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
     const live = () => this.presentation.documentVisible && this.conversationPresented;
     const icons = createMemo(() => source()?.createChatToolIcons(readSource, { pane: this, live }));
-    const load = async (...args: Parameters<NonNullable<PluginToolIcons["open"]>>) => {
+    const capture = () => {
       const scope = this.captureConnectionScope();
       const { session } = readSource();
       if (!scope || !session || !live()) {
-        return;
+        return undefined;
       }
       const reader = gatewayPresentationScope(scope.context.gateway);
-      const module = await loadToolIcons();
-      if (this.isConnectionScopeCurrent(scope)) {
-        setSource(module);
-        const { artworkNames } = await module.loadIconDemand();
-        const target = readSource().session;
-        if (
-          this.isConnectionScopeCurrent(scope) &&
-          gatewayPresentationScope(scope.context.gateway) === reader &&
-          target?.sessionKey === session.sessionKey &&
-          target.agentId === session.agentId &&
-          live()
-        ) {
-          artworkNames(...args).forEach((name) => icons()?.get(name, "open"));
+      const request = async (name: string) => {
+        const module = await loadToolIcons();
+        if (this.isConnectionScopeCurrent(scope)) {
+          setSource(module);
+          await Promise.resolve();
+          const target = readSource().session;
+          if (
+            this.isConnectionScopeCurrent(scope) &&
+            gatewayPresentationScope(scope.context.gateway) === reader &&
+            target?.sessionKey === session.sessionKey &&
+            target.agentId === session.agentId &&
+            live()
+          ) {
+            icons()?.get(name, "open");
+          }
         }
-      }
+      };
+      return (name: string) => void request(name).catch(() => {});
     };
-    this.toolIcons = {
-      get: (name) => icons()?.get(name, "cached"),
-      open: (...args) => void load(...args).catch(() => {}),
-    };
+    this.toolIcons = disclosureIcons((name) => icons()?.get(name, "cached"), capture);
   }
   desktopFocus: {
     key: string;
