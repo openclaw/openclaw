@@ -280,6 +280,7 @@ async function resolveSandboxContextWithAuthority(
           phases.mark("attempt.setup.sandbox.layout");
           const {
             agentWorkspaceDir,
+            ensureSkillMounts,
             scopeKey,
             skillsEligibility,
             skillUsagePaths,
@@ -434,6 +435,9 @@ async function resolveSandboxContextWithAuthority(
             return Object.assign(prepared, { fsBridge });
           };
           const start = async () => {
+            if (await localWorkspace?.reuseChecked()) {
+              await ensureSkillMounts();
+            }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
             const backend = await timeWorktreePreparationPhase("containerStart", () =>
               localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),

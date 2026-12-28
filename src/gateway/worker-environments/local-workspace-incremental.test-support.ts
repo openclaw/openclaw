@@ -630,6 +630,14 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
     );
   await expectEarly(true);
 
+  const parent = path.dirname(sandbox.workspaceDir);
+  await fs.rename(parent, `${parent}-moved`);
+  await fs.symlink(`${parent}-moved`, parent);
+  await expectEarly(false);
+  await fs.rm(parent);
+  await fs.rename(`${parent}-moved`, parent);
+  await expectEarly(true);
+
   await fs.writeFile(source("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   await expectEarly(false);
   await fs.symlink(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));

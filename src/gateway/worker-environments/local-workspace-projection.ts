@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
@@ -37,7 +36,10 @@ import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
-import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
+import {
+  assertLocalWorkspaceDirectory,
+  localWorkspaceProjectionPath,
+} from "./local-workspace-checkout.js";
 import {
   removeLocalWorkspaceCheckpointCapture,
   withLocalWorkspaceCheckpointStore,
@@ -466,6 +468,8 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
   const createdBySetup = new Set(["skills", ".agents", path.join(".agents", "skills")]);
   const docs = path.join("docs", "docs.json");
   try {
+    await assertLocalWorkspaceDirectory(sourceDir);
+    await assertLocalWorkspaceDirectory(copyDir);
     const same = await Promise.all([
       ...[...createdBySetup, docs, cwd, path.join(cwd, docs)].map(async (relative) => {
         const [source, copy] = await Promise.all([
@@ -517,10 +521,7 @@ export async function readSettledLocalWorkspaceProjection(
   }
   const projectionPath = await localWorkspaceProjectionPath(owner);
   assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
-  const directory = await fs.lstat(projectionPath).catch(() => undefined);
-  const settled =
-    directory?.isDirectory() === true &&
-    (await hasSameSetupInputs(owner.worktree.path, projectionPath, cwd));
+  const settled = await hasSameSetupInputs(owner.worktree.path, projectionPath, cwd);
   owner.assertCurrent();
   return settled ? projectionPath : undefined;
 }

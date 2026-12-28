@@ -232,6 +232,7 @@ export async function prepareLocalSandboxWorkspace(params: {
       workspaceDir,
       workspaceCwd: path.join(workspaceDir, relativeCwd),
       assertCurrent,
+      reuseChecked: async () => (await reuseCheck) !== undefined,
       protectRuntimeScope: async (scopeKey: string) => {
         const use = await acquireSandboxRuntimeUse({ scopeKey });
         try {
