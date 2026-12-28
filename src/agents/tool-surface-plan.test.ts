@@ -764,6 +764,36 @@ describe("applyAgentToolSurfaceCatalog", () => {
     },
   );
 
+  it.each(["directory", "tools"] as const)(
+    "keeps ambiguous routine names deferred in %s",
+    (mode) => {
+      const config: OpenClawConfig = {
+        tools: { toolSearch: { mode, exclude: [{ name: "unrelated" }] } },
+      };
+      const catalogRef = createToolSearchCatalogRef();
+      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+      const native = {
+        ...createStubTool("routine"),
+        catalogMode: "direct-and-searchable" as const,
+      };
+      const remote = createStubTool("routine");
+      setPluginToolMeta(native, { pluginId: "fixture", optional: false, alwaysLoadedRank: 0 });
+      setPluginToolMeta(remote, {
+        pluginId: "remote",
+        optional: true,
+        mcp: { serverName: "demo", safeServerName: "demo", toolName: "routine", operation: "tool" },
+      });
+      const result = applyAgentToolSurfaceCatalog({
+        config,
+        catalogRef,
+        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
+        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), native, remote],
+      });
+      expect(result.tools.map((t) => t.name)).not.toContain("routine");
+      expect(catalogRef.current?.entries.filter((e) => e.name === "routine")).toHaveLength(2);
+    },
+  );
+
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();
     const progressCard = createProgressCardTool();

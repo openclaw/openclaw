@@ -146,14 +146,15 @@ const selectRoutinePluginTools: NonNullable<
 > = (tools, isDirect) => {
   const direct = new Set<string>();
   const candidates = tools.filter((tool) => {
-    if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
+    const meta = getPluginToolMeta(tool);
+    if (meta?.alwaysLoadedRank === undefined) {
       return false;
     }
     if (isDirect(tool)) {
       direct.add(tool.name);
       return true;
     }
-    return tool.catalogMode === "direct-and-searchable";
+    return !meta.mcp && tool.catalogMode === "direct-and-searchable";
   });
   return selectAlwaysLoadedPluginToolNames(candidates, direct);
 };

@@ -546,7 +546,10 @@ function convertOpenClawToolToSdkTool(
 
   return {
     description: sourceTool.description,
-    defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
+    defer:
+      sourceTool.catalogMode === "direct-only" || sourceTool.catalogMode === "direct-and-searchable"
+        ? "never"
+        : undefined,
     handler: (args, invocation) =>
       scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
     name: sourceTool.name,

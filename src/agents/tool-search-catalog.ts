@@ -720,16 +720,14 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
-  const promoted =
-    params.selectDirectTools && !catalogRef.hasSessionToolListing
-      ? new Set(
-          params.selectDirectTools(
-            tools,
-            (tool) =>
-              !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name),
-          ),
-        )
-      : undefined;
+  let promoted: ReadonlySet<string> | undefined;
+  if (params.selectDirectTools && !catalogRef.hasSessionToolListing) {
+    const unique = collectUniqueCatalogToolNames(tools);
+    const isDirect = (tool: AnyAgentTool) =>
+      !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
+    const eligible = tools.filter((tool) => unique.has(tool.name) || isDirect(tool));
+    promoted = new Set(params.selectDirectTools(eligible, isDirect));
+  }
   for (const tool of tools) {
     if (params.isVisibleControlTool(tool)) {
       visible.push(
@@ -743,7 +741,11 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      const defaultDirect = isDirectVisible(tool) || promoted?.has(tool.name) === true;
+      const defaultDirect =
+        isDirectVisible(tool) ||
+        (promoted !== undefined &&
+          promoted.has(tool.name) &&
+          isDirectVisibleCatalogTool(tool, promoted));
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
