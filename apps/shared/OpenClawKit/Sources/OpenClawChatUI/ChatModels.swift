@@ -1360,7 +1360,7 @@ public struct OpenClawChatSessionInfo: Codable, Sendable {
     public let hasActiveRun: Bool?
     public let activeRunIds: [String]?
     public let reasoningLevel: String?
-    let activeLeafEntryId: OpenClawChatHistoryActiveLeafField?
+    let activeLeafEntryId: String?
 
     // periphery:ignore - package tests construct history fixtures; app consumers decode this payload.
     public init(hasActiveRun: Bool?, activeRunIds: [String]? = nil, key: String? = nil, agentId: String? = nil) {
@@ -1379,25 +1379,6 @@ public struct OpenClawChatSessionInfo: Codable, Sendable {
         self.activeRunIds = sessionRow.activeRunIds
         self.reasoningLevel = sessionRow.reasoningLevel
         self.activeLeafEntryId = sessionRow.activeLeafEntryId
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.key = try container.decodeIfPresent(String.self, forKey: .key)
-        self.agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
-        self.hasActiveRun = try container.decodeIfPresent(Bool.self, forKey: .hasActiveRun)
-        self.activeRunIds = try container.decodeIfPresent([String].self, forKey: .activeRunIds)
-        self.reasoningLevel = try container.decodeIfPresent(String.self, forKey: .reasoningLevel)
-        if container.contains(.activeLeafEntryId) {
-            self.activeLeafEntryId = try container.decode(
-                OpenClawChatHistoryActiveLeafField.self, forKey: .activeLeafEntryId)
-        } else {
-            self.activeLeafEntryId = nil
-        }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case key, agentId, hasActiveRun, activeRunIds, reasoningLevel, activeLeafEntryId
     }
 }
 
@@ -1499,8 +1480,6 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     public let sessionInfo: OpenClawChatSessionInfo?
     /// The same `sessionInfo` object read as a full row, so a chat outside the capped roster keeps its title.
     public let sessionRow: OpenClawChatSessionEntry?
-    /// Live `chat.history` leaf. Omitted on older Gateways; null means the Gateway named no leaf.
-    let historyActiveLeaf: OpenClawChatHistoryActiveLeaf
     public let inFlightRun: OpenClawChatInFlightRun?
     public let inputConsumptions: [InputConsumption]?
     public let activity: [OpenClawChatHistoryActivity]?
@@ -1532,7 +1511,6 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.thinkingLevel = thinkingLevel
         self.sessionInfo = sessionInfo
         self.sessionRow = nil
-        self.historyActiveLeaf = .omitted
         self.inFlightRun = inFlightRun
         self.inputConsumptions = inputConsumptions
         self.activity = activity
@@ -1560,9 +1538,6 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         } else {
             try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
         }
-        self.historyActiveLeaf = self.sessionRow?.activeLeafEntryId?.leaf
-            ?? self.sessionInfo?.activeLeafEntryId?.leaf
-            ?? .omitted
         self.inFlightRun = try values.decodeIfPresent(OpenClawChatInFlightRun.self, forKey: .inFlightRun)
         self.inputConsumptions = try values.decodeIfPresent([InputConsumption].self, forKey: .inputConsumptions)
         self.pendingInputs = try? values.decode(PendingInputs.self, forKey: .pendingInputs)
@@ -1578,41 +1553,6 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
         case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
-    }
-}
-
-enum OpenClawChatHistoryActiveLeaf: Hashable, Sendable {
-    case omitted
-    case none
-    case entry(String)
-}
-
-struct OpenClawChatHistoryActiveLeafField: Codable, Hashable, Sendable {
-    let leaf: OpenClawChatHistoryActiveLeaf
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self.leaf = .none
-            return
-        }
-        if let id = ChatPayloadDecoding.trimmedNonEmptyString(try? container.decode(String.self)) {
-            self.leaf = .entry(id)
-        } else {
-            self.leaf = .none
-        }
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self.leaf {
-        case .omitted:
-            try container.encodeNil()
-        case .none:
-            try container.encodeNil()
-        case let .entry(id):
-            try container.encode(id)
-        }
     }
 }
 

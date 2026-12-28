@@ -194,7 +194,7 @@ extension OpenClawChatViewModel {
         session: SessionSnapshot,
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>,
-        historyActiveLeaf: OpenClawChatHistoryActiveLeaf = .omitted)
+        historyActiveLeafEntryID: String? = nil)
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
@@ -202,11 +202,8 @@ extension OpenClawChatViewModel {
         let tip: String? = if scope == nil {
             nil
         } else {
-            switch historyActiveLeaf {
-            case .omitted: Self.transcriptLeafEntryID(in: messages)
-            case .none: nil
-            case let .entry(id): id
-            }
+            ChatPayloadDecoding.trimmedNonEmptyString(historyActiveLeafEntryID)
+                ?? Self.transcriptLeafEntryID(in: messages)
         }
         guard transcriptCache != nil || tip != nil else { return }
         let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {

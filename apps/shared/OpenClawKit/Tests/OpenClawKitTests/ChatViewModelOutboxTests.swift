@@ -1762,6 +1762,104 @@ struct ChatViewModelOutboxTests {
         #expect(held.map(\.status) == [.failed])
     }
 
+    @Test @MainActor func `Try Again sends a follow-up held on an import-only cached chat`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: await OpenClawChatViewModel.decodeMessages([AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "Working"]],
+                "timestamp": 2.0,
+                "__openclaw": [
+                    "id": "cli-only",
+                    "importedFrom": "claude-cli",
+                    "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+                    "externalId": "cli-only",
+                ],
+            ] as [String: Any])]),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = ["new-tip"]
+            $0.staleHistoryRows = [AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "Working"]],
+                "timestamp": 2.0,
+                "__openclaw": [
+                    "id": "cli-only",
+                    "importedFrom": "claude-cli",
+                    "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+                    "externalId": "cli-only",
+                ],
+            ] as [String: Any])]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.load()
+        try await waitForOutboxState { model.outboxStatesByMessageID.values.first?.isFailed == true }
+        let held = await store.loadCommands()
+        #expect(await transport.state.sentMessages.isEmpty)
+        #expect(held.map(\.status) == [.failed])
+        let messageID = try #require(model.outboxStatesByMessageID.keys.first)
+        model.retryOutboxMessage(messageID)
+        await transport.state.waitForState { $0.sentMessages == ["Also check the photos folder"] }
+        let sentLeaves = await transport.state.sentExpectedLeafEntryIDs
+        #expect(sentLeaves == ["new-tip"])
+    }
+
+    @Test @MainActor func `a new follow-up still sends when import-only history has no stored leaf`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let imported = AnyCodable([
+            "role": "assistant",
+            "content": [["type": "text", "text": "Working"]],
+            "timestamp": 2.0,
+            "__openclaw": [
+                "id": "cli-only",
+                "importedFrom": "claude-cli",
+                "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+                "externalId": "cli-only",
+            ],
+        ] as [String: Any])
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.activePathEntryIDs = ["new-tip"]
+            $0.staleHistoryRows = [imported]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        try await waitForOutboxState { model.hasAppliedLiveHistory }
+        await model.pendingCacheWriteTask?.value
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        let storedBeforeSend = await store.branchState(for: scope)?.lastActiveLeafEntryID
+        #expect(storedBeforeSend == nil)
+        #expect(model.messages.map(\.transcriptMessageID) == ["cli-only"])
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        model.input = "Also check the photos folder"
+        let send = try #require(model.send())
+        await send.value
+        await transport.state.waitForState { $0.sentMessages == ["Also check the photos folder"] }
+        let remaining = await store.loadCommands()
+        #expect(remaining.allSatisfy { $0.status != .failed })
+    }
+
     @Test @MainActor func `a chat that was never read still sends its queued follow-up`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
