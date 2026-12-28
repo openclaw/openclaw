@@ -6,6 +6,7 @@ import {
   asToolParamsRecord,
   jsonResult,
   resolveMemorySearchSourceConfig,
+  resolveRememberAcrossConversations,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -369,10 +370,6 @@ export default definePluginEntry({
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
           const search = resolveMemorySearchSourceConfig(config, id);
-          if (search.enabled && search.searchSources.includes("sessions")) {
-            respond(true, { blocked: "sessions" });
-            return;
-          }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
           const files = await listWorkspaceMemoryFiles(
             workspace,
@@ -415,11 +412,34 @@ export default definePluginEntry({
       },
       { scope: "operator.admin" },
     );
+    let previousIndexConfig: OpenClawConfig | undefined;
+    api.registerReload({ hotPrefixes: ["bindings"] });
     api.registerService({
       id: "memory-core-index",
-      reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
+      reload: {
+        configPrefixes: [
+          "memory.search",
+          "agents",
+          "models.providers",
+          "session.dmScope",
+          "bindings",
+        ],
+      },
       start({ config, logger }) {
-        const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
+        const configured = listAgentIds(config);
+        const agentIds = retainMemoryIndexingAgents(configured);
+        if (previousIndexConfig) {
+          for (const agentId of configured) {
+            if (
+              !agentIds.includes(agentId) &&
+              !resolveRememberAcrossConversations(previousIndexConfig, agentId) &&
+              resolveRememberAcrossConversations(config, agentId)
+            ) {
+              agentIds.push(agentId);
+            }
+          }
+        }
+        previousIndexConfig = config;
         if (agentIds.length === 0) {
           return;
         }

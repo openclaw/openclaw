@@ -169,6 +169,8 @@ export class OperationError extends Error {
           [/XCTAssertTrue failed/u, "assert-true"],
           [/multiple matching elements|multiple matches/iu, "multiple-matches"],
           [/failed to get matching snapshot/iu, "snapshot-failed"],
+          [/failed to determine hittability/iu, "hittability-undetermined"],
+          [/Gateway setup must close after connecting/u, "setup-dismissal-timeout"],
           [/application is not running|application crashed/iu, "app-not-running"],
         ] as const) {
           if (pattern.test(message)) {

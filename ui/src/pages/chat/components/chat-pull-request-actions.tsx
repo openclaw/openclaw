@@ -54,6 +54,7 @@ export function PullRequestActions(props: {
   presented: PresentationValue;
   dismissed?: boolean;
   onDismiss: () => void;
+  onOpenChange: (open: boolean) => void;
   url: string;
   pullRequest?: ControlUiSessionPullRequest;
   ciInspectable?: boolean;
@@ -437,6 +438,7 @@ export function PullRequestActions(props: {
       }}
       onOpenChange={(open) => {
         setMenuOpen(open);
+        props.onOpenChange(open);
         if (!open) {
           clipboard.retire();
           setPage("home");

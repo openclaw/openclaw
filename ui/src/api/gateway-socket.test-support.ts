@@ -74,8 +74,8 @@ export class HealthRespondingWebSocket extends MockWebSocket {
   override send(data: string) {
     super.send(data);
     const frame: { id: string; method: string } = JSON.parse(data);
-    if (frame.method === "health") {
-      queueMicrotask(() => this.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} }));
+    if (frame.method === "health.ping") {
+      queueMicrotask(() => this.emitMessage({ type: "res", id: frame.id, ok: true }));
     }
   }
 }

@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -268,7 +269,7 @@ it("shows the refusal when every model refuses", async () => {
   const { run } = await runCommand("refusal-exhausted");
 
   expect(providedBy()).toEqual(["openai", "groq"]);
-  expect(payloadTexts(run).join("\n")).toContain("category: bio");
+  expect(payloadTexts(run)).toEqual([PROVIDER_REFUSAL_NOTICE]);
   expect(payloadTexts(run)).not.toContain("fallback ok");
 });
 

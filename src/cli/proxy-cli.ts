@@ -157,6 +157,7 @@ export function registerProxyCli(program: Command) {
   proxy
     .command("purge")
     .description("Delete all captured traffic metadata and blobs")
+    .option("--json", "Print machine-readable JSON")
     .action(async () => {
       const runtime = await import("./proxy-cli.runtime.js");
       await runtime.runDebugProxyPurgeCommand();

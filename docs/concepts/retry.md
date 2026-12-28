@@ -53,6 +53,15 @@ up to 30000 ms between them.
 Unfinished replies are saved and retried after a Gateway restart. Each channel
 account recovers separately, so a slow account does not block the others.
 
+Delivery normally stops after five attempts. When every failure so far proves that
+nothing was sent, as in a platform outage, OpenClaw makes extra attempts about every 10 minutes
+until the message is 3 hours old. After that, a message that has used its five attempts is
+dropped and the Gateway logs `expired unsent`. One with attempts left, such as after a long
+Gateway shutdown, can still be sent.
+
+During the extra attempts, newer messages to the same chat no longer wait, so the delayed
+message can arrive after them. If part of a message arrived, it gets no extra attempts.
+
 If a send was interrupted and the channel can tell OpenClaw whether it arrived,
 OpenClaw resends only what did not arrive. Otherwise it resends only plain final
 text, and only once.
@@ -86,6 +95,33 @@ fallback model. See [Model failover](/concepts/model-failover).
 - OpenClaw honors a wait stated by the provider, up to `retry.provider.maxRetryDelayMs`. A longer rate-limit wait moves to another profile or model. If none is left, you see the rate-limit error.
 - With a fallback available, retries stop once half of the run timeout is used, so the fallback has time to run.
 - The run shows one retry indicator while it waits. You can cancel it.
+
+### When the computer goes offline
+
+If the computer running OpenClaw cannot reach the internet, a run tries its fallback
+models first, because one of them may be local. If none can answer, the run pauses and the
+chat shows **Waiting for network**. This includes Wi-Fi that stays connected while the
+internet behind it is gone. The run continues from the saved transcript when the
+connection returns. Other runs can use its place in the meantime.
+
+This wait uses no retries and has no time limit of its own. Stop ends it, and so does the
+time limit of a scheduled job. With `retry.provider.maxRetries` set to `0`, the run does not wait.
+
+To tell this apart from a provider that is down, OpenClaw checks after a failed model
+request whether the provider, `docs.openclaw.ai` or `github.com` answers. It sends them
+no data from your chat. If any of them answers, the limits above apply. On a network that
+allows only the provider, a provider outage also looks like being offline.
+
+This wait covers model requests. A finished reply that cannot be sent follows
+[Durable outbound delivery](#durable-outbound-delivery) instead.
+
+These keep the limits above and do not wait:
+
+- Models on this computer or your local network.
+- Providers with an `http://` address, because a sign-in page could answer in their place.
+- Certificate errors, including a sign-in page that answers in place of an `https://` provider.
+- Providers reached through their own `request.proxy` or `request.tls` settings, or through the debug proxy.
+- Runtimes that make their own model requests, such as Codex and CLI backends.
 
 ### What happens to finished work
 

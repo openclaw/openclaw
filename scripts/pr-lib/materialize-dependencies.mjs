@@ -23,6 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 export function projectDependencyInputs(rows, audit) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
   const codeInputs = [...audit.files, ...audit.directories];
+  const directoryPrefixes = audit.directories.map((directory) => `${directory}/`);
   const inputs = rows.filter((row, index) => {
     const name = names[index];
     return (
@@ -32,7 +33,7 @@ export function projectDependencyInputs(rows, audit) {
       /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-      (audit.directories.some((directory) => name.startsWith(`${directory}/`)) &&
+      (directoryPrefixes.some((prefix) => name.startsWith(prefix)) &&
         /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
         !/\.(?:test|spec)\./.test(name))
     );

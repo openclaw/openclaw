@@ -1,4 +1,4 @@
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import type { ReplyPayload } from "../shared/reply-payload.types.js";
 
 export type MessagingToolSend = {
   tool: string;
