@@ -154,6 +154,8 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
             await expect(completion).rejects.toMatchObject({
               code: mode === "stalled-interrupt" ? 130 : 1,
             });
+            expect(ownerFinished).toBeDefined();
+            expect(await settlesWithin(ownerFinished!, 1)).toBe(false);
             expect(admittedBroker?.connected).toBe(true);
             expect((await fs.lstat(path.join(generation, "owner.sqlite-journal"))).isFile()).toBe(
               true,
