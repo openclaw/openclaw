@@ -417,7 +417,7 @@ describePosix("incoming READY workflow succession", () => {
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 7 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
     '${process.execPath}' -e '
