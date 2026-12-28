@@ -56,6 +56,7 @@ import {
 import {
   buildLlamaServerPreset,
   hasManagedLlamaCppDraft,
+  isManagedEmbeddingMediaSection,
   readModelSections,
   removeManagedLlamaCppDraft,
   withoutDirectIoDefault,
@@ -97,7 +98,7 @@ type PresetRevision = {
   preset: string;
   applied?: string;
   hasMedia?: boolean;
-  embeddingLaunchSha256?: string;
+  embeddingLaunch?: { digest: string; hostname: string; port: number };
   weights?: {
     file: string;
     digest: string;
@@ -516,14 +517,14 @@ async function updatePreset(
     params.signal?.throwIfAborted();
     const launchOrigin = params.reconcileOrigin;
     const previousLaunch = launchOrigin
-      ? presetRevisions.get(launchOrigin)?.embeddingLaunchSha256
+      ? presetRevisions.get(launchOrigin)?.embeddingLaunch
       : undefined;
     if (
       launchOrigin &&
       previousLaunch &&
       params.embeddingLaunchSha256 &&
-      previousLaunch !== params.embeddingLaunchSha256 &&
-      (hasManagedProviderLocalServices(launchOrigin) || !(await isRouterStopped(launchOrigin)))
+      previousLaunch.digest !== params.embeddingLaunchSha256 &&
+      (hasManagedProviderLocalServices(launchOrigin) || !(await isRouterStopped(previousLaunch)))
     ) {
       throw new Error(
         "Embedding launch settings changed while the llama.cpp router may still be running. Stop the router or wait for its idle shutdown, then retry so the service can restart the router with the new settings.",
@@ -567,9 +568,20 @@ async function updatePreset(
     }
     const revision: PresetRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
     revision.preset = `${presetPath}\0${next}`;
-    revision.hasMedia = readModelSections(next).sections.has(LLAMA_CPP_EMBEDDING_MEDIA_ID);
+    revision.hasMedia = isManagedEmbeddingMediaSection(
+      readModelSections(next).sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID),
+    );
+    const firstMediaLaunch = params.embeddingLaunchSha256 && !previousLaunch;
     if (params.embeddingLaunchSha256) {
-      revision.embeddingLaunchSha256 = params.embeddingLaunchSha256;
+      const args = params.serviceSettings?.args ?? [];
+      const endpoint = new URL(reconcileOrigin);
+      const backendPort = parseTcpPort(readUniqueArgument(args, "--port"));
+      revision.embeddingLaunch = {
+        digest: params.embeddingLaunchSha256,
+        hostname:
+          readUniqueArgument(args, "--host") ?? (backendPort ? "127.0.0.1" : endpoint.hostname),
+        port: backendPort ?? Number(endpoint.port),
+      };
     }
     const file = params.embeddingModelPath;
     const digest = params.embeddingSha256;
@@ -588,6 +600,9 @@ async function updatePreset(
             pending: true,
           }
         : undefined;
+    }
+    if (firstMediaLaunch && revision.weights?.pending === false) {
+      revision.weights.pending = true;
     }
     presetRevisions.set(reconcileOrigin, revision);
     const updated: Pick<
@@ -794,8 +809,7 @@ export async function reconcileManagedLlamaServer(
   }
 }
 
-async function isRouterStopped(origin: string) {
-  const { hostname, port } = new URL(origin);
+async function isRouterStopped({ hostname, port }: { hostname: string; port: number }) {
   const host = hostname === "[::1]" ? "::1" : hostname;
   const hosts = host === "localhost" ? ["127.0.0.1", "::1"] : [host];
   for (const address of hosts) {
@@ -803,7 +817,7 @@ async function isRouterStopped(origin: string) {
       return false;
     }
     const stopped = await new Promise<boolean>((resolve) => {
-      const socket = net.createConnection({ host: address, port: Number(port) });
+      const socket = net.createConnection({ host: address, port });
       const finish = (closed: boolean) => {
         socket.destroy();
         resolve(closed);

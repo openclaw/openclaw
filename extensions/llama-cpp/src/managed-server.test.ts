@@ -475,6 +475,75 @@ it("refuses a replacement media identity until the warm router stops", async () 
   expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
 });
 
+it("settles the warm text worker again on first strict opt-in with the same GGUF", async () => {
+  const { tempRoot } = await createPresetFixture("first-strict");
+  const { port, baseUrl, state } = await createReloadServer();
+  const file = path.join(tempRoot, "model.gguf");
+  await fs.writeFile(file, "model");
+  const text = await prepareEmbedding(port, baseUrl, file);
+  await reconcileManagedLlamaServer({ baseUrl }, text.embeddingWeightsChanged);
+  expect(state.unloads).toBe(1);
+  state.loaded = true;
+  const strict = await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    port,
+    embeddingModelPath: file,
+    embeddingSha256: await llamaServerInstall.sha256File(file),
+    embeddingLaunchSha256: "strict",
+    embeddingProjectorPath: "/models/projector.gguf",
+  });
+  await reconcileManagedLlamaServer({ baseUrl }, strict.embeddingWeightsChanged);
+  expect(state.loaded).toBe(false);
+  state.loaded = true;
+  await reconcileManagedLlamaServer({ baseUrl }, strict.embeddingWeightsChanged);
+  expect(state.unloads).toBe(2);
+});
+
+it("checks the previous backend listener instead of a persistent API proxy", async () => {
+  const { presetPath } = await createPresetFixture("proxy-backend");
+  const proxy = await createReloadServer();
+  const backend = http.createServer((_req, res) => res.end());
+  onTestFinished(async () => {
+    if (backend.listening) {
+      await backend[Symbol.asyncDispose]();
+    }
+  });
+  const port = await listen(backend, 0);
+  const prepare = (embeddingLaunchSha256: string) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      port: proxy.port,
+      reconcileBaseUrl: proxy.baseUrl,
+      embeddingLaunchSha256,
+      localService: {
+        command: process.execPath,
+        args: ["--host", "127.0.0.1", "--port", String(port), "--models-preset", presetPath],
+      },
+    });
+  await prepare("mean");
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  await backend[Symbol.asyncDispose]();
+  expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+});
+
+it("does not claim a user-owned media name during legacy reload", async () => {
+  const { presetPath } = await createPresetFixture("operator-slot");
+  const { port, baseUrl, state } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  await fs.writeFile(presetPath, "version = 1\n[embeddinggemma-2-media]\nmodel = /custom.gguf\n");
+  await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    port,
+    embeddingModelPath: "/models/embedding.gguf",
+  });
+  expect(await fs.readFile(presetPath, "utf8")).toContain("/custom.gguf");
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect([state.reloads, state.inspections]).toEqual([1, 1]);
+});
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();

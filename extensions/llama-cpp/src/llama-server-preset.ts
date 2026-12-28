@@ -386,6 +386,10 @@ function updateModelSection(
   sections.set(name, appendSettings(contents, added, newline));
 }
 
+export function isManagedEmbeddingMediaSection(section: string | undefined) {
+  return section?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER) ?? false;
+}
+
 export function buildLlamaServerPreset(
   existing: string | undefined,
   params: LlamaServerPresetOptions,
@@ -407,7 +411,7 @@ export function buildLlamaServerPreset(
     assertMediaSourceSettings(existing, false);
   }
   const mediaSection = sections.get(mediaId);
-  const managedMedia = mediaSection?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER);
+  const managedMedia = isManagedEmbeddingMediaSection(mediaSection);
   if (
     params.embeddingProjectorPath &&
     ((mediaSection && !managedMedia) ||
