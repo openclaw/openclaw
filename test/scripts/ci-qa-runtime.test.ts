@@ -372,6 +372,10 @@ it("shares the planner's build only after the selected revision admits it", () =
   const pack = requiredWorkflowStep(planner.steps, "Pack shared private QA runtime");
   expect(pack["working-directory"]).toBe("selected");
   expect(evaluateWorkflow(`\${{ ${pack.if} }}`)).toBe(false);
+  const upload = requiredWorkflowStep(planner.steps, "Upload shared private QA runtime");
+  expect(upload.with?.name).toContain(
+    "${{ needs.validate_selected_ref.outputs.selected_revision }}",
+  );
 
   for (const { steps } of [jobs.run_qa_profile_shard, jobs.aggregate_qa_profile]) {
     const download = requiredWorkflowStep(steps, "Download shared private QA runtime");
@@ -392,6 +396,9 @@ it("shares the planner's build only after the selected revision admits it", () =
     const restore = requiredWorkflowStep(steps, "Admit shared private QA runtime");
     const build = requiredWorkflowStep(steps, "Build private QA runtime");
     expect(restore["working-directory"]).toBe("selected");
+    for (const step of [pack, upload, download, restore]) {
+      expect(step).toMatchObject({ "continue-on-error": true, "timeout-minutes": 2 });
+    }
     expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(build));
     for (const outcome of ["failure", "skipped", "success"] as const) {
       for (const restored of ["", "true"]) {

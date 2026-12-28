@@ -484,6 +484,7 @@ jobs:
 
       - name: Pack shared private QA runtime
         id: pack
+        timeout-minutes: 2
         if: hashFiles('selected/scripts/ci-qa-runtime.mts') != ''
         continue-on-error: true
         working-directory: selected
@@ -491,11 +492,12 @@ jobs:
 
       - name: Upload shared private QA runtime
         id: upload
+        timeout-minutes: 2
         if: steps.pack.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qa-profile-runtime-${{ steps.plan.outputs.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qa-profile-runtime-${{ steps.plan.outputs.profile }}-${{ needs.validate_selected_ref.outputs.selected_revision }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             selected/.artifacts/ci-qa-runtime/manifest.json
             selected/.artifacts/ci-qa-runtime/runtime.tgz
@@ -565,6 +567,7 @@ jobs:
       - &download_profile_runtime
         name: Download shared private QA runtime
         id: runtime-download
+        timeout-minutes: 2
         if: needs.plan_qa_profile.outputs.runtime_id != '' && needs.plan_qa_profile.outputs.runtime_attempt == github.run_attempt
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -576,6 +579,7 @@ jobs:
       - &restore_profile_runtime
         name: Admit shared private QA runtime
         id: runtime-restore
+        timeout-minutes: 2
         if: steps.runtime-download.outcome == 'success'
         continue-on-error: true
         working-directory: selected
