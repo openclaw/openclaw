@@ -4,7 +4,9 @@ import {
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import "./get-reply-run.runtime-mocks.test-support.js";
+import * as preparedQueue from "./get-reply-run-queue.js";
 
+vi.mock("./get-reply-run-queue.js", { spy: true });
 vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
   prepareReplyRunToolAuthority: () => ({
@@ -48,7 +50,10 @@ import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
-import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import {
+  holdSessionControllerSourceWithdrawal,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
 import * as sessionNativeRuntime from "../../sessions/session-controller.native-runtime.js";
 import * as sessionQueries from "../../sessions/session-controller.queries.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -89,6 +94,7 @@ import {
   preparedTarget,
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { buildSourceConversationContexts } from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import {
@@ -1774,6 +1780,82 @@ describe("runPreparedReply media-only handling", () => {
     expect(call.followupRun.currentInboundContext?.text ?? "").not.toContain("Active goal:");
     activeRun.complete();
   });
+
+  it.each(
+    (["interrupt", "reset"] as const).flatMap((kind) =>
+      (["before", "during"] as const).flatMap((start) =>
+        (["accepted", "refused"] as const).map((removal) => ({ kind, start, removal })),
+      ),
+    ),
+  )(
+    "keeps the running answer while Stop removes a newer $kind message, from $start preparation: $removal",
+    async ({ kind, start, removal }) => {
+      await useQueueMode(kind === "interrupt" ? "interrupt" : "followup");
+      const sessionId = "session-held-interrupt";
+      const storePath = "/tmp/openclaw-session-store.json";
+      const target = captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: "session-key",
+        incarnation: sessionId,
+        agentId: "default",
+      });
+      const activeRun = createOperation(sessionId, { target });
+      activeRun.setPhase("running");
+      const cancel = vi.fn(() => activeRun.complete());
+      activeRun.attachBackend({ kind: "embedded", cancel });
+      const input = reserveSessionControllerSource("session-key", {
+        policy: { mode: "followup" },
+        target,
+      });
+      let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
+      const beginRemoval = () => {
+        hold ??= holdSessionControllerSourceWithdrawal(input);
+      };
+      if (start === "before") {
+        beginRemoval();
+      }
+      const queueWait = vi.mocked(preparedQueue.waitForPreparedReplyQueue);
+      vi.mocked(runReplyAgent).mockClear();
+      queueWait.mockClear();
+      const reply = Promise.allSettled([
+        runPrepared({
+          resetTriggered: kind === "reset",
+          isNewSession: false,
+          sessionId,
+          sessionEntry: { sessionId, updatedAt: 1 },
+          storePath,
+          opts: bindReplySourceInput(
+            {
+              onSessionPrepared: start === "during" ? beginRemoval : undefined,
+            } as InternalGetReplyOptions,
+            input,
+          ),
+        }),
+      ]);
+      try {
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(runReplyAgent).mock.calls.length + queueWait.mock.calls.length,
+          ).toBeGreaterThan(0),
+        );
+        if (removal === "accepted") {
+          hold!.commit(new Error("removed"));
+        }
+        hold?.release();
+        expect(cancel).not.toHaveBeenCalled();
+        activeRun.complete();
+        const [result] = await reply;
+        if (removal === "refused") {
+          expect(result).toEqual({ status: "fulfilled", value: { text: "ok" } });
+          expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+        }
+      } finally {
+        hold?.release();
+        activeRun.complete();
+        await reply;
+      }
+    },
+  );
 
   it.each([false, true])(
     "interrupts other operations but preserves its own reset admission (owned: %s)",
