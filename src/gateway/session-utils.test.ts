@@ -675,6 +675,13 @@ describe("gateway session utils", () => {
       ),
     ).toMatchObject({ modelProvider: "anthropic", model: "claude-sonnet-4" });
     expect(
+      row(
+        acpKey,
+        { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } },
+        { modelOverrideSource: "default" },
+      ),
+    ).toMatchObject({ modelProvider: "openai", model: "gpt-5.5", modelOverrideSource: null });
+    expect(
       row("agent:main:bound", { ...acp, runtimeOptions: { model: "acp-bound-model" } }),
     ).toMatchObject({
       modelProvider: "openai",

@@ -389,16 +389,22 @@ export function createSessionActions(context: SessionActionContext) {
     }
     adoptSessionKey(result.key);
     const resolved = result.resolved;
+    const pinned = "modelOverride" in result.entry && Boolean(result.entry.modelOverride);
+    const keepShownModel = isAcpSessionKey(state.currentSessionKey) && !pinned;
+    const patched = keepShownModel
+      ? { ...result.entry, modelProvider: undefined, model: undefined, contextTokens: undefined }
+      : result.entry;
     const entry = resolved
       ? {
-          ...result.entry,
+          ...patched,
           modelProvider: resolved.modelProvider ?? result.entry.modelProvider,
           model: resolved.model ?? result.entry.model,
+          ...(keepShownModel ? { modelProvider: undefined, model: undefined } : {}),
           ...(resolved.agentRuntime ? { agentRuntime: resolved.agentRuntime } : {}),
           ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
           ...(resolved.thinkingLevels ? { thinkingLevels: resolved.thinkingLevels } : {}),
         }
-      : result.entry;
+      : patched;
     applySessionInfo({ entry, force: true });
   };
 

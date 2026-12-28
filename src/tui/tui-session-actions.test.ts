@@ -656,12 +656,13 @@ describe("tui session actions", () => {
     ]).toEqual(expected);
   });
 
-  it("takes an ACP child's patched model fields only from the patch reply", async () => {
+  it("keeps an ACP child's shown model on a settings reply until the refresh", async () => {
     const key = "agent:main:acp:child";
+    const harnessModel = "acp-antigravity/gemini-4-neon";
     const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
     const describeSession = vi
       .fn()
-      .mockResolvedValue(description({ key, sessionId: "acp" }, defaults));
+      .mockResolvedValue(description({ key, sessionId: "acp", model: harnessModel }, defaults));
     const { state, refreshSessionInfo, applySessionInfoFromPatch } = createHarness({
       backend: { describeSession },
       state: { currentSessionKey: key },
@@ -672,22 +673,41 @@ describe("tui session actions", () => {
       state.sessionInfo.model,
       state.sessionInfo.contextTokens,
     ];
-    expect(modelFields()).toEqual([undefined, undefined, undefined]);
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    const lastRun = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", ...lastRun, thinkingLevel: "high", updatedAt: 1 },
+      resolved: { modelProvider: "openai", model: "gpt-5.5", thinkingLevel: "high" },
+    });
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+    expect(state.sessionInfo.thinkingLevel).toBe("high");
 
     applySessionInfoFromPatch({
       ok: true,
       key,
-      entry: { sessionId: "acp", verboseLevel: "full", updatedAt: 1 },
-      resolved: { model: "acp-antigravity/gemini-4-neon" },
+      entry: { sessionId: "acp", ...lastRun, traceLevel: "raw", updatedAt: 2 },
     });
-    expect(modelFields()).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined]);
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    await refreshSessionInfo();
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
 
     applySessionInfoFromPatch({
       ok: true,
+      path: "",
       key,
-      entry: { sessionId: "acp", traceLevel: "raw", updatedAt: 2 },
+      entry: {
+        sessionId: "acp",
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4",
+        updatedAt: 3,
+      },
+      resolved: { modelProvider: "anthropic", model: "claude-sonnet-4" },
     });
-    expect(modelFields()).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined]);
+    expect(modelFields()).toEqual(["anthropic", "claude-sonnet-4", undefined]);
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {

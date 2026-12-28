@@ -203,10 +203,10 @@ export function resolveSessionSelectedModelRef(
   const storedOverride = resolveStoredModelOverrideCore(
     acpRow ? { ...lookup, loadSessionEntry: undefined } : lookup,
   );
-  if (acpRow && storedOverride?.source !== "session") {
+  const entry = params.source.entry;
+  if (acpRow && storedOverride?.source !== "session" && entry?.modelOverrideSource !== "default") {
     return undefined;
   }
-  const entry = params.source.entry;
   const channelModel = resolveSessionChannelModelRef({
     cfg: params.cfg,
     agentId: params.agentId,
