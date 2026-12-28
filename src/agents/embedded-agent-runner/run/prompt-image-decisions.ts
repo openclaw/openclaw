@@ -8,12 +8,14 @@ type ImageResolution = {
   images: ImageContent[];
   imageFactIndexes: (number | null)[];
   failedMediaCount: number;
+  failedHeicParts?: (number | null)[];
   failedMediaReasons?: (ImageOmissionReason | "no image available from source")[];
 };
 type ImageDecision = {
   media: Map<number, MediaFact>;
   hashes: Map<number | null, Set<string>>;
   converted: Set<string>;
+  pendingHeic?: Pick<ImageResolution, "failedHeicParts" | "failedMediaReasons">;
   includedCount: number;
   failedMediaCount: number;
   failedMediaReasons?: ImageResolution["failedMediaReasons"];
@@ -41,6 +43,7 @@ function imageHash(image: ImageContent): string {
 }
 
 export async function resolvePromptImageDecisions(params: {
+  responsesProjection?: boolean;
   sessionKey: string;
   message: UserMessage;
   messageIndex: number;
@@ -134,6 +137,15 @@ export async function resolvePromptImageDecisions(params: {
     }
   });
   const retainedParts = new Set(imageFactIndexes);
+  const failed = result.failedHeicParts?.length
+    ? { failedHeicParts: result.failedHeicParts, failedMediaReasons: result.failedMediaReasons }
+    : params.responsesProjection
+      ? previous.pendingHeic
+      : undefined;
+  previous.pendingHeic = failed;
+  for (const part of failed?.failedHeicParts ?? []) {
+    retainedParts.add(part);
+  }
   for (const part of previous.hashes.keys()) {
     if (!retainedParts.has(part)) {
       previous.hashes.delete(part);
@@ -142,7 +154,8 @@ export async function resolvePromptImageDecisions(params: {
   return {
     images,
     imageFactIndexes,
-    failedMediaReasons: previous.failedMediaReasons ?? result.failedMediaReasons,
+    failedMediaReasons:
+      failed?.failedMediaReasons ?? previous.failedMediaReasons ?? result.failedMediaReasons,
     failedMediaCount:
       previous.failedMediaCount + Math.max(0, previous.includedCount - images.length),
   };

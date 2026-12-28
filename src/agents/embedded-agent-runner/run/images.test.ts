@@ -955,7 +955,7 @@ describe("persisted image replay", () => {
       }
     },
   );
-  it("asks for JPEG or PNG when only a HEIC tile was decoded", async () => {
+  it("asks for JPEG or PNG after a partial decode without losing the native HEIC", async () => {
     const data = await fs.readFile(
       new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
       "base64",
@@ -972,41 +972,58 @@ describe("persisted image replay", () => {
       imageSessionKey: workspaceDir,
       model: { input: ["text", "image"], api: "openai-responses" },
     };
-    const hydrated = await hydratePromptMediaMessages([message], session);
-    const request = await materializeProviderContext({
-      ...session,
-      modelApi: session.model.api,
-      context: { messages: convertToLlm(hydrated) },
-    });
-    expect(request.messages[0]?.content).toEqual([
-      { type: "text", text: expect.stringContaining("JPEG or PNG") },
-    ]);
+    const native = { ...session, model: { ...session.model, api: "google-generative-ai" } };
+    const replay = async () =>
+      contentOf((await hydratePromptMediaMessages([structuredClone(message)], native))[0]);
+    const original = [{ ...image(data), mimeType: "image/heic" }];
+    expect(await replay()).toEqual(original);
+    const hydrated = await hydratePromptMediaMessages([structuredClone(message)], session);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const request = await materializeProviderContext({
+        ...session,
+        modelApi: session.model.api,
+        context: { messages: convertToLlm(hydrated) },
+      });
+      expect(request.messages[0]?.content).toEqual([
+        { type: "text", text: expect.stringContaining("JPEG or PNG") },
+      ]);
+    }
+    expect(await replay()).toEqual(original);
   });
-  it("reuses a managed resized HEIC on a native route with no decoder", async () => {
-    setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
-    const id = "cached.heic";
-    const data = await fs.readFile(
-      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
-    );
-    const jpeg = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
-    await writeImage(path.join(workspaceDir, "media", "inbound"), id, data);
-    await writeInboundImageDerivative(id, "80x5242880", jpeg);
-    const decode = vi
-      .spyOn(imageOps, "convertHeicToJpeg")
-      .mockRejectedValue(new Error("no decoder"));
-    const message = persistedMessage(
-      [],
-      [{ url: "media://inbound/" + id, contentType: "image/heic" }],
-    );
-    const [result] = await hydratePromptMediaMessages([message], {
-      ...options(),
-      maxDimensionPx: 80,
-    });
-    expect(contentOf(result)).toEqual([
-      { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
-    ]);
-    expect(decode).not.toHaveBeenCalled();
-  });
+  it.each(["google-generative-ai", "openai-responses"])(
+    "handles a legacy managed HEIC derivative on %s",
+    async (api) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+      const id = "cached.heic";
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const jpeg = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+      await writeImage(path.join(workspaceDir, "media", "inbound"), id, data);
+      await writeInboundImageDerivative(id, "80x5242880", jpeg);
+      const decode = vi
+        .spyOn(imageOps, "convertHeicToJpeg")
+        .mockRejectedValue(new Error("no decoder"));
+      const message = persistedMessage(
+        [],
+        [{ url: "media://inbound/" + id, contentType: "image/heic" }],
+      );
+      const [result] = await hydratePromptMediaMessages([message], {
+        ...options(),
+        model: { input: ["text", "image"], api },
+        maxDimensionPx: 80,
+      });
+      if (api === "openai-responses") {
+        expect(decode).toHaveBeenCalledWith(data);
+        expect(contentOf(result)).not.toContainEqual(expect.objectContaining({ type: "image" }));
+        return;
+      }
+      expect(contentOf(result)).toEqual([
+        { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+      ]);
+      expect(decode).not.toHaveBeenCalled();
+    },
+  );
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
     const inline = image(createSolidPngBuffer(40, 100, { r: 255, g: 0, b: 0 }).toString("base64"));

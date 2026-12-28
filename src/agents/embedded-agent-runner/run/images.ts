@@ -342,6 +342,7 @@ export async function detectAndLoadPromptImages(
   detectedRefs: MediaFileRef[];
   failedMediaCount: number;
   failedMediaReasons?: PromptImageFailureReason[];
+  failedHeicParts?: ImageFactIndex[];
   loadedCount: number;
   skippedCount: number;
 }> {
@@ -496,10 +497,14 @@ export async function detectAndLoadPromptImages(
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
-    const resized = managedId
-      ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
-      : undefined;
-    const heicSource = ref && isHeic(media[ref.factIndex]?.contentType);
+    const contentType = ref && media[ref.factIndex]?.contentType;
+    const heicSource = isHeic(contentType) || isHeic(existing?.image.mimeType);
+    const requireVerified =
+      convertHeic && (heicSource || !contentType || /\.hei[cf]$/i.test(managedId ?? ""));
+    const resized =
+      managedId && !requireVerified
+        ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
+        : undefined;
     const derivative =
       resized ??
       (managedId && (convertHeic || heicSource)
@@ -566,6 +571,7 @@ export async function detectAndLoadPromptImages(
     onOmission: (reason: ImageOmissionReason) => failedMediaReasons.add(reason),
   };
   const sanitized: PromptImageEntry[] = [];
+  const failedHeicParts: ImageFactIndex[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
     signal?.throwIfAborted();
@@ -594,6 +600,14 @@ export async function detectAndLoadPromptImages(
         });
       }
     }
+    if (
+      !image &&
+      convertHeic &&
+      isHeic(entry.image.mimeType) &&
+      params.previouslyIncluded?.(entry.image, entry.factIndex)
+    ) {
+      failedHeicParts.push(entry.factIndex);
+    }
     dropped += result.dropped;
     if (result.dropped > 0 && entry.factIndex !== null) {
       counts.failedMediaCount++;
@@ -605,6 +619,7 @@ export async function detectAndLoadPromptImages(
 
   return {
     ...finalizeRuntimePromptImages(sanitized),
+    ...(failedHeicParts.length ? { failedHeicParts } : {}),
     ...(failedMediaReasons.size ? { failedMediaReasons: [...failedMediaReasons] } : {}),
     detectedRefs,
     ...counts,
@@ -825,6 +840,7 @@ async function materializePromptMediaMessages(
           (existingImages.length > 0 || resolvedMedia.some(isImageMediaFact))
         ? await resolvePromptImageDecisions({
             sessionKey: options.imageSessionKey,
+            responsesProjection: options.provider && usesResponsesImages(options.model.api),
             message,
             messageIndex: index,
             media: resolvedMedia,
