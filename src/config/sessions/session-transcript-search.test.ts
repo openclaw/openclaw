@@ -553,7 +553,7 @@ describe("searchSessionTranscripts", () => {
     expect(result.hits[0]?.messageId).toBe("m-new");
   });
 
-  it("only surfaces the active branch after a deferred leaf-control rebuild", async () => {
+  it("drops the newest answer from search immediately on a one-answer rewind", async () => {
     const scope = transcriptScope("session-1", "agent:main:main");
     await replaceTranscriptEvents(scope, [
       messageEvent("m1", null, { role: "user", content: [{ type: "text", text: "alpha origin" }] }),
@@ -569,12 +569,41 @@ describe("searchSessionTranscripts", () => {
       targetId: "m1",
     } as unknown as TranscriptEvent);
 
-    const dirty = search("beta");
+    const dropped = search("beta");
+    expect(dropped.indexing).toBe(false);
+    expect(dropped.hits).toHaveLength(0);
+    expect(search("alpha").hits).toHaveLength(1);
+  });
+
+  it("only surfaces the active branch after a deferred leaf-control rebuild", async () => {
+    const scope = transcriptScope("session-1", "agent:main:main");
+    await replaceTranscriptEvents(scope, [
+      messageEvent("m1", null, { role: "user", content: [{ type: "text", text: "alpha origin" }] }),
+      messageEvent("m2", "m1", {
+        role: "assistant",
+        content: [{ type: "text", text: "beta abandoned" }],
+      }),
+      messageEvent("m3", "m2", {
+        role: "assistant",
+        content: [{ type: "text", text: "gamma superseded" }],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    // Rewinding past two answers displaces more than the newest one, so the
+    // projection still waits for the visible-tree rebuild.
+    await appendTranscriptEvent(scope, {
+      type: "leaf",
+      id: "leaf-1",
+      parentId: "m3",
+      targetId: "m1",
+    } as unknown as TranscriptEvent);
+
+    const dirty = search("gamma");
     expect(dirty.indexing).toBe(true);
     expect(dirty.hits).toHaveLength(0);
-    await waitForSearchReconcile("beta");
+    await waitForSearchReconcile("gamma");
 
     expect(search("beta").hits).toHaveLength(0);
+    expect(search("gamma").hits).toHaveLength(0);
     expect(search("alpha").hits).toHaveLength(1);
   });
 
@@ -590,19 +619,21 @@ describe("searchSessionTranscripts", () => {
         }),
       ) as unknown as TranscriptEvent[],
     );
+    // Rewind past two messages so the projection still needs the deferred
+    // rebuild this case exercises.
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",
       parentId: "m3",
-      targetId: "m3",
+      targetId: "m1",
     } as unknown as TranscriptEvent);
 
     expect(search("gamma-stream").indexing).toBe(true);
     await waitForSearchReconcile("gamma-stream");
 
     expect(search("alpha-stream").hits).toHaveLength(1);
-    expect(search("beta-stream").hits).toHaveLength(1);
-    expect(search("gamma-stream").hits).toHaveLength(1);
+    expect(search("beta-stream").hits).toHaveLength(0);
+    expect(search("gamma-stream").hits).toHaveLength(0);
   });
 
   it("detects missing, dirty, lagging, and unclassified transcript projections", async () => {

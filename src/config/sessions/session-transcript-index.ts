@@ -3,9 +3,10 @@
 // mirror the ACTIVE transcript branch only. Invariant: the
 // watermark's leaf_event_id always equals the append parent the accessor
 // would resolve next; an append that chains onto it forward-indexes in the
-// same transaction, anything ambiguous (leaf controls, branch switches)
-// marks the session dirty for its write or maintenance owner to rebuild from
-// the canonical visible-path resolver.
+// same transaction, a plain rewind of the newest answer drops its derived
+// rows in the same transaction, and anything ambiguous (other leaf controls,
+// branch switches) marks the session dirty for its write or maintenance owner
+// to rebuild from the canonical visible-path resolver.
 import { sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -42,6 +43,10 @@ import {
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import {
+  isSessionTranscriptLeafControl,
+  parseSessionTranscriptTreeEntry,
+} from "./transcript-tree.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -49,6 +54,7 @@ type TranscriptIndexDatabase = Pick<
   | "session_transcript_active_events"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
+  | "transcript_event_identities"
   | "transcript_events"
 >;
 
@@ -353,6 +359,98 @@ export function createTranscriptIndexAppenderInTransaction(
       };
     }
   };
+  const applyAnswerRewrite = (
+    params: TranscriptIndexAppend,
+    current: SessionTranscriptProjectionState,
+  ): boolean => {
+    if (
+      flushPostgres ||
+      params.seq !== current.indexedSeq + 1 ||
+      !isSessionTranscriptLeafControl(params.event)
+    ) {
+      return false;
+    }
+    const leaf = parseSessionTranscriptTreeEntry(params.event);
+    // Only a plain rewind reselecting the parent of the current tip drops
+    // exactly one answer. Side appends and deeper branch changes stay on the
+    // full visible-tree resolver.
+    if (
+      !leaf ||
+      leaf.appendMode !== undefined ||
+      leaf.leafId === null ||
+      leaf.appendParentId !== leaf.leafId ||
+      current.leafEventId === null
+    ) {
+      return false;
+    }
+    const target = leaf.leafId;
+    if (target === current.leafEventId) {
+      // Reselecting the current tip leaves every active row in place.
+      watermark = { ...current, indexedSeq: params.seq };
+      pendingUpdatedAt = params.createdAt;
+      if (actor) {
+        actor.transcript.projection = { ...watermark, hasUnclassifiedEvents };
+      }
+      return true;
+    }
+    const tip = executeSqliteQueryTakeFirstSync(
+      db,
+      getIndexKysely(db)
+        .selectFrom("transcript_event_identities")
+        .select(["seq", "parent_id"])
+        .where("session_id", "=", sessionId)
+        .where("event_id", "=", current.leafEventId),
+    );
+    // Anything deeper than the newest answer displaced is not a one-answer rewind.
+    if (!tip || tip.parent_id !== target) {
+      return false;
+    }
+    const activeRow = executeSqliteQueryTakeFirstSync(
+      db,
+      getIndexKysely(db)
+        .selectFrom("session_transcript_active_events")
+        .select(["active_position", "message_position"])
+        .where("session_id", "=", sessionId)
+        .where("event_seq", "=", tip.seq),
+    );
+    // A projection that no longer matches the branch must rebuild instead of guessing.
+    if (!activeRow || activeRow.active_position !== current.activeEventCount - 1) {
+      return false;
+    }
+    // Drop the displaced answer from active history and search in this
+    // transaction, matching the explicit rewind path's suffix replacement.
+    deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
+      messageIds: [current.leafEventId],
+    });
+    withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
+      executeSqliteQuerySync(
+        db,
+        getIndexKysely(db)
+          .deleteFrom("session_transcript_active_events")
+          .where("session_id", "=", sessionId)
+          .where("event_seq", "=", tip.seq),
+      ),
+    );
+    if (actor) {
+      actor.transcript.active = writableSessionActorMap(actor.transcript.active);
+      actor.transcript.active.delete(tip.seq);
+      actor.transcript.contextStats = undefined;
+    }
+    const nextWatermark = {
+      activeEventCount: current.activeEventCount - 1,
+      activeMessageCount:
+        current.activeMessageCount - (activeRow.message_position !== null ? 1 : 0),
+      indexedSeq: params.seq,
+      leafEventId: target,
+      needsRebuild: false,
+    };
+    watermark = nextWatermark;
+    pendingUpdatedAt = params.createdAt;
+    if (actor) {
+      actor.transcript.projection = { ...nextWatermark, hasUnclassifiedEvents: false };
+    }
+    return true;
+  };
   const appendEvent = (params: TranscriptIndexAppend) => {
     // Existing unindexed rows need a rebuild; only sequence zero initializes a projection.
     if ((!watermark && params.seq !== 0) || watermark?.needsRebuild) {
@@ -373,6 +471,9 @@ export function createTranscriptIndexAppenderInTransaction(
       },
     });
     if (!append) {
+      if (watermark && applyAnswerRewrite(params, watermark)) {
+        return false;
+      }
       // Out-of-band writes, branch changes, and legacy/canonical transitions
       // need the full visible-tree resolver rather than append-time inference.
       if (watermark) {

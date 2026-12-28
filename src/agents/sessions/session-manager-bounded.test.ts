@@ -991,3 +991,96 @@ it("preserves explicit reset retention of excluded user input in a bounded reope
     },
   );
 });
+
+it("keeps a long transcript readable when a plugin revision rewinds the final answer", async () => {
+  const { dir, scope } = await createSessionScope("revision-rewind-long");
+  const manager = await SessionManager.openAsync(scope, dir);
+  const prompt = await manager.appendMessageAsync(
+    makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+  );
+  if (!prompt) {
+    throw new Error("Missing prompt id");
+  }
+  const rejected = await manager.appendMessageAsync(buildAssistantMessage("rejected answer"));
+  if (!rejected) {
+    throw new Error("Missing rejected answer id");
+  }
+  const database = openOpenClawAgentDatabase({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+  const dirty = () =>
+    database.db
+      .prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
+      .get(scope.sessionId)?.needs_rebuild;
+  expect(dirty()).toBe(0);
+
+  // The embedded runner rewinds the rejected assistant answer to its prompt.
+  await manager.appendLeafControlAsync({ targetId: prompt, appendParentId: prompt });
+
+  expect(dirty()).toBe(0);
+  expect(SessionManager.open(scope, dir).getLeafId()).toBe(prompt);
+  const reopened = await SessionManager.openAsync(scope, dir);
+  const messages = reopened.buildSessionContext().messages;
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({ role: "user" });
+});
+
+it("rebuilds a long transcript when a rewind displaces more than the newest answer", async () => {
+  const { dir, scope } = await createSessionScope("revision-rewind-deep");
+  const manager = await SessionManager.openAsync(scope, dir);
+  const prompt = await manager.appendMessageAsync(
+    makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+  );
+  if (!prompt) {
+    throw new Error("Missing prompt id");
+  }
+  const first = await manager.appendMessageAsync(buildAssistantMessage("first answer"));
+  if (!first) {
+    throw new Error("Missing first answer id");
+  }
+  const second = await manager.appendMessageAsync(buildAssistantMessage("second answer"));
+  if (!second) {
+    throw new Error("Missing second answer id");
+  }
+  const database = openOpenClawAgentDatabase({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+  const dirty = () =>
+    database.db
+      .prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
+      .get(scope.sessionId)?.needs_rebuild;
+  expect(dirty()).toBe(0);
+
+  await manager.appendLeafControlAsync({ targetId: prompt, appendParentId: prompt });
+
+  expect(dirty()).toBe(1);
+});
+
+it("keeps a rewind that reselects the current leaf out of the rebuild path", async () => {
+  const { dir, scope } = await createSessionScope("revision-rewind-noop");
+  const manager = await SessionManager.openAsync(scope, dir);
+  const prompt = await manager.appendMessageAsync(makeUserMessage("prompt", 1));
+  if (!prompt) {
+    throw new Error("Missing prompt id");
+  }
+  const answer = await manager.appendMessageAsync(buildAssistantMessage("answer"));
+  if (!answer) {
+    throw new Error("Missing answer id");
+  }
+  const database = openOpenClawAgentDatabase({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+  const dirty = () =>
+    database.db
+      .prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
+      .get(scope.sessionId)?.needs_rebuild;
+  expect(dirty()).toBe(0);
+
+  await manager.appendLeafControlAsync({ targetId: answer, appendParentId: answer });
+
+  expect(dirty()).toBe(0);
+  expect(manager.getLeafId()).toBe(answer);
+});
