@@ -93,28 +93,21 @@ describe("failover classification", () => {
   });
 
   it.each([
-    {
-      status: 503,
-      retryAfterMs: 15_000,
-      errorType: catalogMiss.type,
-      code: catalogMiss.code,
-      message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
-      details: [JSON.stringify({ error: catalogMiss })],
-    },
-    {
+    ["the plain error object", [JSON.stringify(catalogMiss)], "server_error"],
+    ["no error body", undefined, "format"],
+    ["the whole response envelope", [JSON.stringify({ error: catalogMiss })], "format"],
+  ])("reads an outage code on a generic 503 with %s", (_name, details, reason) => {
+    const signal = {
       status: 503,
       errorType: catalogMiss.type,
       code: catalogMiss.code,
       message: catalogMiss.message,
-    },
-  ])(
-    "retries a 5xx whose own code names an outage despite a generic invalid-request type: %j",
-    (signal) => {
-      const classification = classifyFailoverSignal(signal, noPlugin);
-      expect(classification).toEqual({ kind: "reason", reason: "server_error" });
-      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
-    },
-  );
+      details,
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
+  });
 
   it.each([500, 502, 503])(
     "keeps an invalid request terminal when Retry-After is its only outage sign (HTTP %i)",
@@ -200,76 +193,127 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
   });
 
-  const outageCode = { code: catalogMiss.code };
-  const validationCode = { code: validation.code };
-  const echoedOutage = JSON.stringify(outageCode);
+  const generic = validation.errorType;
+  const types = [generic, "not_found_error", undefined];
+  const outage = { code: catalogMiss.code };
+  const invalid = { code: validation.code };
+  const echo = JSON.stringify(outage);
+  const wrappedInvalid = JSON.stringify({ error: invalid });
   const diagnostic = "Provider detail. ".repeat(40);
+  const unlisted = "Unrecognized request argument supplied: 'temporarily unavailable'";
+  type Layout = {
+    name: string;
+    fields: Record<string, unknown>;
+    lifted?: true;
+    formatOnMain?: (string | undefined)[];
+  };
+  const layouts: Layout[] = [
+    { name: "no code", fields: {} },
+    { name: "outage", fields: outage, lifted: true },
+    { name: "outage, null param", fields: { ...outage, param: null }, lifted: true },
+    { name: "nested outage", fields: { error: outage } },
+    { name: "validation", fields: invalid, formatOnMain: types },
+    { name: "nested validation", fields: { error: invalid } },
+    { name: "outage, nested validation", fields: { ...outage, error: invalid } },
+    {
+      name: "validation, nested outage",
+      fields: { ...invalid, error: outage },
+      formatOnMain: types,
+    },
+    { name: "unlisted wording", fields: { message: unlisted } },
+    { name: "outage, unlisted wording", fields: { ...outage, message: unlisted }, lifted: true },
+    ...["param", "detail", "body"].map((key) => ({
+      name: `outage echoed in ${key}`,
+      fields: { [key]: echo },
+    })),
+    { name: "outage, clipped", fields: { ...outage, diagnostic } },
+    {
+      name: "outage, validation before the cut",
+      fields: { ...outage, before: invalid, diagnostic },
+    },
+    { name: "outage, validation after the cut", fields: { ...outage, diagnostic, error: invalid } },
+    ...["Invalid request format", "messages: roles must alternate"].map((message) => ({
+      name: `outage, message "${message}"`,
+      fields: { ...outage, message },
+      formatOnMain: [generic, undefined],
+    })),
+    {
+      name: "outage, unsupported parameter in message",
+      fields: { ...outage, message: "Unsupported parameter: logprobs" },
+    },
+    ...[400, 422, 503].flatMap((prefix) =>
+      [
+        { carrier: "message", code: "validation", text: `${prefix} ${wrappedInvalid}` },
+        {
+          carrier: "message",
+          code: "outage",
+          text: `${prefix} ${JSON.stringify({ error: outage })}`,
+        },
+        { carrier: "detail", code: "validation", text: `${prefix} ${wrappedInvalid}` },
+        { carrier: "body", code: "validation", text: `${prefix} ${wrappedInvalid}` },
+        { carrier: "errorBody", code: "validation", text: `${prefix} ${wrappedInvalid}` },
+      ].map(({ carrier, code, text }) => ({
+        name: `outage, ${prefix} ${code} in ${carrier}`,
+        fields: { ...outage, [carrier]: text },
+        formatOnMain: prefix === 503 ? [] : [generic],
+      })),
+    ),
+    ...Object.entries({
+      "nested unlisted code": { error: { code: "invalid_value" } },
+      "nested numeric code": { error: { code: 1214 } },
+      "nested HTTP code": { error: { code: 400 } },
+      "errors list": { errors: [invalid] },
+      "attempts list": { attempts: [{ details: { error: invalid } }] },
+      "metadata code": { metadata: invalid },
+      "details code": { details: invalid },
+      "metadata.raw": { metadata: { raw: wrappedInvalid } },
+      "cut JSON in detail": { detail: wrappedInvalid.slice(0, -8) },
+      "labeled status in detail": { detail: `status code 400: ${wrappedInvalid}` },
+      "detail list": {
+        detail: [{ loc: ["body", "model"], msg: "Field required", type: "missing" }],
+      },
+      "status field": { status: 400 },
+      "nested generic error": {
+        error: { type: generic, message: "Extra inputs are not permitted" },
+      },
+      "request id": { request_id: "req_synthetic" },
+    }).map(([name, fields]) => ({ name: `outage, ${name}`, fields: { ...outage, ...fields } })),
+  ];
   it.each(
     [404, 503].flatMap((status) =>
-      [validation.errorType, "not_found_error", undefined].flatMap((type) =>
-        [
-          "Request rejected",
-          "Unrecognized request argument supplied: 'temporarily unavailable'",
-        ].flatMap((message) =>
-          [
-            { codes: "none", fields: {} },
-            { codes: "outage", fields: outageCode },
-            { codes: "nested outage", fields: { error: outageCode } },
-            { codes: "validation", fields: validationCode },
-            { codes: "nested validation", fields: { error: validationCode } },
-            {
-              codes: "outage, nested validation",
-              fields: { ...outageCode, error: validationCode },
-            },
-            {
-              codes: "validation, nested outage",
-              fields: { ...validationCode, error: outageCode },
-            },
-            { codes: "outage echoed in param", fields: { param: echoedOutage } },
-            { codes: "outage echoed in detail", fields: { detail: echoedOutage } },
-            { codes: "outage echoed in body", fields: { body: echoedOutage } },
-            { codes: "outage, clipped body", fields: { ...outageCode, diagnostic } },
-            {
-              codes: "outage, validation before the cut",
-              fields: { ...outageCode, before: validationCode, diagnostic },
-            },
-            {
-              codes: "outage, validation after the cut",
-              fields: { ...outageCode, diagnostic, error: validationCode },
-            },
-          ].map(
-            ({ codes, fields }) =>
-              [
-                `${status} ${type} (${codes}) ${message}`,
-                { status, type, message, codes, fields },
-              ] as const,
-          ),
+      types.flatMap((type) =>
+        layouts.map(
+          (layout) => [`${status} ${type} (${layout.name})`, { status, type, layout }] as const,
         ),
       ),
     ),
-  )(
-    "changes only a generic 5xx whose own code is the only one and names an outage: %s",
-    (_name, { status, type, message, codes, fields }) => {
-      const error = { ...(type && { type }), message, ...fields };
-      const projected = projectProviderError({ status, message: `${status} ${message}`, error });
-      expect(projected.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in fields);
-      const signal = buildAssistantFailoverSignal(
-        makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
-      );
-      const generic = type === validation.errorType;
-      const mainReason =
-        generic || codes.startsWith("validation")
-          ? "format"
-          : status === 404
-            ? "model_not_found"
-            : "server_error";
-      const lifted = status === 503 && generic && codes === "outage";
-      expect(classifyFailoverSignal(signal, noPlugin)).toEqual({
-        kind: "reason",
-        reason: lifted ? "server_error" : mainReason,
-      });
-    },
-  );
+  )("lifts only a plain generic outage error: %s", (_name, { status, type, layout }) => {
+    const { errorBody, ...error }: Record<string, unknown> = {
+      ...(type && { type }),
+      message: rejected.message,
+      ...layout.fields,
+    };
+    const projected = projectProviderError({
+      status,
+      message: `${status} ${String(error.message)}`,
+      error,
+      ...(errorBody ? { errorBody } : {}),
+    });
+    expect(projected.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in layout.fields);
+    const signal = buildAssistantFailoverSignal(
+      makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
+    );
+    const mainReason = (layout.formatOnMain ?? [generic]).includes(type)
+      ? "format"
+      : status === 404
+        ? "model_not_found"
+        : "server_error";
+    const lifted = status === 503 && type === generic && layout.lifted;
+    expect(classifyFailoverSignal(signal, noPlugin)).toEqual({
+      kind: "reason",
+      reason: lifted ? "server_error" : mainReason,
+    });
+  });
 
   it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };

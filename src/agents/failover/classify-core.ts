@@ -126,12 +126,13 @@ function isTransportHtmlErrorStatus(status: number | undefined): boolean {
     status === 408 || status === 499 || (status !== undefined && status >= 500 && status < 600)
   );
 }
-function classifyFailoverText(
+function classifyFailoverClassificationFromMessage(
   raw: string,
   provider?: string,
+  errorType?: string,
   status?: number,
   requestBodyTooLarge = false,
-): FailoverClassification | null | undefined {
+): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
@@ -166,18 +167,8 @@ function classifyFailoverText(
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
   }
   const generalReason = GENERAL_MESSAGE_CLASSIFIERS.find(([matches]) => matches(raw))?.[1];
-  return generalReason ? toPluginClassification(generalReason) : undefined;
-}
-function classifyFailoverClassificationFromMessage(
-  raw: string,
-  provider?: string,
-  errorType?: string,
-  status?: number,
-  requestBodyTooLarge = false,
-): FailoverClassification | null {
-  const textClassification = classifyFailoverText(raw, provider, status, requestBodyTooLarge);
-  if (textClassification !== undefined) {
-    return textClassification;
+  if (generalReason) {
+    return toPluginClassification(generalReason);
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
@@ -265,31 +256,27 @@ function hasIndependentTransientMessage(
 
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
-function namesOtherErrorCode(value: unknown, key?: string): boolean {
-  if (typeof value === "string" || typeof value === "number") {
-    const code = String(value);
-    return key === "code" && !OUTAGE_CODE_RE.test(code) && !/^(?:\d{3})?$/.test(code);
-  }
+function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
+  const [rawBody = "", ...details] = signal.details ?? [];
+  const body = safeParseJsonRecord(rawBody);
   return (
-    typeof value === "object" &&
-    value !== null &&
-    Object.entries(value).some(([field, nested]) => namesOtherErrorCode(nested, field))
-  );
-}
-
-function isGenericRejectionOfTemporaryOutage(signal: FailoverSignal, status: number): boolean {
-  const details = signal.details ?? [];
-  return (
+    body !== undefined &&
     OUTAGE_CODE_RE.test(signal.code ?? "") &&
-    !namesOtherErrorCode(parseApiErrorInfo(signal.message)) &&
-    !details.some((detail, index) => {
-      const body = safeParseJsonRecord(detail);
-      return body ? namesOtherErrorCode(body) : index === 0 || detail.startsWith("{");
-    }) &&
-    ![signal.message ?? "", ...details].some((text) => {
-      const specific = classifyFailoverText(text, signal.provider, status);
-      return specific?.kind === "reason" && specific.reason === "format";
-    })
+    body.code === signal.code &&
+    body.type === "invalid_request_error" &&
+    Object.entries(body).every(
+      ([key, value]) =>
+        value === null ||
+        key === "code" ||
+        key === "type" ||
+        (key === "message" && typeof value === "string"),
+    ) &&
+    [signal.message ?? "", ...details].every(
+      (text) =>
+        failoverReasonFromClassification(
+          classifyFailoverDetailCandidates([text], signal.provider, status, true),
+        ) !== "format",
+    )
   );
 }
 
@@ -437,13 +424,12 @@ export function classifyFailoverSignalCore(
     (codeReason ? toReasonClassification(codeReason) : effectiveMessageClassification);
   if (
     !providerPluginReason &&
-    !requestBodyTooLarge &&
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
     inferredStatus < 600 &&
     classification?.kind === "reason" &&
     classification.reason === "format" &&
-    isGenericRejectionOfTemporaryOutage(signal, inferredStatus)
+    isOutageTypedAsInvalidRequest(signal, inferredStatus)
   ) {
     return classifyFailoverClassificationFromHttpStatus(
       inferredStatus,
