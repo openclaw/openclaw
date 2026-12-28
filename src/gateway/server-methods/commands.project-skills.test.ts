@@ -4,6 +4,8 @@ import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
+import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
 import * as discovery from "../../skills/runtime/refresh.js";
 import { writeSkill } from "../../skills/test-support/e2e-test-helpers.js";
@@ -424,6 +426,19 @@ test("claude bundle named command maps leave other bundles' shortcuts in place",
         load: { paths: Object.keys(bundles).map((id) => path.join(root, id)) },
         entries: { "alias-bundle": { enabled: true }, "legacy-bundle": { enabled: true } },
       };
+      const specs = await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] });
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill qa-report weekly",
+          skillCommands: specs,
+        })?.command.promptTemplate,
+      ).toBe("Legacy prompt.");
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill qa_report_2 weekly",
+          skillCommands: specs,
+        })?.command.promptTemplate,
+      ).toBe("Alias prompt.");
       const commands = skillCommands(await listCommands(cfg, {}));
       expect(commands).toHaveLength(2);
       expect(commands).toEqual(

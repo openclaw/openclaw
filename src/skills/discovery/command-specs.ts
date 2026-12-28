@@ -412,13 +412,14 @@ function assembleWorkspaceSkillCommandSpecs(
         parsedSources.set(sourcePath, parsed);
       }
       const name = claimName(command.name, true);
-      if (skillFilter && !skillFilter.includes(command.name)) {
+      const skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
+      if (skillFilter && !skillFilter.includes(skillName)) {
         continue;
       }
       specs.push(
         recordNamedBundleCommand({
           name,
-          skillName: command.name,
+          skillName,
           description: command.description ?? parsed.description,
           modelVisible: false,
           promptTemplate: parsed.promptTemplate,
