@@ -95,7 +95,7 @@ export function registerMediaPathCapabilityCliTests({
     [
       "disabled",
       { outcome: "disabled" as const, attachments: [] },
-      "Video understanding is disabled (tools.media.video.enabled is false).",
+      "Video understanding is disabled (tools.media.video.enabled is false). Set tools.media.video.enabled to true, or ask the person who manages this installation to enable it.",
     ],
   ])("reports %s video provider guidance", async (_mode, decision, expected) => {
     mocks.describeVideoFile.mockResolvedValueOnce({

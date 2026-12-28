@@ -155,7 +155,9 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           }
           if (result.decision?.outcome === "disabled") {
             throw new Error(
-              `${audio ? "Audio transcription" : "Video understanding"} is disabled (tools.media.${kind}.enabled is false).`,
+              audio
+                ? "Audio transcription is disabled (tools.media.audio.enabled is false)."
+                : "Video understanding is disabled (tools.media.video.enabled is false). Set tools.media.video.enabled to true, or ask the person who manages this installation to enable it.",
             );
           }
           if (result.decision?.outcome === "skipped") {
