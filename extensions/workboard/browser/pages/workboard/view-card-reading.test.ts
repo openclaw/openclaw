@@ -1,7 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { expect, it } from "vitest";
 import type { WorkboardUiState } from "../../lib/workboard/types.ts";
-import { cardReadingPosition } from "./view-card-reading.ts";
+import { cardReadingPosition, settleWorkboardDismissal } from "./view-card-reading.ts";
 
 it("resumes saving the reading position after an offline change and clears it after a reconnect", () => {
   let connectionGeneration = 1;
@@ -152,5 +152,70 @@ it("keeps an offline dismissal across Workboard page mounts of the same activati
   cardReadingPosition(() => host.recoveryStorage, "card-1", remounted, workboard);
   expect(saved.has("card-reading-position")).toBe(false);
   expect(remounted.detailTab).toBe("overview");
+  body.remove();
+});
+
+it("settles an offline dismissal on reconnect and lets a newer position win over it", () => {
+  let connected = true;
+  const saved = new Map<string, string>();
+  const assertCurrent = () => {
+    if (!connected) {
+      throw new Error("The plugin recovery account has changed. Reopen this view.");
+    }
+  };
+  const getStorage = (): ControlUiHost["recoveryStorage"] =>
+    connected
+      ? {
+          version: 1,
+          assertCurrent,
+          getItem: (key) => {
+            assertCurrent();
+            return saved.get(key) ?? null;
+          },
+          setItem: (key, value) => {
+            assertCurrent();
+            saved.set(key, value);
+          },
+          removeItem: (key) => {
+            assertCurrent();
+            saved.delete(key);
+          },
+        }
+      : null;
+  const body = document.createElement("div");
+  document.body.append(body);
+  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const workboard = {};
+  const first = cardReadingPosition(
+    getStorage,
+    "card-1",
+    { detailTab: "overview" } as WorkboardUiState,
+    workboard,
+  );
+  first.update(body, undefined, "activity", "todo");
+  connected = false;
+  first.clear();
+  connected = true;
+  settleWorkboardDismissal(workboard, getStorage());
+  expect(saved.has("card-reading-position")).toBe(false);
+
+  first.update(body, undefined, "activity", "todo");
+  connected = false;
+  const reopened = cardReadingPosition(
+    getStorage,
+    "card-1",
+    { detailTab: "overview" } as WorkboardUiState,
+    workboard,
+  );
+  first.clear();
+  connected = true;
+  reopened.update(body, undefined, "details", "todo");
+  cardReadingPosition(
+    getStorage,
+    "card-1",
+    { detailTab: "overview" } as WorkboardUiState,
+    workboard,
+  );
+  expect(JSON.parse(saved.get("card-reading-position") ?? "{}").tab).toBe("details");
   body.remove();
 });
