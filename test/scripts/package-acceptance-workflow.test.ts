@@ -8040,7 +8040,7 @@ if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("r
     const reader = new ZipReader(new Uint8ArrayReader(readFileSync(cp437Zip)));
     try {
       const [entry] = await reader.getEntries();
-      expect(entry?.bitFlag.languageEncodingFlag).toBe(false);
+      expect(entry?.bitFlag?.languageEncodingFlag).toBe(false);
       expect(Buffer.from(entry?.rawFilename ?? [])).toEqual(
         iconv.encode("dependency-evidence/café.txt", "cp437"),
       );
