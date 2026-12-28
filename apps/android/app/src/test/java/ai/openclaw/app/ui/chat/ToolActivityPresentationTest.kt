@@ -1,13 +1,18 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToolActivityPresentationTest {
@@ -61,6 +66,19 @@ class ToolActivityPresentationTest {
         assertEquals(expected, summary(tools))
       }
     }
+    val command = mapOf<String, JsonElement>("command" to JsonPrimitive("printf retained"))
+    var commandReads = 0
+    val counted =
+      JsonObject(
+        object : Map<String, JsonElement> by command {
+          override fun get(key: String): JsonElement? {
+            if (key == "command") commandReads++
+            return command[key]
+          }
+        },
+      )
+    assertEquals("Commands", summary(listOf(tool("shell_command", counted))))
+    assertEquals(1, commandReads)
     val cached = tool("exec").copy(toolCallId = "cached-command")
     val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
     val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
@@ -98,6 +116,10 @@ class ToolActivityPresentationTest {
     assertEquals("Process output retained.", completedToolResultPresentation(process).output)
     val bearingActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}""")
     val bearing = tool("shell_command", buildJsonObject { put("command", "printf bearing-ready") }, result = "bearing-ready").copy(activity = bearingActivity, activityPrepared = true)
+    val runningBearing = bearing.copy(activity = bearingActivity.copy(phase = "start", status = "running"))
+    val pending = ChatPendingToolCall("bearing-shell", "shell_command", startedAtMs = 0, activity = runningBearing.activity)
+    assertFalse(pending.isRunning(runningBearing, waitingForApproval = true))
+    assertTrue(pending.isRunning(runningBearing, waitingForApproval = false))
     assertEquals("Ran commands", summary(listOf(bearing)))
     val restoredBearing = json.decodeFromString(ChatToolActivity.serializer(), Json.encodeToString(ChatToolActivity.serializer(), bearing))
     assertEquals("Commands", summary(listOf(restoredBearing)))
@@ -146,6 +168,13 @@ class ToolActivityPresentationTest {
     assertEquals("", summary(listOf(note.copy(name = "mcp__openclaw__progress_card"))))
     assertEquals("", summary(listOf(note.copy(name = "mcp_openclaw_progress_card"))))
     assertEquals("Progress Card (failed)", summary(listOf(note.copy(isError = true))))
+    for ((name, output) in listOf("update_plan" to "Plan updated", "mcp__openclaw__progress_card" to "Progress card cleared")) {
+      val unavailable = tool(name, result = output)
+      val group = ChatTimelineItem.ToolActivity("progress", listOf(ChatTimelineTool("progress", unavailable)))
+      assertTrue(hasToolActivityPresentation(group))
+      assertEquals(output, completedToolResultPresentation(unavailable).output)
+      assertFalse(hasToolActivityPresentation(group.copy(tools = listOf(ChatTimelineTool("progress", unavailable.copy(arguments = JsonObject(emptyMap())))))))
+    }
     val wrapped = note.copy(name = "mcp_openclaw_tool_call", activity = ChatAgentActivity("wrapped-progress", "tool", "end", "Progress Card", name = "progress_card", status = "completed"), activityPrepared = true)
     assertEquals("", summary(listOf(wrapped)))
     assertEquals("Commands", summary(listOf(command, wrapped)))

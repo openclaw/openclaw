@@ -2873,12 +2873,11 @@ private fun ToolActivityDisclosure(
 ) {
   val summary = toolActivitySummary(item, waitingForApproval)
   if (!hasToolActivityPresentation(item, waitingForApproval, summary)) return
-  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val hasError = tools.any { it.hasFailedOutcome }
-  val hasBlocked = tools.any { it.activity?.status == "blocked" }
+  val hasError = item.tools.any { it.activity.hasFailedOutcome }
+  val hasBlocked = item.tools.any { it.activity.activity?.status == "blocked" }
 
   val running = item.tools.any { item.liveTools[it.identity]?.isRunning(it.activity, waitingForApproval) == true }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
@@ -2964,7 +2963,7 @@ private fun ToolActivityDisclosure(
         (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
+          val rowKey = tool.toolCallId?.takeIf { id -> item.tools.count { it.activity.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
             val live = item.liveTools[toolKey]
             ToolActivityItem(
@@ -2976,7 +2975,7 @@ private fun ToolActivityDisclosure(
             )
           }
         }
-        if (!showAll && tools.size > COMPLETED_TOOL_DETAIL_LIMIT) {
+        if (!showAll && item.tools.size > COMPLETED_TOOL_DETAIL_LIMIT) {
           Surface(
             onClick = { showAll = true },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
@@ -2990,7 +2989,7 @@ private fun ToolActivityDisclosure(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = nativeString("Show all \${count} tools", tools.size),
+                text = nativeString("Show all \${count} tools", item.tools.size),
                 modifier = Modifier.weight(1f, fill = false),
                 style = ClawTheme.type.caption,
               )

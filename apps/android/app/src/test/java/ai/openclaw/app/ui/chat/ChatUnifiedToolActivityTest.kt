@@ -367,6 +367,20 @@ class ChatUnifiedToolActivityTest {
         .single()
         .activity.result,
     )
+    val read = ChatAgentActivity("tool:read", "tool", "end", "Read file", toolCallId = "read", status = "completed")
+    val receipt = read.copy(itemId = "receipt", suppressChannelProgress = true)
+    val firstRow = result("read", output = "First read detail").copy(id = "first-read-result", activity = listOf(read))
+    val commentary = ChatMessage("commentary", "assistant", listOf(ChatMessageContent(text = "Checking the read again")), 4, phase = "commentary", runId = "run")
+    for ((run, expected) in listOf("run" to "", "other-run" to "Read files")) {
+      val rows = timeline(listOf(user, firstRow, commentary, result("read", run, "Second read detail").copy(id = "second-read-result", activity = emptyList())), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+      assertEquals(expected, rows.map { toolActivitySummary(it) }.filter(String::isNotEmpty).joinToString(", "))
+      assertEquals(listOf("First read detail", "Second read detail"), rows.flatMap { it.tools.map { entry -> entry.activity.result } })
+    }
+    for ((activity, expected) in listOf(read.copy(status = null, title = "Outcome unknown") to "Outcome unknown", read.copy(status = "skipped", title = "Read draft") to "Read draft (skipped)")) {
+      val rows = timeline(listOf(user, firstRow.copy(activity = listOf(activity)), commentary, result("read", output = "Second read detail").copy(id = "second-read-result", activity = listOf(receipt))), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+      assertEquals(expected, rows.map { toolActivitySummary(it) }.filter(String::isNotEmpty).joinToString(", "))
+      assertEquals(listOf("First read detail", "Second read detail"), rows.flatMap { it.tools.map { entry -> entry.activity.result } })
+    }
   }
 
   @Test fun identicalCallIdsAndTimestampsFromDifferentRunsAreNotTreatedAsAliases() {

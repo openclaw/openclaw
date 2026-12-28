@@ -28,7 +28,12 @@ private fun normalizedToolName(tool: ChatToolActivity): String =
     ?.takeUnless { it.isEmpty() || it == "tool" || it in dispatcherNames }
     ?: normalizedToolName(tool.name)
 
-internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
+internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind = summaryToolKind(tool, normalizedToolName(tool))
+
+private fun summaryToolKind(
+  tool: ChatToolActivity,
+  normalized: String,
+): CompletedToolKind {
   if (tool.activity?.commandBearing == true || (
       tool.activity == null && !tool.activityPrepared && tool.arguments
         ?.get("command")
@@ -38,7 +43,6 @@ internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
   ) {
     return CompletedToolKind.Command
   }
-  val normalized = normalizedToolName(tool)
   return when (normalized) {
     "web_search" -> CompletedToolKind.Search
     "update_plan" -> CompletedToolKind.Progress
@@ -74,18 +78,33 @@ internal fun toolActivitySummary(
   item: ChatTimelineItem.ToolActivity,
   waitingForApproval: Boolean = false,
 ): String {
-  val summaryTools =
-    item.tools
-      .filterNot { it.activity.activity?.suppressChannelProgress == true }
-      .groupBy { it.identity }
-      .map { (identity, rows) ->
-        val live = item.liveTools[identity]
-        when (live?.activity?.status) {
-          "failed", "blocked", "skipped" -> rows.first()
-          else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
-        }
+  val selected =
+    if (item.tools.size <= 1) {
+      if (item.tools
+          .firstOrNull()
+          ?.activity
+          ?.activity
+          ?.suppressChannelProgress == true
+      ) {
+        return ""
       }
-  return completedToolGroupSummary(summaryTools) { tool ->
+      item.tools
+    } else {
+      val byIdentity = linkedMapOf<Pair<String, String?>, ChatTimelineTool>()
+      for (entry in item.tools) {
+        if (entry.activity.activity?.suppressChannelProgress == true) continue
+        val identity = entry.identity
+        val previous = byIdentity[identity]
+        val exceptional =
+          when (item.liveTools[identity]?.activity?.status) {
+            "failed", "blocked", "skipped" -> true
+            else -> false
+          }
+        if (previous == null || (!exceptional && (entry.activity.activityPrepared || !previous.activity.activityPrepared))) byIdentity[identity] = entry
+      }
+      byIdentity.values
+    }
+  return completedToolGroupSummary(selected) { tool ->
     tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning(tool.activity, waitingForApproval) != false
   }
 }
@@ -110,101 +129,129 @@ internal fun hasToolActivityPresentation(
     } || (summary ?: toolActivitySummary(item, waitingForApproval)).isNotEmpty()
 
 internal fun completedToolGroupSummary(
-  tools: List<ChatTimelineTool>,
+  tools: Collection<ChatTimelineTool>,
   isRunning: (ChatTimelineTool) -> Boolean = { it.activity.activity?.status == "running" },
 ): String {
-  val visible =
-    tools.filter { entry ->
-      val tool = entry.activity
-      (tool.activity?.isVisible ?: !tool.activityPrepared) &&
-        when (summaryToolKind(tool)) {
-          CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError
-          CompletedToolKind.Other -> tool.activity != null || tool.isError
-          else -> true
-        }
-    }
-  val items =
-    visible
-      .filterNot { entry ->
-        val tool = entry.activity
-        val name = normalizedToolName(tool)
-        (name == "toolsearch" || name == "tool_search") &&
-          (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
-      }.ifEmpty { visible }
-  val (summarized, named) =
-    items.partition { entry ->
-      val tool = entry.activity
-      when (summaryToolKind(tool)) {
-        CompletedToolKind.Other, CompletedToolKind.Progress -> false
-        else -> tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.isError
-      }
-    }
-  val groups =
-    summarized.groupBy { summaryToolKind(it.activity).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
-  val actions =
-    summaryToolKinds.mapNotNull { kind ->
-      val tools = groups[kind] ?: return@mapNotNull null
-      val running = tools.any { it.activity.activity?.status == "running" && isRunning(it) }
-      val completed = tools.any { it.activity.activity?.status == "completed" }
-      when (kind) {
-        CompletedToolKind.Command -> {
-          when {
-            running -> nativeString("Running commands")
-            completed -> nativeString("Ran commands")
-            else -> nativeString("Commands")
-          }
-        }
+  var phases: IntArray? = null
+  var titles: MutableSet<String>? = null
+  var lookups: MutableList<ChatTimelineTool>? = null
+  var hasPrimary = false
 
-        CompletedToolKind.Read -> {
-          when {
-            running -> nativeString("Reading files")
-            completed -> nativeString("Read files")
-            else -> nativeString("File reads")
-          }
+  fun include(
+    entry: ChatTimelineTool,
+    kind: CompletedToolKind,
+  ) {
+    val tool = entry.activity
+    val status = tool.activity?.status
+    val summarized =
+      kind != CompletedToolKind.Other && kind != CompletedToolKind.Progress &&
+        (tool.activity?.let { status == "completed" || status == "running" || (status == null && it.unpairedCall) } ?: !tool.isError)
+    if (summarized) {
+      val action = if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind
+      val current = phases ?: IntArray(CompletedToolKind.entries.size).also { phases = it }
+      val phase =
+        when {
+          status == "running" && current[action.ordinal] != 3 && isRunning(entry) -> 3
+          status == "completed" -> 2
+          else -> 1
         }
-
-        CompletedToolKind.Edit, CompletedToolKind.Write -> {
-          when {
-            running -> nativeString("Changing files")
-            completed -> nativeString("Changed files")
-            else -> nativeString("File changes")
-          }
-        }
-
-        CompletedToolKind.Search -> {
-          when {
-            running -> nativeString("Searching")
-            completed -> nativeString("Searched")
-            else -> nativeString("Searches")
-          }
-        }
-
-        CompletedToolKind.Fetch -> {
-          when {
-            running -> nativeString("Fetching pages")
-            completed -> nativeString("Fetched pages")
-            else -> nativeString("Page fetches")
-          }
-        }
-
-        CompletedToolKind.Progress, CompletedToolKind.Other -> {
-          null
-        }
-      }
-    }
-  val titles =
-    named
-      .map { entry ->
-        val tool = entry.activity
-        val status = tool.activity?.status
-        val title = (if (status == null) tool.activity?.summary?.takeIf { it.isNotBlank() } else null) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      current[action.ordinal] = maxOf(current[action.ordinal], phase)
+    } else {
+      val title = (if (status == null) tool.activity?.summary?.takeIf { it.isNotBlank() } else null) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      val named =
         when {
           status == "failed" || status == "blocked" || status == "skipped" -> nativeString("\$title (\$status)", title, status)
           tool.activity == null && tool.isError -> nativeString("\$title (failed)", title)
           else -> title
         }
-      }.distinct()
-  return (actions + titles).joinToString(", ")
+      (titles ?: linkedSetOf<String>().also { titles = it }).add(named)
+    }
+  }
+
+  for (entry in tools) {
+    val tool = entry.activity
+    if (!(tool.activity?.isVisible ?: !tool.activityPrepared)) continue
+    val name = normalizedToolName(tool)
+    val kind = summaryToolKind(tool, name)
+    val visible =
+      when (kind) {
+        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError
+        CompletedToolKind.Other -> tool.activity != null || tool.isError
+        else -> true
+      }
+    if (!visible) continue
+    val lookup =
+      (name == "toolsearch" || name == "tool_search") &&
+        (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
+    if (lookup) {
+      if (!hasPrimary) (lookups ?: mutableListOf<ChatTimelineTool>().also { lookups = it }).add(entry)
+    } else {
+      hasPrimary = true
+      lookups = null
+      include(entry, kind)
+    }
+  }
+  if (!hasPrimary) lookups?.forEach { include(it, summaryToolKind(it.activity)) }
+  if (phases == null && titles == null) return ""
+  return buildString {
+    var separator = ""
+    for (kind in summaryToolKinds) {
+      val phase = phases?.get(kind.ordinal) ?: 0
+      if (phase == 0) continue
+      val action =
+        when (kind) {
+          CompletedToolKind.Command -> {
+            when (phase) {
+              3 -> nativeString("Running commands")
+              2 -> nativeString("Ran commands")
+              else -> nativeString("Commands")
+            }
+          }
+
+          CompletedToolKind.Read -> {
+            when (phase) {
+              3 -> nativeString("Reading files")
+              2 -> nativeString("Read files")
+              else -> nativeString("File reads")
+            }
+          }
+
+          CompletedToolKind.Edit, CompletedToolKind.Write -> {
+            when (phase) {
+              3 -> nativeString("Changing files")
+              2 -> nativeString("Changed files")
+              else -> nativeString("File changes")
+            }
+          }
+
+          CompletedToolKind.Search -> {
+            when (phase) {
+              3 -> nativeString("Searching")
+              2 -> nativeString("Searched")
+              else -> nativeString("Searches")
+            }
+          }
+
+          CompletedToolKind.Fetch -> {
+            when (phase) {
+              3 -> nativeString("Fetching pages")
+              2 -> nativeString("Fetched pages")
+              else -> nativeString("Page fetches")
+            }
+          }
+
+          CompletedToolKind.Progress, CompletedToolKind.Other -> {
+            continue
+          }
+        }
+      append(separator).append(action)
+      separator = ", "
+    }
+    titles?.forEach {
+      append(separator).append(it)
+      separator = ", "
+    }
+  }
 }
 
 internal fun completedCommandText(

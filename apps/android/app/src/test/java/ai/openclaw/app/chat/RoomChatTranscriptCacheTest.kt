@@ -1,9 +1,12 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.CompletedToolKind
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.hasToolActivityPresentation
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
+import ai.openclaw.app.ui.chat.summaryToolKind
 import androidx.room3.Room
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -12,8 +15,10 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -180,84 +185,69 @@ class RoomChatTranscriptCacheTest {
   @Test
   fun toolOnlyAssistantKeepsUnknownUsageAfterOfflineReload() =
     runTest {
+      val cases =
+        listOf(
+          Triple("clear-map", "{}", "{}"),
+          Triple("clear-note", """{"markdown":""}""", "{}"),
+          Triple("clear-space", """{"markdown":" \n\t"}""", "{}"),
+          Triple("clear-plan", """{"markdown":"","plan":[]}""", """{"plan":[]}"""),
+          Triple("unknown-absent", null, null),
+          Triple("unknown-filtered", """{"unrecognized":true}""", null),
+          Triple("typed-number", """{"command":42}""", null),
+          Triple("typed-boolean", """{"command":false}""", null),
+          Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
+        )
+      val rows =
+        cases
+          .flatMap { (id, args, _) ->
+            val name = if (id.startsWith("typed-")) "shell_command" else "progress_card"
+            val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
+            val arguments = args?.let { ""","arguments":$it""" }.orEmpty()
+            listOf(
+              """{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name"$arguments}],"__openclaw":{"id":"$id-call"}}""",
+              """{"role":"toolResult","toolCallId":"$id","toolName":"$name","content":"$output","isError":false,"__openclaw":{"id":"$id-result"}}""",
+            )
+          }.joinToString(",")
+      val history = """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"mcp__openclaw__dispatch_action","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}},$rows]}"""
       val controller =
         createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 1) }) { method, _ ->
           when (method) {
-            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"mcp__openclaw__dispatch_action","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}}]}"""
+            "chat.history" -> history
             "sessions.list" -> error("list unavailable")
             else -> emptyChatGatewayResponse(method)
           }
         }
       controller.load("main")
       advanceUntilIdle()
-      assertEquals(2, controller.messages.value.size)
-      assertEquals(
-        "web_search",
-        controller.messages.value
-          .last()
-          .content
-          .single()
-          .toolActivity
-          ?.name,
-      )
-      assertEquals(
-        "entry-2",
-        controller.messages.value
-          .last()
-          .entryId,
-      )
-      assertEquals(
-        null,
-        controller.messages.value
-          .last()
-          .usage,
-      )
-
+      assertEquals("entry-2", controller.messages.value[1].entryId)
       val offline = createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 2) }) { _, _ -> error("offline") }
       offline.load("main")
       advanceUntilIdle()
       assertTrue(offline.messagesFromCache.value)
-      assertEquals(
-        null,
-        offline.messages.value
-          .last()
-          .usage,
-      )
-      assertEquals(2, offline.messages.value.size)
-      assertEquals(
-        "web_search",
-        offline.messages.value
-          .last()
-          .content
-          .single()
-          .toolActivity
-          ?.name,
-      )
-      assertEquals(
-        null,
-        offline.messages.value
-          .last()
-          .entryId,
-      )
-      assertEquals(
-        "read-1",
-        offline.messages.value
-          .last()
-          .content
-          .single()
-          .toolActivity
-          ?.toolCallId,
-      )
-      assertEquals(
-        JsonObject(mapOf("query" to JsonPrimitive("Android build notes"))),
-        offline.messages.value
-          .last()
-          .content
-          .single()
-          .toolActivity
-          ?.arguments,
-      )
-      assertTrue(offline.messages.value.all { it.activity == null })
+      assertTrue(offline.messages.value.all { it.entryId == null && it.activity == null })
+      for (messages in listOf(controller.messages.value, offline.messages.value)) {
+        assertEquals(2 + cases.size * 2, messages.size)
+        assertEquals(null, messages[1].usage)
+        val search = checkNotNull(messages[1].content.single().toolActivity)
+        assertEquals("web_search", search.name)
+        assertEquals("read-1", search.toolCallId)
+        assertEquals(JsonObject(mapOf("query" to JsonPrimitive("Android build notes"))), search.arguments)
+        val tools = messages.flatMap { it.content }.mapNotNull { it.toolActivity }
+        val projected = prepareChatHistory(messages, "main", "main").rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
+        for ((id, _, expected) in cases) {
+          val tool = tools.first { it.toolCallId == id }
+          assertEquals("arguments for $id", expected?.let { Json.parseToJsonElement(it).jsonObject }, tool.arguments)
+          val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
+          assertTrue(tools.any { it.toolCallId == id && it.result == output })
+          if (id.startsWith("typed-")) {
+            assertEquals(if (id == "typed-string") CompletedToolKind.Command else CompletedToolKind.Other, summaryToolKind(tool))
+          } else {
+            val group = projected.single { row -> row.tools.any { it.activity.toolCallId == id } }
+            val entry = group.tools.single { it.activity.toolCallId == id }
+            assertEquals("disclosure availability for $id", id.startsWith("unknown-"), hasToolActivityPresentation(group.copy(tools = listOf(entry))))
+          }
+        }
+      }
       assertTrue(
         offline.messages.value
           .flatMap { it.content }

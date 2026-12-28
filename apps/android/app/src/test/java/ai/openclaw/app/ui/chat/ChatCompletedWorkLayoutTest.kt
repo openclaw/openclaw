@@ -248,10 +248,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "raw-hidden-browser" && it.activity?.hideFromChannelProgress == true } } }
     capture("raw-browser-prepared-hidden")
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-    for (session in listOf(OTHER_SESSION, SESSION)) {
-      composeRule.runOnIdle { model.switchChatSession(session, "main") }
-      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
-    }
+    resetLiveTools()
     val original = browserResult("browser-first")
     showToolResults(listOf(original))
     composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
@@ -308,13 +305,10 @@ class ChatCompletedWorkLayoutTest {
   @Test
   fun liveCommandKeepsPermanentApprovalBehindDetailsInTheRequestingChat() {
     val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
-    for (name in listOf("exec", "tool_call", "shell_command")) {
+    for (name in listOf("exec", "tool_call")) {
       if (name != "exec") {
         composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(emptyList()) }
-        for (session in listOf(OTHER_SESSION, SESSION)) {
-          composeRule.runOnIdle { model.switchChatSession(session, "main") }
-          composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
-        }
+        resetLiveTools()
       }
       showToolResults(emptyList())
       val arguments = if (name == "tool_call") """{"id":"exec","args":{"command":"uptime"}}""" else """{"command":"uptime"}"""
@@ -329,7 +323,7 @@ class ChatCompletedWorkLayoutTest {
         )
       composeRule.runOnIdle {
         controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"$name","toolCallId":"cmd","args":$arguments}}""")
-        val activity = if (name == "shell_command") """{"itemId":"tool:cmd","toolCallId":"cmd","name":"shell_command","kind":"tool","phase":"start","title":"Shell Command","status":"running","meta":"uptime","commandBearing":true}""" else """{"itemId":"tool:cmd","toolCallId":"cmd","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"uptime","commandBearing":true}"""
+        val activity = """{"itemId":"tool:cmd","toolCallId":"cmd","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"uptime","commandBearing":true}"""
         controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":$activity}""")
         inbox.value = GatewayExecApprovalInboxState(listOf(approval))
       }
@@ -338,7 +332,7 @@ class ChatCompletedWorkLayoutTest {
         val pending = model.chatPendingToolCalls.value.single()
         assertEquals(name, pending.name)
         assertEquals(Json.parseToJsonElement(arguments).jsonObject, pending.args)
-        assertEquals(if (name == "shell_command") "shell_command" else "exec", pending.activity?.name)
+        assertEquals("exec", pending.activity?.name)
         assertEquals("running", pending.activity?.status)
       }
       capture("approval-$name-paused")
@@ -395,7 +389,7 @@ class ChatCompletedWorkLayoutTest {
       )
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "live-exec" && it.activity?.status == "running" } } }
-    val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val group = toolGroup()
     group.assert(hasText("File reads, Running commands"))
     group.performClick()
     val command = composeRule.onNode(hasText("pnpm test") and hasClickAction())
@@ -443,12 +437,7 @@ class ChatCompletedWorkLayoutTest {
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     capture("blocked-tools-collapsed")
     for ((index, rawName) in listOf("mcp__openclaw__dispatch_action", "mcp_openclaw_tool_call").withIndex()) {
-      for (session in listOf(OTHER_SESSION, SESSION)) {
-        composeRule.runOnIdle { model.switchChatSession(session, "main") }
-        composeRule.waitUntil {
-          composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() }
-        }
-      }
+      resetLiveTools()
       val clear = index == 1
       val id = "wrapped-live-progress-$index"
       val inner = if (clear) """{"markdown":"","plan":[]}""" else """{"markdown":"Reading project files.","plan":[{"step":"Check files","status":"in_progress"}]}"""
@@ -458,7 +447,7 @@ class ChatCompletedWorkLayoutTest {
         listOf(toolResult(id, rawName, output, false)),
         activity = Json.parseToJsonElement("""[{"messageId":"$id","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed"}]}]""").jsonArray,
       )
-      val receipt = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      val receipt = toolGroup()
       receipt.assertIsDisplayed()
       composeRule.runOnIdle {
         val tool =
@@ -518,23 +507,20 @@ class ChatCompletedWorkLayoutTest {
         }
       }
     }
-    for (session in listOf(OTHER_SESSION, SESSION)) {
-      composeRule.runOnIdle { model.switchChatSession(session, "main") }
-      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
-    }
+    resetLiveTools()
     showToolResults(emptyList())
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"retired-exec","args":{"command":"printf retained"}}}""")
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:retired-exec","toolCallId":"retired-exec","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"print text, `printf retained`","commandBearing":true}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "retired-exec" && it.activity?.status == "running" } } }
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Running commands"))
+    toolGroup().assert(hasText("Running commands"))
     val retainedMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
     composeRule.runOnIdle { controller.onDisconnected("Disconnected") }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.isEmpty() } }
     composeRule.runOnIdle { assertEquals(retainedMessages, model.chatMessages.value) }
     capture("retired-live-command")
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Commands"))
+    toolGroup().assert(hasText("Commands"))
   }
 
   @Test
@@ -582,7 +568,7 @@ class ChatCompletedWorkLayoutTest {
     }
 
     worked.performClick()
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).performClick()
+    toolGroup().performClick()
     capture("expanded")
     assertions.checkSucceeds {
       worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
@@ -607,147 +593,49 @@ class ChatCompletedWorkLayoutTest {
       composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
     }
     for ((kind, arguments, label) in listOf(
-      Triple("plan", """{"plan":[{"step":"Inspect source","status":"completed"},{"step":"Build APK","status":"in_progress"}]}""", "Progress updated — 1/2 · Build APK"),
-      Triple("wrapped-plan", """{"plan":[{"step":"Inspect wrapped task","status":"in_progress"}]}""", "Progress updated — 0/1 · Inspect wrapped task"),
-      Triple("note", """{"markdown":"Checking the Android build."}""", "Progress note updated"),
-      Triple("legacy", """{"explanation":"Finishing the retained plan","plan":[{"step":"Inspect retained report","status":"completed"},{"step":"Build retained APK","status":"in_progress"}]}""", "Plan updated"),
+      Triple("plan", """{"plan":[{"step":"Check files","status":"in_progress"}]}""", "Progress updated — 0/1 · Check files"),
       Triple("poll", """{"action":"poll","sessionId":"process-proof"}""", "Process finished with useful output."),
-      Triple("write", """{"action":"write","sessionId":"process-proof","data":"status"}""", "Input was delivered."),
     )) {
-      val id = "standalone-$kind"
-      val toolName =
-        when (kind) {
-          "legacy" -> "update_plan"
-          "poll", "write" -> "process"
-          else -> "progress_card"
-        }
-      val wireName = if (kind == "wrapped-plan") "mcp__openclaw__dispatch_action" else toolName
-      val wireArguments = if (kind == "wrapped-plan") """{"id":"progress_card","args":$arguments}""" else arguments
-      val output = if (toolName == "progress_card") "Receipt acknowledged" else label
-      val resultItems =
-        if (kind == "wrapped-plan") {
-          """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed","commandBearing":false}]"""
-        } else if (kind == "write") {
-          """[{"itemId":"tool:$id","toolCallId":"$id","name":"process","kind":"tool","phase":"end","title":"Process","status":"completed"}]"""
-        } else {
-          "[]"
-        }
-      val callItems = if (kind == "wrapped-plan") resultItems else "[]"
-      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$wireName","arguments":$wireArguments}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      val id = "cached-$kind"
+      val name = if (kind == "plan") "mcp__openclaw__dispatch_action" else "process"
+      val args = if (kind == "plan") """{"id":"progress_card","args":$arguments}""" else arguments
+      val output = if (kind == "plan") "Progress card updated" else label
+      val call = toolCall(id, name, args)
+      val result = toolResult("$id-result", name, output, false, toolCallId = id)
+      val activity = preparedActivity("$id-start" to "[]", "$id-result" to "[]")
+      showToolResults(listOf(call, result), activity)
+      if (kind == "plan") {
+        toolGroup().assert(hasText("Progress Card").not()).performClick()
+        composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+        toolGroup().performClick()
+      }
       showToolResults(
-        listOf(call, toolResult("$id-result", wireName, output, false, toolCallId = id)),
-        activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$callItems},{"messageId":"$id-result","items":$resultItems}]""").jsonArray,
+        listOf(call, result, toolResult("$id-command", "exec", OUTPUT, false)),
+        preparedActivity("$id-start" to "[]", "$id-result" to "[]", "$id-command" to """[{"itemId":"tool:$id-command","toolCallId":"$id-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","commandBearing":true}]"""),
       )
-      if (toolName == "progress_card") {
-        capture("$id-collapsed")
-        val receiptGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-        assertions.checkSucceeds { receiptGroup.assertIsDisplayed().assert(hasText("Progress Card").not()) }
-        composeRule.onNodeWithText(label).assertDoesNotExist()
-        receiptGroup.performClick()
-        capture("$id-receipt")
-        assertions.checkSucceeds { composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not()) }
-        receiptGroup.performClick()
-      }
-      if (kind != "plan") {
-        showToolResults(
-          listOf(call, toolResult("$id-result", wireName, output, false, toolCallId = id), toolResult("$id-command", "exec", OUTPUT, false)),
-          activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$callItems},{"messageId":"$id-result","items":$resultItems},{"messageId":"$id-command","items":[{"itemId":"tool:$id-command","toolCallId":"$id-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
-        )
-      }
-      if (toolName == "process") {
-        val loaded = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-        loaded.assert(hasText(if (kind == "write") "Ran commands, Process" else "Ran commands"))
-      }
-      val liveMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
-      assertTrue(liveMessages.any { it.activity != null })
-      reloadCachedHistory()
-      val cachedMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
-      assertEquals(liveMessages.map { it.role to it.timestampMs }, cachedMessages.map { it.role to it.timestampMs })
-      assertEquals(liveMessages.flatMap { it.content }.mapNotNull { it.toolActivity?.toolCallId }, cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity?.toolCallId })
-      assertTrue(cachedMessages.all { it.entryId == null })
-      val cachedTools = cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity }
-      assertTrue(cachedMessages.isNotEmpty() && cachedMessages.all { it.activity == null })
-      assertTrue(cachedTools.isNotEmpty() && cachedTools.all { it.activity == null && !it.activityPrepared })
-      val rawArguments = Json.parseToJsonElement(arguments).jsonObject
-      val retainedArguments =
-        when (kind) {
-          "legacy" -> JsonObject(mapOf("plan" to rawArguments.getValue("plan")))
-          "poll", "write" -> null
-          else -> rawArguments
-        }
-      assertions.checkSucceeds { assertTrue(cachedTools.any { it.name == toolName && it.arguments == retainedArguments }) }
-      capture("cached-$kind-collapsed")
-      val cachedGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-      cachedGroup.assertIsDisplayed()
-      assertions.checkSucceeds {
-        cachedGroup.assert(hasText("Progress Card", substring = true).not())
-        if (toolName == "process") cachedGroup.assert(hasText("Process", substring = true).not())
-        if (kind != "plan") {
-          cachedGroup.assert(hasText("Commands"))
-        }
-      }
-      cachedGroup.performClick()
-      if (toolName != "progress_card") {
-        val legacyResult = composeRule.onNode(hasClickAction() and hasText(if (kind == "legacy") "Update Plan" else "Process", substring = true) and hasText(nativeString("Tool activity")).not())
-        legacyResult.performClick()
-        capture("cached-$kind-receipt")
-        composeRule.onNodeWithText(label).assertIsDisplayed()
-        legacyResult.performClick()
+      toolGroup().assert(hasText("Ran commands"))
+      val restored = reloadCachedHistory()
+      assertTrue(restored.any { it.name == if (kind == "plan") "progress_card" else "process" })
+      toolGroup().assert(hasText("Commands")).assert(hasText("Progress Card", substring = true).not()).assert(hasText("Process", substring = true).not())
+      if (kind == "plan") {
+        assertTrue(restored.any { it.arguments == Json.parseToJsonElement(arguments) })
+        toolGroup().performClick()
+        composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+        toolGroup().performClick()
       } else {
-        capture("cached-$kind-receipt")
-        assertions.checkSucceeds { composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not()) }
+        assertEquals(null, restored.first { it.name == "process" }.arguments)
+        inspectOutput("Process", output)
       }
-      cachedGroup.performClick()
     }
-    for ((kind, args, failed) in listOf(
-      Triple("clear", "{}", false),
-      Triple("note", """{"markdown":"Completed note retained."}""", false),
-      Triple("error", "{}", true),
-      Triple("unknown", "{}", false),
-      Triple("live-note", """{"markdown":"Retained live note."}""", false),
-      Triple("live-clear", "{}", false),
-    )) {
-      if (kind.startsWith("live-")) {
-        for (session in listOf(OTHER_SESSION, SESSION)) {
-          composeRule.runOnIdle { model.switchChatSession(session, "main") }
-          composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
-        }
-      }
+    for ((kind, args) in listOf("unknown" to null, "live-note" to """{"markdown":"Retained live note."}""", "live-clear" to "{}")) {
+      resetLiveTools()
       val id = "finished-$kind"
       val prompt = Json.parseToJsonElement("""{"role":"user","content":"Check the completed task.","timestamp":1783555001000,"__openclaw":{"id":"$id-user","runId":"$id"}}""").jsonObject
-      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start","runId":"$id"}}""").jsonObject
-      val result =
-        toolResult(
-          "$id-result",
-          "progress_card",
-          if (failed) {
-            "Finished validation failed."
-          } else if (kind == "clear" || kind == "live-clear") {
-            "Progress card cleared"
-          } else {
-            "Progress card updated"
-          },
-          failed,
-          toolCallId = id,
-          runId = id,
-        )
+      val output = if (kind == "live-clear") "Progress card cleared" else "Progress card updated"
+      val result = toolResult("$id-result", "progress_card", output, false, toolCallId = id, runId = id)
       val answer = Json.parseToJsonElement("""{"role":"assistant","content":"Final answer retained.","phase":"final_answer","timestamp":1783555003000,"__openclaw":{"id":"$id-final","runId":"$id"}}""").jsonObject
-      val items = if (failed) """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"failed","commandBearing":false}]""" else "[]"
-      val resultOnly = kind == "unknown" || kind.startsWith("live-")
-      showToolResults(if (resultOnly) listOf(prompt, result, answer) else listOf(prompt, call, result, answer), activity = if (resultOnly) Json.parseToJsonElement("""[{"messageId":"$id-result","items":[]}]""").jsonArray else Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
-      if (resultOnly) {
-        composeRule.runOnIdle {
-          assertEquals(
-            null,
-            model.chatMessages.value[1]
-              .content
-              .single()
-              .toolActivity!!
-              .arguments,
-          )
-        }
-      }
-      if (kind.startsWith("live-")) {
+      showToolResults(listOf(prompt, result, answer), preparedActivity("$id-result" to "[]"))
+      if (args != null) {
         composeRule.runOnIdle {
           controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"progress_card","toolCallId":"$id","args":$args}}""")
           controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed","commandBearing":false,"hideFromChannelProgress":true}}""")
@@ -762,18 +650,10 @@ class ChatCompletedWorkLayoutTest {
         }
         composeRule.runOnIdle {
           assertEquals(
-            Json.parseToJsonElement(args).jsonObject,
+            Json.parseToJsonElement(args),
             model.chatToolActivities.value
               .single()
               .args,
-          )
-          assertEquals(
-            null,
-            model.chatMessages.value[1]
-              .content
-              .single()
-              .toolActivity!!
-              .arguments,
           )
           assertTrue(model.chatPendingToolCalls.value.isEmpty())
         }
@@ -784,24 +664,23 @@ class ChatCompletedWorkLayoutTest {
           composeRule.runOnIdle { assertEquals(retained, model.chatMessages.value) }
         }
       }
-      val workedMatcher = hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()
-      val worked = composeRule.onNode(workedMatcher)
-      capture("$id-collapsed")
+      composeRule.runOnIdle {
+        assertEquals(
+          null,
+          model.chatMessages.value[1]
+            .content
+            .single()
+            .toolActivity!!
+            .arguments,
+        )
+      }
+      composeRule.onNode(hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()).assertDoesNotExist()
       composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
-      worked.assertDoesNotExist()
-      if (kind == "clear" || kind == "live-clear") {
+      if (kind == "live-clear") {
         composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
       } else {
-        val activity = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-        activity.performClick()
-        if (failed) {
-          composeRule.onNode(hasText(nativeString("Failed")) and hasClickAction()).performClick()
-          composeRule.onNodeWithText("Finished validation failed.").assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText(nativeString(if (kind == "unknown") "Progress update" else "Progress note updated")).assertIsDisplayed().assert(hasClickAction().not())
-        }
-        capture("$id-content")
-        composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
+        toolGroup().performClick()
+        composeRule.onNodeWithText(nativeString(if (kind == "unknown") "Progress update" else "Progress note updated")).assertIsDisplayed().assert(hasClickAction().not())
       }
     }
     val source =
@@ -815,7 +694,7 @@ class ChatCompletedWorkLayoutTest {
     val toolOnlyWorked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
     capture("tool-only-command-collapsed")
     toolOnlyWorked.assertDoesNotExist()
-    val direct = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val direct = toolGroup()
     direct.assertIsDisplayed().assert(hasText("Ran commands"))
     direct.performClick()
     composeRule.onNode(hasText(COMMAND) and hasClickAction()).performClick()
@@ -893,7 +772,7 @@ class ChatCompletedWorkLayoutTest {
     val worked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
     val command = composeRule.onNode(hasText(COMMAND) and hasClickAction())
     worked.performClick()
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).performClick()
+    toolGroup().performClick()
     command.performClick()
     composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
     capture("replacement-before")
@@ -940,63 +819,29 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     worked.performClick()
-    for (wrapped in listOf(false, true)) {
-      for (prepared in listOf(true, false)) {
-        val id = "search-$wrapped-$prepared"
-        val name = if (wrapped) "tool_call" else "web_search"
-        val args = if (wrapped) """{"id":"web_search","args":{"query":"Android build notes"}}""" else """{"query":"Android build notes"}"""
-        val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
-        showToolResults(
-          listOf(call, toolResult("$id-result", name, "Search result retained.", false, toolCallId = id)),
-          activity = if (prepared) Json.parseToJsonElement("""[{"messageId":"$id-result","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"web_search","kind":"tool","phase":"end","title":"Web Search","status":"completed"}]}]""").jsonArray else null,
-        )
-        capture("$id-collapsed")
-        val searchGroup = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
-        searchGroup.assert(hasText(if (prepared) "Searched" else "Searches"))
-        searchGroup.performClick()
-        val search = composeRule.onNode(hasClickAction() and hasText("Web Search", substring = true))
-        search.performClick()
-        composeRule.onNodeWithText("Search result retained.").assertIsDisplayed()
-        capture("$id-output")
-        search.performClick()
-        searchGroup.performClick()
-      }
-    }
     for ((index, activity) in listOf(
-      """[{"messageId":"delta-search-0-result","items":[{"itemId":"tool:delta-search-0","toolCallId":"delta-search-0","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
-      """[{"messageId":"delta-search-1-result","items":[{"itemId":"tool:delta-search-1","toolCallId":"delta-search-1","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","summary":"Outcome unknown","commandBearing":false}]}]""",
-      """[{"messageId":"delta-search-2-result","items":[{"itemId":"tool:delta-search-2","toolCallId":"delta-search-2","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"failed","commandBearing":false}]}]""",
-      """[{"messageId":"delta-search-3-result","items":[{"itemId":"tool:delta-search-3","toolCallId":"delta-search-3","name":"Tool","kind":"tool","phase":"end","title":"Tool","status":"completed","commandBearing":false}]}]""",
-      """[{"messageId":"delta-search-4-result","items":[{"itemId":"tool:delta-search-4","toolCallId":"delta-search-4","name":"dispatch_action","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
-      """[{"messageId":"delta-search-5-result","items":[{"itemId":"tool:delta-search-5","toolCallId":"delta-search-5","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
-    ).withIndex()) {
+      1 to """[{"messageId":"delta-search-1-result","items":[{"itemId":"tool:delta-search-1","toolCallId":"delta-search-1","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","summary":"Outcome unknown","commandBearing":false}]}]""",
+      3 to """[{"messageId":"delta-search-3-result","items":[{"itemId":"tool:delta-search-3","toolCallId":"delta-search-3","name":"Tool","kind":"tool","phase":"end","title":"Tool","status":"completed","commandBearing":false}]}]""",
+      4 to """[{"messageId":"delta-search-4-result","items":[{"itemId":"tool:delta-search-4","toolCallId":"delta-search-4","name":"dispatch_action","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
+    )) {
       val id = "delta-search-$index"
-      val dispatcher =
-        when (index) {
-          4 -> "mcp__openclaw__dispatch_action"
-          5 -> "mcp_openclaw_tool_call"
-          else -> "tool_call"
-        }
-      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$dispatcher","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      val dispatcher = if (index == 4) "mcp__openclaw__dispatch_action" else "tool_call"
+      val call = toolCall(id, dispatcher, """{"id":"web_search","args":{"query":"Android build notes"}}""")
       showToolResults(listOf(call), cursor = "$id-before")
       val earlier = composeRule.runOnIdle { model.chatMessages.value.single() }
-      val result = JsonObject(toolResult("$id-result", dispatcher, "Search result retained.", index == 2, toolCallId = id).filterKeys { (index != 1 || it != "isError") && (index != 3 || it != "toolName") })
+      val result = JsonObject(toolResult("$id-result", dispatcher, "Search result retained.", false, toolCallId = id).filterKeys { (index != 1 || it != "isError") && (index != 3 || it != "toolName") })
       historyResponse = """{"kind":"delta","messages":[{"sessionKey":"$SESSION","agentId":"main","message":$result}],"deltaCursor":"$id-after","sessionInfo":{"sessionId":"completed-work-proof"},"activity":$activity}"""
       composeRule.runOnIdle { model.refreshChat() }
       composeRule.waitUntil {
         composeRule.runOnIdle { !model.chatHistoryLoading.value && model.chatMessages.value.map { it.entryId } == listOf("$id-start", "$id-result") }
       }
       composeRule.runOnIdle {
-        assertEquals(
-          earlier.id,
-          model.chatMessages.value
-            .first()
-            .id,
-        )
+        val messages = model.chatMessages.value
+        assertEquals(earlier.id, messages.first().id)
         assertions.checkSucceeds {
           assertEquals(
             "web_search",
-            model.chatMessages.value
+            messages
               .first()
               .content
               .single()
@@ -1004,13 +849,15 @@ class ChatCompletedWorkLayoutTest {
               ?.name,
           )
         }
-        assertEquals(
+        val preparedName =
           when (index) {
             3 -> "Tool"
             4 -> "dispatch_action"
             else -> "tool_call"
-          },
-          model.chatMessages.value
+          }
+        assertEquals(
+          preparedName,
+          messages
             .last()
             .activity
             ?.single()
@@ -1018,38 +865,14 @@ class ChatCompletedWorkLayoutTest {
         )
       }
       capture("result-only-delta-$index-collapsed")
-      val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
-      assertions.checkSucceeds { group.assert(hasText(listOf("Searched", "Outcome unknown", "Tool Call (failed)", "Searched", "Searched", "Searched")[index])) }
-      group.performClick()
-      val displayedName =
-        completedToolDisplayName(
-          composeRule.runOnIdle {
-            model.chatMessages.value
-              .first()
-              .content
-              .single()
-              .toolActivity!!
-              .name
-          },
-        )
-      val output = composeRule.onNode(hasClickAction() and hasText(displayedName, substring = true) and hasText(nativeString("Tool activity")).not())
-      output.performClick()
-      composeRule.onNodeWithText("Search result retained.").assertIsDisplayed()
-      capture("result-only-delta-$index-output")
-      output.performClick()
-      group.performClick()
-      if (index >= 4) {
+      val group = toolGroup()
+      assertions.checkSucceeds { group.assert(hasText(if (index == 1) "Outcome unknown" else "Searched")) }
+      inspectOutput("Web Search", "Search result retained.", "result-only-delta-$index-output")
+      if (index == 4) {
         reloadCachedHistory()
         capture("result-only-delta-$index-offline")
-        val cachedGroup = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
-        assertions.checkSucceeds { cachedGroup.assert(hasText("Searches")) }
-        cachedGroup.performClick()
-        val cachedOutput = composeRule.onNode(hasClickAction() and hasText(displayedName, substring = true) and hasText(nativeString("Tool activity")).not())
-        cachedOutput.performClick()
-        composeRule.onNodeWithText("Search result retained.").assertIsDisplayed()
-        capture("result-only-delta-$index-offline-output")
-        cachedOutput.performClick()
-        cachedGroup.performClick()
+        assertions.checkSucceeds { toolGroup().assert(hasText("Searches")) }
+        inspectOutput("Web Search", "Search result retained.", "result-only-delta-$index-offline-output")
       }
     }
   }
@@ -1181,7 +1004,7 @@ class ChatCompletedWorkLayoutTest {
         calls + toolResult(id, name, result, isError = true),
         activity = if (index == 2) Json.parseToJsonElement("""[{"messageId":"$id-start","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"failed","commandBearing":false}]},{"messageId":"$id","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"failed","commandBearing":false}]}]""").jsonArray else null,
       )
-      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      val group = toolGroup()
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       group.performClick()
       val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
@@ -1202,14 +1025,7 @@ class ChatCompletedWorkLayoutTest {
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       if (index == 2) {
         reloadCachedHistory()
-        val cachedGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-        cachedGroup.performClick()
-        val cachedRow = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
-        cachedRow.performClick()
-        composeRule.onNodeWithText(expected).assertIsDisplayed()
-        capture("failed-wrapped-progress-offline-output")
-        cachedRow.performClick()
-        cachedGroup.performClick()
+        inspectOutput(nativeString("Failed"), expected, "failed-wrapped-progress-offline-output")
       }
     }
     for (name in listOf("update_plan", "progress_card")) {
@@ -1219,7 +1035,6 @@ class ChatCompletedWorkLayoutTest {
     val resultOnlyCases =
       listOf(
         Triple("update_plan", "Update Plan", "Plan updated"),
-        Triple("mcp__openclaw__progress_card", "Mcp Openclaw Progress Card", "Progress card cleared"),
         Triple("progress_card", "Progress update", "Progress card updated (rev 7, 1/2 done)"),
       )
     for ((index, case) in resultOnlyCases.withIndex()) {
@@ -1236,7 +1051,7 @@ class ChatCompletedWorkLayoutTest {
       }
       capture("result-only-alias-$index-collapsed")
       assertions.checkSucceeds {
-        val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+        val group = toolGroup()
         group.assertIsDisplayed().assert(hasText(displayName, substring = true).not())
         group.performClick()
         if (name == "progress_card") {
@@ -1254,44 +1069,6 @@ class ChatCompletedWorkLayoutTest {
         }
         group.performClick()
       }
-    }
-    val preparedWrappers =
-      listOf(
-        Triple("mcp__openclaw__dispatch_action", "exec", "Wrapped command finished."),
-        Triple("mcp_openclaw_tool_call", "progress_card", "Progress card updated (rev 7, 1/2 done)"),
-      )
-    for ((index, case) in preparedWrappers.withIndex()) {
-      val (rawName, semanticName, output) = case
-      val id = "prepared-wrapper-$index"
-      val title = if (semanticName == "exec") "Exec" else "Progress Card"
-      val rawDisplayName = if (semanticName == "exec") "Mcp Openclaw Dispatch Action" else "Mcp Openclaw Tool Call"
-      showToolResults(
-        listOf(toolResult(id, rawName, output, isError = false)),
-        activity = Json.parseToJsonElement("""[{"messageId":"$id","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"$semanticName","kind":"tool","phase":"end","title":"$title","status":"completed"}]}]""").jsonArray,
-      )
-      composeRule.runOnIdle {
-        val message = model.chatMessages.value.single()
-        assertEquals("toolresult", message.role)
-        assertEquals(semanticName, message.activity?.single()?.name)
-        val tool = checkNotNull(message.content.single().toolActivity)
-        assertEquals(rawName, tool.name)
-        assertEquals(null, tool.arguments)
-        assertEquals(output, tool.result)
-        assertTrue(model.chatToolActivities.value.isEmpty())
-      }
-      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-      group.assertIsDisplayed()
-      capture("prepared-wrapper-$index-collapsed")
-      assertions.checkSucceeds {
-        if (semanticName == "exec") group.assert(hasText("Ran commands")) else group.assert(hasText("Progress Card").not())
-      }
-      group.performClick()
-      val row = composeRule.onNode(hasClickAction() and hasText(rawDisplayName))
-      row.assertIsDisplayed().performClick()
-      composeRule.onNodeWithText(output).assertIsDisplayed()
-      capture("prepared-wrapper-$index-output")
-      row.performClick()
-      group.performClick()
     }
   }
 
@@ -1329,10 +1106,10 @@ class ChatCompletedWorkLayoutTest {
         ).jsonObject
     showToolResults(listOf(historyCall), activity = Json.parseToJsonElement("""[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","meta":"print text, `printf history-ready`","commandBearing":true,"unpairedCall":true}]}]""").jsonArray)
     capture("history-provisional")
-    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Commands")) }
+    assertions.checkSucceeds { toolGroup().assert(hasText("Commands")) }
     val terminalUnknown = Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"history-exec","toolName":"exec","content":"history-ready","isError":false,"details":{"status":"completed","exitCode":143,"persistedDetailsTruncated":true,"originalDetailKeys":["exitReason"]},"timestamp":1783555002500,"__openclaw":{"id":"history-unknown","runId":"history-run"}}""").jsonObject
     showToolResults(listOf(historyCall, terminalUnknown), activity = Json.parseToJsonElement("""[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown","meta":"print text, `printf history-ready`","commandBearing":true}]},{"messageId":"history-unknown","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown","meta":"print text, `printf history-ready`","commandBearing":true}]}]""").jsonArray)
-    val unknownGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val unknownGroup = toolGroup()
     unknownGroup.assert(hasText("Outcome unknown"))
     capture("history-terminal-unknown")
     unknownGroup.performClick()
@@ -1350,7 +1127,7 @@ class ChatCompletedWorkLayoutTest {
       assertTrue("History-only work must have no live counterpart", model.chatToolActivities.value.isEmpty())
       assertTrue(model.chatPendingToolCalls.value.isEmpty())
     }
-    val historyGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val historyGroup = toolGroup()
     historyGroup.assert(hasText("Running commands"))
     historyGroup.performClick()
     val historyCommand = composeRule.onNode(hasText("printf history-ready") and hasClickAction())
@@ -1402,50 +1179,41 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     group.performClick()
-    for (rawError in listOf(false, true)) {
-      val prefix = "unknown-$rawError"
-      showToolResults(
-        listOf(
-          toolResult("$prefix-completed", "exec", "Command succeeded.", isError = false),
-          toolResult("$prefix-result", "exec", "Retained uncertain output.", isError = rawError),
-        ),
-        activity =
-          Json
-            .parseToJsonElement(
-              """[{"messageId":"$prefix-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-completed","kind":"tool","phase":"end","title":"Run command","status":"completed"}]},{"messageId":"$prefix-result","items":[{"itemId":"tool:unknown","toolCallId":"$prefix-result","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}]}]""",
-            ).jsonArray,
-      )
-      capture("prepared-unknown-$rawError")
-      composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Ran commands, Outcome unknown"))
-      composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
-      showToolResults(
-        listOf(
-          toolResult("$prefix-live-completed", "exec", "Command succeeded.", false),
-          toolResult("$prefix-live-result", "exec", "Retained uncertain output.", rawError),
-        ),
-        activity = Json.parseToJsonElement("""[{"messageId":"$prefix-live-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-live-completed","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
-      )
-      composeRule.runOnIdle {
-        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$prefix-live-result","toolCallId":"$prefix-live-result","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}}""")
-      }
-      composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "$prefix-live-result" && it.activity?.phase == "end" } } }
-      capture("prepared-unknown-live-$rawError")
-      composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Ran commands, Outcome unknown"))
-      composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
-      for (session in listOf(OTHER_SESSION, SESSION)) {
-        composeRule.runOnIdle { model.switchChatSession(session, "main") }
-        composeRule.waitUntil {
-          composeRule.runOnIdle {
-            model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty()
-          }
-        }
-      }
+    val prefix = "unknown-true"
+    showToolResults(
+      listOf(
+        toolResult("$prefix-completed", "exec", "Command succeeded.", isError = false),
+        toolResult("$prefix-result", "exec", "Retained uncertain output.", isError = true),
+      ),
+      activity =
+        Json
+          .parseToJsonElement(
+            """[{"messageId":"$prefix-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-completed","kind":"tool","phase":"end","title":"Run command","status":"completed"}]},{"messageId":"$prefix-result","items":[{"itemId":"tool:unknown","toolCallId":"$prefix-result","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}]}]""",
+          ).jsonArray,
+    )
+    capture("prepared-unknown-true")
+    toolGroup().assert(hasText("Ran commands, Outcome unknown"))
+    composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+    showToolResults(
+      listOf(
+        toolResult("$prefix-live-completed", "exec", "Command succeeded.", false),
+        toolResult("$prefix-live-result", "exec", "Retained uncertain output.", true),
+      ),
+      activity = Json.parseToJsonElement("""[{"messageId":"$prefix-live-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-live-completed","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
+    )
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$prefix-live-result","toolCallId":"$prefix-live-result","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}}""")
     }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "$prefix-live-result" && it.activity?.phase == "end" } } }
+    capture("prepared-unknown-live-true")
+    toolGroup().assert(hasText("Ran commands, Outcome unknown"))
+    composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+    resetLiveTools()
     showToolResults(
       listOf(toolResult("quiet-poll", "process", "Process finished with useful output.", isError = false)),
       activity = Json.parseToJsonElement("""[{"messageId":"quiet-poll","items":[]}]""").jsonArray,
     )
-    val quiet = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val quiet = toolGroup()
     capture("quiet-poll-collapsed")
     quiet.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     quiet.assert(hasText(nativeString("Tool error")).not())
@@ -1456,232 +1224,104 @@ class ChatCompletedWorkLayoutTest {
     capture("quiet-poll-output")
     poll.performClick()
     quiet.performClick()
-    for ((prefix, secondRun, expectedSummary) in listOf(
-      Triple("same", "read-run", null),
-      Triple("cross", "other-run", "Read files"),
-      Triple("suppressed-unknown", "read-run", "Outcome unknown"),
-      Triple("suppressed-skipped", "read-run", "Read draft (skipped)"),
-      Triple("live", null, "File reads"),
-    )) {
-      val firstRun = if (prefix == "live") null else "read-run"
-      val suppressedReceipt = prefix.startsWith("suppressed-")
-      val callId = if (suppressedReceipt) "$prefix-read" else "shared-read"
-      val firstTitle =
-        when (prefix) {
-          "suppressed-unknown" -> "Outcome unknown"
-          "suppressed-skipped" -> "Read draft"
-          else -> "Read file"
-        }
-      val firstStatus =
-        when (prefix) {
-          "suppressed-unknown" -> "null"
-          "suppressed-skipped" -> "\"skipped\""
-          else -> "\"completed\""
-        }
-      val receiptItems =
-        if (suppressedReceipt) {
-          """[{"itemId":"tool:receipt","toolCallId":"$callId","name":"read","kind":"tool","phase":"end","title":"Read receipt","status":"completed","suppressChannelProgress":true}]"""
-        } else {
-          "[]"
-        }
-      val rows =
-        listOf(
-          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = callId, runId = firstRun),
-          buildJsonObject {
-            put("role", "assistant")
-            put("content", "Checking the read again")
-            put("phase", "commentary")
-            put("timestamp", 1783555002500L)
-            put(
-              "__openclaw",
-              buildJsonObject {
-                put("id", "$prefix-commentary")
-                firstRun?.let { put("runId", it) }
-              },
-            )
-          },
-          toolResult("$prefix-second", "read", "Second read detail", false, toolCallId = callId, runId = secondRun),
-        )
-      val activity =
-        if (prefix == "live") {
-          null
-        } else {
-          Json
-            .parseToJsonElement(
-              """[{"messageId":"$prefix-first","items":[{"itemId":"tool:$callId","toolCallId":"$callId","name":"read","kind":"tool","phase":"end","title":"$firstTitle","status":$firstStatus}]},{"messageId":"$prefix-second","items":$receiptItems}]""",
-            ).jsonArray
-        }
-      if (suppressedReceipt) {
-        showToolResults(rows.take(1), activity = JsonArray(checkNotNull(activity).take(1)))
-        composeRule.onNode(hasClickAction() and hasText(checkNotNull(expectedSummary))).assertIsDisplayed()
-      }
-      showToolResults(rows, activity = activity)
-      if (suppressedReceipt) capture("$prefix-after-receipt")
-      if (expectedSummary != null) {
-        composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed().assert(hasText(expectedSummary))
-      } else {
-        composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed()
-        composeRule.onNodeWithText("Read files").assertDoesNotExist()
-        composeRule.onNodeWithText("File reads").assertDoesNotExist()
-      }
-      if (prefix == "live") {
-        for ((index, hidden) in listOf(true, false, true).withIndex()) {
-          composeRule.runOnIdle {
-            controller.handleGatewayEvent(
-              "agent",
-              """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:shared-read","kind":"tool","phase":"update","title":"Read project","toolCallId":"shared-read","name":"read","status":"running","hideFromChannelProgress":$hidden}}""",
-            )
-          }
-          composeRule.waitUntil {
-            composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "shared-read" && it.activity?.hideFromChannelProgress == hidden } }
-          }
-          capture("duplicate-live-visibility-$index")
-          if (hidden) {
-            composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed()
-            composeRule.onNodeWithText("File reads").assertDoesNotExist()
-            composeRule.onNodeWithText("Reading files").assertDoesNotExist()
-          } else {
-            composeRule.onNode(hasClickAction() and hasText("File reads")).assertIsDisplayed()
-            composeRule.onNodeWithText("Reading files").assertDoesNotExist()
-          }
-        }
-      }
+    resetLiveTools()
+    showToolResults(listOf(toolResult("visibility", "read", "Retained visible output", false)))
+    for (hidden in listOf(true, false, true)) {
+      composeRule.runOnIdle { controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:visibility","toolCallId":"visibility","name":"read","kind":"tool","phase":"update","title":"Read project","status":"running","hideFromChannelProgress":$hidden}}""") }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "visibility" && it.activity?.hideFromChannelProgress == hidden } } }
+      toolGroup().assertIsDisplayed().assert(if (hidden) hasText("File reads").not() else hasText("File reads"))
+      composeRule.onNodeWithText("Reading files").assertDoesNotExist()
     }
+    resetLiveTools()
     showToolResults(
       listOf(toolResult("hidden-command", "exec", " \n\t", isError = false)),
       activity = Json.parseToJsonElement("""[{"messageId":"hidden-command","items":[]}]""").jsonArray,
     )
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-    for ((index, args) in listOf("""{"markdown":"","plan":[]}""", "{}", """{"markdown":""}""", """{"markdown":" \n\t"}""", "{}", "{}").withIndex()) {
-      val id = "bare-clear-$index"
-      val clearName =
-        when (index) {
-          4 -> "mcp__openclaw__dispatch_action"
-          5 -> "mcp_openclaw_tool_call"
-          else -> "progress_card"
-        }
-      val wireArgs = if (index >= 4) """{"id":"progress_card","args":$args}""" else args
-      val bareClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$clearName","arguments":$wireArgs}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
-      val clearItems = if (index >= 4) """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed","commandBearing":false}]""" else "[]"
-      showToolResults(
-        listOf(bareClear, toolResult("$id-result", clearName, "Progress card cleared", false, toolCallId = id)),
-        activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$clearItems},{"messageId":"$id-result","items":$clearItems}]""").jsonArray,
-      )
-      val expected = if (index == 0) JsonObject(mapOf("plan" to JsonArray(emptyList()))) else JsonObject(emptyMap())
-      capture("explicit-empty-clear-$index")
-      assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist() }
-      val messages = composeRule.runOnIdle { model.chatMessages.value.toList() }
-      assertions.checkSucceeds {
-        assertEquals(
-          expected,
-          messages
-            .first()
-            .content
-            .single()
-            .toolActivity
-            ?.arguments,
-        )
-      }
-      var restored = emptyList<ChatMessage>()
-      drainWithMainLooper {
-        val cache = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache()
-        cache.saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, messages)
-        restored = cache.loadTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION)
-      }
-      assertions.checkSucceeds {
-        assertEquals(
-          expected,
-          restored
-            .first()
-            .content
-            .single()
-            .toolActivity
-            ?.arguments,
-        )
-      }
-      if (index >= 4) {
-        reloadCachedHistory()
-        capture("explicit-empty-clear-$index-offline")
-        assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist() }
-      }
+    for (name in listOf("progress_card", "mcp__openclaw__dispatch_action")) {
+      val id = "known-clear-$name"
+      val args = if (name == "progress_card") "{}" else """{"id":"progress_card","args":{}}"""
+      showToolResults(listOf(toolCall(id, name, args), toolResult("$id-result", name, "Progress card cleared", false, toolCallId = id)), preparedActivity("$id-start" to "[]", "$id-result" to "[]"))
+      composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+      val restored = reloadCachedHistory()
+      assertEquals(JsonObject(emptyMap()), restored.first().arguments)
+      composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     }
-    val prefixedClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"prefixed-clear","name":"mcp__openclaw__progress_card","arguments":{"markdown":"","plan":[]}}],"timestamp":1783555002000,"__openclaw":{"id":"prefixed-clear-start"}}""").jsonObject
-    showToolResults(listOf(prefixedClear, toolResult("prefixed-clear-result", "mcp__openclaw__progress_card", "Progress card cleared", false, toolCallId = "prefixed-clear")))
-    capture("prefixed-progress-clear")
-    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     val bearingCall = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"bearing-shell","name":"shell_command","arguments":{"command":"printf bearing-ready"}}],"timestamp":1783555002000,"__openclaw":{"id":"bearing-start"}}""").jsonObject
     val bearingResult = Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"bearing-shell","toolName":"shell_command","content":"bearing-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"bearing-result"}}""").jsonObject
     showToolResults(listOf(bearingCall, bearingResult), activity = Json.parseToJsonElement("""[{"messageId":"bearing-start","items":[{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}]},{"messageId":"bearing-result","items":[{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}]}]""").jsonArray)
-    val bearingGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val bearingGroup = toolGroup()
     capture("command-bearing-completed")
     assertions.checkSucceeds { bearingGroup.assert(hasText("Ran commands")) }
-    bearingGroup.performClick()
-    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
-    composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
-    capture("command-bearing-output")
-    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
-    bearingGroup.performClick()
-    reloadCachedHistory()
-    val cachedBearing =
-      composeRule.runOnIdle {
-        model.chatMessages.value
-          .first()
-          .content
-          .single()
-          .toolActivity!!
-      }
+    inspectOutput("Shell Command", "bearing-ready", "command-bearing-output")
+    val cachedBearing = reloadCachedHistory().first()
     assertEquals(JsonPrimitive("printf bearing-ready"), cachedBearing.arguments?.get("command"))
-    assertEquals(null, cachedBearing.activity)
-    assertTrue(!cachedBearing.activityPrepared)
-    val cachedBearingGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    val cachedBearingGroup = toolGroup()
     capture("command-bearing-offline")
     assertions.checkSucceeds { cachedBearingGroup.assert(hasText("Commands")) }
     cachedBearingGroup.assert(hasText("Ran commands").not())
-    cachedBearingGroup.performClick()
-    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
-    composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
-    capture("command-bearing-offline-output")
-    for ((kind, value, commandBearing) in listOf(
-      Triple("number", "42", false),
-      Triple("boolean", "false", false),
-      Triple("string", "\"42\"", true),
-    )) {
-      val id = "typed-$kind"
-      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"shell_command","arguments":{"command":$value}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
-      val meta = if (kind == "boolean") "" else ""","meta":"42""""
-      val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed"$meta,"commandBearing":$commandBearing}]"""
-      showToolResults(listOf(call, toolResult("$id-result", "shell_command", "Typed output retained.", false, toolCallId = id)), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
-      val prepared =
-        composeRule.runOnIdle {
-          model.chatMessages.value
-            .first()
-            .activity!!
-            .single()
-        }
-      assertEquals(commandBearing, prepared.commandBearing)
-      reloadCachedHistory()
-      val restored =
-        composeRule.runOnIdle {
-          model.chatMessages.value
-            .first()
-            .content
-            .single()
-            .toolActivity!!
-        }
-      assertEquals(null, restored.activity)
-      assertTrue(!restored.activityPrepared)
-      assertions.checkSucceeds { assertEquals(if (commandBearing) JsonPrimitive("42") else null, restored.arguments?.get("command")) }
-      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-      capture("$id-offline")
-      assertions.checkSucceeds { group.assert(if (commandBearing) hasText("Commands") else hasText("Commands").not()) }
-      group.performClick()
-      composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
-      composeRule.onNodeWithText("Typed output retained.").assertIsDisplayed()
-      capture("$id-output")
+    inspectOutput("Shell Command", "bearing-ready", "command-bearing-offline-output")
+    val id = "typed-number"
+    val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"shell_command","arguments":{"command":42}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+    val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"42","commandBearing":false}]"""
+    showToolResults(listOf(call, toolResult("$id-result", "shell_command", "Typed output retained.", false, toolCallId = id)), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
+    val prepared =
+      composeRule.runOnIdle {
+        model.chatMessages.value
+          .first()
+          .activity!!
+          .single()
+      }
+    assertEquals(false, prepared.commandBearing)
+    val restored = reloadCachedHistory().first()
+    assertions.checkSucceeds { assertEquals(null, restored.arguments?.get("command")) }
+    val typedGroup = toolGroup()
+    capture("$id-offline")
+    assertions.checkSucceeds { typedGroup.assert(hasText("Commands").not()) }
+    inspectOutput("Shell Command", "Typed output retained.", "$id-output")
+  }
+
+  private fun resetLiveTools() {
+    for (session in listOf(OTHER_SESSION, SESSION)) {
+      composeRule.runOnIdle { model.switchChatSession(session, "main") }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
     }
   }
 
-  private fun reloadCachedHistory() {
+  private fun toolGroup() = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+
+  private fun inspectOutput(
+    label: String,
+    output: String,
+    captureName: String? = null,
+  ) {
+    val group = toolGroup().assertIsDisplayed()
+    group.performClick()
+    val row = composeRule.onNode(hasText(label, substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not())
+    row.assertIsDisplayed().performClick()
+    composeRule.onNodeWithText(output).assertIsDisplayed()
+    captureName?.let(::capture)
+    row.performClick()
+    group.performClick()
+  }
+
+  private fun toolCall(
+    id: String,
+    name: String,
+    arguments: String,
+  ): JsonObject = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name","arguments":$arguments}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+
+  private fun preparedActivity(vararg messages: Pair<String, String>): JsonArray =
+    JsonArray(
+      messages.map { (id, items) ->
+        buildJsonObject {
+          put("messageId", id)
+          put("items", Json.parseToJsonElement(items))
+        }
+      },
+    )
+
+  private fun reloadCachedHistory(): List<ai.openclaw.app.chat.ChatToolActivity> {
     val messages = composeRule.runOnIdle { model.chatMessages.value.toList() }
     drainWithMainLooper {
       ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache().saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, messages)
@@ -1703,6 +1343,12 @@ class ChatCompletedWorkLayoutTest {
     } finally {
       historyResponse = response
     }
+    val cached = composeRule.runOnIdle { model.chatMessages.value.toList() }
+    assertEquals(messages.map { it.role to it.timestampMs }, cached.map { it.role to it.timestampMs })
+    assertTrue(cached.all { it.entryId == null && it.activity == null })
+    val tools = cached.flatMap { it.content }.mapNotNull { it.toolActivity }
+    assertTrue(tools.isNotEmpty() && tools.all { it.activity == null && !it.activityPrepared })
+    return tools
   }
 
   private fun showToolResults(
