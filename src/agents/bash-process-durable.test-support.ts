@@ -16,6 +16,7 @@ import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -51,6 +52,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
@@ -90,6 +92,7 @@ import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -533,11 +536,28 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       updatedAt: Date.now(),
       delivery,
     });
-    const { id } = await launch(state, "report");
+    const runId = "private-parent";
+    registerAgentRunContext(runId, {
+      agentId: "main",
+      sessionKey,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    });
+    const { id } = await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => launch(state, "report"),
+    );
+    clearAgentRunContext(runId);
     const store = createDurableProcessStore();
     const [record] = await store.list();
     assert.equal(record?.id, id);
-    assert.deepEqual(record.execDelivery, { visibility: "automatic" });
+    assert.equal(record.execDelivery?.visibility, "parent");
+    assert.match(record.execDelivery?.reportRoute ?? "", /123.*work.*42/);
     assert.equal(record?.unitName, systemdDurableSupervisor.unitName(id));
     assert.doesNotMatch(JSON.stringify(record), /synthetic-/);
     assert.equal(getActiveBackgroundExecSessionCount(), 0);

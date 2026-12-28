@@ -198,7 +198,6 @@ export async function allowsExecReport(
   agentId: string,
   sessionKey: string,
   entry: SessionEntry | undefined,
-  requireHarnessDefault = false,
 ) {
   if (
     !entry ||
@@ -233,7 +232,6 @@ export async function allowsExecReport(
       entry,
       sessionKey,
       sessionAgentId: agentId,
-      requireHarnessDefault,
       chatType: route.chatType,
       ctx: {
         SessionKey: sessionKey,
@@ -262,7 +260,6 @@ export async function captureSessionEventTargetForHost(
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
     interaction?: SessionEventInteraction;
-    replyOnExit?: boolean;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -435,9 +432,8 @@ export async function captureSessionEventTargetForHost(
       caller.sessionEventDelivery !== false &&
       callerRun?.agentId === agentId &&
       callerRun.privateParentCompletion &&
-      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
-    const reportAllowed =
-      (privateParent || options.replyOnExit) &&
+      !callerRun.replyOwnedByPeerSession &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
       (await allowsExecReport(cfg, agentId, sessionKey, entry));
     assertCaptureCurrent();
     const target: SessionEventTarget = {
@@ -446,19 +442,7 @@ export async function captureSessionEventTargetForHost(
       storePath,
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
-      visibleWorker: subagent && !hiddenSubagent && deliver !== false ? true : undefined,
-      execReportDisabled:
-        options.replyOnExit &&
-        (!reportAllowed ||
-          scheduledCaller ||
-          callerRun?.replyOwnedByPeerSession ||
-          (caller &&
-            (!callerAgentMatches ||
-              resolveSessionEventKey(agentId, caller.sessionKey) !== sessionKey)) ||
-          (callerRun?.projectSessionMessages === false && !callerRun.privateParentCompletion))
-          ? true
-          : undefined,
-      privateParentCompletion: privateParent && reportAllowed ? true : undefined,
+      privateParentCompletion: privateParent ? true : undefined,
       assertCurrent: options.assertCurrent,
       requiredQueuedStartScope: options.requiredQueuedStartScope,
       sessionId: entry?.sessionId ?? "",

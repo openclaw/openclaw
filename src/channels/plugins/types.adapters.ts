@@ -86,7 +86,6 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
   ) => Promise<ResolvedAccount>;
   inspectAccount?: (cfg: OpenClawConfig, accountId?: string | null) => unknown;
   defaultAccountId?: (cfg: OpenClawConfig) => string;
-  resolveOutboundSenderId?: (cfg: OpenClawConfig, accountId: string) => string | undefined;
   setAccountEnabled?: (params: {
     cfg: OpenClawConfig;
     accountId: string;

@@ -29,7 +29,6 @@ import {
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
-  PlatformMessageNotDispatchedError,
   OutboundDeliveryError,
   OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
@@ -53,7 +52,6 @@ import {
   preparedOutboundSuppressionOutcomes,
 } from "./prepared-batch.js";
 import { createReplyToDeliveryPolicy } from "./reply-policy.js";
-import { matchesBoundReplyRoute } from "./route-binding.js";
 
 const log = createSubsystemLogger("outbound/deliver");
 
@@ -444,23 +442,6 @@ export async function deliverOutboundPayloadsCore(
 
       params.onPayload?.(payloadSummary);
       const replyToResolution = resolveCurrentReplyTo(effectivePayload);
-      if (
-        params.expectedRouteKey !== undefined &&
-        !matchesBoundReplyRoute({
-          cfg,
-          channel,
-          to,
-          accountId,
-          expectedRouteKey: params.expectedRouteKey,
-          threadId: preparedTarget.threadId,
-          replyToId: replyToResolution.replyToId,
-        })
-      ) {
-        throw new PlatformMessageNotDispatchedError(
-          "The prepared reply no longer matches the original conversation.",
-          { cause: undefined, retryable: false },
-        );
-      }
       const sendOverrides: OutboundMessageSendOverrides = {
         replyToId: replyToResolution.replyToId,
         replyToIdSource: replyToResolution.source,

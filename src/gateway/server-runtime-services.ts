@@ -248,7 +248,6 @@ export function scheduleGatewayPostReadyMaintenance(params: {
 const RECOVERY_SHUTDOWN_STILL_PENDING_WARN_MS = 5_000;
 
 function startPendingOutboundDeliveryRecovery(params: {
-  resolveGatewayContext?: GatewayContextResolver;
   scheduler: GatewayScheduler;
   cfg: OpenClawConfig;
   log: GatewayRuntimeServiceLogger;
@@ -315,7 +314,6 @@ function startPendingOutboundDeliveryRecovery(params: {
       };
       const recoveryLog = (logRecovery ??= params.log.child("delivery-recovery"));
       const options = {
-        resolveGatewayContext: params.resolveGatewayContext,
         deliver,
         log: recoveryLog,
         cfg: initialPass ? params.cfg : getRuntimeConfig(),
@@ -530,7 +528,6 @@ export function activateGatewayScheduledServices(params: {
       : {}),
   });
   const stopOutboundDeliveryRecovery = startPendingOutboundDeliveryRecovery({
-    resolveGatewayContext: params.resolveGatewayContext,
     scheduler,
     cfg: params.cfgAtStart,
     log: params.log,

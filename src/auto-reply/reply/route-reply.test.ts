@@ -10,10 +10,6 @@ import {
   OutboundDeliveryError,
   type OutboundPayloadDeliveryOutcome,
 } from "../../infra/outbound/deliver-types.js";
-import {
-  outboundRouteBinding,
-  matchesBoundReplyRoute,
-} from "../../infra/outbound/route-binding.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
@@ -240,31 +236,6 @@ describe("routeReply", () => {
       expect(lastDeliveryPayload().replyToId).toBe(expectedReply ?? undefined);
     },
   );
-
-  it("keeps a bound Slack thread when transport moves it to the reply ID", async () => {
-    const route = {
-      channel: "slack",
-      to: "channel:C123",
-      accountId: "primary",
-      threadId: "10.000",
-    };
-    const expectedRouteKey = outboundRouteBinding({}, route);
-    await routeTestReply({ text: "done" }, { ...route, expectedRouteKey });
-    const sent = lastDelivery();
-    expect(sent.replyToId).toBe("10.000");
-    expect(sent.threadId).toBeNull();
-    expect(sent.expectedRouteKey).toBe(expectedRouteKey);
-    const matches = (replyToId: string) =>
-      matchesBoundReplyRoute({
-        ...route,
-        cfg: {},
-        threadId: sent.threadId,
-        replyToId,
-        expectedRouteKey,
-      });
-    expect(matches("10.000")).toBe(true);
-    expect(matches("11.000")).toBe(false);
-  });
 
   it("uses the policy session's direct conversation type over a group routing hint", async () => {
     const res = await routeTestReply(

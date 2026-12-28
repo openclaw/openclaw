@@ -86,8 +86,6 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
-  execReportDisabled?: true;
-  visibleWorker?: true;
   privateParentCompletion?: true;
   assertCurrent?: () => void;
   deliver?: boolean;
@@ -122,7 +120,7 @@ type RestartProgressTarget = {
 };
 
 export type ExecExitDelivery = Readonly<{
-  visibility: "automatic" | "parent" | "private";
+  visibility: "parent" | "private";
   reportRoute?: string;
 }>;
 

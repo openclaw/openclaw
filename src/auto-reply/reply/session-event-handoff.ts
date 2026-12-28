@@ -70,7 +70,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
-import { requestsExecReply, resolveExecExitDelivery } from "./exec-exit-delivery.js";
+import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -576,7 +576,7 @@ export function enqueueSessionEventForHost(
           sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
       if (
         (reportFinished || delivery.deliveryError !== undefined) &&
-        requestsExecReply(options.execDelivery) &&
+        options.execDelivery?.reportRoute !== undefined &&
         status === "completed" &&
         !answered &&
         sourceReplyDelivery !== "pending"
@@ -678,18 +678,15 @@ export function enqueueSessionEventForHost(
         !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver = async (...[payload, kind]: Parameters<typeof delivery.deliver>) => {
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return undefined;
+      return;
     }
     await delivery.deliver(payload, kind);
-    return options.execDelivery?.reportRoute !== undefined && kind !== "final"
-      ? { visibleReplySent: false }
-      : undefined;
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -948,7 +945,7 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
-          replyOnExit: exec.requested ? true : undefined,
+          replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {
@@ -1003,10 +1000,7 @@ export function enqueueSessionEventForHost(
             }
           },
           execRequestOwners: input.execRequestOwners,
-          deliver:
-            options.deliver === false || exec.restricted || (exec.marked && !exec.report)
-              ? false
-              : undefined,
+          deliver: options.deliver === false || exec.restricted ? false : undefined,
           restartRequester:
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
@@ -1062,7 +1056,7 @@ export function enqueueSessionEventForHost(
               !deliveryEvidence.meta?.continuationPending
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
-              reportFinished = requestsExecReply(options.execDelivery);
+              reportFinished = options.execDelivery?.reportRoute !== undefined;
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

@@ -748,22 +748,6 @@ it("matches Slack thread replies against configured channel bindings", () => {
   ).toEqual({ conversationId: "c123", matchPriority: 1 });
 });
 
-it("binds a deferred reply to the effective Slack write identity", () => {
-  const sender = (postAs: "user" | "bot") =>
-    slackPlugin.config.resolveOutboundSenderId?.(
-      slackConfig({
-        postAs,
-        botToken: ["test", "bot"].join("-"),
-        userToken: ["test", "user"].join("-"),
-      }),
-      "default",
-    );
-  expect(sender("bot")).toBeTruthy();
-  expect(sender("user")).toBeTruthy();
-  expect(sender("bot")).not.toBe(sender("user"));
-  expect(sender("bot")).not.toContain("test-bot");
-});
-
 describe("slackPlugin config", () => {
   it.each([
     {

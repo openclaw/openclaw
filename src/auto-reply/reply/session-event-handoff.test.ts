@@ -1,6 +1,6 @@
+import "../../test-utils/prepare-compiled-subprocesses.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it as baseIt, vi } from "vitest";
 import {
@@ -66,7 +66,6 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
-import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
@@ -74,7 +73,6 @@ import {
 } from "./exec-exit-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
-import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
@@ -758,7 +756,7 @@ describe("session event target custody", () => {
         delivery: normalizeSessionDeliveryState({ context: route }),
         ...spawn,
       });
-      const target = await captureTarget("main", childKey, { env, replyOnExit: true });
+      const target = await captureTarget("main", childKey, { env });
       expect(target.deliveryContext).toEqual(route);
       expect(target.deliver).toBe(deliver);
       expect(captureExecExitDelivery(target, route, true, true)).toEqual(
@@ -861,80 +859,24 @@ describe("session event target custody", () => {
     },
   );
 
-  it.for(["agent:main:dashboard:local", "agent:main:webchat:local"])(
-    "confirms a marked local transcript in %s",
-    async (localKey, { state: { env }, signal }) => {
-      const scope = { agentId: "main", sessionKey: localKey };
-      const localRoute = { channel: "webchat", to: localKey };
-      await replaceSessionEntry(
-        { ...scope, env },
-        {
-          sessionId: "local",
-          updatedAt: 1,
-          delivery: normalizeSessionDeliveryState({ context: localRoute }),
-        },
-      );
-      const target = await captureTarget("main", localKey, { env, replyOnExit: true });
-      const execDelivery = captureExecExitDelivery(target, localRoute, true, false);
-      const onDelivered = vi.fn();
-      const delivery = createSessionEventReplyDelivery({
-        ...scope,
-        options: { ...scope, source: "exec", execResultStored: true, execDelivery },
-        signal,
-        target: () => target,
-        route: () => localRoute,
-        prepareCurrent: async () => {},
-        assertCurrent: () => {},
-        assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
-        onDelivered,
-      });
-      await delivery.deliver({ text: "pending" }, "final");
-      expect(onDelivered).not.toHaveBeenCalled();
-      await delivery.deliver(
-        setReplyPayloadMetadata({ text: "done" }, { localTranscriptDeliveryConfirmed: true }),
-        "final",
-      );
-      expect(onDelivered).toHaveBeenCalledOnce();
-      expect(delivery.deliveryAttempted).toBe(false);
-      expect(execDelivery).toBeUndefined();
-      expect(
-        captureExecExitDelivery({ ...target, deliver: false }, localRoute, true, false),
-      ).toEqual({ visibility: "private" });
-    },
-  );
-
   const capturePrivateParent = async (env: NodeJS.ProcessEnv) => ({
-    ...(await captureTarget("main", sessionKey, { env, replyOnExit: true })),
+    ...(await captureTarget("main", sessionKey, { env })),
     deliver: false,
     privateParentCompletion: true as const,
   });
 
-  it.for(["automatic", "message_tool"] as const)(
-    "leaves a visible chat with %s replies on its ordinary route when marked",
-    async (visibleReplies, { state: { env } }) => {
-      setRuntimeConfigSnapshot({
-        agents: { entries: { main: {} } },
-        messages: { visibleReplies },
-      });
-      const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
-      const execDelivery = captureExecExitDelivery(target, route, true, false);
-      expect(execDelivery).toEqual(
-        visibleReplies === "automatic" ? { visibility: "automatic" } : undefined,
-      );
-      expect(
-        resolveExecExitDelivery(
-          { ...eventScope, source: "exec", execResultStored: true, execDelivery },
-          target,
-          route,
-        ),
-      ).toMatchObject({
-        restricted: false,
-        marked: false,
-        requested: visibleReplies === "automatic",
-      });
-    },
-  );
+  it("ignores the mark in a chat that already gets replies", async ({ state: { env } }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const execDelivery = captureExecExitDelivery(target, route, true, false);
+    expect(execDelivery).toBeUndefined();
+    expect(
+      resolveExecExitDelivery(
+        { ...eventScope, source: "exec", execResultStored: true, execDelivery },
+        target,
+        route,
+      ),
+    ).toMatchObject({ restricted: false, marked: false, report: false });
+  });
 
   it("withholds a marked result when the default account changes", async ({ state: { env } }) => {
     const plugin = createChannelTestPluginBase({ id: "telegram" });
@@ -944,7 +886,6 @@ describe("session event target custody", () => {
       config: {
         ...plugin.config,
         defaultAccountId: () => account,
-        resolveOutboundSenderId: () => "poster",
       },
     });
     const implicit = { ...route, accountId: undefined };
@@ -978,9 +919,9 @@ describe("session event target custody", () => {
     });
     const plugin = createChannelTestPluginBase({
       id: "telegram",
-      config: { listAccountIds: () => [named], resolveOutboundSenderId: () => "poster" },
+      config: { listAccountIds: () => [named] },
     });
-    using loaded = vi
+    using _loaded = vi
       .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
       .mockReturnValue(plugin);
     const target = await capturePrivateParent(env);
@@ -990,73 +931,6 @@ describe("session event target custody", () => {
     expect(await allowed()).toBe(true);
     setRuntimeConfigSnapshot({ ...config, channels: { telegram: { enabled: true } } });
     expect(await allowed()).toBe(false);
-    loaded.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
-    expect(await allowed()).toBe(false);
-  });
-
-  it("keeps a marked final local when the same account now sends as another bot", async ({
-    state: { env },
-  }) => {
-    const named = route.accountId;
-    let bot = "first";
-    const plugin = createChannelTestPluginBase({
-      id: "telegram",
-      config: { listAccountIds: () => [named], resolveOutboundSenderId: () => bot },
-    });
-    using loaded = vi
-      .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
-      .mockReturnValue(plugin);
-    const target = await capturePrivateParent(env);
-    const saved = captureExecExitDelivery(target, route, true, false);
-    expect(saved?.reportRoute).toBeTruthy();
-    const allowed = () => checkExecReportRoute(target, saved!.reportRoute!, () => {});
-    expect(await allowed()).toBe(true);
-    bot = "second";
-    expect(await allowed()).toBe(false);
-    loaded.mockReturnValue(
-      createChannelTestPluginBase({ id: "telegram", config: { listAccountIds: () => [named] } }),
-    );
-    expect(await allowed()).toBe(false);
-  });
-
-  it("ignores an ineligible mark on an already visible spawned session", async ({
-    state: { env },
-  }) => {
-    const visible = "agent:main:dashboard:visible";
-    await replaceSessionEntry(
-      { agentId: "main", sessionKey: visible, env },
-      {
-        sessionId: "visible",
-        updatedAt: 1,
-        spawnDepth: 1,
-        spawnedBy: sessionKey,
-        createdVia: "spawn",
-        delivery: normalizeSessionDeliveryState({ context: route }),
-      },
-    );
-    const target = await captureTarget("main", visible, { env, replyOnExit: true });
-    expect(target.deliver).toBeUndefined();
-    expect(captureExecExitDelivery(target, route, true, false)).toBeUndefined();
-  });
-
-  it("ignores a report request on a scheduled wake without removing ordinary visibility", async ({
-    state: { env },
-    onTestFinished,
-  }) => {
-    const runId = "scheduled-report";
-    registerAgentRunContext(runId, { ...eventScope, sessionEventScheduledOrigin: true });
-    onTestFinished(() => clearAgentRunContext(runId));
-    const target = await withGatewayToolCallerIdentity(
-      {
-        ...eventScope,
-        operationalRunInstance: createOperationalRunInstanceRef(runId),
-        receiptAuthority: () => true,
-      },
-      () =>
-        captureTarget("main", sessionKey, { env, replyOnExit: true, retainScheduledOrigin: true }),
-    );
-    expect(target.deliver).toBeUndefined();
-    expect(captureExecExitDelivery(target, route, true, false)).toBeUndefined();
   });
 
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
@@ -1079,18 +953,11 @@ describe("session event target custody", () => {
           sessionEventDelivery: disabled ? false : undefined,
           receiptAuthority: () => true,
         },
-        () => captureTarget("main", sessionKey, { env, replyOnExit: true }),
+        () => captureTarget("main", sessionKey, { env }),
       );
     const parent = await capture();
     using verified = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead");
     verified.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
-    expect(captureExecExitDelivery(parent, route, true, false)?.reportRoute).toBeFalsy();
-    verified.mockReturnValue(
-      createChannelTestPluginBase({
-        id: "telegram",
-        config: { resolveOutboundSenderId: () => "poster" },
-      }),
-    );
     const marked = captureExecExitDelivery(parent, route, true, false);
     const options = {
       ...eventScope,
@@ -1166,9 +1033,8 @@ describe("session event target custody", () => {
           operationalRunInstance: createOperationalRunInstanceRef(kind),
           receiptAuthority: () => true,
         },
-        () => captureTarget("main", childKey, { env, replyOnExit: true }),
+        () => captureTarget("main", childKey, { env }),
       );
-      expect(target.execReportDisabled).toBe(true);
       expect(target.deliver).toBe(false);
       expect(target.privateParentCompletion).toBeUndefined();
     },
@@ -1440,7 +1306,6 @@ describe("session event requester origin", () => {
     callerKey?: string;
     origin?: RequesterOrigin;
     runId?: string;
-    marked?: true;
     scheduled?: true;
     inherited?: RequesterOrigin;
     delivery?: DeliveryContext | null;
@@ -1494,7 +1359,6 @@ describe("session event requester origin", () => {
 
   const originCases: Array<[string, OriginOpts, RequesterOrigin | undefined]> = [
     ["visible exec wake keeps origin", { source: "exec" }, alice],
-    ["marked exec wake keeps origin", { source: "exec", marked: true }, alice],
     ["lazy plugin wake keeps origin", { source: "plugin", lazy: true }, alice],
     ["unattested caller keeps origin without eligibility", { unattested: true }, alice],
     [
@@ -1567,21 +1431,9 @@ describe("session event requester origin", () => {
         ? await withCaller(opts, () => enqueueEvent("Wake event", enqueueOpts))
         : enqueueEvent("Wake event", {
             ...enqueueOpts,
-            ...(await withCaller(opts, async () => {
-              const target = await captureTarget("main", sessionKey, {
-                env,
-                replyOnExit: opts.marked,
-              });
-              return {
-                expectedTarget: target,
-                ...(opts.marked
-                  ? {
-                      execResultStored: true,
-                      execDelivery: captureExecExitDelivery(target, route, true, false),
-                    }
-                  : {}),
-              };
-            })),
+            expectedTarget: await withCaller(opts, () =>
+              captureTarget("main", sessionKey, { env }),
+            ),
           });
       await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
         error: expect.stringContaining("Unexpected reply dispatch"),

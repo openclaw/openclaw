@@ -80,7 +80,7 @@ On Linux, processes of the same user can read the service's environment with `sy
 </ParamField>
 
 <ParamField path="replyOnExit" type="boolean" default="false">
-Request a final answer in the original chat on background exit. After a private worker handoff, delivery needs a verified sender (Telegram or Slack) and sends only files the answer attaches. A changed or missing route leaves it unsent.
+After a private worker handoff, deliver the agent's final answer about this command to the original chat. Other commands from that turn stay private. A changed or removed route leaves the answer unsent. Ordinary chats already reply and ignore it.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">

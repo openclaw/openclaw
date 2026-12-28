@@ -60,34 +60,6 @@ it.each([
   },
 );
 
-it.each(["main", "global"] as const)(
-  "preserves an ordinary pinned DM wake routed to %s",
-  async (destination) => {
-    await withOpenClawTestState({ label: "exec-dm-report" }, async (state) => {
-      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-      openOpenClawStateDatabase({ env: state.env });
-      const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-      const sessionKey = destination === "main" ? "agent:main:main" : "global";
-      writeSessionEntry(database, sessionKey, { sessionId: "routed", updatedAt: Date.now() });
-      const process = createProcessSessionFixture({ id: "routed", backgrounded: true });
-      Object.assign(process, {
-        agentId: "main",
-        sessionKey: "agent:main:telegram:work:direct:123",
-        notifyOnExit: true,
-        eventRouting: {
-          allowFrom: ["123"],
-          dmScope: "main",
-          sessionScope: destination === "global" ? "global" : undefined,
-        },
-      });
-      await prepareExecExitNotification(process, false, false, undefined, true);
-      expect(process.notifySessionTarget?.sessionKey).toBe(sessionKey);
-      expect(process.notifySessionTarget?.deliver).toBeUndefined();
-      expect(process.execDelivery).toBeUndefined();
-    });
-  },
-);
-
 it("retains the producing DM policy key for threaded exec continuations", async () => {
   await withOpenClawTestState({ label: "exec-policy-key" }, async (state) => {
     const sessionKey = "agent:main:main";

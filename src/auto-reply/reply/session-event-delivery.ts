@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -24,9 +23,6 @@ type SessionEventDeliveryParams = Pick<
   | "replyKind"
   | "abortSignal"
   | "beforeDeliver"
-  | "sessionGeneration"
-  | "expectedRouteKey"
-  | "execReplyOrigin"
   | "assertCurrent"
 >;
 
@@ -92,9 +88,8 @@ export function createSessionEventReplyDelivery(params: {
     get channelRoute() {
       const target = params.target();
       const route = params.route() ?? target?.deliveryContext;
-      const visibility = params.options.execDelivery?.visibility;
       return params.options.deliver === false ||
-        (visibility !== undefined && visibility !== "automatic") ||
+        params.options.execDelivery !== undefined ||
         target?.deliver === false ||
         !route?.channel ||
         route.channel === INTERNAL_MESSAGE_CHANNEL
@@ -107,8 +102,6 @@ export function createSessionEventReplyDelivery(params: {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       let route: DeliveryContext | undefined;
-      let chat: ChatRef | undefined;
-      let execReplyOrigin: RouteReplyParams["execReplyOrigin"];
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -140,32 +133,19 @@ export function createSessionEventReplyDelivery(params: {
         ).destination;
         if (
           !route ||
-          !target.storePath ||
           !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
           return;
         }
-        const { captureExecRequesterSource } =
-          await import("../../agents/bash-tools.exec-notify.js");
-        execReplyOrigin = {
-          sessionId: target.sessionId,
-          lifecycleRevision: target.lifecycleRevision,
-          operatorSource: captureExecRequesterSource(target),
-        };
-        chat = chatRef({
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          storePath: target.storePath,
-        });
       } else {
         route = state.channelRoute;
       }
       if (!route) {
         if (
           terminalAnswer &&
-          (!saved || saved.visibility === "automatic") &&
+          !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
           metadata?.localTranscriptDeliveryConfirmed === true &&
@@ -226,9 +206,6 @@ export function createSessionEventReplyDelivery(params: {
         sessionKey: params.sessionKey,
         payload: deliveryPayload,
         replyKind: kind,
-        ...(saved?.reportRoute
-          ? { expectedRouteKey: saved.reportRoute, execReplyOrigin, sessionGeneration: chat }
-          : {}),
         abortSignal: params.signal,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();

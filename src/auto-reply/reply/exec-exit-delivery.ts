@@ -1,19 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
-import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { type ExecReplyOrigin, outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
-import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
-import type { ChatRef } from "../../sessions/chat-ref.js";
-import { isDashboardSessionKey } from "../../sessions/session-key-utils.js";
+import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import {
-  isDeliverableMessageChannel,
-  isInternalMessageChannel,
-} from "../../utils/message-channel.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
 import type {
   ExecExitDelivery,
   SessionEventOptions,
@@ -31,25 +23,14 @@ export function readExecExitDelivery(value: unknown): ExecExitDelivery | undefin
     return undefined;
   }
   const record = asOptionalRecord(value);
-  const visibility = record?.visibility;
   const reportRoute = record?.reportRoute;
-  if (
-    (visibility !== "automatic" && visibility !== "parent" && visibility !== "private") ||
-    (reportRoute !== undefined && typeof reportRoute !== "string")
-  ) {
-    return { visibility: "private" };
-  }
-  return { visibility, reportRoute };
+  return record?.visibility === "parent" &&
+    (reportRoute === undefined || typeof reportRoute === "string")
+    ? { visibility: "parent", reportRoute }
+    : { visibility: "private" };
 }
 
-export function requestsExecReply(delivery: ExecExitDelivery | undefined): boolean {
-  return delivery?.visibility === "automatic" || delivery?.reportRoute !== undefined;
-}
-
-function bindReportAccount(
-  route: DeliveryContext | undefined,
-  cfg?: OpenClawConfig,
-): DeliveryContext | undefined {
+function bindReportAccount(route: DeliveryContext | undefined): DeliveryContext | undefined {
   if (!route?.channel || !route.to?.trim() || !isDeliverableMessageChannel(route.channel)) {
     return undefined;
   }
@@ -58,9 +39,21 @@ function bindReportAccount(
   }
   const plugin = getLoadedChannelPluginForRead(route.channel);
   const accountId =
-    plugin &&
-    resolveChannelDefaultAccountId({ plugin, cfg: cfg ?? getSessionEventRuntimeConfig() });
+    plugin && resolveChannelDefaultAccountId({ plugin, cfg: getSessionEventRuntimeConfig() });
   return accountId?.trim() ? { ...route, accountId } : undefined;
+}
+
+function reportRouteKey(route: DeliveryContext | undefined): string {
+  if (!route?.channel || !route.accountId) {
+    return "";
+  }
+  const channel = asOptionalRecord(getSessionEventRuntimeConfig().channels?.[route.channel]);
+  const account = resolveChannelAccountKey(
+    asOptionalRecord(channel?.accounts),
+    route.accountId,
+    route.channel,
+  );
+  return JSON.stringify([channelRouteDedupeKey(route), account]);
 }
 
 export function captureExecExitDelivery(
@@ -69,34 +62,20 @@ export function captureExecExitDelivery(
   replyOnExit: boolean,
   internal: boolean,
 ): ExecExitDelivery | undefined {
-  const visibility =
-    target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  const ignored =
-    !replyOnExit || readSessionEventTargetScheduledOrigin(target) || target.visibleWorker;
-  if (visibility === "automatic") {
-    const channel = route?.channel ?? target.deliveryContext?.channel;
-    return ignored ||
-      internal ||
-      target.execReportDisabled ||
-      isInternalMessageChannel(channel) ||
-      (!channel && isDashboardSessionKey(target.sessionKey))
-      ? undefined
-      : { visibility };
+  if (target.deliver !== false) {
+    return undefined;
   }
-  if (ignored) {
-    return { visibility };
-  }
-  if (internal || target.execReportDisabled || visibility === "private") {
+  if (internal || !target.privateParentCompletion) {
     return { visibility: "private" };
   }
-  const original = bindReportAccount(target.deliveryContext);
-  const routeKey = outboundRouteBinding(getSessionEventRuntimeConfig(), original, "private-parent");
-  const reportRoute =
-    original &&
-    (!route || channelRouteDedupeKey(bindReportAccount(route)) === channelRouteDedupeKey(original))
-      ? routeKey
-      : "";
-  return { visibility, reportRoute };
+  if (!replyOnExit || readSessionEventTargetScheduledOrigin(target)) {
+    return { visibility: "parent" };
+  }
+  const original = reportRouteKey(bindReportAccount(target.deliveryContext));
+  return {
+    visibility: "parent",
+    reportRoute: !route || reportRouteKey(bindReportAccount(route)) === original ? original : "",
+  };
 }
 
 export function resolveExecExitDelivery(
@@ -105,54 +84,36 @@ export function resolveExecExitDelivery(
   route: DeliveryContext | undefined,
 ) {
   const saved = options.execDelivery;
-  const exit =
+  const parent =
     options.source === "exec" &&
     options.execResultStored !== undefined &&
     !options.mcpTask &&
     !options.scheduledAutomation &&
-    !readSessionEventTargetScheduledOrigin(target);
-  const parent =
-    exit &&
+    !readSessionEventTargetScheduledOrigin(target) &&
     options.deliver !== false &&
-    !target.execReportDisabled &&
     (target.deliver === false
       ? target.privateParentCompletion === true
       : saved?.visibility === "parent") &&
     saved?.visibility !== "private";
-  const restricted =
-    target.deliver === false || (saved !== undefined && saved.visibility !== "automatic");
   const marked = saved?.reportRoute !== undefined;
-  const destination = marked ? bindReportAccount(route) : undefined;
+  const destination = marked && parent && saved.reportRoute ? bindReportAccount(route) : undefined;
   const report =
-    marked &&
-    parent &&
-    Boolean(saved.reportRoute) &&
     destination !== undefined &&
-    outboundRouteBinding(getSessionEventRuntimeConfig(), destination) === saved.reportRoute &&
-    channelRouteDedupeKey(bindReportAccount(target.deliveryContext)) ===
-      channelRouteDedupeKey(destination);
-  const requested =
-    report ||
-    (exit &&
-      saved?.visibility === "automatic" &&
-      !restricted &&
-      !target.execReportDisabled &&
-      options.deliver !== false);
+    reportRouteKey(destination) === saved?.reportRoute &&
+    reportRouteKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
   return {
     parent,
-    restricted,
+    restricted: target.deliver === false || saved !== undefined,
     marked,
     report,
-    requested,
     destination: report ? destination : undefined,
   };
 }
 
 export async function checkExecReportRoute(
-  target: SessionEventTarget | ChatRef,
+  target: SessionEventTarget,
   key: string,
   assertCurrent: () => void,
-  recovery?: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; origin: ExecReplyOrigin },
 ) {
   const { agentId, sessionKey, storePath } = target;
   if (!agentId || !sessionKey || !storePath) {
@@ -161,33 +122,19 @@ export async function checkExecReportRoute(
   const { readSessionEntryReadOnlyInWorker } =
     await import("../../config/sessions/session-entry-read-runtime.js");
   const entry = await readSessionEntryReadOnlyInWorker(
-    {
-      agentId,
-      sessionKey,
-      storePath,
-      env: "generation" in target ? readSessionEventTargetEnvironment(target) : recovery?.env,
-    },
+    { agentId, sessionKey, storePath, env: readSessionEventTargetEnvironment(target) },
     assertCurrent,
   );
-  if (recovery && (!entry || !isSameSessionOccurrence(recovery.origin, entry))) {
-    return false;
-  }
-  const cfg = recovery?.cfg ?? getSessionEventRuntimeConfig();
-  const route = bindReportAccount(deliveryContextFromSession(entry), cfg);
+  const cfg = getSessionEventRuntimeConfig();
+  const route = bindReportAccount(deliveryContextFromSession(entry));
+  const plugin = route?.channel && getLoadedChannelPluginForRead(route.channel);
   if (
     !route?.channel ||
     !route.accountId ||
-    !(await allowsExecReport(cfg, agentId, sessionKey, entry, true).catch((error: unknown) => {
-      if (recovery) {
-        throw error;
-      }
-      return false;
-    }))
+    !plugin ||
+    reportRouteKey(route) !== key ||
+    !(await allowsExecReport(cfg, agentId, sessionKey, entry))
   ) {
-    return false;
-  }
-  const plugin = getLoadedChannelPluginForRead(route.channel);
-  if (!plugin) {
     return false;
   }
   const { validateExplicitMessageAccountSelection } =
@@ -197,16 +144,7 @@ export async function checkExecReportRoute(
     plugin,
     channel: route.channel,
     accountId: route.accountId,
-  }).catch((error: unknown) => {
-    if (recovery && isTrustedSecretSurfaceUnavailableError(error)) {
-      throw error;
-    }
-    return undefined;
-  });
+  }).catch(() => undefined);
   assertCurrent();
-  return Boolean(
-    verified &&
-    (recovery || cfg === getSessionEventRuntimeConfig()) &&
-    outboundRouteBinding(cfg, route, recovery ? "recovery" : undefined) === key,
-  );
+  return Boolean(verified) && cfg === getSessionEventRuntimeConfig();
 }

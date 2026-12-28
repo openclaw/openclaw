@@ -52,7 +52,7 @@ import { resolveSlackAutoThreadId } from "./action-threading.js";
 import { slackApprovalCapability } from "./approval-native.js";
 import { createSlackActions } from "./channel-actions.js";
 import { resolveSlackChannelType, resolveSlackConversationInfo } from "./channel-type.js";
-import { createSlackTokenCacheKey, getSlackWriteClient } from "./client.js";
+import { getSlackWriteClient } from "./client.js";
 import { slackConversationBindings } from "./conversation-binding-route.js";
 import { slackConversationRouteOwners } from "./conversation-route-owner.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
@@ -286,14 +286,6 @@ const slackMessageAdapter = {
 export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackProbe, unknown, 2>({
   base: {
     ...slackPluginBase,
-    config: {
-      ...slackPluginBase.config,
-      resolveOutboundSenderId: (cfg, accountId) => {
-        const account = resolveSlackAccount({ cfg, accountId });
-        const token = resolveSlackOperationToken(account, "write");
-        return token ? createSlackTokenCacheKey(token) : undefined;
-      },
-    },
     allowlist: {
       ...buildLegacyDmAccountAllowlistAdapter({
         channelId: "slack",

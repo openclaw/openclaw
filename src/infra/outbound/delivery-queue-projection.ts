@@ -21,8 +21,6 @@ export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
     gifPlayback: params.gifPlayback,
     forceDocument: params.forceDocument,
     silent: params.silent,
-    ...(params.expectedRouteKey !== undefined ? { expectedRouteKey: params.expectedRouteKey } : {}),
-    ...(params.execReplyOrigin ? { execReplyOrigin: params.execReplyOrigin } : {}),
     session: params.session,
     transcriptProvenance: params.transcriptProvenance,
     gatewayClientScopes: params.gatewayClientScopes,

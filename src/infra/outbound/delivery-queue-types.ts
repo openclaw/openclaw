@@ -102,8 +102,6 @@ export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceip
     isGroup?: boolean;
     groupId?: string;
   };
-  expectedRouteKey?: string;
-  execReplyOrigin?: import("./route-binding.js").ExecReplyOrigin;
   session?: OutboundSessionContext;
   gatewayClientScopes?: readonly string[];
   preparedMessageId?: string;

@@ -1,11 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as harness from "../../agents/harness/selection-decision.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
-import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import {
   getConversationDeliveryOperation,
   markConversationDeliveryRejected,
@@ -13,19 +11,13 @@ import {
   markConversationDeliverySuppressed,
 } from "../../config/sessions/conversation-delivery-store.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
-import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
-import { chatRef } from "../../sessions/chat-ref.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
-import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
-import { SessionAccessRefusedError } from "../operator-authority-error.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -557,236 +549,6 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
-  it.each([
-    "unchanged",
-    "replacement",
-    "legacy",
-    "manual",
-    "denied",
-    "moved",
-    "unavailable",
-    "confirmed",
-    "confirmed-replaced",
-    "reset",
-    "participant",
-    "interrupted",
-    "account-outage",
-    "sender-outage",
-    "revoked",
-    "confirmed-revoked",
-    "harness",
-    "harness-outage",
-  ])("recovers a queued final with sender binding %s", async (scenario) => {
-    const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
-    const direct = scenario.startsWith("harness");
-    const confirmed = scenario.startsWith("confirmed");
-    let bot = "original";
-    let outage = scenario.endsWith("-outage");
-    const verify = (step: string) => {
-      if (outage && scenario === step + "-outage") {
-        throw new SecretSurfaceUnavailableError({
-          ownerKind: "account",
-          ownerId: "telegram:work",
-          paths: [],
-          state: "unavailable",
-          refKeys: [],
-          reason: "offline",
-        });
-      }
-    };
-    const plugin = createChannelTestPluginBase({
-      id: "telegram",
-      config: {
-        listAccountIds: () => {
-          verify("account");
-          return ["work"];
-        },
-        resolveOutboundSenderId: () => {
-          verify("sender");
-          return bot;
-        },
-      },
-    });
-    using loaded = vi
-      .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
-      .mockReturnValue(plugin);
-    const key = JSON.stringify([
-      JSON.stringify(["telegram", "-100001", "work", "42"]),
-      null,
-      "original",
-    ]);
-    const expectedRouteKey = scenario === "legacy" ? undefined : key;
-    const chat = chatRef({
-      agentId: "main",
-      sessionKey: direct
-        ? "agent:main:telegram:direct:1001"
-        : "agent:main:telegram:group:-100001:topic:42",
-      storePath: path.join(tmpDir(), "bound-sessions.json"),
-    });
-    const env = resolveDeliveryQueueStateEnv(tmpDir());
-    const save = async (threadId: string, sendPolicy?: "deny") =>
-      replaceSessionEntry(
-        { ...chat, env },
-        {
-          sessionId: "group",
-          updatedAt: Date.now(),
-          chatType: direct ? "direct" : "group",
-          sendPolicy,
-          delivery: normalizeSessionDeliveryState({ context: { ...route, threadId } }),
-        },
-      );
-    await save("42");
-    const participant = ["revoked", "confirmed-revoked", "participant", "interrupted"].includes(
-      scenario,
-    );
-    const notify = await import("../../agents/bash-tools.exec-notify.js");
-    const release = vi.fn();
-    const assertion = vi.fn();
-    let interrupted = scenario === "interrupted";
-    using reauthorize = vi
-      .spyOn(notify, "captureOwedRequesterTarget")
-      .mockImplementation(async () => {
-        if (interrupted) {
-          interrupted = false;
-          throw new Error("session worker offline");
-        }
-        if (scenario !== "participant" && scenario !== "interrupted") {
-          throw new SessionAccessRefusedError("participant revoked");
-        }
-        return {
-          target: { ...chat, sessionId: "group", generation: "fresh", assertCurrent: assertion },
-          release,
-        };
-      });
-    const id = await enqueue({
-      ...route,
-      expectedRouteKey,
-      execReplyOrigin:
-        scenario === "legacy"
-          ? undefined
-          : {
-              sessionId: "group",
-              operatorSource: participant
-                ? {
-                    kind: "channel-owner",
-                    sender: { channelId: "telegram", accountId: "work", senderId: "member" },
-                  }
-                : undefined,
-            },
-      sessionGeneration: scenario === "legacy" ? undefined : chat,
-    });
-    if (scenario === "reset") {
-      await replaceSessionEntry(
-        { ...chat, env },
-        {
-          sessionId: "group",
-          lifecycleRevision: "after-reset",
-          updatedAt: Date.now(),
-          chatType: "group",
-          delivery: normalizeSessionDeliveryState({ context: route }),
-        },
-      );
-    }
-    if (scenario === "denied") {
-      await save("42", "deny");
-    }
-    if (scenario === "moved") {
-      await save("43");
-    }
-    const [saved] = await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir());
-    if (scenario === "replacement" || scenario === "legacy" || scenario === "confirmed-replaced") {
-      bot = "different";
-    }
-    if (scenario === "unavailable") {
-      await enqueue({ to: "+2" });
-    }
-    if (confirmed) {
-      await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
-      await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
-      reconcileAs(reconciledSent("accepted"));
-    }
-    using defaults = vi.spyOn(harness, "resolveAgentHarnessDeliveryDefaults");
-    if (direct) {
-      defaults.mockImplementation(() => {
-        if (outage) {
-          throw new Error("harness defaults offline");
-        }
-        return { visibleReplies: scenario === "harness" ? "message_tool" : "automatic" };
-      });
-    }
-    using reads = vi.spyOn(sessionReads, "readSessionEntryReadOnlyInWorker");
-    if (scenario === "unavailable") {
-      reads.mockRejectedValueOnce(new Error("temporary read outage"));
-    }
-    const recoverReport = () =>
-      recoverPendingDeliveries({
-        cfg: {
-          plugins: { enabled: false },
-          agents: { entries: { main: {} } },
-          messages: {
-            groupChat: {
-              visibleReplies:
-                scenario === "manual" || scenario === "confirmed" ? "message_tool" : "automatic",
-            },
-          },
-        },
-        deliver: asDeliverFn(deliver),
-        log: createRecoveryLog(),
-        stateDir: tmpDir(),
-      });
-    const result = await recoverReport();
-    if (scenario === "interrupted" || outage) {
-      outage = false;
-      expect(deliver).not.toHaveBeenCalled();
-      expect(result.deferredBackoff).toBe(1);
-      expect(
-        (await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).map((row) => row.id),
-      ).toEqual([id]);
-      expect((await recoverReport()).recovered).toBe(1);
-      expect(deliver).toHaveBeenCalledOnce();
-      expect(reauthorize).toHaveBeenCalledTimes(participant ? 2 : 0);
-      expect(release).toHaveBeenCalledTimes(participant ? 1 : 0);
-      return;
-    }
-    if (participant) {
-      expect(reauthorize).toHaveBeenCalledTimes(confirmed ? 0 : 1);
-      if (!confirmed) {
-        expect(reauthorize.mock.calls[0]?.[1]).toMatchObject({ sender: { senderId: "member" } });
-      }
-      if (scenario === "participant") {
-        expect(release).toHaveBeenCalledOnce();
-      }
-    }
-    if (scenario === "unavailable") {
-      expect(deliver).toHaveBeenCalledOnce();
-      expect(mockCallRecord(deliver).to).toBe("+2");
-      expect(
-        (await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).map((row) => row.id),
-      ).toEqual([id]);
-      expect(result).toEqual(RECOVERY_SUMMARY.recoveredWithDeferred);
-      return;
-    }
-    if (confirmed) {
-      expect(deliver).not.toHaveBeenCalled();
-      expect(result).toEqual(RECOVERY_SUMMARY.recovered);
-      expect(await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).toHaveLength(0);
-      return;
-    }
-    if (direct) {
-      expect(defaults).toHaveBeenCalled();
-    }
-    const allowed = scenario === "unchanged" || scenario === "legacy" || scenario === "participant";
-    expect(deliver).toHaveBeenCalledTimes(allowed ? 1 : 0);
-    expect(saved?.expectedRouteKey).toBe(expectedRouteKey);
-    expect(saved?.id).toBe(id);
-    if (!allowed) {
-      expect(result).toEqual(RECOVERY_SUMMARY.failed);
-    }
-    expect(await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).toHaveLength(0);
-    if (scenario === "unchanged") {
-      expect(loaded).toHaveBeenCalledWith(route.channel);
-    }
-  });
   it("lets the channel stop a previous failure before replaying a queued send", async () => {
     const id = await enqueue();
     setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastError: "held for review" });

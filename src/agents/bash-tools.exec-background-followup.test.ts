@@ -237,9 +237,8 @@ function backgroundExec(sessionKey: string, overrides: ExecToolDefaults = {}) {
     allowBackground: true,
     ...overrides,
   });
-  return (callId: string, script: string, replyOnExit?: boolean) =>
+  return (callId: string, script: string) =>
     tool.execute(callId, {
-      replyOnExit,
       command: nodeCommand(script),
       background: true,
     });
@@ -840,43 +839,6 @@ function waitForRelease(release: string) {
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
 
-test("a mark keeps ordinary failure delivery in a visible chat", async ({ signal }) => {
-  const sessionKey = "agent:main:telegram:direct:visible";
-  await replaceSessionEntry(
-    { agentId: "main", sessionKey },
-    {
-      sessionId: "visible",
-      updatedAt: Date.now(),
-      permissionMode: "full",
-      chatType: "direct",
-      delivery: normalizeSessionDeliveryState({
-        context: { channel: "telegram", to: "1001", accountId: "default" },
-      }),
-    },
-  );
-  const final = vi
-    .spyOn(replyRoutes, "routePreparedReply")
-    .mockResolvedValue({ ok: true, delivered: true });
-  const text = "The model provider is unavailable.";
-  model.mockImplementationOnce(async (params) => {
-    await admitModelTurn(params);
-    expect(params.terminalReplyExpectation).toBe("result-required");
-    expect(params.finalAnswerOnly).toBeUndefined();
-    return {
-      payloads: [setReplyPayloadMetadata({ text, isError: true }, { runFailureReply: true })],
-      meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
-    };
-  });
-  await backgroundExec(sessionKey, { agentId: "main" })(
-    "check",
-    "process.stdout.write('done')",
-    true,
-  );
-  await completion(signal);
-  expect(final.mock.calls.map(([{ plan }]) => plan.payload.text)).toEqual([text]);
-  expect(final.mock.calls[0]?.[0].expectedRouteKey).toBeUndefined();
-});
-
 test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
   const sessionKey = "agent:main:telegram:group:-100001:topic:42";
   const runId = "parent-followup";
@@ -896,7 +858,6 @@ test("reports only the marked command after a private parent turn closes", async
   vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
     createChannelTestPluginBase({
       id: "telegram",
-      config: { resolveOutboundSenderId: () => "poster" },
     }),
   );
   const scope = { agentId: "main", sessionKey };
@@ -1029,11 +990,6 @@ test("reports only the marked command after a private parent turn closes", async
   ]);
   const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
   expect(call).toMatchObject(route);
-  expect(call.expectedRouteKey).toBeTruthy();
-  expect(call.execReplyOrigin).toMatchObject({
-    sessionId: entry.sessionId,
-    lifecycleRevision: entry.lifecycleRevision,
-  });
   expect(JSON.stringify(call.plan)).toContain("requested answer");
   expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
 });
@@ -1267,22 +1223,12 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
-async function startQuietCommand(
-  sessionKey: string,
-  callId: string,
-  script: string,
-  replyOnExit?: boolean,
-) {
+async function startQuietCommand(sessionKey: string, callId: string, script: string) {
   const timers = vi.spyOn(globalThis, "setTimeout");
   try {
     const processId = runningSession(
-      (
-        await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(
-          callId,
-          script,
-          replyOnExit,
-        )
-      ).details,
+      (await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(callId, script))
+        .details,
     ).sessionId;
     const [handler] = expectDefined(
       timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
@@ -1297,29 +1243,6 @@ async function startQuietCommand(
     timers.mockRestore();
   }
 }
-
-test("a visible marked wait keeps ordinary stall routing without reporting an exit", async ({
-  signal,
-}) => {
-  const sessionKey = "agent:main:telegram:direct:marked-wait";
-  await seedOrigin(sessionKey);
-  const release = path.join(state.workspaceDir, "release-marked-wait");
-  const { check } = await startQuietCommand(sessionKey, "wait", waitForRelease(release), true);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-  try {
-    check();
-  } finally {
-    clock.mockRestore();
-  }
-  await completion(signal);
-  const options = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[1];
-  expect(options?.deliver).not.toBe(false);
-  expect(options?.execDelivery).toBeUndefined();
-  expect(options?.execResultStored).toBeUndefined();
-  await fs.writeFile(release, "release");
-  await completion(signal);
-  await withinTest(waitForExecScope(sessionKey), signal);
-});
 
 test("notices a quiet background command once, and its exit still wakes the chat", async ({
   signal,

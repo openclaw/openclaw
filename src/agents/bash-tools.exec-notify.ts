@@ -1,8 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  captureExecExitDelivery,
-  requestsExecReply,
-} from "../auto-reply/reply/exec-exit-delivery.js";
+import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -115,7 +112,6 @@ export function prepareExecExitNotification(
   const targetKey = oneShot
     ? session.sessionKey
     : resolveEventSessionKeyForPolicy(session.sessionKey, session.eventRouting ?? {});
-  const requestedReport = replyOnExit && targetKey === session.sessionKey;
   const owner = session.agentId ?? parseAgentSessionKey(targetKey)?.agentId;
   if (!owner) {
     return undefined;
@@ -123,7 +119,6 @@ export function prepareExecExitNotification(
   const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority,
-    replyOnExit: requestedReport,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -145,7 +140,7 @@ export function prepareExecExitNotification(
       session.execDelivery = captureExecExitDelivery(
         target,
         session.notifyDeliveryContext,
-        requestedReport,
+        replyOnExit,
         hiddenSubagent || session.mcpTask === true,
       );
     },
@@ -260,10 +255,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
-              deliver:
-                session.execDelivery && session.execDelivery.visibility !== "automatic"
-                  ? false
-                  : undefined,
+              deliver: session.execDelivery ? false : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
@@ -278,10 +270,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
         });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
-          if (
-            answerOwed &&
-            (session.resumesYieldedRun || requestsExecReply(session.execDelivery))
-          ) {
+          if (answerOwed && session.resumesYieldedRun) {
             setExecRequestOwnersUnansweredUserReply(owners, true);
           }
           if (outcome.status === "failed") {
@@ -638,11 +627,7 @@ async function notifyOnExit(
         } as const);
       const launch = session.execDelivery;
       const execDelivery =
-        session.exitReason !== "spawn-error"
-          ? launch
-          : launch && launch.visibility !== "automatic"
-            ? { visibility: launch.visibility }
-            : undefined;
+        launch && session.exitReason === "spawn-error" ? { visibility: launch.visibility } : launch;
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
