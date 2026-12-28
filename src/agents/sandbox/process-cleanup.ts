@@ -30,7 +30,7 @@ export function checkScanCapability(result: { code: number | null; stderr: Buffe
 export function prepareSandboxProcessCleanup(
   backend: SandboxBackendHandle,
   env: Record<string, string>,
-): ReturnType<typeof createSandboxProcessCleanup> {
+): ReturnType<NonNullable<SandboxBackendHandle["prepareProcessCleanup"]>> {
   return (
     backend.prepareProcessCleanup?.(env) ??
     createSandboxProcessCleanup(backend.runShellCommand.bind(backend), env)

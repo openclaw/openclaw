@@ -2,9 +2,19 @@ import { spawnSync } from "node:child_process";
 import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { createSandboxProcessCleanup, SandboxScanUnavailableError } from "./process-cleanup.js";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  createSandboxProcessCleanup,
+  type prepareSandboxProcessCleanup,
+  SandboxScanUnavailableError,
+} from "./process-cleanup.js";
 import { sandboxSurvivors } from "./process-survivors.js";
+
+it("keeps internal survivor metadata out of SDK cleanup key maps", () => {
+  expectTypeOf<keyof ReturnType<typeof prepareSandboxProcessCleanup>>().toEqualTypeOf<
+    "env" | "terminate" | "interrupt"
+  >();
+});
 
 describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
   function fixture(preamble = "") {
