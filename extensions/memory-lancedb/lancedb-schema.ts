@@ -13,8 +13,6 @@ export function quoteLanceSqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// The two wordings of core's stranded-reply retry that releases stored: v2026.7.2-beta.1 to
-// v2026.11.4, then v2026.11.5-beta.1 on.
 const STORED_REPLY_RETRIES = [
   {
     start:
@@ -42,7 +40,7 @@ export function isStoredReplyRetry(text: string): boolean {
 
 export const WITHOUT_REPLY_RETRIES_PREDICATE = `NOT (${STORED_REPLY_RETRIES.map(
   ({ start, end }) =>
-    `(text LIKE ${quoteLanceSqlString(`${start}%`)} AND text LIKE ${quoteLanceSqlString(`%${end}`)})`,
+    `(starts_with(text, ${quoteLanceSqlString(start)}) AND ends_with(text, ${quoteLanceSqlString(end)}))`,
 ).join(" OR ")})`;
 
 export function memoryAgentPredicate(agentId: string): string {
