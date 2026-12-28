@@ -174,12 +174,12 @@ extension OpenClawChatViewModel {
     }
 
     func moveComposerToFreshSession(_ fresh: NewChatDraft) {
+        let composer = self.newChatComposer
         guard let source = self.composerDraftKey, let store = self.composerDraftStore else {
-            let input = self.input
             self.input = ""
             self.newChatDraft = fresh
             self.switchSession(to: fresh.key)
-            self.input = input
+            self.restoreNewChatComposer(composer)
             return
         }
         let destination = self.composerSessionKey(for: fresh.key)
@@ -213,6 +213,8 @@ extension OpenClawChatViewModel {
                 self.composerDraftSync.savedRevision = revision
                 self.composerDraftStorage = storage
                 self.applyComposerDraft(text: input, attachments: attachments)
+                self.replyTarget = composer.excerpt
+                self.sessionPresence.mentionPicks = composer.mentions
             } else {
                 self.errorText = String(localized: "Couldn’t move this draft. Choose the project again to retry.")
             }

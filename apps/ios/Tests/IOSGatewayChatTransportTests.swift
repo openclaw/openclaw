@@ -1892,6 +1892,88 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    enum ProjectCarryStorage: CaseIterable { case storedDraft, memoryOnly }
+
+    @Test(arguments: ProjectCarryStorage.allCases) @MainActor
+    func `changing the project carries the excerpt and picked mentions`(storage: ProjectCarryStorage) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let gatewayID = "draft-project-carry"
+        let store = databases.store(gatewayID: gatewayID)
+        try await self.withSessionTransport(gatewayID: gatewayID, healthOK: true) { session, recorder in
+            // Production pairs the view model's outbox with a transport carrying the
+            // same gateway ID (IOSChatViewModelOwner.sync); mirror that wiring here.
+            let transport = IOSGatewayChatTransport(
+                gateway: session.gateway, globalAgentId: "reviewer", outboxGatewayID: gatewayID)
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:reviewer:sample",
+                transport: transport,
+                outbox: storage == .storedDraft ? store : nil)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            if storage == .storedDraft { await model.composerDraftSync.load?.value }
+            let first = Data("first notes".utf8)
+            let second = Data("second notes".utf8)
+            model.sessionPresence.routeID = UUID()
+            model.sessionPresence.hasMultiplePeople = true
+            model.input = "Follow-up @Sam"
+            if storage == .storedDraft {
+                model.attachments = [
+                    OpenClawPendingAttachment(
+                        url: nil, data: first, fileName: "one.pdf", mimeType: "application/pdf", preview: nil),
+                    OpenClawPendingAttachment(
+                        url: nil, data: second, fileName: "two.pdf", mimeType: "application/pdf", preview: nil),
+                ]
+            }
+            model.pickMention(OpenClawChatMentionCandidate(profileId: "sam-profile", displayName: "Sam"))
+            await model.persistComposerDraft()
+            let excerpt = OpenClawChatReplyTarget(
+                messageID: UUID(), excerpt: "quoted line", senderLabel: "Sam")
+            model.replyTarget = excerpt
+            let picks = model.composerMentionPicks
+            #expect(picks == [ChatMentionPick(profileID: "sam-profile", name: "Sam")])
+            let source = model.sessionKey
+            model.selectNewChatDraftProject(
+                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
+                for: source)
+            await model.composerDraftWrites?.value
+            await model.bootstrapTask?.value
+            let projectKey = model.sessionKey
+            try #require(OpenClawChatViewModel.isProjectDraftKey(projectKey))
+            #expect(model.input == "Follow-up @Sam ")
+            #expect(model.replyTarget == excerpt)
+            #expect(model.composerMentionPicks == picks)
+            if storage == .storedDraft {
+                #expect(model.attachments.map(\.data) == [first, second])
+                let moved = try #require(await store.loadComposerDraft(key: projectKey))
+                #expect(moved.text == model.input)
+                #expect(moved.attachments.map(\.attachment.data) == [first, second])
+                let previous = try #require(await store.loadComposerDraft(key: source))
+                #expect(previous.text.isEmpty)
+                #expect(previous.attachments.isEmpty)
+            }
+            let send = try #require(model.send())
+            await send.value
+            await model.outboxFlushTask?.value
+            let calls = await recorder
+                .all()
+                .filter { $0.method == "sessions.create" || $0.method == "chat.send" }
+            #expect(calls.map(\.method) == ["sessions.create", "chat.send"])
+            let sent = try #require(calls.last)
+            #expect(sent.params["sessionKey"]?.value as? String == projectKey)
+            let message = try #require(sent.params["message"]?.value as? String)
+            #expect(message.contains("quoted line"))
+            let mentions = sent.params["mentions"]?.value as? [AnyCodable]
+            #expect(mentions?.count == 1)
+            let mentionFields = mentions?.first?.value as? [String: AnyCodable]
+            let mention = try #require(mentionFields)
+            #expect(mention["profileId"]?.value as? String == "sam-profile")
+        }
+    }
+
     @Test func `verbosity patches preserve set and clear values`() async throws {
         try await self.withSessionTransport { transport, recorder in
             _ = try await transport.patchSessionSettings(
