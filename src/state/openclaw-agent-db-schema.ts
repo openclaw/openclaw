@@ -276,7 +276,7 @@ function ensureAgentSchema(
       const requiresStorageMigration = crossesVersion(AGENT_STORAGE_SCHEMA_VERSION);
       const requiresSnapshotMigration = crossesVersion(SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION);
       const requiresTrajectoryMigration = crossesVersion(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION);
-      // Continuation: historical step DDL leaves continuation lineage (52) and recipient authority (51) to their own steps.
+      // Continuation: historical step DDL leaves continuation lineage and recipient authority to their own steps.
       const lineageStep = planContinuationLineageStep(crossesVersion, schemaSql);
       const authorityStep = planRecipientAuthorityStep(crossesVersion, lineageStep.stepSchemaSql);
       const trajectorySchemaSql = requiresTrajectoryMigration
@@ -345,7 +345,7 @@ function ensureAgentSchema(
           migrateAgentPendingInputEndingsInTransaction(db);
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
-        // Continuation's recipient authority (51) follows every upstream step.
+        // Continuation's recipient authority follows every upstream step.
         if (authorityStep.required) {
           migrateSessionRecipientAuthorityInTransaction(db);
         }

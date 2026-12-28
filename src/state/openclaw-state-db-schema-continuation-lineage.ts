@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -26,7 +27,7 @@ export const STATE_CONTINUATION_LINEAGE_TABLES = [
 ] as const;
 
 export const stateContinuationLineageMigration = {
-  version: 44,
+  version: STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   tables: [
     "delivery_queue_entries",
     "subagent_runs",
@@ -40,7 +41,7 @@ export const stateContinuationLineageMigration = {
     "continuation_records.obligation_state",
   ],
   migrate(db: DatabaseSync, previousVersion: number): boolean {
-    if (previousVersion >= 44) {
+    if (previousVersion >= STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION) {
       return false;
     }
     if (tableExists(db, "delivery_queue_entries")) {
@@ -71,7 +72,7 @@ export const stateContinuationLineageMigration = {
     db.exec(extractStateContinuationLineageSchemaSql());
     return true;
   },
-  applied: "Continuation same-owner lineage and atomic settlement state tables (v44)",
+  applied: "Continuation same-owner lineage and atomic settlement state tables",
 };
 
 const STATE_CONTINUATION_LINEAGE_INDEXES = [

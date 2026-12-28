@@ -22,8 +22,10 @@ import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
   AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -54,7 +56,7 @@ afterEach(() => {
 describe("Class A Tier 1: schema, migration, and adoption", () => {
   it("typoRejected", () => {
     const stateDir = makeTempDir("oc-tier1-typo-");
-    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(44);
+    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION);
     expect(OPENCLAW_AGENT_SCHEMA_VERSION).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
 
     const agentHandle = openOpenClawAgentDatabase({
@@ -190,7 +192,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       database
         .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
         .get() !== undefined;
-    // Seed real predecessor state and agent v51 schemas with custody rows
+    // Seed real predecessor state and recipient-authority agent schemas with custody rows
     const statePre = new DatabaseSync(stateDbPath);
     try {
       statePre.exec(getOpenClawStatePredecessorSchema(stateStart));
@@ -226,19 +228,19 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
 
     const agentPre = new DatabaseSync(agentDbPath);
     try {
-      agentPre.exec(getOpenClawAgentMigrationSchema(51));
-      agentPre.exec("PRAGMA user_version = 51;");
+      agentPre.exec(getOpenClawAgentMigrationSchema(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION));
+      agentPre.exec(`PRAGMA user_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION};`);
       agentPre
         .prepare(
-          "INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 51, 'main', '2026.12.10', ?, ?)",
+          `INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION}, 'main', '2026.12.10', ?, ?)`,
         )
         .run(Date.now(), Date.now());
     } finally {
       agentPre.close();
     }
 
-    // Open through canonical owners -> upgrades state to 44 (upstream's 43 first when it is due, then
-    // continuation 44) and agent 51->52 via doctor maintenance lease
+    // Open through canonical owners -> upgrades state (upstream's 43 first when it is due, then
+    // continuation's step) and the agent store from authority to lineage via doctor maintenance lease
     const upgradeEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const stateHandle = openOpenClawStateDatabase({ env: upgradeEnv });
     await withAgentDatabaseMaintenanceLease({ env: upgradeEnv }, async (maintenance) => {
@@ -259,8 +261,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         .user_version;
       const aVer = (adb.prepare("PRAGMA user_version;").get() as { user_version: number })
         .user_version;
-      expect(sVer).toBe(44);
-      expect(aVer).toBe(52);
+      expect(sVer).toBe(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION);
+      expect(aVer).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
       expect(hasMeetingIndex(sdb)).toBe(false);
 
       // Verify backfill of obligation_state and clearing of terminal_notice_pending for held_reset_released

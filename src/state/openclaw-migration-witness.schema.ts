@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 
 export const agentSchemaVersions = new Set([
   24,
@@ -29,7 +32,7 @@ export const agentSchemaVersions = new Set([
   48,
   49,
   50,
-  51,
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 ]);
 

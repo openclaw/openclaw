@@ -10,7 +10,10 @@ import {
 } from "../infra/sqlite-migration-scoped-snapshot.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { appendMeetingTranscriptUtterance } from "../transcripts/store-sqlite.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import {
   migrateBoundedStateSchema,
   runStateSchemaMigrationTransaction,
@@ -94,7 +97,7 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
         [
           ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
           "meeting_transcript_sessions",
-          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[44]!,
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION]!,
           "schema_meta",
           "config_machine_state",
         ],

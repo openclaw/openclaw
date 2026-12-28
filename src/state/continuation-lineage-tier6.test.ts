@@ -30,6 +30,11 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "./openclaw-agent-db.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
+import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -56,11 +61,11 @@ afterEach(async () => {
 });
 
 describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and ambiguous-store refusal", () => {
-  it("T6_v51_to_v52_keeps_the_transcript_table_and_adds_the_lineage_table", () => {
+  it("T6_authority_to_lineage_keeps_the_transcript_table_and_adds_the_lineage_table", () => {
     const db = new DatabaseSync(":memory:");
     try {
       db.exec("PRAGMA foreign_keys = ON;");
-      db.exec(getOpenClawAgentMigrationSchema(51));
+      db.exec(getOpenClawAgentMigrationSchema(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION));
       const tableSql = () =>
         db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'transcript_events'").get()?.sql;
       const events = () => db.prepare("SELECT * FROM transcript_events ORDER BY seq").all();
@@ -318,8 +323,8 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     }
 
     // 2. Open BOTH through canonical openers:
-    // - state auto-upgrades v39 -> v44
-    // - agent v42 refuses fail-closed until upgraded through doctor maintenance lease -> v52
+    // - state auto-upgrades v39 -> current
+    // - agent v42 refuses fail-closed until upgraded through doctor maintenance lease -> current
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
     expect(() => openOpenClawAgentDatabase({ env, agentId: "main" })).toThrow(/doctor --fix/i);
     await withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
@@ -331,12 +336,12 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
     expect(
       (stateDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-    ).toBe(44);
+    ).toBe(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION);
     expect(
       (agentDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-    ).toBe(52);
+    ).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
 
-    // 3. Verify v44 data backfill on real f9fcd3a5 rows
+    // 3. Verify the data backfill on real f9fcd3a5 rows
     const resetRec = stateDb
       .prepare(
         `SELECT obligation_state, terminal_notice_pending FROM continuation_records WHERE record_id = 'rec-f9-reset-released'`,

@@ -25,6 +25,7 @@ import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { VERSION } from "../version.js";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -34,6 +35,10 @@ import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { stateEngineInput } from "./openclaw-state-db-engine-input.js";
 import { openTrackedStateDatabase } from "./openclaw-state-db-handle.js";
+import {
+  stateContinuationLineagePostgresSql,
+  withLegacyContinuationLineage,
+} from "./openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyPublicationDraft } from "./openclaw-state-db-schema-v28-publication.js";
 import { withLegacyLocalWorkspaceManifests } from "./openclaw-state-db-schema-v31-workspace-manifests.js";
 import {
@@ -56,10 +61,6 @@ import {
   stateIndexRetirementMigration,
   withLegacyStateIndexesV42,
 } from "./openclaw-state-db-schema-v43-indexes.js";
-import {
-  stateContinuationLineagePostgresSql,
-  withLegacyContinuationLineage,
-} from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -462,7 +463,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
     },
     {
-      version: 44,
+      version: STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
       fromSchema: statePostgresSchemaV43,
       schema: statePostgresSchema,
       sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
@@ -489,7 +490,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
         END;
         $continuation$;
         ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
-        ${statePostgresVersionSql(44)}`,
+        ${statePostgresVersionSql(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION)}`,
     },
   ];
 }

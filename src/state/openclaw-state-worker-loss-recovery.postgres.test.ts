@@ -6,7 +6,7 @@ import { withEngineStoreAdmission } from "../infra/database-engine/admission-sco
 import { createPostgresEngineTestFixture } from "../infra/database-engine/engine-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
-import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
+import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-continuation-lineage.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;

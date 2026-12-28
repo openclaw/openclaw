@@ -159,7 +159,7 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     });
     {
       using database = openNodeSqliteDatabase(pathname, { readOnly: true });
-      // Continuation (karmaterminal): recipient authority (51) sits above upstream's 50.
+      // Continuation (karmaterminal): recipient authority sits above upstream's steps.
       expect(database.prepare("PRAGMA user_version").get()).toEqual({
         user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });

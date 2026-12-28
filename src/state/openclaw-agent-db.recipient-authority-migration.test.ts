@@ -354,7 +354,7 @@ describe("openclaw agent database", () => {
     }
   });
 
-  // The current schema without the continuation steps (51, 52), upstream's v50 report runs, its v48 archive
+  // The current schema without the continuation steps, upstream's v50 report runs, its v48 archive
   // and its two unversioned additions must be upstream's captured v47 layout, the v45 SQLite DDL.
   it("derives upstream's captured SQLite layout by removing the continuation steps", () => {
     expect(
@@ -376,7 +376,7 @@ describe("openclaw agent database", () => {
 
   // Upstream's v48 and v49 stores share one SQLite layout (v49 changes PostgreSQL only); v50 adds the
   // report-runs tables. Each takes upstream's remaining steps first, then only the continuation
-  // steps: 51 (authority) and 52 (lineage); a second run changes nothing.
+  // steps: authority and lineage; a second run changes nothing.
   it.each([
     ["v48 trajectory-archive", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
     ["v49 cache-projection", AGENT_CACHE_PROJECTION_SCHEMA_VERSION],

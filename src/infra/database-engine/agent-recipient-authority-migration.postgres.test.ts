@@ -1,4 +1,4 @@
-// Continuation (karmaterminal): recipient authority is agent schema 51, above upstream's
+// Continuation (karmaterminal): recipient authority is an agent step above upstream's
 // PostgreSQL-only steps 34-36 and 38, the cold-archive chunk step 37, the cold-navigation step 39,
 // the creation-receipt step 40, the active-event-facts step 41, the tool-usage step 42, the
 // pending-input endings step 43, the member-access step 44, the archive-undo step 45, the
@@ -44,7 +44,7 @@ const historical = (version: number, from: Predecessor): StoreSchema => ({
   version,
   postgresMigrations: [],
 });
-// Upstream's 45 appends the nullable archive undo marker and 52 the owner lineage, and upstream's
+// Upstream's 45 appends the nullable archive undo marker and the lineage step the owner lineage, and upstream's
 // 49 projects open voice cache rows into four nullable columns; all stay unset here.
 const withoutUnsetNodeColumns = (tables: Record<string, string | undefined>) => ({
   ...tables,

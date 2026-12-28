@@ -1,4 +1,5 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
   FIRST_USE_STATE_INDEXES,
@@ -6,6 +7,7 @@ import {
   LAZY_ADDITIVE_STATE_INDEXES,
   LAZY_ADDITIVE_STATE_TABLES,
 } from "./openclaw-state-db-contract.js";
+import { withLegacyContinuationLineage } from "./openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyStateHeadLayout } from "./openclaw-state-db-schema-v26-layout.js";
 import { withLegacyStateWriteIndexes } from "./openclaw-state-db-schema-v27-indexes.js";
 import { withLegacyLocalWorkspaceManifests } from "./openclaw-state-db-schema-v31-workspace-manifests.js";
@@ -19,7 +21,6 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { withLegacyStateIndexesV42 } from "./openclaw-state-db-schema-v43-indexes.js";
-import { withLegacyContinuationLineage } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -129,7 +130,7 @@ export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
-    [44, withLegacyContinuationLineage],
+    [STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION, withLegacyContinuationLineage],
     [43, withLegacyStateIndexesV42],
     [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],

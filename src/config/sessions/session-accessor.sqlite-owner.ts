@@ -147,7 +147,7 @@ export function replaceSessionOwnerInTransaction(
             .prepare(`UPDATE session_nodes SET owner_lineage_id = ? WHERE session_key = ?`)
             .run(`lin:${crypto.randomUUID()}`, sessionKey);
         } catch {
-          // Legacy pre-v52 agent DB without owner_lineage_id column.
+          // Legacy pre-lineage agent DB without owner_lineage_id column.
         }
         commitSessionTransitionJournal(sqliteDb, {
           intentId,

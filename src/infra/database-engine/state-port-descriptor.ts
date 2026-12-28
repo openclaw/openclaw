@@ -1,3 +1,4 @@
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "../../state/openclaw-state-db-additive-columns.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
@@ -10,6 +11,10 @@ import {
 } from "../../state/openclaw-state-db-engine.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../../state/openclaw-state-db-maintenance.js";
 import { ensureFirstUseAdditiveStateColumnsForStrictMigration } from "../../state/openclaw-state-db-schema-additive.js";
+import {
+  STATE_CONTINUATION_LINEAGE_TABLES,
+  withLegacyContinuationLineage,
+} from "../../state/openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyStateHeadLayout } from "../../state/openclaw-state-db-schema-v26-layout.js";
 import { withLegacyStateWriteIndexes } from "../../state/openclaw-state-db-schema-v27-indexes.js";
 import { withLegacyPublicationDraft } from "../../state/openclaw-state-db-schema-v28-publication.js";
@@ -31,10 +36,6 @@ import { withLegacyWorkerProvisionSource } from "../../state/openclaw-state-db-s
 import { withLegacyApprovalProfile } from "../../state/openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "../../state/openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { withLegacyStateIndexesV42 } from "../../state/openclaw-state-db-schema-v43-indexes.js";
-import {
-  STATE_CONTINUATION_LINEAGE_TABLES,
-  withLegacyContinuationLineage,
-} from "../../state/openclaw-state-db-schema-v44-continuation-lineage.js";
 import { listOpenClawStateFeatureSchemas } from "../../state/openclaw-state-feature-schema.js";
 import { RETAINED_STATE_TABLES } from "../../state/openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
@@ -90,7 +91,7 @@ function createStatePortDescriptor(
     }
     if (
       backup ||
-      OPENCLAW_STATE_SCHEMA_VERSION !== 44 ||
+      OPENCLAW_STATE_SCHEMA_VERSION !== STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION ||
       ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43].includes(
         sourceVersion,
       )
@@ -115,7 +116,7 @@ function createStatePortDescriptor(
   const legacyApprovalProfile = sourceVersion < 41;
   const legacyWorkerLoss = sourceVersion < 42;
   const legacyIndexesV42 = sourceVersion < 43;
-  const legacyLineage = sourceVersion < 44;
+  const legacyLineage = sourceVersion < STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION;
   const laterLineageTable = (name: string) =>
     legacyLineage && STATE_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const currentCatalog: PostgresCatalogFact[] = [

@@ -46,6 +46,7 @@ import {
 import { migrateHistoricalStateImports } from "./openclaw-state-db-historical-imports.js";
 import { stateIndexOrderingMigrations } from "./openclaw-state-db-index-ordering-migrations.js";
 import { migrateMeetingTranscriptStartTime } from "./openclaw-state-db-meeting-chronology-migration.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-continuation-lineage.js";
 import {
   classifySqliteTableReadError,
   ensureColumn,
@@ -78,7 +79,6 @@ import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { stateIndexRetirementMigration } from "./openclaw-state-db-schema-v43-indexes.js";
-import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,

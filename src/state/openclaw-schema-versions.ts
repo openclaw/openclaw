@@ -13,10 +13,11 @@ export const AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION = 50;
 export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 51;
 export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 52;
 
-// v52 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
+// Continuation's steps stay above every upstream step: when upstream takes a version, only these
+// numbers and the shared-state number below move.
+// The lineage step adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
 // operation-level write-ahead effect ledger, and interrupted obligation tables.
-// v51 (continuation) records durable session-key recipient-authority generations for delayed
-// named returns after upstream's v50.
+// The recipient-authority step records durable session-key generations for delayed named returns.
 export const OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 export const AGENT_STRICT_READER_FLOOR = 43;
@@ -44,10 +45,11 @@ export function agentReaderFloor(
   );
 }
 
-// v44 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
-// projection, convergent payload transfers, and obligation_state/owner_lineage_id columns, after
-// upstream's v43.
+// Continuation's shared-state step adds same-owner lineage heads/members/intents/edges, adoption receipt
+// projection, convergent payload transfers, and obligation_state/owner_lineage_id columns
+// after upstream's own steps. The native reader's check needs the number itself on this line.
 export const OPENCLAW_STATE_SCHEMA_VERSION = 44;
+export const STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION = OPENCLAW_STATE_SCHEMA_VERSION;
 
 export type OpenClawSchemaVersions = {
   state: number;

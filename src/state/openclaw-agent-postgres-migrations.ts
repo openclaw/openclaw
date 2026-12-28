@@ -109,8 +109,9 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV51Sql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
-  const agentPostgresV49Sql = withoutSessionRecipientAuthorityPostgresSchema(agentPostgresV51Sql);
+  const agentPostgresAuthoritySql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
+  const agentPostgresV49Sql =
+    withoutSessionRecipientAuthorityPostgresSchema(agentPostgresAuthoritySql);
   const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
     agentPostgresV49Sql,
     agentPostgresRuntime.v48CacheIndexes,
@@ -534,10 +535,10 @@ export function createAgentPostgresMigrations(
       },
       schema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresV51Sql,
+        postgres: agentPostgresAuthoritySql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresV51Sql)}
+      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresAuthoritySql)}
         UPDATE schema_meta SET schema_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
@@ -548,7 +549,7 @@ export function createAgentPostgresMigrations(
       minReader: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
       fromSchema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresV51Sql,
+        postgres: agentPostgresAuthoritySql,
         postgresTextSearchVersion: 3,
       },
       schema: {

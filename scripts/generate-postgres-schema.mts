@@ -32,8 +32,10 @@ import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/po
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
 import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
 } from "../src/state/openclaw-schema-versions.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
@@ -262,8 +264,8 @@ export async function generatePostgresSchemas(
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        // Continuation (karmaterminal): the continuation v44 step does not adopt it either.
-        name === "state" && stateSchemaVersion <= 44
+        // Continuation (karmaterminal): the continuation step does not adopt it either.
+        name === "state" && stateSchemaVersion <= STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
@@ -283,7 +285,7 @@ export async function generatePostgresSchemas(
     if (name === "agent") {
       // The cache-only v49 and SQLite-only v50 migrations leave unrelated SQLite additions deferred.
       // Continuation (karmaterminal): the fork's recipient-authority and lineage steps defer them too.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 52) {
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&

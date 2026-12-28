@@ -19,7 +19,10 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema
 import { withoutAgentColdCleanupMarks } from "../../src/state/openclaw-agent-session-transcript-archive-schema.js";
 import { withoutAgentOptionalReferencesIndex } from "../../src/state/openclaw-agent-storage-schema.js";
 import { withoutAgentTranscriptReportRuns } from "../../src/state/openclaw-agent-transcript-report-runs-schema.js";
-import { AGENT_CACHE_PROJECTION_SCHEMA_VERSION } from "../../src/state/openclaw-schema-versions.js";
+import {
+  AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+} from "../../src/state/openclaw-schema-versions.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import {
@@ -209,11 +212,14 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   // Continuation (karmaterminal): the fork's v48 and recipient-authority builds (fork v49, numbered
-  // 51 since upstream took 49 and 50) shipped without both same-version additions; no fork build carried
+  // since renumbered above upstream's) shipped without both same-version additions; no fork build carried
   // the index without the cleanup marks.
   it.each([
     [48, "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e"],
-    [51, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
+    [
+      AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9",
+    ],
   ])(
     "keeps the fork's pre-cleanup v%s agent catalog readable after a build swap",
     (version, hash) => {

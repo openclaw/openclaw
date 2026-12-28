@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
+import { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "../../src/state/openclaw-schema-versions.js";
 
 const versionFile = path.resolve("src/state/openclaw-schema-versions.ts");
 const source = fs.readFileSync(versionFile, "utf8");
@@ -10,8 +11,10 @@ afterEach(() => vi.restoreAllMocks());
 
 it("reads the agent version through its exported constant alias", async () => {
   const { agent } = await readHeadFloorSides();
-  expect(agent.version).toBe(52);
-  expect(agent.agentReaderFloor?.(undefined, 52)).toBe(52);
+  expect(agent.version).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
+  expect(agent.agentReaderFloor?.(undefined, AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION)).toBe(
+    AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  );
 });
 
 it("keeps reading a numeric version literal", async () => {

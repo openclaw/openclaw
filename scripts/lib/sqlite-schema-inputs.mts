@@ -37,16 +37,17 @@ import {
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "../../src/state/openclaw-agent-transcript-fts-schema-source.js";
 import { withoutAgentTranscriptReportRuns } from "../../src/state/openclaw-agent-transcript-report-runs-schema.js";
 import {
-  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
 } from "../../src/state/openclaw-schema-versions.js";
+import { withLegacyContinuationLineage } from "../../src/state/openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../src/state/openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyStateIndexesV42 } from "../../src/state/openclaw-state-db-schema-v43-indexes.js";
-import { withLegacyContinuationLineage } from "../../src/state/openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   getOpenClawStateFeatureSchemaSql,
   listOpenClawStateFeatureSchemas,
@@ -100,7 +101,21 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
   const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
   add("state-without-maintenance-protected", "state", withoutMaintenance);
-  for (const version of [44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
+  for (const version of [
+    STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+    43,
+    42,
+    41,
+    40,
+    39,
+    38,
+    37,
+    36,
+    35,
+    31,
+    27,
+    26,
+  ]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
   const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
@@ -173,8 +188,8 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   );
   // Continuation (karmaterminal): the fork's v48 builds and its recipient-authority builds (fork v49,
-  // numbered 51 since upstream took 49 and 50) predate both same-version additions, which arrive at those
-  // layouts with the fork's current v52, as do upstream's report runs.
+  // since renumbered above upstream's) predate both same-version additions, which arrive at those
+  // layouts with the fork's lineage step, as do upstream's report runs.
   for (const version of [
     AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
     AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
@@ -286,7 +301,10 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       );
       for (const [era, schema] of [
         ["without-maintenance-protected", withoutMaintenance],
-        ["before-v44", getOpenClawStatePredecessorSchema(43)],
+        [
+          `before-v${STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION}`,
+          getOpenClawStatePredecessorSchema(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION - 1),
+        ],
         ["before-v43", getOpenClawStatePredecessorSchema(42)],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [

@@ -15,7 +15,7 @@ import {
 } from "./schema-migration.test-support.js";
 
 const predecessor = 30;
-// Continuation (karmaterminal): recipient authority (51) is the step after upstream's 50 and
+// Continuation (karmaterminal): recipient authority is the step after upstream's and
 // creates its table, so a migration from 30 reaches it too.
 const target = OPENCLAW_AGENT_SCHEMA_VERSION;
 const scope = [
