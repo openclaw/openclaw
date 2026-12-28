@@ -15,6 +15,7 @@ const contentTypes = {
   ".json": "application/json",
   ".md": "text/markdown; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
+  ".pdf": "application/pdf",
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".txt": "text/plain; charset=utf-8",
@@ -33,7 +34,7 @@ export async function createDocsPreviewServer(directory) {
       return;
     }
     try {
-      const url = new URL(request.url, "http://127.0.0.1");
+      const url = new URL(request.url.replace(/^\/+/, "/"), "http://127.0.0.1");
       const pathname = decodeURIComponent(url.pathname);
       const file = await realpath(
         path.join(root, pathname, pathname.endsWith("/") ? "index.html" : ""),
@@ -46,9 +47,7 @@ export async function createDocsPreviewServer(directory) {
       const info = await stat(file);
       if (info.isDirectory() && !url.pathname.endsWith("/")) {
         // Browsers resolve relative assets against the trailing slash of a published route.
-        response
-          .writeHead(301, { Location: `${url.pathname.replace(/^\/+/, "/")}/${url.search}` })
-          .end();
+        response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
         return;
       }
       if (!info.isFile()) {

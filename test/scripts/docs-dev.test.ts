@@ -59,6 +59,7 @@ it("serves the publisher's routes and assets over loopback", async () => {
   write("index.html", "<p>Home</p>");
   write("a page/index.html", "<p>Published page</p>");
   write("assets/site.mjs", "export default 1;");
+  write("assets/guide.pdf", "%PDF-1.7");
   const server = await createDocsPreviewServer(site);
   try {
     server.listen(0, "127.0.0.1");
@@ -73,6 +74,10 @@ it("serves the publisher's routes and assets over loopback", async () => {
     const rendered = await fetch(`${base}/a%20page/`);
     expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
     expect(await rendered.text()).toBe("<p>Published page</p>");
+    expect(await (await fetch(`${base}//a%20page/`)).text()).toBe("<p>Published page</p>");
+    expect((await fetch(`${base}/assets/guide.pdf`)).headers.get("content-type")).toBe(
+      "application/pdf",
+    );
     const asset = await fetch(`${base}/assets/site.mjs`, { method: "HEAD" });
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toMatch(/javascript/);
