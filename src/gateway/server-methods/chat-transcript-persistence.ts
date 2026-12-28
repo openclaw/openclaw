@@ -73,6 +73,7 @@ export type SourceReplyContentState = {
   broadcastContent: AssistantDisplayContentBlock[];
   persistedContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  deliveryCaptionEdited?: true;
   hasManagedOutgoingContent: boolean;
   backedManagedOutgoingContent: boolean;
 };
@@ -377,6 +378,7 @@ export function buildAssistantDisplayRewrite(params: {
   displayContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
   responsePrefix?: string;
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
@@ -436,12 +438,16 @@ export function buildAssistantDisplayRewrite(params: {
         block.type !== "thinking" &&
         block.type !== "toolCall",
     );
+  const deliveryCaptionEdited = params.deliveryCaptionEdited === true;
   const isCanonicalMediaEnrichment =
-    !isTranscriptOnlyOpenClawAssistantMessage(params.message) && hasMediaDisplay;
+    !deliveryCaptionEdited &&
+    !isTranscriptOnlyOpenClawAssistantMessage(params.message) &&
+    hasMediaDisplay;
   let original = previousDisplay ?? modelContent;
   const previousCommentaryOwned = new Set<unknown>();
   if (
     previousDisplay &&
+    !deliveryCaptionEdited &&
     (isCanonicalMediaEnrichment || (authoredText && params.mediaBySource?.size))
   ) {
     const finalSource = Array.isArray(params.message.content)
@@ -548,15 +554,22 @@ export function buildAssistantDisplayRewrite(params: {
         })
       : emptyCaptions;
   };
-  const preparedCaption =
-    isCanonicalMediaEnrichment || params.mediaBySource?.size ? matchCaption(false) : undefined;
+  const preparedCaption = deliveryCaptionEdited
+    ? emptyCaptions
+    : isCanonicalMediaEnrichment || params.mediaBySource?.size
+      ? matchCaption(false)
+      : undefined;
   const captions =
-    preparedCaption && !preparedCaption.blocks.length && !isCanonicalMediaEnrichment
+    preparedCaption &&
+    !preparedCaption.blocks.length &&
+    !isCanonicalMediaEnrichment &&
+    !deliveryCaptionEdited
       ? matchCaption(true)
       : (preparedCaption ?? emptyCaptions);
   const matchingCaptions = captions.blocks;
   const retainOriginalText =
-    params.retainOriginalText || isCanonicalMediaEnrichment || matchingCaptions.length > 0;
+    !deliveryCaptionEdited &&
+    (params.retainOriginalText || isCanonicalMediaEnrichment || matchingCaptions.length > 0);
   const content: AssistantDisplayContentBlock[] = [];
   const seenText = new Set<string>();
   const consumedDisplay = new Set<AssistantDisplayContentBlock>(matchingCaptions);
@@ -567,6 +580,9 @@ export function buildAssistantDisplayRewrite(params: {
       block.type === "toolCall"
     ) {
       content.push(block);
+      continue;
+    }
+    if (deliveryCaptionEdited) {
       continue;
     }
     let parsedMedia: ReturnType<typeof splitMediaFromOutput> | undefined;
@@ -998,6 +1014,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
   responsePrefix?: string;
   responseUsageLine?: string;
   idempotencyKey: string;
@@ -1025,6 +1042,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 displayContent: params.content,
                 mediaBySource: params.mediaBySource,
                 preservedDeliveryCaptions: params.preservedDeliveryCaptions,
+                deliveryCaptionEdited: params.deliveryCaptionEdited,
                 responsePrefix: params.responsePrefix,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
@@ -1047,6 +1065,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
   responsePrefix?: string;
   responseUsageLine?: string;
   expectedGeneration: string | null;
@@ -1078,6 +1097,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
         preservedDeliveryCaptions: params.preservedDeliveryCaptions,
+        deliveryCaptionEdited: params.deliveryCaptionEdited,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
@@ -1102,6 +1122,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
   responsePrefix?: string;
   responseUsageLine?: string;
   mediaUrls: readonly string[];
@@ -1121,6 +1142,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
         preservedDeliveryCaptions: params.preservedDeliveryCaptions,
+        deliveryCaptionEdited: params.deliveryCaptionEdited,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,

@@ -2022,8 +2022,21 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expect(readAssistantDisplayContent(collisionReplayed)).toEqual(
         readAssistantDisplayContent(collisionRewritten),
       );
+    });
+  });
 
-      // Rewriting occurrence 1 onto its own row still replaces its stale pre-hook caption cleanly.
+  it("replaces a precedingInputAnswer caption cleanly when rewriting its own occurrence", async () => {
+    await withOpenClawTestState({ label: "same-occurrence-caption" }, async (state) => {
+      const pngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      const path = await import("node:path");
+      await mkdir(state.workspaceDir, { recursive: true });
+      const floorUrl = path.join(state.workspaceDir, "floor-plan.png");
+      await writeFile(floorUrl, pngBytes);
+
       const ownOccurrencePrepared = await buildAssistantReplyContent({
         sessionKey: "agent:main:own-occurrence",
         managedMediaLocalRoots: [state.workspaceDir],
@@ -2055,4 +2068,94 @@ describe("assistant display rewrite with hook-edited captions", () => {
       ]);
     });
   });
+
+  it.each([
+    { label: "replacement", nextText: "Published caption" },
+    { label: "redaction to empty", nextText: "" },
+  ])(
+    "honors reply_payload_sending caption $label without disclosing the saved draft caption across replay",
+    async ({ nextText }) => {
+      await withOpenClawTestState({ label: "reply-payload-sending-edit" }, async (state) => {
+        const pngBytes = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+          "base64",
+        );
+        const { mkdir, writeFile } = await import("node:fs/promises");
+        const path = await import("node:path");
+        const { runReplyPayloadSendingHook } =
+          await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+        const { createHookRunnerWithRegistry } =
+          await import("../../plugins/hooks.test-fixtures.js");
+        await mkdir(state.workspaceDir, { recursive: true });
+        const proofUrl = path.join(state.workspaceDir, "proof.png");
+        await writeFile(proofUrl, pngBytes);
+
+        const { runner } = createHookRunnerWithRegistry([
+          {
+            hookName: "reply_payload_sending",
+            handler: (event: unknown) => {
+              const payload =
+                isRecord(event) && isRecord(event.payload) ? event.payload : undefined;
+              return payload ? { payload: { ...payload, text: nextText } } : undefined;
+            },
+          },
+        ]);
+        const hookedPayload = await runReplyPayloadSendingHook(
+          {
+            payload: setReplyPayloadMetadata(
+              {
+                text: "Draft caption",
+                mediaUrls: [proofUrl],
+                trustedLocalMedia: true,
+              },
+              {
+                assistantTranscriptOwned: true,
+                assistantTranscriptIdempotencyKey: "cli:reply-hook",
+              },
+            ),
+            kind: "final",
+            channel: "webchat",
+            sessionKey: "agent:main:reply-hook",
+            context: { channelId: "webchat", sessionKey: "agent:main:reply-hook" },
+          },
+          runner,
+        );
+        assert(hookedPayload);
+        const prepared = await buildAssistantReplyContent({
+          sessionKey: "agent:main:reply-hook",
+          managedMediaLocalRoots: [state.workspaceDir],
+          payloads: [hookedPayload],
+        });
+        expect(prepared.deliveryCaptionEdited).toBe(true);
+        assert(prepared.persistedAssistantContent);
+        const image = prepared.persistedAssistantContent.find((block) => block.type === "image");
+        assert(image);
+
+        const savedDraft = cliAssistant([text(`Draft caption\n\nMEDIA:${proofUrl}`)]);
+        const rewritten = buildAssistantDisplayRewrite({
+          message: savedDraft,
+          displayContent: prepared.persistedAssistantContent,
+          mediaBySource: prepared.mediaBySource,
+          preservedDeliveryCaptions: prepared.preservedDeliveryCaptions,
+          deliveryCaptionEdited: prepared.deliveryCaptionEdited,
+          managedMediaUrls: [proofUrl],
+        });
+        const expected = nextText ? [text(nextText), image] : [image];
+        expect(readAssistantDisplayContent(rewritten)).toEqual(expected);
+        expect(JSON.stringify(readAssistantDisplayContent(rewritten))).not.toContain(
+          "Draft caption",
+        );
+
+        const replayed = buildAssistantDisplayRewrite({
+          message: rewritten,
+          displayContent: prepared.persistedAssistantContent,
+          mediaBySource: prepared.mediaBySource,
+          preservedDeliveryCaptions: prepared.preservedDeliveryCaptions,
+          deliveryCaptionEdited: prepared.deliveryCaptionEdited,
+          managedMediaUrls: [proofUrl],
+        });
+        expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+      });
+    },
+  );
 });

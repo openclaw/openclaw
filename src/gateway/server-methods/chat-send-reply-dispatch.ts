@@ -419,6 +419,7 @@ export function createChatSendReplyDispatch(params: {
         persistedAssistantContent,
         mediaBySource,
         preservedDeliveryCaptions,
+        deliveryCaptionEdited,
       } = await prepareWebchatReplyMediaForDisplay({
         scope: mediaScope,
         storePath: latestStorePath,
@@ -485,6 +486,7 @@ export function createChatSendReplyDispatch(params: {
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           preservedDeliveryCaptions,
+          deliveryCaptionEdited,
           idempotencyKey: ownedTranscriptIdempotencyKey,
           managedMediaUrls: sourceMediaUrls,
           ttsSupplement: ttsSupplementMarker !== undefined,
@@ -504,6 +506,7 @@ export function createChatSendReplyDispatch(params: {
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           preservedDeliveryCaptions,
+          deliveryCaptionEdited,
           mediaUrls: sourceMediaUrls,
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
@@ -530,6 +533,7 @@ export function createChatSendReplyDispatch(params: {
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           preservedDeliveryCaptions,
+          deliveryCaptionEdited,
           expectedGeneration: assistantTranscriptRewriteState.generation,
           mediaUrls: sourceMediaUrls,
           rejectedMediaCount: mediaFailures.filter(

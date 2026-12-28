@@ -138,6 +138,7 @@ export async function buildAssistantReplyContentFromInputs(
   persistedAssistantContent: AssistantDisplayContentBlock[] | undefined;
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: true;
 }> {
   const payloads = params.inputs.map((input) =>
     input.kind === "raw" ? input.payload : input.plan.payload,
@@ -186,6 +187,7 @@ export async function buildAssistantReplyContentFromInputs(
       (isMediaBearingPayload(payload) || Boolean(readPairingQrReplyChannelData(payload))),
   );
   let strippedTextPayloadCount = 0;
+  let deliveryCaptionEdited = false;
   for (const entry of plan) {
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
@@ -211,6 +213,13 @@ export async function buildAssistantReplyContentFromInputs(
         (params.preservePrecedingInputAnswers === true ||
           (params.targetAssistantMessageIndex !== undefined &&
             payloadAssistantMessageIndex === undefined)));
+    if (
+      !preserveDeliveryCaption &&
+      (payloadMeta?.replyPayloadSendingTextEdited === true ||
+        sourceMeta?.replyPayloadSendingTextEdited === true)
+    ) {
+      deliveryCaptionEdited = true;
+    }
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
@@ -325,6 +334,7 @@ export async function buildAssistantReplyContentFromInputs(
     assistantContent,
     ...(mediaBySource.size > 0 ? { mediaBySource } : {}),
     ...(preservedDeliveryCaptions.size > 0 ? { preservedDeliveryCaptions } : {}),
+    ...(deliveryCaptionEdited ? { deliveryCaptionEdited: true as const } : {}),
     persistedAssistantContent:
       persistedContent.length > 0
         ? persistedContent

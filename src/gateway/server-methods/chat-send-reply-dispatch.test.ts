@@ -1442,3 +1442,91 @@ it.each([
     });
   },
 );
+
+it.each([
+  { label: "replacement", nextText: "Published caption" },
+  { label: "redaction to empty", nextText: "" },
+])(
+  "honors reply_payload_sending caption $label on keyed WebChat CLI media replies without disclosing draft text",
+  async ({ label, nextText }) => {
+    await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append }, state) => {
+      const { runReplyPayloadSendingHook } =
+        await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+      const filename = state.statePath("media", "draft-proof.png");
+      await mkdir(path.dirname(filename), { recursive: true });
+      await writeFile(
+        filename,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      const idempotencyKey = `cli-assistant:delivery-hook-${label.replaceAll(" ", "-")}`;
+      const { runner } = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+            return payload ? { payload: { ...payload, text: nextText } } : undefined;
+          },
+        },
+      ]);
+
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Send the drafted media reply.", () => {});
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        await append("cli-draft-media", {
+          ...answerMessage([textBlock(`Draft caption\n\nMEDIA:${filename}`)]),
+          api: "cli",
+          provider: "claude-cli",
+          idempotencyKey,
+        });
+        const hooked = await runReplyPayloadSendingHook(
+          {
+            payload: setReplyPayloadMetadata(
+              {
+                text: "Draft caption",
+                mediaUrl: filename,
+                mediaUrls: [filename],
+                trustedLocalMedia: true,
+              },
+              {
+                assistantTranscriptOwned: true,
+                assistantTranscriptIdempotencyKey: idempotencyKey,
+              },
+            ),
+            kind: "final",
+            channel: "webchat",
+            sessionKey: scope.sessionKey,
+            context: { channelId: "webchat", sessionKey: scope.sessionKey },
+          },
+          runner,
+        );
+        assert(hooked);
+        dispatcher.sendFinalReply(hooked);
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(1);
+      const display = projectChatDisplayMessage(assistants[0]);
+      const displayContent = Array.isArray(display?.content)
+        ? display.content.map(asOptionalRecord)
+        : [];
+      if (nextText) {
+        expect(displayContent.map((block) => block?.type)).toEqual(["text", "image"]);
+        expect(displayContent[0]?.text).toBe(nextText);
+      } else {
+        expect(displayContent.map((block) => block?.type)).toEqual(["image"]);
+      }
+      expect(JSON.stringify(display)).not.toContain("Draft caption");
+      expect(JSON.stringify(display)).not.toContain("MEDIA:");
+    });
+  },
+);

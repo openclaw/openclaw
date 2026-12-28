@@ -740,7 +740,7 @@ it.each([false, true])(
   (identicalCaption) =>
     withImage(async (state, { imagePath }) => {
       const secondImagePath = path.join(state.workspaceDir, "exit.png");
-      await fs.writeFile(secondImagePath, createSolidPngBuffer(2, 2, [0, 128, 255, 255]));
+      await fs.writeFile(secondImagePath, createSolidPngBuffer(2, 2, { r: 0, g: 128, b: 255 }));
       const terminalCaption = identicalCaption ? "Floor plan." : "The exit is on the left.";
       const authoredTerminal = `${terminalCaption}\n\nMEDIA:${secondImagePath}`;
       const turn = await runMediaTurn(state, assistantText(authoredTerminal), {
@@ -764,13 +764,29 @@ it.each([false, true])(
         ],
       });
       expectSuccess(turn);
-      expectDisplay(
-        turn.messageAtFinal,
+      const display = Array.isArray(turn.messageAtFinal?.openclawDisplayContent)
+        ? turn.messageAtFinal.openclawDisplayContent.map(asOptionalRecord)
+        : [];
+      expect(display).toEqual([
         displayedText(`${terminalCaption}\n`),
-        managedImage(),
+        expect.objectContaining({
+          type: "image",
+          alt: "exit.png",
+          mimeType: "image/png",
+          artifactId: expect.any(String),
+          url: expect.stringContaining("/api/chat/media/outgoing/"),
+        }),
         displayedText("Floor plan."),
-        managedImage(),
-      );
+        expect.objectContaining({
+          type: "image",
+          alt: "image.png",
+          mimeType: "image/png",
+          artifactId: expect.any(String),
+          url: expect.stringContaining("/api/chat/media/outgoing/"),
+        }),
+      ]);
+      expect(display[1]?.artifactId).not.toBe(display[3]?.artifactId);
+      expect(display[1]?.url).not.toBe(display[3]?.url);
     }),
 );
 

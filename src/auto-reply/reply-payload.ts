@@ -335,6 +335,7 @@ export type ReplyPayloadMetadata = {
   runFailureReply?: true;
   genericRunFailure?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
+  replyPayloadSendingTextEdited?: true;
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
