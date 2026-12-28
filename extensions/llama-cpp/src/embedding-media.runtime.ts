@@ -162,15 +162,14 @@ export function embeddingMedia(
     signal?.throwIfAborted();
     assertDirectLoopback();
     const deadline = options?.[EMBEDDING_DEADLINE_CONTROL];
-    const lease = await acquire?.(
-      {
-        providerId: LLAMA_CPP_PROVIDER_ID,
-        baseUrl,
-        headers,
-        onReadinessWait: (waiting) => deadline?.report(waiting ? "pause" : "resume"),
-      },
-      signal,
-    );
+    const target = {
+      providerId: LLAMA_CPP_PROVIDER_ID,
+      baseUrl,
+      pendingRequestUrl: url,
+      headers,
+      onReadinessWait: (waiting: boolean) => deadline?.report(waiting ? "pause" : "resume"),
+    };
+    const lease = await acquire?.(target, signal);
     try {
       signal?.throwIfAborted();
       assertDirectLoopback();

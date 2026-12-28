@@ -71,9 +71,11 @@ If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on th
 
 If readiness must stay on another port or host, configure a limited credential in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers` or `models.providers.<id>.request.auth` (custom header or explicit bearer). Both servers receive that header, so trust both endpoints. OpenClaw compares the final name and value against provider configuration at dispatch, including SecretRef values. It does not forward model-only headers, caller overrides, or implicit API keys to a separate origin.
 
-If a separate check returns HTTP 401 or 403 because OpenClaw withheld an implicit key, OpenClaw checks `/models` under `baseUrl` with that key, without following redirects. For a pending chat or embedding request, a refused connection or HTTP 502, 503 or 504 starts the service and waits for it to respond. An API without a models route can still handle inference. OpenClaw does not replay the inference request.
+The configured health check keeps representation headers such as `Content-Type` but omits POST framing (`Content-Length` and `Transfer-Encoding`). If a separate check returns HTTP 401 or 403 after OpenClaw withheld an implicit key, OpenClaw checks `/models` under `baseUrl` with that key.
 
-If a proxy serves a static model list even when the backend is down, configure a backend-aware `healthUrl` on the API origin or use a limited readiness credential. A static response cannot establish backend health.
+A proxy can serve a static model list while its backend is down. When discovery succeeds without having signaled the outage, OpenClaw also checks the pending chat or OpenAI-compatible embedding path with a bodyless `HEAD`. A refused connection or HTTP 502, 503 or 504 starts the service and waits for it to respond. Neither API check follows redirects. Unsupported discovery or `HEAD` does not prevent inference, and OpenClaw does not replay the POST.
+
+If the proxy answers both checks itself, use a backend-aware `healthUrl` on the API origin or a limited readiness credential. OpenClaw cannot infer backend health from proxy-generated responses alone.
 
 ## Fields
 

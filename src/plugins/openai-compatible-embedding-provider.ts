@@ -60,7 +60,7 @@ type OpenAICompatibleEmbeddingClient = {
   inputType?: string;
   queryInputType?: string;
   documentInputType?: string;
-  localServiceTarget?: ConfiguredProviderLocalServiceTarget;
+  localServiceTarget?: ConfiguredProviderLocalServiceTarget & { pendingRequestUrl: string };
   acquireLocalService?: AcquireConfiguredProviderLocalService;
 };
 
@@ -480,10 +480,11 @@ async function createOpenAICompatibleEmbeddingClient(
       headers.authorization = `Bearer ${providerApiKey}`;
     }
   }
+  const endpointUrl = resolveEmbeddingEndpointUrl(baseUrl, "embeddings");
   return {
     providerId,
     baseUrl,
-    endpointUrl: resolveEmbeddingEndpointUrl(baseUrl, "embeddings"),
+    endpointUrl,
     headers,
     authHeaderName:
       providerOwnsDestination && configuredProvider?.request?.auth?.mode === "header"
@@ -501,6 +502,7 @@ async function createOpenAICompatibleEmbeddingClient(
           localServiceTarget: {
             providerId,
             baseUrl,
+            pendingRequestUrl: endpointUrl,
             headers,
           },
           acquireLocalService: options.acquireLocalService,

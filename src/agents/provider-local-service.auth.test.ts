@@ -766,6 +766,246 @@ describe("local service credential authority", () => {
     }
   });
 
+  it.each(["same", "separate"])(
+    "preserves configured representation headers without POST framing on a %s health origin",
+    async (location) => {
+      const { model } = fixture;
+      const seen: IncomingMessage["headers"][] = [];
+      const health = createServer((req, res) => {
+        seen.push(req.headers);
+        res
+          .writeHead(
+            req.headers["content-type"] === "application/json" &&
+              req.headers["content-language"] === "en"
+              ? 200
+              : 415,
+          )
+          .end();
+      });
+      const healthUrl = (await listenLoopback(health)) + "/ready";
+      const baseUrl = location === "same" ? new URL(healthUrl).origin + "/v1" : model.baseUrl;
+      const representation = { "Content-Type": "application/json", "Content-Language": "en" };
+      const service = configuredLocalService({
+        headers: representation,
+        localService: {
+          command: process.execPath,
+          args: ["--version"],
+          healthUrl,
+          readyTimeoutMs: 1000,
+        },
+      });
+      try {
+        const target = attachModelProviderLocalService(
+          { ...model, baseUrl, headers: representation },
+          service,
+        );
+        const lease = await ensureModelProviderLocalService(target, {
+          ...headers("api-only"),
+          "content-length": "123",
+          "transfer-encoding": "chunked",
+        });
+        lease?.release();
+        expect(currentPid()).toBeUndefined();
+        expect(seen).toHaveLength(1);
+        expect(seen[0]?.authorization).toBe(location === "same" ? "Bearer api-only" : undefined);
+        expect(seen[0]?.["content-length"]).toBeUndefined();
+        expect(seen[0]?.["transfer-encoding"]).toBeUndefined();
+      } finally {
+        await closeHttpServer(health);
+      }
+    },
+  );
+
+  it.each([
+    { kind: "chat", warm: false },
+    { kind: "embeddings", warm: false },
+    { kind: "chat", warm: true },
+    { kind: "embeddings", warm: true },
+  ])("checks the $kind backend behind static discovery (warm: $warm)", async ({ kind, warm }) => {
+    const { model } = fixture;
+    let starts = 0;
+    let loading = !warm;
+    const healthHeaders: IncomingMessage["headers"][] = [];
+    const health = createServer((req, res) => {
+      if (req.url === "/started") {
+        starts++;
+        res.end();
+        return;
+      }
+      healthHeaders.push(req.headers);
+      res.writeHead(req.headers.authorization ? (loading ? 503 : 200) : 401).end();
+    });
+    const path = kind === "chat" ? "/v1/chat/completions" : "/v1/embeddings";
+    const posts: string[] = [];
+    const checks: number[] = [];
+    const proxy = createServer((req, res) => {
+      if (req.headers.authorization !== "Bearer proxy-key") {
+        res.writeHead(401).end();
+        return;
+      }
+      if (req.url === "/v1/models") {
+        res.writeHead(200).end('{"data":[]}');
+        return;
+      }
+      if (req.url !== path) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method === "HEAD") {
+        const status = !warm && !starts ? 502 : loading ? 503 : 405;
+        checks.push(status);
+        if (starts) {
+          loading = false;
+        }
+        res.writeHead(status).end();
+        return;
+      }
+      posts.push(req.method + " " + req.url);
+      if (loading) {
+        res.writeHead(502).end();
+        return;
+      }
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ data: [{ index: 0, embedding: [0.6, 0.8] }] }));
+    });
+    const healthUrl = await listenLoopback(health);
+    const baseUrl = (await listenLoopback(proxy)) + "/v1";
+    const localService = {
+      command: process.execPath,
+      readyTimeoutMs: 5000,
+      idleStopMs: 30000,
+      healthUrl,
+      args: [
+        "-e",
+        `require("node:http").get(${JSON.stringify(healthUrl + "/started")},r=>r.resume());setInterval(()=>{},1000);`,
+      ],
+    };
+    try {
+      const config = {
+        models: {
+          providers: {
+            [model.provider]: {
+              baseUrl,
+              localService,
+              api: "openai-completions" as const,
+              apiKey: "proxy-key",
+              models: [],
+            },
+          },
+        },
+      };
+      const { provider } = await openAICompatibleEmbeddingProviderAdapter.create({
+        config,
+        provider: model.provider,
+        model: "fixture-model",
+        acquireLocalService: createConfiguredProviderLocalServiceAcquirer(() => config),
+      });
+      const chat = buildGuardedModelFetch(
+        attachModelProviderLocalService({ ...model, baseUrl }, localService),
+      );
+      for (let i = 0; i < 2; i++) {
+        if (kind === "embeddings") {
+          expect(await provider?.embed("note")).toEqual([0.6, 0.8]);
+        } else {
+          const response = await chat(baseUrl + "/chat/completions", {
+            method: "POST",
+            headers: { ...headers("proxy-key"), "content-length": "2" },
+            body: "{}",
+          });
+          expect(response.status).toBe(200);
+          expect(await response.json()).toMatchObject({ data: [{ embedding: [0.6, 0.8] }] });
+        }
+      }
+      expect(starts).toBe(warm ? 0 : 1);
+      expect(posts).toEqual(["POST " + path, "POST " + path]);
+      if (!warm) {
+        expect(checks[0]).toBe(502);
+        expect(checks.slice(-2)).toEqual([405, 405]);
+        expect(checks).toContain(503);
+      }
+      expect(healthHeaders.length).toBeGreaterThan(0);
+      for (const probe of healthHeaders) {
+        expect(probe.authorization).toBeUndefined();
+      }
+    } finally {
+      await Promise.all([closeHttpServer(proxy), closeHttpServer(health)]);
+    }
+  });
+
+  it.each(["retired", "aborted", "redirect"])(
+    "guards the pending route behind static discovery (%s)",
+    async (mode) => {
+      const { state, model } = fixture;
+      const controller = new AbortController();
+      const received: (string | undefined)[] = [];
+      const health = createServer((req, res) => {
+        received.push(req.headers.authorization);
+        res.writeHead(403).end();
+      });
+      const healthUrl = await listenLoopback(health);
+      const routes: string[] = [];
+      const api = createServer((req, res) => {
+        routes.push(req.method + " " + req.url);
+        if (req.url === "/v1/models") {
+          if (mode === "retired") {
+            state.current = false;
+          }
+          res.writeHead(200).end();
+        } else if (req.method === "HEAD") {
+          if (mode === "aborted") {
+            controller.abort();
+          }
+          res.writeHead(307, { location: healthUrl }).end();
+        } else {
+          res.writeHead(200).end("ok");
+        }
+      });
+      try {
+        const baseUrl = (await listenLoopback(api)) + "/v1";
+        const target = attachProviderAuthAuthority(
+          attachModelProviderLocalService(
+            { ...model, baseUrl },
+            {
+              command: process.execPath,
+              args: ["--version"],
+              healthUrl,
+            },
+          ),
+          () => {
+            if (!state.current) {
+              throw new Error(retired);
+            }
+          },
+        );
+        const send = buildGuardedModelFetch(target)(baseUrl + "/chat/completions?version=1", {
+          method: "POST",
+          headers: headers("route-key"),
+          body: "{}",
+          signal: controller.signal,
+        });
+        if (mode === "retired") {
+          await expect(send).rejects.toThrow(retired);
+          expect(routes).toEqual(["GET /v1/models"]);
+        } else if (mode === "aborted") {
+          await expect(send).rejects.toThrow();
+          expect(routes).toEqual(["GET /v1/models", "HEAD /v1/chat/completions"]);
+        } else {
+          expect(await (await send).text()).toBe("ok");
+          expect(routes).toEqual([
+            "GET /v1/models",
+            "HEAD /v1/chat/completions",
+            "POST /v1/chat/completions?version=1",
+          ]);
+        }
+        expect(received).toEqual([undefined]);
+        expect(currentPid()).toBeUndefined();
+      } finally {
+        await Promise.all([closeHttpServer(api), closeHttpServer(health)]);
+      }
+    },
+  );
+
   it.each([401, 403])(
     "explains withheld readiness auth on HTTP %i before spawning another service",
     async (status) => {

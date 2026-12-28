@@ -100,7 +100,8 @@ type ModelWithProviderLocalService = {
 
 type ManagedLocalService = {
   origin?: string;
-  process?: ManagedLocalServiceProcess;
+  // Only trust discovery alone for a worker we started because discovery was down.
+  process?: ManagedLocalServiceProcess & { discoveryDownAtStart?: boolean };
   processStop?: Promise<void>;
   stopping?: { promise?: Promise<void> };
   starting?: Promise<void>;
@@ -125,11 +126,11 @@ type ServiceAcquisition = ProviderLocalServiceTarget & { pendingRequestUrl?: str
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
 ): AcquireConfiguredProviderLocalService {
-  return async (target, signal) => {
+  return async (target: ServiceAcquisition, signal) => {
     const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
     return resolved
       ? await ensureProviderLocalServiceWithDiagnostics(
-          { ...resolved, pendingRequestUrl: resolved.baseUrl },
+          { ...resolved, pendingRequestUrl: target.pendingRequestUrl ?? resolved.baseUrl },
           signal,
         )
       : undefined;
@@ -342,7 +343,9 @@ async function acquireProviderLocalService(
       return { ok: result.ok };
     }
     const apiUrl = new URL(target.baseUrl);
-    const pending = URL.parse(target.pendingRequestUrl ?? "")?.origin === origin;
+    const basePath = apiUrl.pathname;
+    const requestUrl = URL.parse(target.pendingRequestUrl ?? "");
+    const pending = requestUrl?.origin === origin;
     throwIfAborted(probeSignal);
     assertAuthCurrent?.();
     apiUrl.search = "";
@@ -353,16 +356,34 @@ async function acquireProviderLocalService(
       providerHeaders,
       probeSignal,
       assertAuthCurrent,
-      0,
+      "GET",
     );
+    if (pending && backendUnavailable(fallback)) {
+      return { ok: false, discoveryDown: true };
+    }
+    // A proxy can serve a static catalog even while inference is offline. Check
+    // the actual route without sending a prompt, replaying a POST or following a redirect.
     if (
+      fallback.ok &&
       pending &&
-      (fallback.refused ||
-        fallback.status === 502 ||
-        fallback.status === 503 ||
-        fallback.status === 504)
+      requestUrl &&
+      requestUrl.pathname !== basePath &&
+      requestUrl.pathname !== apiUrl.pathname &&
+      !managed.process?.discoveryDownAtStart
     ) {
-      return { ok: false };
+      assertAuthCurrent?.();
+      requestUrl.search = "";
+      requestUrl.hash = "";
+      const route = await probeHealth(
+        requestUrl.href,
+        providerHeaders,
+        probeSignal,
+        assertAuthCurrent,
+        "HEAD",
+      );
+      if (backendUnavailable(route)) {
+        return { ok: false };
+      }
     }
     const unavailable =
       fallback.status === 404 ||
@@ -536,16 +557,33 @@ function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Header
 
 const HEALTH_BOUNDARY = "to check local model provider health";
 
+type ProbeResult = { ok: boolean; status?: number; refused?: boolean };
+
+function backendUnavailable(result: ProbeResult) {
+  return result.refused || result.status === 502 || result.status === 503 || result.status === 504;
+}
+
+function readinessHeaders(headers?: HeadersInit) {
+  if (!headers) {
+    return undefined;
+  }
+  const probe = new Headers(headers);
+  // A GET has no request body. Preserve the configured representation and auth.
+  probe.delete("content-length");
+  probe.delete("transfer-encoding");
+  return probe;
+}
+
 async function probeHealth(
   url: string,
   headers: HeadersInit | undefined,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
-  maxRedirects = 20,
-): Promise<{ ok: boolean; status?: number; refused?: boolean }> {
+  apiProbe?: "GET" | "HEAD",
+): Promise<ProbeResult> {
   throwIfAborted(signal);
   const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
-    dropBodyHeaders(headers),
+    apiProbe ? dropBodyHeaders(headers) : readinessHeaders(headers),
     HEALTH_BOUNDARY,
   );
   let guarded: GuardedFetchResult | undefined;
@@ -554,12 +592,12 @@ async function probeHealth(
     guarded = await fetchConfiguredLocalOriginWithSsrFGuard({
       url,
       configuredLocalOriginBaseUrl: url,
-      init: { headers: egressHeaders },
+      init: { ...(apiProbe ? { method: apiProbe } : {}), headers: egressHeaders },
       originBoundHeaderNames: egressHeaders ? [...new Headers(egressHeaders).keys()] : undefined,
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       policy: { allowPrivateNetwork: true },
-      maxRedirects,
+      maxRedirects: apiProbe ? 0 : 20,
       capture: false,
       beforeRequest: () => {
         try {
@@ -594,7 +632,9 @@ async function startAndWaitForLocalService(params: {
   provider: string;
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
-  checkReadiness: (signal: AbortSignal) => Promise<{ ok: boolean; denied?: number }>;
+  checkReadiness: (
+    signal: AbortSignal,
+  ) => Promise<{ ok: boolean; denied?: number; discoveryDown?: boolean }>;
   outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
@@ -602,7 +642,7 @@ async function startAndWaitForLocalService(params: {
 }): Promise<void> {
   const { key, provider, service, healthUrl, checkReadiness, managed, signal, assertAuthCurrent } =
     params;
-  const { ok, denied } = await checkReadiness(signal);
+  const { ok, denied, discoveryDown } = await checkReadiness(signal);
   assertCurrentServiceAcquisition(key, managed, signal);
   if (ok) {
     return;
@@ -648,6 +688,7 @@ async function startAndWaitForLocalService(params: {
   });
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
+  managed.process.discoveryDownAtStart = discoveryDown;
   diagnostics.pid = child.pid;
   diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
   child.stdout?.resume();
