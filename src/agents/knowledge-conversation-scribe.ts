@@ -222,6 +222,10 @@ export class ConversationScribeWork {
         this.snapshot.offset += selected.length;
         this.remaining = data.remaining;
       }
+      const progress = learningProgress.getStore();
+      if (progress) {
+        progress.verifiedResult = data;
+      }
       this.planned = true;
       for (const key of selected) {
         const visits = (this.windows.get(key)?.visits ?? 0) + 1;
@@ -369,8 +373,14 @@ export class ConversationScribeWork {
           this.refreshed++;
         }
         const progress = learningProgress.getStore();
-        if (progress && this.learned + this.refreshed > 0) {
-          progress.saved = true;
+        if (progress) {
+          progress.verifiedResult = data;
+          if (
+            !data.alreadyPublished ||
+            asOptionalRecord(data.checkpointReceipt)?.state === "published"
+          ) {
+            progress.saved = true;
+          }
         }
       }
     }

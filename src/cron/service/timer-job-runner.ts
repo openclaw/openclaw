@@ -172,7 +172,7 @@ async function deliverPrimaryWebhook(
       event: {
         jobId: job.id,
         action: "finished",
-        job: job.state.learningEmptyThrottles === undefined ? job : toPublicCronJob(job),
+        job: keepsLearning(job) ? toPublicCronJob(job) : job,
         ...(typeof startedAt === "number" ? { runAtMs: startedAt } : {}),
         ...(typeof startedAt === "number"
           ? { durationMs: Math.max(0, state.deps.nowMs() - startedAt) }

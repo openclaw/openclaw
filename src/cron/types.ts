@@ -221,6 +221,7 @@ export type CronRunOutcome = {
   parentUnavailable?: CronParentUnavailable;
   rateLimitResetAt?: number;
   learningSaved?: boolean;
+  learningUnsafeEffect?: boolean;
   localModelCooldown?: boolean;
   throughputRetryAt?: number | null;
 };
@@ -474,6 +475,8 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "learningProviderRetryAtMs"
+    | "learningEmptyThrottles"
     | "review"
     | "autoDisabled"
     | "admissionDeferred"

@@ -196,7 +196,9 @@ export function resolveJobErrorBackoffUntilMs(
   if (lastEndedAtMs === undefined) {
     return undefined;
   }
-  const consecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  const consecutiveErrors = normalizeConsecutiveErrors(
+    job.state.learningEmptyThrottles ?? job.state.consecutiveErrors,
+  );
   return asDateTimestampMs(lastEndedAtMs + errorBackoffMs(consecutiveErrors, scheduleMs));
 }
 

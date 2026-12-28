@@ -419,6 +419,7 @@ const CronJobRuntimeFeedbackProperties = {
 };
 
 export const CronJobStateSchema = closedObject({
+  learningProviderRetryAtMs: Type.Optional(CronDateTimestampMsSchema),
   nextRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   admissionDeferred: Type.Optional(
     closedObject({
@@ -480,6 +481,7 @@ export const CronJobStateSchema = closedObject({
 
 const CronJobStatePatchSchema = closedObject(
   Type.Omit(CronJobStateSchema, [
+    "learningProviderRetryAtMs",
     "admissionDeferred",
     "scheduleActivatedAtMs",
     "oneShotEnded",

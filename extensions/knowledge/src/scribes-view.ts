@@ -105,6 +105,11 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
+function providerRetryTime({ status, job }: ScribeSnapshot) {
+  const retry = job?.state.learningProviderRetryAtMs;
+  return status === "providerRetry" && retry !== undefined ? when(retry) : undefined;
+}
+
 function activeMeta(snapshot: ScribeSnapshot, redact: (text: string) => string) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
@@ -140,7 +145,10 @@ function activeMeta(snapshot: ScribeSnapshot, redact: (text: string) => string) 
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
   }
-  if (status === "waiting") {
+  const retry = providerRetryTime(snapshot);
+  if (retry) {
+    parts.push(t("knowledge.scribes.retriesAt", { time: retry }));
+  } else if (status === "waiting") {
     parts.push(t("knowledge.scribes.slowReply"));
   } else if (status === "failing" && job?.state.lastError) {
     parts.push(redact(job.state.lastError));
@@ -571,12 +579,15 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
 
   const statusValue = el("span", undefined, "scribe-status");
   statusValue.append(statusChip(status));
-  if (job && (snapshot.result?.state === "done" || snapshot.result?.state === "on")) {
-    statusValue.append(el("span", ` · ${resultSummary(snapshot)}`));
-  }
-  const summary = runsSummary(runs);
-  if (summary) {
-    statusValue.append(el("span", ` · ${summary}`));
+  const retry = providerRetryTime(snapshot);
+  if (!retry) {
+    if (job && (snapshot.result?.state === "done" || snapshot.result?.state === "on")) {
+      statusValue.append(el("span", ` · ${resultSummary(snapshot)}`));
+    }
+    const summary = runsSummary(runs);
+    if (summary) {
+      statusValue.append(el("span", ` · ${summary}`));
+    }
   }
   const { lastRun } = snapshot;
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
@@ -605,7 +616,9 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
     if (adaptiveLearning(job)) {
       facts.push([
         "Keep caught up",
-        conversationProgress(job, runs, snapshot.lastRun, ui.errorText),
+        retry
+          ? t("knowledge.scribes.retriesAt", { time: retry })
+          : conversationProgress(job, runs, snapshot.lastRun, ui.errorText),
       ]);
     }
     facts.push([adaptiveLearning(job) ? "Recovery check" : "Schedule", scheduleValue]);
@@ -615,13 +628,14 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
     facts.push(
       [
         t("knowledge.scribes.facts.nextRun"),
-        job.state.runningAtMs
-          ? t("knowledge.scribes.runningNow")
-          : !job.enabled
-            ? t("knowledge.scribes.status.paused")
-            : job.state.nextRunAtMs
-              ? when(job.state.nextRunAtMs)
-              : t("knowledge.scribes.notScheduled"),
+        retry ??
+          (job.state.runningAtMs
+            ? t("knowledge.scribes.runningNow")
+            : !job.enabled
+              ? t("knowledge.scribes.status.paused")
+              : job.state.nextRunAtMs
+                ? when(job.state.nextRunAtMs)
+                : t("knowledge.scribes.notScheduled")),
       ],
       [
         t("knowledge.scribes.facts.lastRun"),

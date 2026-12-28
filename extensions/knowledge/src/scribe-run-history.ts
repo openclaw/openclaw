@@ -18,6 +18,7 @@ const STATUS_TONE: Record<ScribeStatus, string> = {
   on: "scribe-chip-on",
   attention: "scribe-chip-warn",
   paused: "",
+  providerRetry: "",
   failing: "scribe-chip-warn",
   done: "scribe-chip-on",
   missing: "scribe-chip-warn",

@@ -42,6 +42,17 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.restartRetryConsumed;
   delete state.restartResume;
   clearNoticeRefusal(state);
+  if (state.learningProviderRetryAtMs !== undefined) {
+    if (
+      job.enabled &&
+      state.nextRunAtMs !== undefined &&
+      state.pacedNextRunAtMs === state.nextRunAtMs
+    ) {
+      state.learningProviderRetryAtMs = state.nextRunAtMs;
+    } else {
+      delete state.learningProviderRetryAtMs;
+    }
+  }
   delete state.pacedNextRunAtMs;
   delete state.learningEmptyThrottles;
   delete state.forcePreservedNextRunAtMs;

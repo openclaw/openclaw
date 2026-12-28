@@ -88,12 +88,23 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         },
       ),
     );
-  it("stops a request that never fits after three empty throttles across restart", async () => {
+  it("backs off through repeated temporary limits without a retry header across restart", async () => {
     const { storePath } = await makeStorePath();
+    let attempts = 0;
     const { original, restarted } = pacedServices(storePath, async () => {
-      await observeLearningResponse(new Response(null, { status: 400 }));
-      await observeLearningResponse(new Response(null, { status: 200 }));
-      await throttle();
+      if (++attempts === 4) {
+        const summary = "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining";
+        Object.assign(learningProgress.getStore() ?? {}, {
+          report: summary,
+          saved: true,
+          advanced: true,
+          remaining: 0,
+        });
+        return { status: "ok", summary };
+      }
+      await observeLearningResponse(
+        Response.json({ error: { code: "rate_limit_exceeded", type: "tokens" } }, { status: 429 }),
+      );
       return { status: "error", provider: "openai", error: "429 Too Many Requests" };
     });
     try {
@@ -109,9 +120,21 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         await restarted.run(job.id, "due");
       }
       expect(await restarted.readJob(job.id)).toMatchObject({
-        enabled: false,
-        state: { consecutiveErrors: 3, lastError: expect.stringContaining("saved no chats") },
+        enabled: true,
+        state: {
+          consecutiveErrors: 3,
+          nextRunAtMs: FIRST_RUN_AT + 390000,
+          learningProviderRetryAtMs: FIRST_RUN_AT + 390000,
+        },
       });
+      vi.setSystemTime(FIRST_RUN_AT + 390000);
+      await restarted.run(job.id, "due");
+      const recovered = await restarted.readJob(job.id);
+      expect(recovered).toMatchObject({
+        enabled: true,
+        state: { lastRunStatus: "ok", consecutiveErrors: 0 },
+      });
+      expect(recovered?.state.learningProviderRetryAtMs).toBeUndefined();
     } finally {
       original.stop();
       restarted.stop();
@@ -126,6 +149,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           const progress = learningProgress.getStore();
           if (progress) {
             progress.saved = true;
+            progress.checkedEffect = true;
           }
         }
         beginLearningCandidate();
@@ -140,7 +164,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           status: "error",
           provider: "openai",
           error: "429 Too Many Requests",
-          hadPotentialSideEffects: true,
+          hadPotentialSideEffects: runs === 2,
         };
       },
     });
@@ -148,7 +172,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await cron.start();
       const job = await cron.add(learning);
       let due = FIRST_RUN_AT;
-      for (const gap of [95000, 60000, 300000, 900000]) {
+      for (const gap of [95000, 30000, 30000, 60000]) {
         vi.setSystemTime(due);
         await cron.run(job.id, "due");
         due += gap;
@@ -241,46 +265,62 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       }
     },
   );
-  it.each(["insufficient_quota", "unknown", "no-retry", "mixed", "late 503", "missing response"])(
-    "pauses on %s despite retry headers",
-    async (kind) => {
-      const { storePath } = await makeStorePath();
-      const cron = restartService(storePath, {
-        runIsolatedAgentJob: async () => {
-          beginLearningCandidate();
-          if (kind === "mixed") {
-            await observeLearningResponse(new Response(null, { status: 503 }));
-          } else {
-            await throttle(undefined, kind === "no-retry" ? { "x-should-retry": "false" } : {});
-          }
-          beginLearningCandidate();
-          if (kind === "missing response") {
-            beginLearningCandidate();
-          }
-          if (kind === "late 503" || kind === "missing response") {
-            await observeLearningResponse(new Response(null, { status: 503 }));
-            return { status: "error", error: "HTTP 503 Service Unavailable" };
-          }
-          await observeLearningResponse(new Response(null, { status: 200 }));
-          await throttle(kind === "mixed" || kind === "no-retry" ? undefined : kind);
+  it.each([
+    "insufficient_quota",
+    "unknown",
+    "no-retry",
+    "mixed",
+    "late 503",
+    "missing response",
+    "unverified write",
+    "authentication",
+  ])("pauses on %s despite retry headers", async (kind) => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => {
+        if (kind === "authentication") {
           return {
             status: "error",
-            provider: "openai",
-            error: "429 Too Many Requests. See RPM limits. Retry-After: 95 seconds.",
+            error: "Authentication refused",
+            errorClassification: { kind: "reason", reason: "auth_permanent" },
           };
-        },
-      });
-      try {
-        await cron.start();
-        const job = await cron.add(learning);
-        vi.setSystemTime(FIRST_RUN_AT);
-        await cron.run(job.id, "due");
-        expect((await cron.readJob(job.id))?.enabled).toBe(false);
-      } finally {
-        cron.stop();
-      }
-    },
-  );
+        }
+        beginLearningCandidate();
+        if (kind === "mixed") {
+          await observeLearningResponse(new Response(null, { status: 503 }));
+        } else {
+          await throttle(undefined, kind === "no-retry" ? { "x-should-retry": "false" } : {});
+        }
+        beginLearningCandidate();
+        if (kind === "missing response") {
+          beginLearningCandidate();
+        }
+        if (kind === "late 503" || kind === "missing response") {
+          await observeLearningResponse(new Response(null, { status: 503 }));
+          return { status: "error", error: "HTTP 503 Service Unavailable" };
+        }
+        await observeLearningResponse(new Response(null, { status: 200 }));
+        await throttle(
+          kind === "mixed" || kind === "no-retry" || kind === "unverified write" ? undefined : kind,
+        );
+        return {
+          status: "error",
+          provider: "openai",
+          error: "429 Too Many Requests. See RPM limits. Retry-After: 95 seconds.",
+          hadPotentialSideEffects: kind === "unverified write",
+        };
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.enabled).toBe(false);
+    } finally {
+      cron.stop();
+    }
+  });
   it("settles callback-only writes before webhook delivery and failure alerts", async () => {
     const { storePath } = await makeStorePath();
     const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({

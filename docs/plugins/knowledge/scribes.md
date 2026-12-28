@@ -302,14 +302,18 @@ schedule until you choose **Keep caught up**. Review the replacement first.
 Each batch bills your model without a daily cap. The scribe estimates remaining
 work from recent runs. **Disable** pauses learning.
 
-Automatic recovery requires HTTP 429 with OpenAI-style `rate_limit_exceeded`,
-type `tokens` or `requests`, and `Retry-After` or `retry-after-ms`.
-Learning resumes from checkpoints after the longer of the provider wait and
-cron backoff. Billing, quota, conflicting failures, unclear limits and no-retry
-instructions pause learning. Three consecutive throttled batches without saves
-also pause it. An ordinary failure pauses learning if it brings the overall
-failure streak to three or more. Check the reason and request size before
-choosing **Enable**.
+If your provider temporarily limits tokens or requests, **Keep caught up**
+shows when it will try again. For an OpenAI-style HTTP 429 with
+`rate_limit_exceeded` and type `tokens` or `requests`, learning waits at least
+as long as `Retry-After` or `retry-after-ms` asks. Without a suggested wait,
+cron uses its normal backoff. Repeated limits without progress increase the
+wait up to an hour. A verified save resets that backoff.
+
+Billing, sign-in, unclear limits, conflicting failures, and explicit no-retry
+instructions pause learning. A possible write outside a verified checkpoint
+also blocks automatic recovery from a limit. Check **Recent runs** before
+choosing **Enable**. An ordinary failure pauses learning if it brings the
+failure streak to three or more.
 
 <a id="example-prompt" />
 

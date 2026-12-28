@@ -239,7 +239,7 @@ export async function observeLearningResponse(response: Response) {
     { "retry-after": headers.get("retry-after"), "retry-after-ms": headers.get("retry-after-ms") },
     now,
   );
-  if (delay === undefined || !Number.isFinite(delay)) {
+  if ((headers.has("retry-after") || headers.has("retry-after-ms")) && !Number.isFinite(delay)) {
     return;
   }
   try {
@@ -250,9 +250,13 @@ export async function observeLearningResponse(response: Response) {
     const error = asOptionalRecord(envelope?.error);
     if (
       error?.code === "rate_limit_exceeded" &&
-      (error.type === "tokens" || error.type === "requests")
+      (error.type === "tokens" || error.type === "requests") &&
+      !(
+        typeof error.message === "string" &&
+        /too large|exceeds (?:the )?(?:maximum|limit)|per day|quota|billing/i.test(error.message)
+      )
     ) {
-      progress.throughputRetryAt = Math.max(previous, now + Math.ceil(delay * 1000));
+      progress.throughputRetryAt = Math.max(previous, now + Math.ceil((delay ?? 0) * 1000));
     }
   } catch {
     progress.throughputRetryAt = null;

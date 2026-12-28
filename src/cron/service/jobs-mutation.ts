@@ -170,6 +170,7 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
     delete nextJob.state.learningEmptyThrottles;
+    delete nextJob.state.learningProviderRetryAtMs;
     if (movesOneShot(job, nextJob)) {
       nextJob.state.consecutiveErrors = 0;
     }

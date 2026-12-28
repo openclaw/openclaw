@@ -1817,6 +1817,40 @@ function settingsFixture(
   return { ...host, update };
 }
 
+it("shows the provider retry instead of a stale failure until catch-up is disabled", async () => {
+  const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
+  const retry = new Date(2026, 11, 28, 17, 32);
+  const time = retry.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const state = {
+    ...reviewJob.state,
+    lastRunStatus: "error",
+    lastError: "Temporary provider limit",
+    learningProviderRetryAtMs: retry.getTime(),
+  };
+  const view = (enabled: boolean) =>
+    settingsFixture(conversations, ongoingPrompt(setup), { state, enabled }, [
+      { status: "error", ts: state.lastRunAtMs },
+    ]);
+  const { render, ui } = view(true);
+  const detail = await render();
+  expect(statusText(detail)).toBe("Waiting for provider");
+  const facts = detail.querySelector(".knowledge-facts")!;
+  const nextRunLabel = [...facts.querySelectorAll("dt")].find(
+    (term) => term.textContent === "Next run",
+  );
+  expect(nextRunLabel?.nextElementSibling?.textContent).toContain(time);
+  expect(facts.textContent).toContain("Retries");
+  expect(facts.textContent).not.toContain(state.lastError);
+  ui.s.scribe = "";
+  const row = (await render()).querySelector(".scribe-row")!.textContent;
+  expect(row).toContain("Waiting for provider");
+  expect(row).toContain(time);
+  expect(row).not.toContain(state.lastError);
+  const disabled = await view(false).render();
+  expect(statusText(disabled)).toContain("Disabled");
+  expect(disabled.textContent).toContain(state.lastError);
+});
+
 it.each([true, false])(
   "estimates catch-up only from successful runs (measured: %s)",
   async (measured) => {

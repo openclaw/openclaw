@@ -11,6 +11,10 @@ export type LearningProgress = {
   report?: string;
   advanced?: boolean;
   saved?: boolean;
+  verifiedResult?: object;
+  forwarded?: Set<string>;
+  checkedEffect?: boolean;
+  unverifiedEffect?: boolean;
   priorRetryAt?: number | null;
   throughputRetryAt?: number | null;
   remaining?: number;

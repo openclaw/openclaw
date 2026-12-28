@@ -25,6 +25,7 @@ export type ScribeStatus =
   | "on"
   | "attention"
   | "paused"
+  | "providerRetry"
   | "failing"
   | "done"
   | "missing";
@@ -71,6 +72,7 @@ export type ScribeJob = {
   createdAtMs?: number;
   state: {
     nextRunAtMs?: number;
+    learningProviderRetryAtMs?: number;
     runningAtMs?: number;
     lastRunAtMs?: number;
     lastRunStatus?: "ok" | "error" | "skipped";
@@ -311,6 +313,9 @@ function deriveStatus(input: {
     }
     if (!job.enabled) {
       return "paused";
+    }
+    if (job.state.learningProviderRetryAtMs !== undefined) {
+      return "providerRetry";
     }
     if (result?.state === "failed") {
       return "failing";

@@ -66,12 +66,23 @@ type CronTriggerOwnership = "current" | "stale";
 function learningLimitOutcome(
   result: CronJobRunResult,
   state: CronStoredJob["state"],
-  attempts: number,
   pending: number,
 ) {
   const { endedAt, rateLimitResetAt, throughputRetryAt } = result;
+  if (state.lastErrorReason === "auth" || state.lastErrorReason === "auth_permanent") {
+    return "Paused: check provider authentication before enabling learning.";
+  }
+  if (result.errorClassification?.kind === "permanent") {
+    return "Paused: " + (result.error ?? "Provider refused the request. Check Recent runs.");
+  }
   if (state.lastErrorReason === "billing") {
     return "Paused: restore provider billing or quota before enabling learning.";
+  }
+  if (
+    result.learningUnsafeEffect &&
+    (throughputRetryAt !== undefined || state.lastErrorReason === "rate_limit")
+  ) {
+    return "Paused: a possible write was not covered by a verified Knowledge checkpoint. Review Recent runs before enabling learning.";
   }
   const pause = "Paused: check the provider limit in Recent runs before enabling learning.";
   if (state.lastErrorReason !== "rate_limit") {
@@ -89,20 +100,20 @@ function learningLimitOutcome(
   ) {
     return pause;
   }
+  const attempts = result.learningSaved
+    ? 0
+    : normalizeConsecutiveErrors(state.learningEmptyThrottles) + Number(!localCooldown);
   const due = Math.max(
-    throughputRetryAt ?? pending,
+    pending,
+    throughputRetryAt ?? 0,
     rateLimitResetAt ?? 0,
     endedAt + errorBackoffMs(attempts),
   );
   if (asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined) {
     return pause;
   }
-  if (!localCooldown && !result.learningSaved) {
-    state.learningEmptyThrottles = normalizeConsecutiveErrors(state.learningEmptyThrottles) + 1;
-    if (state.learningEmptyThrottles >= 3) {
-      return "Paused: three throttled batches saved no chats. Check the provider limit and request size before enabling learning.";
-    }
-  }
+  state.learningEmptyThrottles = attempts;
+  state.learningProviderRetryAtMs = due;
   return due;
 }
 
@@ -267,17 +278,13 @@ export function applyJobResult(
     !result.parentUnavailable &&
     !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
-  const pending = previousScheduleState.pacedNextRunAtMs ?? 0;
+  const pending = job.state.learningProviderRetryAtMs ?? 0;
+  if (learning && pending <= result.endedAt && !result.localModelCooldown) {
+    delete job.state.learningProviderRetryAtMs;
+  }
   const learningLimit =
-    learning && runFailed
-      ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1, pending)
-      : undefined;
-  if (
-    learning &&
-    (result.learningSaved ||
-      result.status === "ok" ||
-      (runFailed && typeof learningLimit !== "number"))
-  ) {
+    learning && runFailed ? learningLimitOutcome(result, job.state, pending) : undefined;
+  if (learning && (result.status === "ok" || (runFailed && typeof learningLimit !== "number"))) {
     delete job.state.learningEmptyThrottles;
   }
   const computeNaturalNext = (
@@ -386,13 +393,23 @@ export function applyJobResult(
     }
     if (
       learning &&
-      result.status !== "ok" &&
       isJobEnabled(job) &&
       job.state.nextRunAtMs !== undefined &&
       pending > result.endedAt &&
       job.state.nextRunAtMs < pending
     ) {
-      job.state.pacedNextRunAtMs = job.state.nextRunAtMs = pending;
+      job.state.nextRunAtMs = pending;
+      if (job.state.pacedNextRunAtMs !== undefined) {
+        job.state.pacedNextRunAtMs = pending;
+      }
+    }
+    if (
+      learning &&
+      isJobEnabled(job) &&
+      job.state.learningProviderRetryAtMs !== undefined &&
+      job.state.pacedNextRunAtMs !== undefined
+    ) {
+      pendingTransientRetry = true;
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
