@@ -56,6 +56,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -643,6 +644,10 @@ class ChatController internal constructor(
   private val toolsAwaitingRun = linkedMapOf<Pair<ChatRunOwner, String>, UnconfirmedTool>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
+  internal val localPendingToolCalls =
+    pendingToolCalls.map { calls ->
+      calls.filter { it.runId == null || pendingRunProjectionsByRunId.containsKey(it.runId) }
+    }
   private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val toolActivities: StateFlow<List<ChatPendingToolCall>> = _toolActivities.asStateFlow()
 

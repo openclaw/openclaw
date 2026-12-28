@@ -334,6 +334,25 @@ class ChatCompletedWorkLayoutTest {
   }
 
   @Test
+  fun observedCommandStaysInChatWithoutAddingPendingApprovals() {
+    showToolResults(emptyList())
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"$SESSION","agentId":"main","sessionId":"completed-work-proof","activeRunIds":["remote"],"hasActiveRun":true}}""")
+      controller.handleGatewayEvent("session.tool", """{"sessionKey":"$SESSION","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check report"}}}""")
+    }
+    composeRule.waitUntil {
+      composeRule.runOnIdle {
+        model.chatToolActivities.value
+          .singleOrNull()
+          ?.toolCallId == "check"
+      }
+    }
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNode(hasText("check report") and hasClickAction()).assertIsDisplayed()
+    assertEquals(emptyList<String>(), model.chatPendingToolCalls.value.map { it.toolCallId })
+  }
+
+  @Test
   fun attachedResultSurvivesTheTerminalBeforeTheFirstFrame() {
     showToolResults(emptyList())
     composeRule.runOnIdle { chatVisible.value = false }

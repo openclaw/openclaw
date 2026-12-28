@@ -297,6 +297,46 @@ describe("createWorkerLiveRuntime", () => {
     expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(32 * 1024);
   });
 
+  it("keeps the catalog target when the dispatcher input is larger than the preview", () => {
+    const { send, emitted } = liveFixture();
+    send({
+      type: "tool_execution_start",
+      toolName: "dispatch_action",
+      toolCallId: "dispatcher",
+      args: { args: { content: "draft ".repeat(6_000) }, id: "openclaw:core:write" },
+    });
+    expect(emitted[0]).toMatchObject({
+      payload: { args: { truncated: true, id: "openclaw:core:write" } },
+    });
+    expect(Buffer.byteLength(JSON.stringify(emitted[0]))).toBeLessThan(5 * 1024);
+    expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+  });
+
+  it("preserves a matching parent link when only the command arguments need to shrink", () => {
+    const { send, emitted } = liveFixture();
+    send(
+      {
+        type: "tool_execution_start",
+        toolName: "exec",
+        toolCallId: "child",
+        args: { command: "echo draft\n".repeat(4_000) },
+      },
+      "dispatcher",
+    );
+    expect(emitted).toMatchObject([
+      {
+        kind: "tool",
+        payload: {
+          phase: "start",
+          parentToolCallId: "dispatcher",
+          args: { command: expect.stringMatching(/^echo draft\n[\s\S]*…$/u) },
+        },
+      },
+    ]);
+    expect(Buffer.byteLength(JSON.stringify(emitted[0]))).toBeLessThanOrEqual(32 * 1024);
+    expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+  });
+
   it("runs a catalog tool when its parent call ID does not fit in the start frame", async () => {
     const { emitted, runtime } = liveFixture();
     const result = await runtime.executeTool({

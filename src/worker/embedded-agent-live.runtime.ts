@@ -77,8 +77,11 @@ function boundLiveArgs(name: string, args: unknown): unknown {
   const input = asOptionalRecord(args);
   const dispatched = isToolCallDispatcherName(name);
   const id = dispatched ? readDispatcherDisplayId(input) : name;
-  if (!id || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
-    return boundLiveValue(args);
+  if (args === null || !id || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
+    const bounded = boundLiveValue(args);
+    return dispatched && id && jsonUtf8BytesOrInfinity(id) <= MAX_LIVE_PREVIEW_BYTES
+      ? { ...asOptionalRecord(bounded), id }
+      : bounded;
   }
   const source = dispatched ? asOptionalRecord(input?.args) : input;
   const visible = {
@@ -158,10 +161,7 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
       payload: {
         ...event.payload,
         ...(event.payload.phase === "start"
-          ? {
-              args: boundLiveArgs(event.payload.name, event.payload.args),
-              parentToolCallId: undefined,
-            }
+          ? { args: boundLiveArgs(event.payload.name, event.payload.args) }
           : event.payload.phase === "update"
             ? { partialResult: boundLiveValue(event.payload.partialResult) }
             : boundLiveResult(event.payload.name, event.payload.result, event.payload.isError)),
@@ -170,10 +170,20 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
   } else {
     throw new Error(`worker live ${event.kind} event exceeds the protocol payload limit`);
   }
-  if (jsonUtf8BytesOrInfinity(bounded) > MAX_LIVE_EVENT_BYTES) {
-    throw new Error(`worker live ${event.kind} event cannot fit the protocol payload limit`);
+  if (jsonUtf8BytesOrInfinity(bounded) <= MAX_LIVE_EVENT_BYTES) {
+    return bounded;
   }
-  return bounded;
+  if (
+    bounded.kind === "tool" &&
+    bounded.payload.phase === "start" &&
+    bounded.payload.parentToolCallId
+  ) {
+    delete bounded.payload.parentToolCallId;
+    if (jsonUtf8BytesOrInfinity(bounded) <= MAX_LIVE_EVENT_BYTES) {
+      return bounded;
+    }
+  }
+  throw new Error(`worker live ${event.kind} event cannot fit the protocol payload limit`);
 }
 
 function readAssistantSnapshot(message: AgentMessage): { text: string; phase?: AssistantPhase } {

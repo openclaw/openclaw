@@ -14,6 +14,7 @@ import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -2213,6 +2214,21 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun restoredReplyCanShowAnObservedCommandWithoutARequestFromThisPhone() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith("chat.history", historyResponse("session-1", emptyList(), inFlightRun = "remote" to "Checking"))
+      val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+      controller.load("main")
+      runCurrent()
+      assertEquals(1, controller.pendingRunCount.value)
+      controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check report"}}}""")
+      assertEquals("check report", completedCommandText(controller.attachedRows().single()))
+      assertTrue(controller.localPendingToolCalls.first().isEmpty())
+    }
+
+  @Test
   fun advertisedAndLocalToolsRetireIndependently() =
     runTest {
       withPendingRunReplay {
@@ -2233,8 +2249,16 @@ class ChatControllerStreamReplayTest {
         terminal("second", "lifecycle-end")
         assertEquals("Legacy reply", controller.streamingAssistant.value?.text)
         assertEquals(3, controller.pendingToolCalls.value.size)
+        assertEquals(
+          setOf("local", null),
+          controller.localPendingToolCalls
+            .first()
+            .map { it.runId }
+            .toSet(),
+        )
         terminal("local", "lifecycle-end")
         assertNull(controller.streamingAssistant.value)
+        assertTrue(controller.localPendingToolCalls.first().isEmpty())
         assertEquals(
           "remote",
           controller.pendingToolCalls.value
