@@ -532,6 +532,15 @@ export function installEmbeddedAttemptStreamGuards(
         fixedTokenPressure,
         previousRequest,
       });
+      if (!previousRequest && request.requestIndex === 1 && request.requestGapMs !== undefined) {
+        const changes = request.changes?.map(({ code }) => code).join("+") || "none";
+        log.info(
+          `[context-pressure] provider count not reused: runId=${attempt.runId} ` +
+            `estimated=${pressure.estimatedPromptTokens} messages=${context.messages.length} ` +
+            `prefixUnchanged=${request.prefixUnchanged} minimumAnchorIndex=${request.minimumAnchorIndex} ` +
+            `systemPromptSeries=${request.systemPromptSeries} changes=${changes}`,
+        );
+      }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
       if (onContextLimit) {
         const window = Math.min(
