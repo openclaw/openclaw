@@ -408,7 +408,7 @@ async function resolveScheduledSourceChat(
   const toolContext = {
     currentChannelProvider: channel,
     currentChannelId: route.to,
-    currentThreadTs: threadId,
+    currentThreadTs: threadId === peerId ? undefined : threadId,
   };
   return owner === "eligible" ? { exactThread: true, toolContext } : undefined;
 }

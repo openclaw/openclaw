@@ -184,12 +184,14 @@ describe("confirmed outbound route and transcript ownership", () => {
       boundTo?: string;
       owner?: string;
       exact?: boolean;
+      receipt?: Record<string, unknown>;
       requesterAccountId?: string;
     };
 
     it.each<[number, string, string, Job]>([
       [1, "its own chat", CHAT, {}],
       [1, "its own thread", THREAD, { threadId: "11" }],
+      [1, "its own thread that is a channel", CHAT, { threadId: "12345", receipt: {} }],
       [1, "its own direct-chat topic", TOPIC, topic],
       [0, "its own chat now bound to another agent", CHAT, { boundTo: "other" }],
       [0, "its own topic now of another agent", TOPIC, { ...topic, owner: "other" }],
@@ -203,7 +205,7 @@ describe("confirmed outbound route and transcript ownership", () => {
       [0, "its own chat with an unknown job account", CHAT, { requesterAccountId: undefined }],
       [0, "its own topic through a second bot", TOPIC, { ...topic, requesterAccountId: "second" }],
     ])("is saved %i times for %s", async (saved, _name, sessionKey, job) => {
-      const { to = "channel:12345", threadId, boundTo, owner, exact = true } = job;
+      const { to = "channel:12345", threadId, boundTo, owner, exact = true, receipt } = job;
       const peer = { kind: "channel", id: "12345" } as const;
       const messaging: ChannelPlugin["messaging"] = {
         targetResolver: { looksLikeId: () => true },
@@ -224,7 +226,8 @@ describe("confirmed outbound route and transcript ownership", () => {
           const thread = route.threadId ?? currentSessionKey?.split(":thread:")[1];
           const suffix = kind === "direct" ? `${id}:${thread}` : thread;
           return {
-            sessionKey: thread ? `${baseSessionKey}:thread:${suffix}` : baseSessionKey,
+            sessionKey:
+              thread && thread !== id ? `${baseSessionKey}:thread:${suffix}` : baseSessionKey,
             baseSessionKey,
             recipientSessionExact: exact,
             peer: { kind, id },
@@ -239,7 +242,7 @@ describe("confirmed outbound route and transcript ownership", () => {
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "testchat", source: "test", plugin: jobPlugin }]),
       );
-      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer" }));
+      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer", receipt }));
       const target = { ...transcriptScope(), sessionKey, sessionId: "job-chat" };
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 100 });
       await runMessageAction({
