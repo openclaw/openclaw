@@ -109,7 +109,8 @@ export function resolveMessageActionDetails(
     return null;
   }
   const meta = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-  const clipped = expansion?.status === "loading" && !meta?.truncatedField;
+  const clipped =
+    expansion?.status === "loading" && !meta?.truncatedField && meta?.reason !== "oversized";
   return {
     copyMarkdown: clipped ? undefined : copyMarkdown,
     ...(role === "assistant" && visibleMarkdown ? { readAloudText: visibleMarkdown } : {}),

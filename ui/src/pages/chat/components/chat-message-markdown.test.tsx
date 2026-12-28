@@ -45,6 +45,24 @@ describe("message action projections", () => {
     },
   );
 
+  it("keeps the oversized notice copyable while full text is loading", () => {
+    const details = resolveMessageActionDetails(
+      prepareChatMessageRender({
+        role: "assistant",
+        content: "[chat.history omitted: message too large]",
+        __openclaw: { ...cappedMeta, reason: "oversized" },
+      }),
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
+    );
+    expect(details?.copyMarkdown).toBe("This message is too large to display here.");
+    expect(hasMessageActionButtons(details, {})).toBe(true);
+  });
+
   it("keeps Read Aloud on an earlier preview with no reply or reaction picker", () => {
     const details = resolveMessageActionDetails(
       prepareChatMessageRender({
