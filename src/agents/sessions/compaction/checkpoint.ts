@@ -56,7 +56,7 @@ import type { AgentMessage } from "../../../../packages/agent-core/src/types.js"
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
-import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -757,7 +757,7 @@ function shortenSentReasoning(
       return [message];
     }
     tokens -= cost;
-    return dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY);
+    return dropOpenAIReasoning([message]);
   });
 }
 
@@ -895,6 +895,11 @@ type CheckpointRequestFailure = ApiRejection & {
   requestKey?: string;
   errorBody?: string;
 };
+
+/** A finished checkpoint is too large for the request that needs it. */
+export class CheckpointFitError extends Error {
+  override name = "CheckpointFitError";
+}
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";

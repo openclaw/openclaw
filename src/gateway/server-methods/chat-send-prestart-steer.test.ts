@@ -231,7 +231,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         }
       }),
     };
-    const request = { context, client };
+    const request = { context, client, gatewayScope: true };
     const readInputCustody = async () => {
       const response = await directSessionReq<{
         pendingInputs: ChatPendingInputsPage;
@@ -623,7 +623,7 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
       }
     }),
   };
-  const request = { client, context };
+  const request = { client, context, gatewayScope: true };
   runtime.execute.mockImplementation(async ({ followupRun, opts, replyOperation }) => {
     const runId = expectDefined(opts?.runId, "runtime run ID");
     if (!operation) {

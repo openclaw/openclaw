@@ -1,5 +1,6 @@
 import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
+import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
@@ -22,6 +23,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  resolveSessionControllerInjectionSignal,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
@@ -127,6 +129,9 @@ async function beginSessionControllerInputSteer(
   try {
     const assertInputCurrent = () => {
       params.input.abortSignal.throwIfAborted();
+      if (params.input.injection?.withdrawal.signal.aborted) {
+        throw new MessageInjectionWithdrawnError("Steering was withdrawn", "source_cancelled");
+      }
       params.input.sourceAdapter?.authority?.assertCurrent?.();
       params.options.abortSignal?.throwIfAborted();
     };
@@ -163,9 +168,10 @@ async function beginSessionControllerInputSteer(
       get userTurnTranscriptRecorder() {
         return params.options.userTurnTranscriptRecorder;
       },
-      abortSignal: params.options.abortSignal
-        ? AbortSignal.any([params.input.abortSignal, params.options.abortSignal])
-        : params.input.abortSignal,
+      abortSignal: resolveSessionControllerInjectionSignal(
+        params.input,
+        params.options.abortSignal,
+      ),
       toolAuthorityPreparation: {
         ...prepared,
         authorityKind:

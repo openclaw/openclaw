@@ -111,9 +111,3 @@
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-step__spinner {
-    animation: none;
-  }
-}

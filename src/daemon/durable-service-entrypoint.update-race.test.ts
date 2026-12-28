@@ -161,6 +161,7 @@ it.each([
     installDurableServiceCli({
       env: env(),
       replacement: {
+        service: "gateway",
         version: "2.0.0",
         globalRoot: durable().globalRoot,
         packageRoot: packageRoot(),
@@ -248,6 +249,7 @@ it.each([
       installDurableServiceCli({
         env: env(),
         replacement: {
+          service: "gateway",
           version: "2.0.0",
           globalRoot: durable().globalRoot,
           packageRoot: packageRoot(),
