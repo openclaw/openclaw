@@ -116,7 +116,6 @@ export function renderWideAreaGatewayZoneText(
 
   const displayName = `displayName=${opts.displayName.trim() || hostname}`;
   const txt = [
-    // Keep the machine name if the optional suffix would be cut in half.
     Buffer.byteLength(displayName) <= MAX_TXT_ENTRY_BYTES
       ? displayName
       : truncateUtf8Prefix(displayName.replace(/ \(OpenClaw\)$/i, ""), MAX_TXT_ENTRY_BYTES),

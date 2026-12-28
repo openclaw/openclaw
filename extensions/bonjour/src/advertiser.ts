@@ -266,7 +266,6 @@ export async function startGatewayBonjourAdvertiser(
     const gatewayTxt: Record<string, string> = {
       role: "gateway",
       gatewayPort: String(opts.gatewayPort),
-      lanHost: `${hostname}.local`,
       displayName: truncateUtf8Prefix(displayName, MAX_TXT_ENTRY_BYTES - "displayName=".length),
     };
     if (opts.gatewayTlsEnabled) {
@@ -326,12 +325,19 @@ export async function startGatewayBonjourAdvertiser(
       port: opts.gatewayPort,
       domain: "local",
       hostname,
-      txt: gatewayTxt,
     });
+
+    // Ciao normalizes spaces and aligns conflict counters before probing.
+    // Its hostname includes the DNS root dot, which the lanHost hint omits.
+    function updateGatewayTxt() {
+      gateway.updateTxt({ ...gatewayTxt, lanHost: gateway.getHostname().replace(/\.$/, "") }, true);
+    }
+    updateGatewayTxt();
     gateway.on("name-change", (nextName) => {
       logger.warn(`bonjour: gateway name conflict resolved; newName=${JSON.stringify(nextName)}`);
     });
     gateway.on("hostname-change", (nextHostname) => {
+      updateGatewayTxt();
       logger.warn(
         `bonjour: gateway hostname conflict resolved; newHostname=${JSON.stringify(nextHostname)}`,
       );
