@@ -195,7 +195,6 @@ describe("A2A channel inbound dispatch", () => {
         fixture.run({ config }),
         fixture.run({ config, taskId: second.id, messageId: "second", peerName }),
       ]);
-      // Concurrent turns reach dispatch in either order, so find each by the message it carries.
       const turnFor = (messageId: string) =>
         fixture.dispatch.mock.calls.find(([turn]) => turn.ctxPayload.MessageSid === messageId)?.[0];
       const firstTurn = turnFor(fixture.params.messageId);
@@ -264,7 +263,6 @@ describe("A2A channel inbound dispatch", () => {
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],
       );
-      // A duplicate/later success must not overwrite a terminal failure or settle the next task.
       await deliver?.({
         ...batch,
         payloads: [{ text: "late answer" }],
@@ -300,7 +298,6 @@ describe("A2A channel inbound dispatch", () => {
       const host = fixture.run();
       await vi.waitFor(() => expect(fixture.dispatch).toHaveBeenCalledTimes(1));
       const hostTurn = fixture.dispatch.mock.calls[0]![0];
-      // The host's own answer predates the steer; only later answers belong to the steered task.
       await hostTurn.delivery.deliver({ text: "ONE" }, { kind: "final" });
       await fixture.run({ taskId: steered.id, messageId: "steered" });
       expect(steered.status.state).toBe("TASK_STATE_WORKING");
@@ -327,7 +324,6 @@ describe("A2A channel inbound dispatch", () => {
       .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
     await fixture.run();
     const queuedTurn = fixture.dispatch.mock.calls[0]![0];
-    // The queued run starts after its dispatch returned; the next message steers into it.
     queuedTurn.replyOptions?.onPreparedAgentRunStart?.({
       runId: "queued-run",
       transcriptStart: null,

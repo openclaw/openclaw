@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import {
@@ -16,9 +17,6 @@ import type {
 } from "./sqlite-readonly-location.types.js";
 import { assertDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
-// Timestamps must clear the filesystem's clock, so a later write always changes the
-// fingerprint this image was captured against. Only a whole-second timestamp can come
-// from a clock as coarse as FAT's two seconds; any other clock moves within a tick.
 const COARSE_CLOCK_QUIESCENT_MS = 2_000;
 const FINE_CLOCK_QUIESCENT_MS = 50;
 
@@ -29,7 +27,6 @@ type SqliteSnapshotLeaseBase = Pick<
   "location" | "cleanupRoot" | "privateFamily"
 >;
 type ReusableImage = SqliteSnapshotSource & {
-  /** A live-backup image holds the same rows, not the source's exact artifacts. */
   logicalOnly: boolean;
   location: string;
   cleanupRoot?: string;
@@ -48,12 +45,12 @@ const scopes = resolveGlobalSingleton(Symbol.for("openclaw.sqliteReusableSnapsho
   retiring: new Set<Promise<unknown>>(),
 }));
 
-/**
- * Doctor and update processes read far more often than they commit. An image holds its
- * disk space until retired, so reuse exists only inside this scope, never in a long-lived
- * Gateway. Only producers that leave no child behind seed it: a retained child would keep
- * the process group unsettled for as long as the image lived.
- */
+export type LentSqliteSnapshot = SqliteSnapshotLeaseBase & { path: string; fingerprint: string };
+const lentImages = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteLentSnapshots"),
+  () => new AsyncLocalStorage<LentSqliteSnapshot>(),
+);
+
 export async function withSqliteSnapshotReuse<T>(operation: () => Promise<T>): Promise<T> {
   scopes.depth += 1;
   try {
@@ -79,11 +76,6 @@ function completed<T>(value: T): RetainedOperation<T> {
   return retained.operation;
 }
 
-/**
- * Stat only: closing even a raw descriptor here could release this process's SQLite
- * locks. Root SQLite fchowns the WAL on every open, so only the main file keeps ctime,
- * and an empty WAL holds no frames, so readers creating or removing one change no bytes.
- */
 function readSource(
   canonicalPath: string,
 ): (SqliteSnapshotSource & { newestMs: number; quiescentMs: number }) | undefined {
@@ -106,12 +98,10 @@ function readSource(
         : FINE_CLOCK_QUIESCENT_MS,
     };
   } catch {
-    // Reuse is only an optimization; the snapshot producer reports the real failure.
     return undefined;
   }
 }
 
-/** Sidecars live beside the real file, so an alias must not hide its WAL commits. */
 function canonicalKey(pathname: string): string | undefined {
   try {
     return fs.realpathSync.native(pathname);
@@ -131,7 +121,6 @@ function retire(key: string, image: ReusableImage): void {
 }
 
 function settleRetirement(retireImage: () => unknown): void {
-  // Start now: the next copy should not count the outgoing image against free space.
   const retiring = new Promise((resolve) => {
     resolve(retireImage());
   })
@@ -141,7 +130,6 @@ function settleRetirement(retireImage: () => unknown): void {
 }
 
 function reportRetirementFailure(error: unknown): void {
-  // The cleanup registry keeps failed removals for the exit retry and the Gateway sweep.
   getChildLogger({ subsystem: "infra/sqlite-snapshot" }).warn(
     { error: String(error) },
     "Retiring a reusable SQLite snapshot failed.",
@@ -172,11 +160,6 @@ function lend(key: string, image: ReusableImage): SqliteSnapshotLease {
   };
 }
 
-/**
- * Lend the retained image only while the source is unchanged since before its copy
- * began. Callers must read it without writing; this is what keeps one update from
- * copying the whole database for every schema, lease, or single-row read.
- */
 export function leaseReusableSqliteSnapshot(
   pathname: string,
   expectedIdentity?: DatabaseFileIdentity,
@@ -185,7 +168,21 @@ export function leaseReusableSqliteSnapshot(
   const key = canonicalKey(pathname);
   const image = key ? images.get(key) : undefined;
   if (!key || !image) {
-    return undefined;
+    const lent = lentImages.getStore();
+    return key &&
+      lent?.path === key &&
+      !expectedIdentity &&
+      readSource(key)?.fingerprint === lent.fingerprint &&
+      fs.existsSync(lent.location)
+      ? {
+          location: lent.location,
+          cleanupRoot: lent.cleanupRoot,
+          privateFamily: lent.privateFamily,
+          cleanup: () => true,
+          cleanupAsync: async () => true,
+          startCleanup: () => completed(true),
+        }
+      : undefined;
   }
   if (readSource(key)?.fingerprint !== image.fingerprint || !fs.existsSync(image.location)) {
     retire(key, image);
@@ -198,21 +195,45 @@ export function leaseReusableSqliteSnapshot(
     try {
       assertDatabaseFileIdentity(image.main, expectedIdentity);
     } catch {
-      // The producer owns the refusal for a caller pinned to another identity.
       return undefined;
     }
   }
   return lend(key, image);
 }
 
-/** Observe before copying; a source written within its clock's quantum is never retained. */
+export function lendReusableSqliteSnapshot(
+  pathname: string,
+): { image: LentSqliteSnapshot; release: () => boolean } | undefined {
+  const lease = leaseReusableSqliteSnapshot(pathname);
+  if (!lease) {
+    return undefined;
+  }
+  const key = canonicalKey(pathname);
+  const image = key ? images.get(key) : undefined;
+  if (!key || !image || image.location !== lease.location) {
+    lease.cleanup();
+    return undefined;
+  }
+  const { location, cleanupRoot, privateFamily, fingerprint } = image;
+  return {
+    image: { path: key, location, cleanupRoot, privateFamily, fingerprint },
+    release: lease.cleanup,
+  };
+}
+
+export function withLentSqliteSnapshot<T>(
+  image: LentSqliteSnapshot | undefined,
+  operation: () => T,
+): T {
+  return image ? lentImages.run(image, operation) : operation();
+}
+
 export function captureReusableSqliteSource(pathname: string): SqliteSnapshotSource | undefined {
   const key = scopes.depth > 0 ? canonicalKey(pathname) : undefined;
   const source = key ? readSource(key) : undefined;
   return source && Date.now() - source.newestMs >= source.quiescentMs ? source : undefined;
 }
 
-/** Borrowers may fork this image, so its family is bound before any of them can read it. */
 export function captureFamily(
   prepared: Pick<PreparedSqliteReadOnlyLocation, "location" | "cleanupRoot">,
 ) {
@@ -222,7 +243,6 @@ export function captureFamily(
       prepared.cleanupRoot ?? path.dirname(prepared.location),
     );
   } catch {
-    // Without a family, a borrower that wanted to fork reports no forkable bytes.
     return undefined;
   }
 }
@@ -232,7 +252,6 @@ const capturedSources = resolveGlobalSingleton(
   () => new Map<string, SqliteSnapshotSource>(),
 );
 
-/** A producer binds its image to its own observation; joined waiters may have seen a later one. */
 export function bindReusableSqliteSource(
   location: string,
   source: SqliteSnapshotSource | undefined,
@@ -242,7 +261,6 @@ export function bindReusableSqliteSource(
   }
 }
 
-/** Publish a single-flight image under its producer's observation, or return it unchanged. */
 export function publishBoundReusableSqliteSnapshot<T extends SqliteSnapshotLeaseBase>(
   pathname: string,
   prepared: T,
@@ -257,7 +275,6 @@ export function publishBoundReusableSqliteSnapshot<T extends SqliteSnapshotLease
   return source ? publishReusableSqliteSnapshot(pathname, source, prepared, retireImage) : prepared;
 }
 
-/** Take custody of a prepared image; `retire` discharges it after the last lease leaves. */
 export function publishReusableSqliteSnapshot(
   pathname: string,
   source: SqliteSnapshotSource,
@@ -268,7 +285,6 @@ export function publishReusableSqliteSnapshot(
   const key = canonicalKey(pathname) ?? path.resolve(pathname);
   const existing = images.get(key);
   if (existing?.location === prepared.location && existing.fingerprint === source.fingerprint) {
-    // A joined single flight hands every waiter a lease on the same image.
     settleRetirement(retireImage);
     return lend(key, existing);
   }
@@ -289,7 +305,6 @@ export function publishReusableSqliteSnapshot(
   return lend(key, image);
 }
 
-/** A lease already owns no producer, so closing it only returns the borrowed image. */
 export function createLeasedSqliteSnapshotPreparation(
   lease: SqliteSnapshotLease,
 ): RetainedSqliteSnapshotPreparation {

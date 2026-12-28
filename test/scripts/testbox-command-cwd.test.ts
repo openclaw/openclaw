@@ -41,8 +41,6 @@ function fixture(profileText = unrelated + legacy + "\n", repair = true) {
   );
   const state = write("working_directory", workspace + "\n");
   write("bin/sudo", repair ? '#!/bin/sh\nexec "$@"\n' : "#!/bin/sh\nexit 0\n", true);
-  // Keep the vendor bytes intact for the adaptation, but never execute a host
-  // job.env reference. BASH_ENV loads the rewritten fixture during Bash startup.
   write(
     "bin/bash",
     `#!/usr/bin/env python3
@@ -108,7 +106,6 @@ it.each([
     const syncRoot = readFileSync(f.state, "utf8").trim();
     expect(syncRoot).not.toBe(f.workspace);
     expect(realpathSync(join(syncRoot, ".git/crabbox-artifact-root"))).toBe(f.workspace);
-    // Simulate native task source sync after the action's clone.
     writeFileSync(join(syncRoot, "marker"), "task base\n");
     f.git(syncRoot, "commit", "-qam", "task base");
     const taskHead = f.git(syncRoot, "rev-parse", "HEAD");

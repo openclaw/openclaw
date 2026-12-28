@@ -127,9 +127,7 @@ function extractMetadata(fullPath) {
           if (Array.isArray(parsed)) {
             readWhen.push(...compactStrings(parsed));
           }
-        } catch {
-          // ignore malformed inline arrays
-        }
+        } catch {}
       } else if (
         (inline.startsWith('"') && inline.endsWith('"')) ||
         (inline.startsWith("'") && inline.endsWith("'"))
@@ -145,9 +143,7 @@ function extractMetadata(fullPath) {
         if (hint) {
           readWhen.push(hint);
         }
-      } else if (line === "") {
-        // allow blank lines inside the list
-      } else {
+      } else if (line !== "") {
         collectingField = null;
       }
     }
@@ -203,8 +199,6 @@ function cleanHeadingText(value) {
       const content = codeSpans[Number(index)] ?? "";
       return /[*_~[\]()!]/u.test(content) ? `\`${content}\`` : content;
     });
-  // Docs map is Markdown consumed by humans and agents. Escape HTML instead of
-  // trying to strip tags so malformed source headings cannot reintroduce markup.
   return escapeMarkdownHtmlText(normalized);
 }
 
@@ -257,7 +251,6 @@ function routeForFile(relativePath) {
   return `/${withoutExtension}`;
 }
 
-/** Render the publish-only docs heading map without creating a source-tree mirror. */
 export function renderDocsHeadingMap(docsDir = DOCS_DIR, options = {}) {
   assertDocsDir(docsDir);
   const files = walkMarkdownFiles(docsDir, docsDir, {

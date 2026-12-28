@@ -9,10 +9,7 @@ import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-
 import { withSessionManagerWriteAssertion } from "../sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 import { warnSessionPersistenceDeprecation } from "../sessions/session-persistence-deprecation.js";
-import {
-  readModelSnapshotStateFromEntries,
-  type ModelSnapshotState,
-} from "./replay-model-snapshot.js";
+import { findLastModelSnapshot, type ModelSnapshotEntry } from "./replay-model-snapshot.js";
 
 export function createProviderReplaySessionState(sessionManager: SessionManager): {
   state: ProviderReplaySessionStateV2;
@@ -45,7 +42,6 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
           return [];
         }
       },
-      // Retained third-party adapter preserves the legacy synchronous error behavior.
       appendCustomEntry(customType: string, data: unknown) {
         assertCurrent();
         warnSessionPersistenceDeprecation(
@@ -56,7 +52,6 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
           sessionManager.appendCustomEntry(customType, data);
         } catch (error) {
           rethrowIncognitoSessionError(error);
-          // Legacy providers ignored persistence failures; V2 propagates them.
         }
       },
       async appendCustomEntryAsync(customType: string, data: unknown) {
@@ -70,11 +65,11 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
   };
 }
 
-export function readModelSnapshotState(sessionManager: SessionManager): ModelSnapshotState {
+export function readLastModelSnapshot(sessionManager: SessionManager): ModelSnapshotEntry | null {
   try {
-    return readModelSnapshotStateFromEntries(sessionManager[sessionManagerReadTranscriptBranch]());
+    return findLastModelSnapshot(sessionManager[sessionManagerReadTranscriptBranch]());
   } catch (error) {
     rethrowIncognitoSessionError(error);
-    return { lastSnapshot: null, latestSwitchTimestamp: null };
+    return null;
   }
 }

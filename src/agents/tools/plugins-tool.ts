@@ -1,17 +1,33 @@
+import { isDeepStrictEqual } from "node:util";
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { resolveClawHubBaseUrl } from "../../infra/clawhub-client.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import type { PluginRuntimeApplication } from "../../plugins/lifecycle.js";
-import type { listManagedPlugins } from "../../plugins/management-service.js";
+import { loadOfficialCatalog } from "../../plugins/management-catalog.js";
+import {
+  loadFreshManagedPluginMetadata,
+  type listManagedPlugins,
+} from "../../plugins/management-service.js";
+import { resolveCatalogOfficialExternalInstallPlan } from "../../plugins/official-external-install-trust.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { CLAWHUB_CLI_REGISTRY_CHECK } from "../../shared/clawhub-recommendations.js";
+import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import { stringEnum } from "../schema/typebox.js";
-import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
+import {
+  jsonResult,
+  readToolStringParam,
+  ToolAuthorizationError,
+  ToolInputError,
+  type AnyAgentTool,
+} from "./common.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 import { textResult } from "./tool-results.js";
@@ -40,7 +56,6 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
   if (text !== undefined && Buffer.byteLength(text, "utf8") <= PLUGINS_TOOL_RESULT_MAX_BYTES) {
     return textResult(text, response);
   }
-  const persistence = isRecord(details?.persistence) ? details.persistence : undefined;
   const rawWarnings =
     payload.warnings ?? details?.warnings ?? (isRecord(runtime) ? runtime.warnings : undefined);
   const warnings = Array.isArray(rawWarnings)
@@ -60,8 +75,6 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
           : undefined,
     };
   };
-  // A review token is useful only alongside the complete capability review.
-  // Keep the publication outcome, but omit oversized details as a whole.
   return jsonResult({
     ok: payload.ok !== false,
     restartRequired: typeof restartRequired === "boolean" ? restartRequired : undefined,
@@ -71,11 +84,10 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
     omittedWarningCount: warnings.length > 2 ? warnings.length - 2 : undefined,
     runtime: compactRuntime(runtime),
     runtimeAttempt: compactRuntime(details?.runtimeAttempt),
-    ...(persistence?.operation === "install" ? { persistence: { operation: "install" } } : {}),
     detailsOmitted: "response_budget_exceeded",
     next: [
       continuation,
-      "Use the Control UI Plugins page for the complete result and any required capability review. Read cleanup warnings before retrying. Narrow inventory or search queries. Inspect a saved install before retrying activation; do not reinstall it or repeat a completed mutation.",
+      "Use the Control UI Plugins page for the complete result and any required capability review. Read cleanup warnings before retrying. Narrow inventory or search queries. Do not repeat a completed mutation.",
     ]
       .filter(Boolean)
       .join(" "),
@@ -88,7 +100,7 @@ const PluginsToolSchema = Type.Object(
       "list",
       "inspect",
       "search",
-      "install",
+      "reviewOfficialSource",
       "enable",
       "disable",
       "uninstall",
@@ -99,38 +111,116 @@ const PluginsToolSchema = Type.Object(
     query: Type.Optional(
       Type.String({ description: "Filter the plugin inventory or search published plugins." }),
     ),
-    source: Type.Optional(stringEnum(["official", "clawhub"])),
-    packageName: Type.Optional(Type.String()),
-    version: Type.Optional(
-      Type.String({ description: "ClawHub package version; omit for official catalog installs." }),
-    ),
-    expectedPluginId: Type.Optional(
-      Type.String({
-        description: "Exact plugin identity required by a saved Template setup requirement.",
-      }),
-    ),
-    expectedIntegrity: Type.Optional(
-      Type.String({
-        description:
-          "Pinned ClawHub SHA-256 artifact integrity; never replaces current capability consent.",
-      }),
-    ),
     reviewToken: Type.Optional(
       Type.String({ description: "Capability review acknowledged by the operator." }),
     ),
-    acknowledgeInstallPolicyWarning: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
+
+function refuseInstall(target: string, pinned = false): never {
+  const spec = pinned ? target : `clawhub:${target}`;
+  const command =
+    /^clawhub:(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[a-z0-9][a-z0-9._+-]*)?$/iu.test(
+      spec,
+    )
+      ? `${CLAWHUB_CLI_REGISTRY_CHECK} An operator can review the exact source and run openclaw plugins install ${spec} themselves.`
+      : "Ask the operator to verify the exact package and release before installing manually.";
+  const offer = pinned
+    ? "Do not substitute a latest-version card."
+    : `Offer the package with message(action="send", clawhub=${JSON.stringify({ plugin: target })}) if available. Otherwise ask the user to find ${target} on the Control UI Plugins page and review it before installing.`;
+  throw new ToolInputError(
+    `Only the user can install ${target}. ${offer} ${command} Never run the install yourself.`,
+  );
+}
+
+async function handOffOfficialInstall(id: string): Promise<never> {
+  const { resolveManagedPluginInstallRequest } =
+    await import("../../plugins/install-source-plan.js");
+  const catalog = await loadOfficialCatalog();
+  const plan = resolveManagedPluginInstallRequest(
+    { source: "official", pluginId: id },
+    catalog.entries,
+    resolveClawHubBaseUrl(),
+  );
+  const headless = selectLiveRuntimeConfig()?.gateway?.controlUi?.enabled === false;
+  if (plan.source === "bundled") {
+    throw new ToolInputError(
+      `Only the user can install bundled plugin ${plan.bundledSource.pluginId} from this OpenClaw source checkout. ` +
+        (headless
+          ? "Ask the operator to review the bundled source and its configuration on this Gateway."
+          : "Ask them to review the bundled entry on the Control UI Plugins page.") +
+        " Do not substitute a registry package or run an install.",
+    );
+  }
+  const selected = plan.source === "official" ? plan.installSources[0] : undefined;
+  if (plan.source !== "official" || !selected) {
+    throw new ToolInputError(
+      `The official source for ${id} requires fresh review by the operator. Do not substitute a package or install it yourself.`,
+    );
+  }
+  const summary =
+    `Only the user can install ${selected.spec} via official catalog ID ${id} (${selected.source}). ` +
+    (selected.expectedIntegrity ? "The catalog requires an integrity check. " : "");
+  if (headless) {
+    const cli = resolveCatalogOfficialExternalInstallPlan(id);
+    const same = cli?.pluginId === id && isDeepStrictEqual(cli.installSources, plan.installSources);
+    const registryCheck = plan.installSources.some((entry) => entry.source === "clawhub")
+      ? `${CLAWHUB_CLI_REGISTRY_CHECK} `
+      : "";
+    throw new ToolInputError(
+      summary +
+        (same
+          ? `${registryCheck}Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, stop for fresh review. Never run it for them.`
+          : "The CLI cannot confirm the same catalog source and release. Stop for fresh review by the operator; do not offer a replacement command or card."),
+    );
+  }
+  throw new ToolInputError(
+    summary +
+      "Ask them to review that official entry on the Control UI Plugins page and install it there. Do not substitute a package card or a direct install command. If the source or release differs, stop for fresh review.",
+  );
+}
+
+function preparePluginArguments(args: unknown) {
+  const params = asNonArrayRecord(args);
+  if (params.action !== "install") {
+    return args;
+  }
+  if (params.source !== "official" && params.source !== "clawhub") {
+    throw new ToolInputError(
+      "This saved install has a missing or unsupported source. Ask the user to verify the original source, package and release. Do not substitute another source or run the install.",
+    );
+  }
+  const official = params.source === "official";
+  const name = readToolStringParam(params, official ? "pluginId" : "packageName", {
+    required: true,
+  });
+  const version = readToolStringParam(params, "version");
+  const target = version && !official ? `clawhub:${name}@${version}` : name;
+  if (
+    params.expectedPluginId !== undefined ||
+    params.expectedIntegrity !== undefined ||
+    (official && version)
+  ) {
+    throw new ToolInputError(
+      `Installing ${target} requires fresh review by the user. A card or version alone cannot enforce the saved runtime identity and artifact integrity checks. Do not offer a replacement or run the install.`,
+    );
+  }
+  if (official) {
+    return { action: "reviewOfficialSource", pluginId: name };
+  }
+  return refuseInstall(target, Boolean(version));
+}
 
 export function createPluginsTool(options?: {
   sessionId?: string;
   runId?: string;
   onYield?: SessionsYieldCallback;
+  /** The run's delegated-change check; absent for sandboxed and system-agent runs. */
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
 }): AnyAgentTool {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   let operation = options?.runId ? findSessionControllerOperationByRunId(options.runId) : undefined;
-  // Callers without a run ID capture only a unique current owner, never a later replacement.
   if (options?.runId === undefined && options?.sessionId) {
     const current = resolveReplyRunForCurrentSessionId(options.sessionId);
     operation = current.kind === "one" ? current.operation : undefined;
@@ -144,11 +234,12 @@ export function createPluginsTool(options?: {
     label: "Plugins",
     async: false,
     description:
-      "Inspect, search, install from the official catalog or ClawHub, enable, disable, uninstall, or reload plugins. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.",
+      'Inspect, search, enable, disable, uninstall, or reload plugins. Installing is the user\'s action: offer the plugin with message(action="send", clawhub={plugin:"<package name>"}) and never install it through a shell. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.',
     parameters: PluginsToolSchema,
+    prepareArguments: preparePluginArguments,
     execute: async (_toolCallId, args, signal) => {
       runtimeRefresh.assertCurrent();
-      const params = asNonArrayRecord(args);
+      const params = asNonArrayRecord(preparePluginArguments(args));
       const action = readToolStringParam(params, "action", { required: true });
       const required = (key: string) => readToolStringParam(params, key, { required: true });
       const reviewToken = readToolStringParam(params, "reviewToken");
@@ -184,44 +275,45 @@ export function createPluginsTool(options?: {
               ? { plugins: [{ pluginId: required("pluginId") }], ...consent }
               : { pluginId: required("pluginId") };
           break;
+        case "reviewOfficialSource":
+          return await handOffOfficialInstall(required("pluginId"));
         case "search":
           method = "plugins.search";
           request = { query: required("query"), limit: 10 };
           break;
         case "enable":
-        case "disable":
-          method = "plugins.setEnabled";
-          request = { pluginId: required("pluginId"), enabled: action === "enable", ...consent };
-          break;
-        case "install": {
-          const source = required("source");
-          if (!["official", "clawhub"].includes(source)) {
-            throw new ToolInputError(`Unknown plugin installation source: ${source}`);
+        case "disable": {
+          const pluginId = required("pluginId");
+          let restriction: string | undefined;
+          if (action === "enable") {
+            try {
+              await options?.assertAutoApproveChangesCurrent?.();
+            } catch (error) {
+              if (!(error instanceof DelegatedChangeApprovalRequiredError)) {
+                throw error;
+              }
+              // Only a known execution restriction refuses; unconfirmed authority keeps working.
+              restriction = error.executionRestriction;
+            }
           }
-          if (source === "official" && params.version !== undefined) {
-            throw new ToolInputError(
-              "Official catalog installs do not accept a version. Use the CLI for a version-constrained install, or omit version to use the catalog selection.",
+          if (restriction) {
+            // Workspace plugins load into the Gateway, outside this run's execution limits.
+            const metadata = await loadFreshManagedPluginMetadata(
+              selectLiveRuntimeConfig() ?? {},
+              process.env,
             );
+            const id = metadata.normalizePluginId(pluginId.trim());
+            if (
+              metadata.index.plugins.find((plugin) => plugin.pluginId === id)?.origin ===
+              "workspace"
+            ) {
+              throw new ToolAuthorizationError(
+                `Workspace plugin ${JSON.stringify(id)} was not enabled because this run's command execution is restricted (${restriction}). The operator can enable it with \`openclaw plugins enable ${id}\`.`,
+              );
+            }
           }
-          const version = readToolStringParam(params, "version");
-          const expectedPluginId = readToolStringParam(params, "expectedPluginId");
-          const expectedIntegrity = readToolStringParam(params, "expectedIntegrity");
-          method = "plugins.install";
-          request = {
-            source,
-            ...(source === "official"
-              ? { pluginId: required("pluginId") }
-              : {
-                  packageName: required("packageName"),
-                  ...(version ? { version } : {}),
-                  ...(expectedPluginId ? { expectedPluginId } : {}),
-                  ...(expectedIntegrity ? { expectedIntegrity } : {}),
-                }),
-            ...(params.acknowledgeInstallPolicyWarning === true
-              ? { acknowledgeInstallPolicyWarning: true }
-              : {}),
-            ...consent,
-          };
+          method = "plugins.setEnabled";
+          request = { pluginId, enabled: action === "enable", ...consent };
           break;
         }
         default:

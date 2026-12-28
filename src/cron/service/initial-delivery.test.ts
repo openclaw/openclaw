@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cronTestDeps, cronTestInput } from "../service.fixture-builders.test-support.js";
 import { CronService } from "../service.js";
 import { setupCronServiceSuite } from "../service.test-harness.js";
 import type { CronJob, CronJobCreate } from "../types.js";
@@ -9,15 +9,13 @@ function createInput(
   sessionTarget: CronJobCreate["sessionTarget"],
   payload: CronJobCreate["payload"] = { kind: "agentTurn", message: "hello" },
 ): CronJobCreate {
-  return {
+  return cronTestInput({
     name: "initial delivery",
-    enabled: true,
-    schedule: { kind: "every", everyMs: 60_000 },
     sessionTarget,
     wakeMode: "now",
     failureAlert: false,
     payload,
-  };
+  });
 }
 
 it.each([
@@ -36,14 +34,7 @@ describe("CronService initial delivery", () => {
   let cron: CronService;
   beforeEach(async () => {
     const { storePath } = await makeStorePath();
-    cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      storePath,
-      cronEnabled: true,
-      log: logger,
-      enqueueSystemEvent: vi.fn(),
-      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-    });
+    cron = new CronService(cronTestDeps({ storePath, log: logger, nowMs: undefined }));
     await cron.start();
   });
   afterEach(() => cron.stop());

@@ -79,15 +79,22 @@ registerNewSessionSetupEnglish();
 function submitNewSession(
   options: NewSessionComposerOptions,
   textarea: NewSessionComposerTextarea,
+  background = false,
 ) {
+  if (textarea.slashMenu.state.pendingSkillPick) {
+    return;
+  }
   textarea.emojiMenu.close();
   textarea.mentionMenu.close();
   textarea.skillMenu.reset();
   textarea.slashMenu.reset();
-  options.onSubmit();
+  if (background) {
+    options.onBackgroundSubmit?.();
+  } else {
+    options.onSubmit();
+  }
 }
 
-/** Draft message box styled as the chat composer shell so both pickers match. */
 function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessionComposerTextarea) {
   const { attachmentDraft, context } = options;
   const readSignal = attachmentDraft.reads.readSignal;
@@ -108,6 +115,14 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments: options.deviceEnvironments,
+    commitDraft: (next) => {
+      const mentions = options.getMentions?.() ?? options.mentions;
+      options.onInput(
+        next,
+        mentions?.length ? updateHumanMentions(options.message, next, mentions) : undefined,
+      );
+    },
     resolveArgOptions: (command) => command.argOptions ?? [],
     runCommand: () => submitNewSession(options, textarea),
     canRun: (inline) => !inline,
@@ -143,9 +158,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       return;
     }
     const hasSubmitModifier = event.metaKey || event.ctrlKey;
-    // While plain Enter sends, the modified chord starts in the background like
-    // the command palette. A modifier-enter preference keeps it for Send, so
-    // Shift selects the background start there.
     const isBackgroundShortcut = hasSubmitModifier && (event.shiftKey || !options.requiresModifier);
     const background = Boolean(!event.altKey && isBackgroundShortcut && options.onBackgroundSubmit);
     if (!background && (event.shiftKey || (options.requiresModifier && !hasSubmitModifier))) {
@@ -155,18 +167,9 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       event.preventDefault();
       return;
     }
-    // A reasoned gate consumes the press and reveals its explanation.
-    // Only silent gates (busy button, empty draft) keep Enter native.
     if (options.canSubmit || options.submitDisabledReason !== undefined) {
       event.preventDefault();
-      if (background) {
-        textarea.skillMenu.reset();
-        textarea.slashMenu.reset();
-        textarea.mentionMenu.close();
-        options.onBackgroundSubmit?.();
-      } else {
-        submitNewSession(options, textarea);
-      }
+      submitNewSession(options, textarea, background);
     }
   };
   const updateEmojiMenu = (
@@ -294,8 +297,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
 }
 
-// Gate rendering, not a shared pending promise: drafts retired before idle
-// must not leave lazy read callbacks retaining their DOM. Admission stays warm.
 const [petAdmitted, admitPet] = createSignal(false);
 const LobsterPet = lazy(() => import("../../components/lobster-pet.tsx"), {
   export: "LobsterPet",
@@ -306,7 +307,6 @@ const ChatInviteAccess = lazy(() => import("../chat/components/chat-invite-acces
 
 type NewSessionComposerFrame = ReturnType<typeof prepareComposer>;
 
-/** The draft-keyed field owns its editor/history; same-draft updates retain both. */
 function NewSessionComposerInput(props: {
   options: NewSessionComposerOptions;
   frame: NewSessionComposerFrame;
@@ -472,7 +472,6 @@ export function NewSessionComposer(props: {
   });
   const frame = createMemo(() => prepareComposer(options(), textarea));
   const placeholder = createComposerPlaceholder(options, textarea);
-  // The textarea owner retires stale command requests and closes menus when its scope changes.
   createEffect(
     () =>
       [
@@ -550,7 +549,10 @@ export function NewSessionComposer(props: {
             "agent-chat__input--dictating": options().dictationActive,
           },
         ]}
-        onOpenclaw-composer-dismiss-invocations={() => {
+        onOpenclaw-composer-dismiss-invocations={(event) => {
+          if (textarea.slashMenu.state.pendingSkillPick) {
+            textarea.slashMenu.dismiss(event.detail);
+          }
           textarea.mentionMenu.close();
           textarea.emojiMenu.dismiss(textarea.getTextarea());
           options().onChange();
@@ -704,13 +706,25 @@ export function NewSessionComposer(props: {
                 actions = element;
               }}
             >
-              {options().voiceControl}
+              <Show when={options().voiceControl} keyed>
+                {(VoiceControl) => (
+                  <VoiceControl
+                    recordingControls={
+                      options().nativeTerminal ? undefined : frame().attachmentProps
+                    }
+                  />
+                )}
+              </Show>
               <Show when={!options().dictationActive}>
                 <Show
                   when={options().onStartTalk}
                   fallback={
                     <StartControl
-                      options={options()}
+                      options={{
+                        ...options(),
+                        canSubmit:
+                          options().canSubmit && !textarea.slashMenu.state.pendingSkillPick,
+                      }}
                       onSubmit={() => submitNewSession(options(), textarea)}
                     />
                   }

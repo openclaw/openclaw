@@ -48,7 +48,7 @@ vi.mock("../../config/io.js", () => ({
 const { createGatewayHookDispatcher } = await import("./hooks.js");
 let dispatch: ReturnType<typeof createGatewayHookDispatcher>["dispatchAgentHook"];
 
-const payload = (wakeMode: HookPayload["wakeMode"] = "now"): HookPayload => ({
+const payload = (wakeMode: HookPayload["wakeMode"]): HookPayload => ({
   message: "test message",
   name: "Email",
   effectiveAgentId: "main",
@@ -70,10 +70,7 @@ const globalConfig = (systemAgentId: "main" | "work", includeMain = true): OpenC
   session: { scope: "global" },
 });
 
-async function startGatedRun(
-  result: "success" | "failure",
-  wakeMode: "now" | "next-heartbeat" = "now",
-) {
+async function startGatedRun(result: "success" | "failure", wakeMode: "now" | "next-heartbeat") {
   const gate = createDeferred();
   const started = createDeferred();
   runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {

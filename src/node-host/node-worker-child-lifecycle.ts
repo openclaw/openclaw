@@ -307,6 +307,7 @@ export class NodeWorkerChildLifecycle {
           active.idleRetention,
           Boolean(params.assertWorkspaceCurrent),
           true,
+          true,
         ),
       );
     } catch (error) {
@@ -396,6 +397,7 @@ export class NodeWorkerChildLifecycle {
           routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
+          true,
           true,
         ),
       );

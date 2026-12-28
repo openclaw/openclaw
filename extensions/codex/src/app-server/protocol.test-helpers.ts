@@ -1,4 +1,3 @@
-// Codex plugin module provides compact protocol fixtures for app-server tests.
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 
 export function itemNotification(

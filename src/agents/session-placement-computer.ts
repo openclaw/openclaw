@@ -17,7 +17,6 @@ const placementComputer = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PlacementComputerContext>(),
 );
 
-/** Absence means ordinary node routing; null explicitly withholds an unavailable placed desktop. */
 export function resolveSessionPlacementComputer(run: OperationalRunInstanceRef | undefined) {
   const context = placementComputer.getStore();
   return context
@@ -27,7 +26,6 @@ export function resolveSessionPlacementComputer(run: OperationalRunInstanceRef |
     : undefined;
 }
 
-/** Select policy facts without opening a transport or activating a dormant sandbox. */
 export function resolveSessionPlacementSandboxToolPolicy(
   policy: SandboxToolPolicy | undefined,
   scope: { runId?: string; agentId?: string },

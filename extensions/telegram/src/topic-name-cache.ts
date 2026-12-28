@@ -198,7 +198,6 @@ export async function recordTopicCreation(
 ): Promise<void> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  // A late creation service message must not undo a subsequent rename or close.
   const patch = state.store.has(cacheKey(chatId, threadId))
     ? { creatorUserId: creation.creatorUserId }
     : { ...creation, closed: false };

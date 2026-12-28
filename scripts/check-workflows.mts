@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Uses qualified installed tools, otherwise falls back to pinned hooks where
-// possible, then runs repo-specific workflow guards.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,8 +6,6 @@ import { join } from "node:path";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const PRE_COMMIT_VERSION = "4.7.0";
-// pre-commit 4.7.0 declares requires-python >=3.10, so an older interpreter only
-// fails after a venv build and a network pip install.
 const PRE_COMMIT_PYTHON_FLOOR = "3.10";
 const WORKFLOW_DIR = ".github/workflows";
 
@@ -23,8 +19,6 @@ function hasPinnedActionlint(): boolean {
   if (result.error || result.status !== 0) {
     return false;
   }
-  // Released 1.7.12 can deadlock on Darwin. Only reuse the Go build of our CI
-  // pin; release and unknown local builds do not establish that fix's presence.
   const version = result.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "";
   const revision = /^v\d+\.\d+\.\d+-\d+\.\d{14}-([a-f0-9]{12})$/u.exec(version)?.[1];
   if (revision === ACTIONLINT_REVISION.slice(0, 12)) {
@@ -97,8 +91,6 @@ function runGoActionlint(files: string[]): boolean {
       ["install", `github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_REVISION}`],
       { stdio: "inherit", env: { ...process.env, GOBIN: binDir } },
     );
-    // An unavailable pin can still use a cached hook. Lint diagnostics must stay
-    // terminal, so acquisition and execution cannot share a go run exit status.
     if (installed.error || installed.status !== 0) {
       return false;
     }

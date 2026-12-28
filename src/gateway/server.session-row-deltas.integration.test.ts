@@ -343,18 +343,18 @@ test("capable and legacy sockets produce identical session payloads and consumer
   const drain = async (sockets = [capable.ws, legacy.ws, roster.ws]) => {
     await flushPendingSessionsChangedEvents(kernel.gatewayRequestContext);
     await drainSessionEventPublications(projection);
-    // Replies order each socket's already handed-off event frames before comparison.
     for (const ws of sockets) {
       await request(ws, "sessions.list", { agentId: "main", rowMode: "sidebar" });
     }
   };
   await drain();
+  // Legacy encoding is the baseline here, so it requests the bodies capable exact observers get.
+  await request(capable.ws, "sessions.subscribe");
+  await request(legacy.ws, "sessions.subscribe", { includeMessageBodies: true });
   for (const { ws } of [capable, legacy]) {
-    await request(ws, "sessions.subscribe");
     await request(ws, "sessions.messages.subscribe", { key });
   }
   await request(roster.ws, "sessions.subscribe");
-  // Every exact kind retains bodies, including independently identified observers.
   for (const [depth, childKey] of keys.slice(0, -1).entries()) {
     await request(capable.ws, "sessions.messages.subscribe", {
       key: childKey,
@@ -412,7 +412,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
           expect(streams[1]?.filter((frame) => frame.event === "session.message")).toHaveLength(13);
           await request(roster.ws, "sessions.subscribe", { includeMessageBodies: true });
           fullBodiesFrom = expectDefined(streams[1], "legacy stream").length;
-          // A regular roster subscription must not reset the plugin preference.
           await request(roster.ws, "sessions.subscribe");
         }
         const target = await sessionTarget(childKey);
@@ -454,7 +453,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
               }),
             },
           ];
-          // This tests individual message bodies; bursts intentionally coalesce into a reset.
           for (const message of messages) {
             let received: Promise<unknown> | undefined;
             await persistSessionTranscriptTurn(target, {
@@ -530,7 +528,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
       completed.resolve();
     }
   });
-  // Both recipient projections must observe the same producer clock, as one publication does.
   const producerClock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   await request(capable.ws, "chat.send", {
     sessionKey: key,
@@ -563,7 +560,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
   });
   const { createSessionRowDeltaConsumers } =
     await import("../../ui/src/test-helpers/session-row-delta-consumers.ts");
-  // Receipt sampling belongs to each UI owner; both streams observe the same client clock.
   const clientClock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   const consumers = await Promise.all(
     [0, 1].map(() => createSessionRowDeltaConsumers(structuredClone(initialRows), key)),
@@ -608,7 +604,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
         completeRosterMessages += 1;
       }
       if (omittedRosterMessages === 1) {
-        // Decoding preserves the full envelope, independent of object property order.
         expect({
           ...decoded,
           seq: original.seq,
@@ -745,7 +740,6 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
     const emit = async (
       entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
       hidden = false,
-      waitForReceipt = true,
     ) => {
       let seen: Promise<unknown> | undefined;
       const { sessionEntry } = await persistSessionTranscriptTurn(target, {
@@ -754,16 +748,12 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
         messages: [entry],
         onMessageCommitted: ({ messageId }) => {
           commits.push({ id: messageId, at: performance.now(), hidden });
-          if (waitForReceipt) {
-            const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
-            seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
-            void seen.catch(() => undefined);
-          }
+          const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
+          seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
+          void seen.catch(() => undefined);
         },
       });
-      if (waitForReceipt) {
-        await expectDefined(seen, "committed transcript update");
-      }
+      await expectDefined(seen, "committed transcript update");
       return expectDefined(sessionEntry, "committed session row").updatedAt;
     };
     await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
@@ -802,7 +792,6 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
               }),
             },
         hidden,
-        step === 5,
       );
     }
     emitAgentEvent({
@@ -882,3 +871,79 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
   );
   expect(rosterChangeFrames).toHaveLength(roster.length * keys.length);
 }, 45_000);
+
+test("roster frames omit custom bodies unless the client subscribed exactly or requested bodies", async () => {
+  const key = "agent:main:roster-custom-bodies";
+  const clients = await Promise.all([
+    harness.openClient(),
+    harness.openClient(),
+    harness.openClient(),
+  ]);
+  onTestFinished(async () => {
+    await Promise.all(clients.map(({ ws }) => closeSessionRowSocket(ws)));
+  });
+  const [roster, full, exact] = clients.map(({ ws }) => ws) as [WebSocket, WebSocket, WebSocket];
+  await request(roster, "sessions.create", { key });
+  await Promise.all([
+    request(roster, "sessions.subscribe"),
+    request(full, "sessions.subscribe", { includeMessageBodies: true }),
+    // The Android open chat sends this exact subscription.
+    request(exact, "sessions.messages.subscribe", {
+      key,
+      agentId: "main",
+      subscriptionId: "android-chat",
+    }),
+  ]);
+  const target = await sessionTarget(key);
+  const deliver = async (
+    entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
+  ) => {
+    let seen: Promise<{ payload?: unknown }[]> | undefined;
+    await persistSessionTranscriptTurn(target, {
+      touchSessionEntry: true,
+      runId: "roster-custom-run",
+      messages: [entry],
+      onMessageCommitted: ({ messageId }) => {
+        seen = Promise.all(
+          [roster, full, exact].map((ws) =>
+            onceMessage(
+              ws,
+              (frame) =>
+                frame.event === "session.message" && frame.payload?.messageId === messageId,
+            ),
+          ),
+        );
+        void seen.catch(() => undefined);
+      },
+    });
+    return (await expectDefined(seen, "session.message deliveries")).map(({ payload }) =>
+      expectDefined(asOptionalRecord(payload), "session.message payload"),
+    );
+  };
+  const custom = await deliver({
+    eventId: "roster-custom-nested",
+    message: createNestedToolActivity({
+      runId: "roster-custom-run",
+      scopeId: "roster-custom-scope",
+      afterEntryId: null,
+      startOrder: 0,
+      parentToolCallId: "roster-custom-call",
+      toolCallId: "roster-custom-call-nested",
+      toolName: "read",
+      input: { path: "fixture.txt" },
+      result: { content: textContent("Synthetic nested output.") },
+      isError: false,
+      startedAt: Date.now(),
+      timestamp: Date.now(),
+    }),
+  });
+  expect(custom[0]).not.toHaveProperty("message");
+  expect(custom[0]).toMatchObject({ sessionKey: key });
+  for (const payload of custom.slice(1)) {
+    expect(payload.message).toMatchObject({ role: "custom" });
+  }
+  const [rosterUser] = await deliver(
+    transcriptEvent("roster-custom-user", "user", textContent("Synthetic question")),
+  );
+  expect(rosterUser?.message).toMatchObject({ role: "user" });
+});

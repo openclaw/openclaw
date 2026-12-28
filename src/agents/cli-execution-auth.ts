@@ -1,6 +1,3 @@
-/**
- * Auth-profile forwarding shared by normal and narrow CLI-backed agent runs.
- */
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -29,10 +26,6 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
 }
 
-/**
- * Preserve the session account unless the user selects another or it was removed.
- * A user-locked profile must fail closed rather than run as another user.
- */
 export function selectCliExecutionAuthProfile(params: {
   cliExecutionProvider: string;
   authProfileProvider: string;
@@ -69,8 +62,6 @@ export function selectCliExecutionAuthProfile(params: {
       : undefined;
   const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
-    // Preserve an explicit native choice separately from missing credentials so callers
-    // can authorize an account transition without forwarding a stored credential.
     return { kind: "native", profileId: nativeProfileId };
   }
   const canonicalProvider = resolveCliRuntimeCanonicalProvider({

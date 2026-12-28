@@ -1,7 +1,3 @@
-// Session input lifecycle through a real Gateway process: steering into the active run,
-// queued followups, Stop, recovery compaction and cross-session delivery. Scenarios drive
-// public RPCs and assert what the model received, which runs executed, the persisted
-// transcript and pending inputs. Only the model is scripted.
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
@@ -45,7 +41,6 @@ describe("session input lifecycle", () => {
     async () => {
       const session = gateway.session();
       const correctionText = "Use the revised figures instead.";
-      // The run works through real tool boundaries until the model receives the correction.
       const work = workUntilSeen(correctionText, "Revised figures used.");
       gateway.model.script(work.turn);
       const original = await session.send("Summarize the original figures.");
@@ -83,7 +78,6 @@ describe("session input lifecycle", () => {
       expect(finalText(await session.chat(queued.runId))).toContain(
         "Your message is queued for a new turn",
       );
-      // Queued work waits: the active run's model request is still the only one.
       expect(session.requests()).toHaveLength(1);
 
       first.release();
@@ -157,7 +151,6 @@ describe("session input lifecycle", () => {
       expect(stopped.aborted).toBe(true);
       expect(stopped.runIds.toSorted()).toEqual([original.runId, queued.runId].toSorted());
       first.release();
-      // Each input ends with a visible outcome; neither is left waiting.
       for (const runId of [original.runId, queued.runId]) {
         expect(await session.wait(runId)).toMatchObject({ status: "error" });
         expect(session.chatStates(runId).at(-1)).toBe("aborted");
@@ -196,7 +189,6 @@ describe("session input lifecycle", () => {
       const note = `Coordination note (${mode}).`;
       const peerTask = `Peer task (${mode}).`;
       const requesterTask = `Requester task (${mode}).`;
-      // Followup leaves the active peer run alone; steer joins it at a tool boundary.
       const held = mode === "followup" ? gateway.held("Peer finished its own work.") : undefined;
       const work = mode === "steer" ? workUntilSeen(note, "Peer used the note.") : undefined;
       gateway.model.route(
@@ -250,7 +242,6 @@ describe("session input lifecycle", () => {
         expect(deliveries(peer, note).filter((count) => count > 0)).toEqual([1]);
       }
       expect((await peer.history()).pendingInputs).toMatchObject({ total: 0 });
-      // Peer replies stay in the peer session instead of starting a new requester turn.
       expect(requester.executedRuns()).toEqual([requesterRun.runId]);
       expect(roleTexts(await requester.history(), "user")).toEqual([requesterTask]);
     },
@@ -263,7 +254,6 @@ describe("session input lifecycle", () => {
       const parent = gateway.session();
       const childTask = "Child task: report the inventory count.";
       let spawned: unknown;
-      // The parent's requests also quote the child task, so its route is registered first.
       gateway.model.route(
         "Delegate the inventory count.",
         async (_request, response) =>
@@ -282,7 +272,6 @@ describe("session input lifecycle", () => {
       const announcement = await parent.finalReply("The child counted 42 items.");
       expect(await parent.wait(announcement)).toMatchObject({ status: "ok" });
       expect(parent.executedRuns()).toEqual([run.runId, announcement]);
-      // The child's result first reaches the parent in the announcement's request.
       expect(deliveries(parent, "Inventory count: 42.")).toEqual([0, 0, 1]);
       const history = await parent.history();
       expect(roleTexts(history, "assistant").filter(Boolean)).toEqual([
@@ -307,7 +296,6 @@ describe("session input lifecycle", () => {
           writeToolCall(response, "sessions_spawn", { task: childTask, mode: "run" }),
         async (_request, response) => replyText(response, "Delegated the summary."),
         announcementHeld.turn,
-        // Whether the message joins the announcement or runs after it, it is answered once.
         reply("Ticket 7 is most urgent."),
       );
       gateway.model.route(childTask, reply("Three open tickets; ticket 7 is blocking."));
@@ -336,14 +324,10 @@ describe("session input lifecycle", () => {
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
-      // Two long answers. The next request is priced from the last reported usage, so each
-      // answer reports its request's size, as a provider does; the third request then
-      // exceeds the 128k-token window while the second stays under the threshold.
       for (const n of [1, 2]) {
         gateway.model.script(async (request, response) => {
           const inputTokens = Math.ceil(JSON.stringify(request).length / 4);
           writeOpenAiResponsesText(response, {
-            // Varied text: a repeated run would stop as degenerate output.
             text: `Long answer ${n} ${randomBytes(225_000).toString("hex")}`,
             messageId: `long-answer-${n}`,
             responseId: `long-answer-${n}`,
@@ -360,14 +344,11 @@ describe("session input lifecycle", () => {
       );
       const run = await session.send("This question no longer fits.");
 
-      // The user gets the clear overflow error once.
       expect(await session.wait(run.runId)).toMatchObject({
         status: "error",
         error: CONTEXT_OVERFLOW_ERROR_MESSAGE,
       });
       expect(session.chatStates(run.runId).filter((state) => state === "error")).toHaveLength(1);
-      // One compaction: two cold checkpoint attempts, each with its one regeneration. The
-      // turn is never sent or retried.
       expect(gateway.model.summaryRequests - summaryRequests).toBe(4);
       expect(session.requests()).toHaveLength(agentRequests);
       expect(session.compaction(run.runId)).toEqual([
@@ -376,14 +357,11 @@ describe("session input lifecycle", () => {
       ]);
     },
   );
-  // Last: when this contract breaks, the downgraded correction later runs as its own
-  // turn, which would otherwise surface as unscripted requests in unrelated scenarios.
   it(
     "delivers a correction sent during recovery compaction to the same run once",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
-      // Real turns build older history that recovery compaction can summarize.
       for (const n of [1, 2, 3, 4]) {
         gateway.model.script(reply(`Earlier answer ${n} ${"r".repeat(4_096)}`));
         const earlier = await session.send(`Earlier question ${n} ${"u".repeat(4_096)}`);

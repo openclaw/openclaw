@@ -12,8 +12,6 @@ const SOURCE_EXTENSIONS = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
 const compareStrings = (left: string, right: string) => left.localeCompare(right);
 
 function listWorktreeAdditionalCandidates(root: string) {
-  // Git grep trusts index kinds/flags and skips symlinks. Read those paths and
-  // non-ignored untracked sources ourselves to preserve the whole-worktree check.
   const entries = execFileSync(
     "git",
     [
@@ -89,8 +87,6 @@ export function collectLintDisableDirectives(source: string, sourceFile: ts.Sour
 }
 
 function listSuppressionCandidates(root: string, staged: boolean) {
-  // Search tracked sources in the selected snapshot before reading and parsing them.
-  // Bound parallel reads so this small guard does not oversubscribe other local checks.
   const result = spawnSync(
     "git",
     [
@@ -129,7 +125,6 @@ export function collectBlanketLintDisables(root = process.cwd(), staged = false)
     .filter((filePath) => staged || fs.existsSync(path.join(root, filePath)));
   const stagedSources = staged ? loadRatchetSources(root, governedPaths) : undefined;
   const allRules: string[] = [];
-  // Small batches amortize native snapshot reloads while keeping peak RSS near a one-file scan.
   const batchSize = 2;
   for (let offset = 0; offset < governedPaths.length; offset += batchSize) {
     const sources = governedPaths

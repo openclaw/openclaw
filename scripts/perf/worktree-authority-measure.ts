@@ -1,9 +1,3 @@
-/**
- * Run in each checkout with node --expose-gc --import ./scripts/tsx.mjs.
- * capture <new-fixture-dir> <workspace> <frames.v8> [synthetic-shared-db]
- * measures a synthetic minute of real registry writes and saves native frames.
- * replay <frames.v8>... measures MessagePort receive in the supplied arm order.
- */
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -78,7 +72,6 @@ async function capture(stateDir: string, workspace: string, output: string, seed
   const repoRoot = path.join(workspace, "repository");
   const now = 1_800_000_000_000;
   const idFor = (index: number) => `synthetic-worktree-${index}`;
-  // Exercise empty, small, and larger manifests without assuming Team's distribution.
   const manifests = [0, 12, 12, 48, 256].map((count) =>
     Array.from({ length: count }, (_, index) => `provisioned/runtime/checks/input-${index}.json`),
   );
@@ -128,7 +121,6 @@ async function capture(stateDir: string, workspace: string, output: string, seed
     for (let index = 0; index < 600; index++) {
       await insertAt(index);
     }
-    // A settled session may carry snapshot metadata rather than just its original path ledger.
     for (let index = 1; index < 600; index += 4) {
       await update(env, idFor(index), {
         provisionedState: pathsFor(index).map((file) => ({ path: file, mode: 0o644, chunks: 1 })),

@@ -47,7 +47,6 @@ export async function processDiscordVoiceSegment(
     !entry.captureOnly &&
     entry.sessionLifecycle.status === "active" &&
     params.isConversationCurrent();
-  // Recording owns STT; conversation authorization cannot hold the recording queue.
   const ingress = params.resolveIngressContext().catch((error: unknown) => {
     logger.warn(`discord voice: conversation authorization failed: ${formatErrorMessage(error)}`);
     return null;
@@ -97,8 +96,6 @@ export async function processDiscordVoiceSegment(
     recording?.capture.onBatchUnavailable?.();
     return { status: "unavailable" };
   }
-  // Known omitted input cannot become a partial command. Completed silent input
-  // remains empty, including CLI success without text and successful fallback.
   if (processing === "omitted") {
     return { status: "excluded" };
   }
@@ -186,7 +183,6 @@ export async function respondToDiscordVoiceTranscript(
   const voiceReplyAudio = await synthesizeVoiceReplyAudio({
     cfg: params.cfg,
     override: params.discordConfig.voice?.tts,
-    // A queued reply must finish its provider request without waiting for the player.
     buffered: Boolean(entry.playbackQueue),
     replyText,
     speakerLabel: ingress.speakerLabel,
@@ -213,7 +209,6 @@ export async function respondToDiscordVoiceTranscript(
     voiceReplyAudio.mode === "stream"
       ? voiceReplyAudio.release
       : () => unlinkIfExists(voiceReplyAudio.audioPath);
-  // Synthesis can settle after leave; release before the playback queue gets ownership.
   if (entry.sessionLifecycle.status === "stopped") {
     await releaseAudio?.();
     return;

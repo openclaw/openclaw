@@ -1,4 +1,3 @@
-/** Seeds compaction counts in test session stores. */
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 

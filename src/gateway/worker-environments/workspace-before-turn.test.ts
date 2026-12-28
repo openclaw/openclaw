@@ -33,7 +33,10 @@ import { withStagedWorkerWorkspaceResult } from "./workspace-result-staging.js";
 beforeEach(setupWorkerTurnLauncherTest);
 afterEach(cleanupWorkerTurnLauncherTest);
 
-async function fixture(quiescenceError?: Error) {
+async function fixture(
+  quiescenceError?: Error,
+  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+) {
   const local = path.join(root, "gateway");
   const remote = path.join(root, "worker");
   await fs.mkdir(local);
@@ -60,7 +63,6 @@ async function fixture(quiescenceError?: Error) {
   const base = await capture(local);
   const manifests = new Map([[base.manifestRef, base.manifest]]);
   let failPublication = false;
-  // The transport exchanges real snapshots and bytes; production reconciliation owns merging.
   const tunnel: WorkerWorkspaceTunnelHandle = {
     environmentId: ENVIRONMENT_ID,
     ownerEpoch: OWNER_EPOCH,
@@ -115,12 +117,15 @@ async function fixture(quiescenceError?: Error) {
       });
     },
   };
-  await seedActivePlacement("worker-turn", remote, base.manifestRef);
+  await seedActivePlacement(executionMode, remote, base.manifestRef);
   const workspaceOperations = createWorkerWorkspaceOperationCoordinator();
   const claim = (id: string) =>
     placements.claimTurn({
       ...sessionTarget,
-      owner: { kind: "worker", environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH },
+      owner:
+        executionMode === "remote-exec"
+          ? { kind: "local" as const, environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH }
+          : { kind: "worker" as const, environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH },
       claimId: id,
       runId: id,
     });
@@ -266,4 +271,16 @@ it("classifies an offline node during input refresh while retaining recovery cus
   const [pending] = await placements.listPendingWorkspaceResultsAsync();
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
   expect(pending?.recoveryRequestedAtMs).toEqual(expect.any(Number));
+});
+
+it("releases a Gateway-owned turn without failing its placement when the node is offline before execution", async () => {
+  const f = await fixture(new WorkerTunnelOwnerDisconnectedError(), "remote-exec");
+  const claim = await f.claim("offline-gateway-turn");
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerRunnerUnavailableError",
+    code: "runner-offline",
+  });
+  expect(placements.validateTurnClaim(claim)).toBe(false);
+  expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 });

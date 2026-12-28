@@ -14,7 +14,6 @@ export function resolveVoiceResponseModel(params: {
 } {
   const modelRef = params.voiceConfig.responseModel;
   if (!modelRef) {
-    // An unset responseModel inherits the call agent's model like every other agent turn.
     const configured = resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
     if (!configured) {
       throw new Error(
@@ -26,7 +25,6 @@ export function resolveVoiceResponseModel(params: {
   const slashIndex = modelRef.indexOf("/");
 
   return {
-    // A legacy bare model id keeps the core bare-id provider.
     provider:
       slashIndex === -1 ? params.agentRuntime.defaults.provider : modelRef.slice(0, slashIndex),
     model: slashIndex === -1 ? modelRef : modelRef.slice(slashIndex + 1),

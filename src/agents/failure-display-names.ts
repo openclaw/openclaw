@@ -1,4 +1,3 @@
-/** Display names for the provider and model named in a failed-reply notice. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   findConfiguredProviderModel,
@@ -12,7 +11,6 @@ import {
 } from "../plugins/plugin-metadata-snapshot.runtime.js";
 import { resolveAuthoredProviderDisplayName } from "./provider-display-name.js";
 
-/** A failed reply reads the selected route's names without starting discovery. */
 export function resolveFailureDisplayNames(params: {
   cfg: OpenClawConfig | undefined;
   provider?: string;
@@ -43,7 +41,6 @@ export function resolveFailureDisplayNames(params: {
         provider,
         model,
       );
-      // Configuration can default a missing name to the id.
       modelName = row && row.name !== row.id ? row.name : undefined;
     }
     return {

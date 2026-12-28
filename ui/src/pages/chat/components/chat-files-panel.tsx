@@ -66,7 +66,6 @@ let filesPanelSequence = 0;
 const hostedTabNotifiers = new WeakMap<HTMLElement, () => void>();
 const FILE_COLUMN_MIN_WIDTH = 176;
 
-/** The workspace owns tab order and selection; this view retains retiring app DOM. */
 export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
   "openclaw-chat-files-panel",
   (props, host) => {
@@ -80,7 +79,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
       });
     let contentElement!: HTMLDivElement;
     let catalog!: HTMLDivElement;
-    // Local geometry survives file navigation, but not a change of session.
     const [treeWidth, setTreeWidth] = createSignal(() => {
       void props.sessionKey;
       return 240;
@@ -188,7 +186,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
     );
     let browseAction!: HTMLButtonElement;
     const showBrowser = () => props.onSelect(null);
-    // The hosted header moves this action outside the panel's delegated event root.
     const browseClick = nativeListener("click", showBrowser);
     <button
       ref={[(element) => (browseAction = element), browseClick]}
@@ -306,7 +303,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
               }
               prop:measureSize={() => contentElement.clientWidth}
               onResize={(event: CustomEvent<{ splitRatio: number }>) => {
-                // Resize is direct manipulation; the existing tree toggle restores its own motion.
                 contentElement.dataset.treeMotion = "instant";
                 const ratio =
                   getComputedStyle(contentElement).direction === "rtl"
@@ -363,7 +359,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
                   }
                   return value.kind === "loading" ? undefined : value;
                 };
-                // App views and other tabs without an admitted read mount synchronously.
                 return pending ? pending.then(resolved) : resolved();
               });
               return (

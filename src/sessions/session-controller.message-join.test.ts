@@ -175,7 +175,7 @@ it.each<[string, Outcome, JoinCase?]>([
   ],
   [
     "linked requester with changed model",
-    "deferred",
+    "accepted",
     { crossSurface: "incoming", mismatch: "model" },
   ],
   ["shared owner is not personal identity", "deferred", { crossSurface: "shared" }],
@@ -303,7 +303,10 @@ it.each<[string, Outcome, JoinCase?]>([
         profileId: "join-owner",
         scopes: ["operator.admin"],
         gatewayAccessGrant: null,
-        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: {} }),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { allow: [`${run.run.provider}/${run.run.model}`] },
+        }),
       });
       const sharedRevocation = new AbortController();
       let sharedCapture: PreparedGatewayOperatorRunAuthority | undefined;
@@ -517,6 +520,18 @@ it.each<[string, Outcome, JoinCase?]>([
           });
         }
         let currentEntry = entry;
+        if (c.mismatch === "model") {
+          const updated = await patchSessionEntryCore(address, () => ({
+            providerOverride: incoming.run.provider,
+            modelOverride: incoming.run.model,
+            modelOverrideSource: "user",
+            modelSelectionLocked: true,
+          }));
+          if (!updated) {
+            throw new Error("Expected the saved model selection to change");
+          }
+          currentEntry = updated;
+        }
         if (c.profile === "legacy-pin" || c.profile === "legacy-auto") {
           currentEntry = {
             ...entry,
@@ -639,8 +654,6 @@ it.each<[string, Outcome, JoinCase?]>([
             kind: "continuation",
             caller,
             config: incoming.run.config,
-            selectedRoute: { provider: incoming.run.provider, model: incoming.run.model },
-            fallbackAvailability: { kind: "none_configured", source: "inherited" },
             executionSelection: c.sessionOnly
               ? captureReplySessionExecutionSelection({
                   config: cfg,
@@ -657,9 +670,6 @@ it.each<[string, Outcome, JoinCase?]>([
           c.linkedBot
         ) {
           expect(joined).toMatchObject({ kind: "deferred", reason: "requester-mismatch" });
-        }
-        if (c.crossSurface === "incoming" && c.mismatch === "model") {
-          expect(joined).toMatchObject({ kind: "deferred", reason: "model-fallback-changed" });
         }
         if (c.stored === "settings") {
           expect(joined).toMatchObject({

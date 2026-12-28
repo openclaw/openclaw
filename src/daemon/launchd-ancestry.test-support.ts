@@ -1,4 +1,6 @@
 import "./launchd-fs.mocks.test-support.js";
+import fsSync from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -101,6 +103,37 @@ export function setGatewayPlist(
   environment?: Record<string, string>,
 ) {
   return setLaunchAgentPlist(ENV, "ai.openclaw.gateway", programArguments, environment);
+}
+
+export function setRemovalLaunchAgent(
+  env = ENV,
+  label = "ai.openclaw.gateway",
+  programArguments = [
+    "/usr/bin/node",
+    path.join(state.fsRoot, "package", "openclaw.mjs"),
+    "gateway",
+  ],
+  environment: Record<string, string> = {
+    HOME: env.HOME!,
+    OPENCLAW_PROFILE: env.OPENCLAW_PROFILE ?? "default",
+  },
+) {
+  const root = path.join(state.fsRoot, "package");
+  fsSync.mkdirSync(root, { recursive: true });
+  fsSync.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
+  fsSync.writeFileSync(path.join(root, "openclaw.mjs"), "");
+  state.printOutput = [
+    "state = running",
+    "pid = 4242",
+    `program = ${programArguments[0]}`,
+    "arguments = {",
+    ...programArguments.map((arg) => `\t${arg}`),
+    "}",
+    "environment = {",
+    ...Object.entries(environment).map(([key, value]) => `\t${key} => ${value}`),
+    "}",
+  ].join("\n");
+  return setLaunchAgentPlist(env, label, programArguments, environment);
 }
 
 export function expectServiceCalls(...commands: (string | string[])[]) {

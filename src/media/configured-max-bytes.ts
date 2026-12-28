@@ -12,17 +12,10 @@ import { MEDIA_MAX_BYTES } from "./store.js";
 import { formatExactMediaSize } from "./store.shared.js";
 
 const MB = 1024 * 1024;
-/** Native local audio/video displayed by webchat is streamed, independently of channel caps. */
 export const WEBCHAT_LOCAL_MEDIA_MAX_BYTES = 4 * 1024 * MB;
 const TELEGRAM_DEFAULT_MEDIA_MAX_MB = 100;
-/**
- * Holds the largest raw image a supported model returns: Gemini "4K" at 5632x3072 is 51.9 MB as
- * uncompressed RGB, which bounds an opaque PNG; transparent gpt-image output tops out at 3840x2160
- * RGBA (33.2 MB). Measured Gemini 4K photo PNGs were 27-29 MiB.
- */
 const GENERATED_IMAGE_DOWNLOAD_MAX_BYTES = 64 * MB;
 
-/** Returns the configured media cap, falling back to the media-core per-kind default. */
 export function resolveGeneratedMediaMaxBytes(
   cfg: OpenClawConfig | undefined,
   kind: Extract<MediaKind, "audio" | "image" | "video">,
@@ -33,10 +26,6 @@ export function resolveGeneratedMediaMaxBytes(
     : maxBytesForKind(kind);
 }
 
-/**
- * Bounds a provider's download of generated images. Persistence re-encodes oversized images to
- * the media cap, so this guards memory only and never drops below the configured cap.
- */
 export function resolveGeneratedImageDownloadMaxBytes(cfg: OpenClawConfig | undefined) {
   return Math.max(resolveGeneratedMediaMaxBytes(cfg, "image"), GENERATED_IMAGE_DOWNLOAD_MAX_BYTES);
 }
@@ -80,7 +69,6 @@ function readConfiguredChannelMediaMaxMb(params: {
     : undefined;
 }
 
-/** Reads channel/account media caps from raw channel config without requiring typed account schemas. */
 export function resolveChannelAccountMediaMaxMb(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -97,20 +85,12 @@ function mbToBytes(mb: number | undefined): number | undefined {
 
 export type ChannelMediaLimit = {
   maxBytes: number;
-  /** Which setting decided the cap; `platform` is the channel's declared platform limit. */
   source: "account" | "channel" | "agent" | "platform" | "default";
-  /** The config key an operator sets to change this cap. */
   configKey: string;
   channel: string;
   accountId?: string;
 };
 
-/**
- * Owns the byte cap for media a channel account downloads. Order: account `mediaMaxMb`, channel
- * `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's declared platform limit, then the core
- * default. Reads the current runtime config on each call so a config change applies to the next
- * download without a channel restart.
- */
 export function resolveChannelMediaLimit(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -149,10 +129,6 @@ export function resolveChannelMediaLimit(params: {
   return { ...base, maxBytes: MEDIA_MAX_BYTES, source: "default", configKey: channelKey };
 }
 
-/**
- * Explains a file over the cap: the sender's remedy first, then the operator setting, or that the
- * platform itself refuses larger files.
- */
 export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): string {
   const size = formatExactMediaSize(limit.maxBytes);
   if (limit.source === "platform") {
@@ -161,10 +137,6 @@ export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): strin
   return `larger than the ${size} limit; send a smaller file or share it another way, or an operator can raise ${limit.configKey}`;
 }
 
-/**
- * Staging follows explicit admission limits without lowering the existing floor. Reads the current
- * runtime config so a limit raised during a turn applies to its next staged file.
- */
 export function resolveStagedInputMaxBytes(
   inputCfg: OpenClawConfig,
   channel?: string,
@@ -182,7 +154,6 @@ export function resolveStagedInputMaxBytes(
   );
 }
 
-/** Resolves the byte cap for staging an outbound reply's media from its configured channel/account, agent, or Telegram default. */
 export function resolveOutboundMediaMaxBytes(params: {
   cfg: OpenClawConfig;
   channel?: string | null;

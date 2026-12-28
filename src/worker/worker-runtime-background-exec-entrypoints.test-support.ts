@@ -1,4 +1,3 @@
-// Separate crash-test processes share one invocation's compiled runtime graph.
 const currentModuleUrl = import.meta.url;
 
 export const workerBackgroundExecEntrypoints = {

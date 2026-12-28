@@ -1,4 +1,3 @@
-// Memory Core plugin module implements memory tool manager mock behavior.
 import type {
   MemoryReadResult,
   MemorySearchDeadlineControlOptions,

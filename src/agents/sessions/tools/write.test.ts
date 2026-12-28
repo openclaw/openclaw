@@ -1,5 +1,3 @@
-// Write tool tests cover session path resolution and post-write recovery when
-// remote or sandbox operations fail after persisting content.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -68,7 +66,6 @@ describe("write tool", () => {
   });
 
   it("keeps the original abort when the file already matched before execution", async () => {
-    // Matching pre-existing content is not proof this call wrote successfully.
     const filePath = await createTempPath(undefined, "finished\n");
     const controller = new AbortController();
     controller.abort();

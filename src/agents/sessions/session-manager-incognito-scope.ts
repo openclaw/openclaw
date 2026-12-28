@@ -53,7 +53,6 @@ const activeMemoryBindings = new AsyncLocalStorage<
   ReadonlyMap<object, ActiveSessionManagerMemoryBinding>
 >();
 
-/** Accepted nested writes borrow the phase handle while the outer operation drains. */
 export function withSessionManagerMemoryBinding<T>(
   manager: object,
   binding: ActiveSessionManagerMemoryBinding,
@@ -107,8 +106,6 @@ function retainAcquisition(
   return {
     ...binding,
     getMemoryIncarnation: () => (database.kind === "memory" ? database.incarnation : undefined),
-    // Storage retains the owner factory, not a live manager handle. A new caller lifetime
-    // lets this manager survive release of the caller that originally opened it.
     acquire: (_create, lifetime) =>
       storage.acquire(
         sessionKey,
@@ -202,7 +199,6 @@ export function observeSessionManagerMemoryTarget(
   }
 }
 
-/** Managers retain owner acquisition, never an unreleased actor handle. */
 export function installSessionManagerIncognitoBinding(
   manager: object,
   binding: SessionManagerMemoryBinding | undefined,
@@ -247,7 +243,6 @@ export async function withSessionManagerMemoryActor<T>(
   }
 }
 
-/** Refuse synchronous incognito persistence before local mutation or SQLite access. */
 export function prepareSessionManagerSync(
   method: string,
   target: SessionTranscriptRuntimeTarget | undefined,

@@ -37,6 +37,7 @@ export function createChatPageNavigationContext() {
     placementStartup: { get: vi.fn(() => null), subscribe: () => () => undefined },
     agents: { state: { agentsList: { defaultId: "main", mainKey: "main" } } },
     gateway: {
+      connection: { gatewayUrl: "ws://localhost:18789" },
       snapshot: { hello: null },
       setSessionKey: vi.fn(),
       subscribe: () => () => undefined,
@@ -130,7 +131,6 @@ export function stubMatchMedia(matches: boolean) {
   );
 }
 
-/** Settles the bridge and the page-owned Solid projection without a browser timer. */
 export async function settleChatPage(
   page: HTMLElementTagNameMap["openclaw-chat-page"],
 ): Promise<void> {

@@ -7,12 +7,14 @@ import {
   registerAgentDatabaseReaderCloser,
 } from "../../infra/agent-database-readers.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   enableNodeSqliteKyselyStatementCache,
 } from "../../infra/kysely-sync.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
@@ -56,7 +58,6 @@ export function closeAuthProfileReadDatabase(databasePath: string): void {
   }
   clearTimeout(entry.idleTimer);
   entry.idleTimer = undefined;
-  // Failed closes remain owned so scoped disposal can retain the root and retry.
   authProfileReadDatabases.delete(pathname);
   if (authProfileReadDatabases.size === 0) {
     unregisterReadHandleExitClose?.();
@@ -64,7 +65,6 @@ export function closeAuthProfileReadDatabase(databasePath: string): void {
   }
 }
 
-/** Internal lifecycle close for scoped or all process-local pooled auth-profile readers. */
 export function closeAuthProfileReadPool(scope?: AuthProfileReadPoolCloseScope): void {
   if (scope?.kind === "database") {
     closeAuthProfileReadDatabase(scope.databasePath);
@@ -101,7 +101,6 @@ function armReadHandleIdleClose(pathname: string, entry: AuthProfileReadHandle):
       try {
         closeAuthProfileReadDatabase(pathname);
       } catch (error) {
-        // Retain native custody and retry at the same bounded idle interval.
         timer.refresh();
         process.emitWarning(`Failed to close idle auth profile reader: ${String(error)}`, {
           type: "AuthProfileReadPoolError",
@@ -160,8 +159,6 @@ export function acquireAuthProfileReadDatabase(
   if (cached) {
     closeAuthProfileReadDatabase(resolvedPath);
   }
-  // A failed candidate close must be retried before another handle is opened.
-  // This bounds custody to the pool plus one unadmitted candidate.
   for (const [pendingPath, entry] of inspection ? [] : authProfileReadDatabases) {
     if (!entry.ready) {
       closeAuthProfileReadDatabase(pendingPath);
@@ -172,10 +169,16 @@ export function acquireAuthProfileReadDatabase(
     db = openReadOnlyDatabase(resolvedPath, {
       timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     });
-  } catch {
+  } catch (error) {
+    if (
+      collectNestedErrorCandidates(error).some(
+        (failure) => failure instanceof SqliteSnapshotCleanupError,
+      )
+    ) {
+      throw error;
+    }
     return isMissingDatabasePath(resolvedPath) ? { status: "missing" } : { status: "unreadable" };
   }
-  // The worker validates identity before transferring rows; native open also binds its own file.
   const candidate: AuthProfileReadHandle = { db, identity: expectedIdentity, ready: false };
   if (!inspection) {
     authProfileReadDatabases.set(resolvedPath, candidate);
@@ -192,9 +195,7 @@ export function acquireAuthProfileReadDatabase(
       schema?.userVersion,
     );
     readable = true;
-  } catch {
-    // Invalid readers are disposed below, where native close failures propagate.
-  }
+  } catch {}
   const closeCandidate = () =>
     inspection ? db.close() : closeAuthProfileReadDatabase(resolvedPath);
   if (!readable) {

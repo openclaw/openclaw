@@ -22,8 +22,6 @@ export type XaiXSearchOptions = {
   enableVideoUnderstanding?: boolean;
 };
 
-// OpenClaw's to_date names the last included day; xAI applies to_date as an exclusive bound
-// (https://docs.x.ai/developers/tools/x-search), so send the following UTC day.
 function toXaiExclusiveToDate(toDate: string): string {
   const next = new Date(`${toDate}T00:00:00Z`);
   next.setUTCDate(next.getUTCDate() + 1);

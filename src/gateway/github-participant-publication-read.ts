@@ -9,7 +9,6 @@ type Request = Pick<
   "client" | "context" | "signal" | "sessionMutationAuthorization"
 >;
 
-/** Only exact-session participant publication can use the retained principal instead of a human socket. */
 export async function prepareParticipantPublicationRead(
   options: Request,
   params: { sessionKey: string; agentId?: string },

@@ -21,7 +21,6 @@ import * as baileys from "./session.runtime.js";
 
 vi.mock("./session.runtime.js", () => createMockBaileys().mod);
 
-// Public test-only proxy identity, distinct from the trusted upload origin.
 const proxyCertificate = `-----BEGIN CERTIFICATE-----
 MIIBjzCCATagAwIBAgIUKxluVZ59XWOYKMJjWHTyIb5BuWUwCgYIKoZIzj0EAwIw
 FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MDkyNzE4NDgzOFoYDzIxMjYwOTAz

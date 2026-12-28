@@ -1,8 +1,3 @@
-/**
- * Compact tool error summary types.
- *
- * Stores failure metadata used by transcripts, retry behavior, and mutation recovery logic.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 
 export type ProcessTerminalDiagnostic = {
@@ -19,10 +14,8 @@ export type ProcessTerminalDiagnostic = {
 
 export type ToolErrorSummary = {
   toolName: string;
-  /** The catalog tool a Tool Search dispatcher called; warnings name it instead of the dispatcher. */
   dispatchedToolName?: string;
   executionStarted?: boolean;
-  /** The call named no tool this run has, so no later call can share its tool identity. */
   unknownTool?: true;
   meta?: string;
   errorCode?: string;
@@ -38,7 +31,6 @@ export type ToolErrorSummary = {
 
 const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash", "node_exec", "gateway_exec", "sandbox_exec"]);
 
-/** Detects shell-execution tools that share retry and mutation semantics. */
 export function isExecLikeToolName(toolName: string): boolean {
   return EXEC_LIKE_TOOL_NAMES.has(normalizeOptionalLowercaseString(toolName) ?? "");
 }
@@ -49,7 +41,6 @@ export function hasTerminalControlCharacter(value: string): boolean {
   return /\p{Cc}/u.test(value);
 }
 
-/** Accepts only the compact single-line diagnostic produced below. */
 export function readToolValidationErrorSummary(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -65,7 +56,6 @@ export function readToolValidationErrorSummary(value: unknown): string | undefin
   return summary;
 }
 
-/** Builds a static diagnostic from typed pre-execution validation provenance. */
 export function createToolValidationErrorSummary(toolName: string): string | undefined {
   if (hasTerminalControlCharacter(toolName)) {
     return undefined;
@@ -79,10 +69,6 @@ export function createToolValidationErrorSummary(toolName: string): string | und
   );
 }
 
-/**
- * Returns only a boundary-prepared validation summary. Raw validator messages
- * stay private because paths and custom messages can contain model input.
- */
 export function summarizeToolValidationError(summary: ToolErrorSummary): string | undefined {
   return readToolValidationErrorSummary(summary.validationErrorSummary);
 }

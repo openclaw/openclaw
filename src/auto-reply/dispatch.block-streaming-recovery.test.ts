@@ -4,13 +4,10 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { setSessionMcpRuntimeScheduler } from "../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { model as createModelFixture } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -283,7 +280,7 @@ it.for([
       setRuntimeConfigSnapshot(cfg);
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfg));
       let blocks = 0;
-      const blockStarted = createDeferred();
+      const blockStarted = createTestCheckpoint();
       const releaseBlock = createDeferred();
       const noSend = new PlatformMessageNotDispatchedError("channel rejected the continuation", {
         cause: new Error("transport unavailable before send"),
@@ -390,10 +387,7 @@ it.for([
           | ReturnType<typeof dispatchInboundMessageWithBufferedDispatcher>
           | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(blockStarted.promise, dispatch, "first transport start"),
-            signal,
-          );
+          await blockStarted.waitBefore(dispatch, "first transport start", signal);
           otherDispatch = dispatchInboundMessageWithBufferedDispatcher({
             ...dispatchParams,
             ctx: {

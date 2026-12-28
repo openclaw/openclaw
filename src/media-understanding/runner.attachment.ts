@@ -1,5 +1,6 @@
 import { ok } from "@openclaw/normalization-core/result";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
+import { formatModelDecisionLabel } from "../../packages/media-understanding-common/src/format.js";
 import type {
   MediaAttachment,
   MediaAttachmentDisposition,
@@ -11,6 +12,7 @@ import { isProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { logWarn } from "../logger.js";
 import {
   failedAttachmentDisposition,
   readAudioApiKeyFailure,
@@ -18,6 +20,39 @@ import {
 import { assertMediaExecutionCurrent } from "./provider-execution.js";
 import type { ResolvedMediaModelEntry } from "./resolve.js";
 import { buildModelDecision, runCliEntry, runProviderEntry } from "./runner.entries.js";
+
+function describeModelDecision(decision: MediaUnderstandingModelDecision): string {
+  return formatModelDecisionLabel(decision) ?? decision.type;
+}
+
+function describeFailureCategory(error: unknown): string {
+  if (
+    isProviderAuthError(error) ||
+    (error instanceof Error && error.message.startsWith("No credentials found for profile"))
+  ) {
+    return "missing auth";
+  }
+  const disposition = failedAttachmentDisposition(error);
+  if (disposition.kind === "failed" && disposition.status !== undefined) {
+    return `HTTP ${disposition.status}`;
+  }
+  const exitCode =
+    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return typeof exitCode === "number" ? `exit ${exitCode}` : "failed";
+}
+
+function warnEarlierFailures(
+  capability: string,
+  chosen: MediaUnderstandingModelDecision,
+  failedEntries: string[],
+): void {
+  if (failedEntries.length === 0) {
+    return;
+  }
+  logWarn(
+    `media-understanding: ${capability} used ${describeModelDecision(chosen)} after earlier entries failed: ${failedEntries.join("; ")}`,
+  );
+}
 
 export async function runAttachmentEntries(
   params: Omit<
@@ -38,8 +73,8 @@ export async function runAttachmentEntries(
   const { entries, capability } = params;
   const attachmentIndex = params.attachment.index;
   const attempts: MediaUnderstandingModelDecision[] = [];
+  const failedEntries: string[] = [];
   let processing: MediaAttachmentProcessing = "omitted";
-  // The first failure is the one the operator summary reports, so the marker keeps the same one.
   let failed: MediaAttachmentDisposition | undefined;
   const recordFailure = async (
     entry: MediaUnderstandingModelConfig,
@@ -58,9 +93,16 @@ export async function runAttachmentEntries(
     failed ??= provider
       ? { kind: "failed", apiKeyRequired: provider }
       : failedAttachmentDisposition(error);
-    attempts.push(
-      buildModelDecision({ entry, entryType, outcome: "failed", reason: String(error) }),
-    );
+    const decision = buildModelDecision({
+      entry,
+      entryType,
+      outcome: "failed",
+      reason: String(error),
+    });
+    attempts.push(decision);
+    if (!params.automaticAudio) {
+      failedEntries.push(`${describeModelDecision(decision)} (${describeFailureCategory(error)})`);
+    }
   };
   for await (const candidate of entries) {
     const { entry } = candidate;
@@ -82,7 +124,6 @@ export async function runAttachmentEntries(
         continue;
       }
       const result = attempt.value;
-      // Successful empty CLI/API output was processed; unavailable auth was not.
       processing = "completed";
       if (result?.text) {
         const decision = buildModelDecision({ entry, entryType, outcome: "success" });
@@ -96,6 +137,7 @@ export async function runAttachmentEntries(
         if (result.observedBackend) {
           decision.observedBackend = result.observedBackend;
         }
+        warnEarlierFailures(capability, decision, failedEntries);
         attempts.push(decision);
         return { output: result, attempts, processing };
       }

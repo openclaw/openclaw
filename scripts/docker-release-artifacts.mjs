@@ -131,8 +131,6 @@ function isDockerReleaseArtifactName(name, sourceSha) {
 export function preparedDockerEvidenceFromFullRelease({ manifest, sourceSha, runId, runAttempt }) {
   const evidenceProducer = releaseEvidenceProducerTuple(manifest);
   const prepared = manifest.publicationArtifacts?.docker;
-  // Historical successful FRV manifests did not prepare publication images.
-  // Their recovery route invokes the same preparation owner before publishing.
   if (prepared === undefined) {
     return null;
   }
@@ -142,8 +140,6 @@ export function preparedDockerEvidenceFromFullRelease({ manifest, sourceSha, run
       String(evidenceProducer.runAttempt) === String(runAttempt),
     "Docker qualification does not match the selected full release run.",
   );
-  // FRV authorizes the release; its recorded producer owns the immutable bytes.
-  // Parent retries retain that producer's run and attempt.
   requireValue(
     typeof prepared?.preparedRunId === "string" &&
       POSITIVE_INTEGER.test(prepared.preparedRunId) &&
@@ -179,7 +175,6 @@ export function validateDockerReleaseIdentity({
   return { ...policy, baseTag };
 }
 
-/** Verify the OCI closure before smoke testing or registry writes. */
 export async function verifyDockerReleaseLayout({
   directory,
   architecture,
@@ -292,8 +287,6 @@ done
 
 function smokeImage(directory, architecture, variant, configDigest) {
   const image = `openclaw-release-smoke:${architecture}-${variant}`;
-  // Only the smoke copy enters Docker's single-image store. The OCI artifact
-  // retains the original index, SBOM, and provenance for digest-preserving promotion.
   run(
     "skopeo",
     [
@@ -429,6 +422,28 @@ export function sealDockerRelease({
     isDockerReleaseArtifactName(artifactName, context.sourceSha),
     "Invalid Docker preparation artifact name.",
   );
+  requireValue(
+    POSITIVE_INTEGER.test(String(checkRunId)),
+    "Missing Docker seal check-run identity.",
+  );
+  const currentAttemptJobs = jobsForAttempt(
+    context.repository,
+    context.producer.runId,
+    context.producer.runAttempt,
+    readApi,
+  );
+  const sealJobs = currentAttemptJobs.filter(
+    (job) =>
+      job.check_run_url ===
+      `https://api.github.com/repos/${context.repository}/check-runs/${checkRunId}`,
+  );
+  requireValue(
+    sealJobs.length === 1 &&
+      (sealJobs[0].name === SEAL_JOB_NAME || sealJobs[0].name.endsWith(` / ${SEAL_JOB_NAME}`)),
+    "Cannot resolve the exact Docker seal job.",
+  );
+  const sealJob = sealJobs[0];
+  const invocationPrefix = sealJob.name.slice(0, -SEAL_JOB_NAME.length);
   const architectures = ARCHITECTURES.map((architecture) => {
     const metadata = readJson(path.join(metadataDirectory, `${architecture}.json`));
     for (const key of Object.keys(context).filter((contextKey) => contextKey !== "producer")) {
@@ -447,15 +462,19 @@ export function sealDockerRelease({
       `Docker ${architecture} producer mismatch.`,
     );
     requireValue(metadata.architecture === architecture, "Docker architecture metadata mismatch.");
-    const expectedJobName = `Prepare Docker images (${architecture})`;
-    const producerJobs = jobsForAttempt(
-      context.repository,
-      context.producer.runId,
-      metadata.producer.runAttempt,
-      readApi,
-    ).filter(
+    const expectedJobName = `${invocationPrefix}Prepare Docker images (${architecture})`;
+    const attemptJobs =
+      metadata.producer.runAttempt === context.producer.runAttempt
+        ? currentAttemptJobs
+        : jobsForAttempt(
+            context.repository,
+            context.producer.runId,
+            metadata.producer.runAttempt,
+            readApi,
+          );
+    const producerJobs = attemptJobs.filter(
       (job) =>
-        (job.name === expectedJobName || job.name.endsWith(` / ${expectedJobName}`)) &&
+        job.name === expectedJobName &&
         String(job.run_id) === context.producer.runId &&
         String(job.run_attempt) === metadata.producer.runAttempt &&
         job.status === "completed" &&
@@ -485,28 +504,9 @@ export function sealDockerRelease({
       images: metadata.images,
     };
   });
-  requireValue(
-    POSITIVE_INTEGER.test(String(checkRunId)),
-    "Missing Docker seal check-run identity.",
-  );
-  const jobs = jobsForAttempt(
-    context.repository,
-    context.producer.runId,
-    context.producer.runAttempt,
-    readApi,
-  ).filter(
-    (job) =>
-      job.check_run_url ===
-      `https://api.github.com/repos/${context.repository}/check-runs/${checkRunId}`,
-  );
-  requireValue(
-    jobs.length === 1 &&
-      (jobs[0].name === SEAL_JOB_NAME || jobs[0].name.endsWith(` / ${SEAL_JOB_NAME}`)),
-    "Cannot resolve the exact Docker seal job.",
-  );
   const manifest = {
     ...context,
-    producer: { ...context.producer, jobId: String(jobs[0].id), jobName: jobs[0].name },
+    producer: { ...context.producer, jobId: String(sealJob.id), jobName: sealJob.name },
     artifactName,
     architectures,
   };
@@ -687,8 +687,6 @@ export async function verifyDockerReleaseProducer(
       `repos/${repository}/actions/runs/${producer.runId}/attempts/${producer.runAttempt}`,
     );
     verifyDockerProducerRun(preparedRun, manifest, producer.runAttempt);
-    // Failed publication may reuse its own successful seal; unrelated publishers
-    // still require a successful producer parent, even when that run is retried.
     const resumingOwnPublication =
       producer.runId === publisherRunId &&
       currentAttempt === publisherRunAttempt &&
@@ -703,8 +701,6 @@ export async function verifyDockerReleaseProducer(
       "Historical Docker producer did not qualify for this publication.",
     );
   }
-  // Preparation linkage belongs to its recorded attempt; a publisher-only retry
-  // need not list that completed reusable workflow in its current attempt.
   requireValue(
     producer.preparationWorkflowRef === `${repository}/${WORKFLOW_PATH}@${fullRef}` &&
       (workflowPath === WORKFLOW_PATH ||
@@ -727,8 +723,6 @@ export async function verifyDockerReleaseProducer(
       sealJob.head_sha === toolingSha,
     "Exact Docker preparation job has not completed successfully.",
   );
-  // Standalone refresh and focused-beta keep their workflow/ancestry contract. Candidate publication
-  // must carry the authenticated owner callback, never reconstruct it from JSON.
   /** @type {() => void} */
   let revalidateAuthority;
   if (fullReleaseManifest) {
@@ -865,7 +859,6 @@ export async function publishDockerRelease({
   promote = promoteDockerChannel,
 }) {
   const prepared = [];
-  // Verify every payload before the first registry mutation, including siblings.
   for (const entry of manifest.architectures) {
     for (const image of entry.images) {
       const directory = path.join(payloadDirectory, entry.artifact.name, image.variant);

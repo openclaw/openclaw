@@ -59,7 +59,6 @@ describe("cron form validation", () => {
       activeHoursEnd: "25:00",
       activeHoursTimezone: "Invalid/Timezone",
     });
-    // Unnamed automations are named by the Gateway from their prompt.
     expect(errors.name).toBeUndefined();
     expect(errors.cronExpr).toBe("cron.errors.cronExprRequired");
     expect(errors.payloadText).toBe("cron.errors.agentMessageRequired");

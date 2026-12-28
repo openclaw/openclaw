@@ -24,7 +24,6 @@ export const modelCatalogOperations = {
         db,
         REMOTE_MODEL_CATALOG_STATE_KEY,
         (current) => {
-          // A fetch may finish behind a newer CLI or Gateway refresh. Compare under the lock.
           if (
             current &&
             current.source_url === row.source_url &&
@@ -53,7 +52,6 @@ export const modelCatalogOperations = {
         (stored) => {
           let current = stored;
           if (current == null) {
-            // Adopt older snapshots only into this reader generation; keep their original bytes.
             const legacyJson =
               readConfigMachineStateRowInDatabase(db, PREVIOUS_REMOTE_MODEL_CATALOG_STATE_KEY)
                 ?.value_json ??

@@ -1,7 +1,3 @@
-/**
- * ACPX process ownership checks and cleanup. The reaper only terminates
- * OpenClaw-owned wrapper trees after validating paths, packages, and lease ids.
- */
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,8 +17,6 @@ const OPENCLAW_PLUGIN_DEPS_MARKER = "/plugin-runtime-deps/";
 const ACPX_PROCESS_LIST_TIMEOUT_MS = 2_000;
 const OWNED_ACP_PACKAGE_NAMES = [
   CODEX_ACP_PACKAGE,
-  // Shipped Zed adapter processes can survive a gateway upgrade. Keep cleanup
-  // recognition until their OpenClaw-owned wrapper/process tree is gone.
   LEGACY_CODEX_ACP_PACKAGE,
   "@zed-industries/codex-acp-darwin-arm64",
   "@zed-industries/codex-acp-darwin-x64",
@@ -42,8 +36,6 @@ const PLUGIN_DEPS_CODEX_PACKAGE_NAMES = [
   "@openai/codex-win32-arm64",
   "@openai/codex-win32-x64",
 ];
-// Codex app-server is also owned by the native Codex plugin. Recognize its
-// package only inside ACPX's isolated plugin-runtime-deps tree.
 const ACP_PACKAGE_MARKERS = [
   ...OWNED_ACP_PACKAGE_NAMES.map((packageName) => `/node_modules/${packageName}/`),
   ...PLUGIN_DEPS_CODEX_PACKAGE_NAMES.map((packageName) => `/node_modules/${packageName}/`),
@@ -108,7 +100,6 @@ function commandMentionsGeneratedWrapper(command: string): boolean {
 
 function commandContainsExactWrapperPath(command: string, wrapperPath: string): boolean {
   const expectedPath = normalizePathLike(wrapperPath);
-  // Process display paths can contain spaces and literal quote characters.
   return new RegExp(`(?:^|[\\s"'])${escapeRegExp(expectedPath)}(?=$|[\\s"'])`).test(
     normalizePathLike(command),
   );
@@ -123,12 +114,10 @@ function wrapperPathBelongsToRoot(wrapperPath: string, wrapperRoot: string): boo
   );
 }
 
-/** Check whether a command references an OpenClaw-generated ACPX wrapper path. */
 export function isOpenClawLeaseAwareAcpxProcessCommand(params: {
   command: AcpxAgentCommand | undefined;
   wrapperRoot?: string;
 }): boolean {
-  // Inspect literal paths; rendering argv would JSON-escape Windows separators.
   const command = normalizePathLike(
     Array.isArray(params.command) ? params.command.join(" ") : (params.command ?? ""),
   );
@@ -163,7 +152,6 @@ function liveCommandMatchesLeaseIdentity(params: {
   );
 }
 
-/** Check whether a command is owned by OpenClaw ACPX runtime packages or wrappers. */
 function isOpenClawOwnedAcpxProcessCommand(params: {
   command: string | undefined;
   wrapperRoot?: string;
@@ -299,9 +287,7 @@ async function terminatePids(
     try {
       process.kill(pid, "SIGTERM");
       terminated.push(pid);
-    } catch {
-      // The process may already be gone.
-    }
+    } catch {}
   }
   if (terminated.length === 0) {
     return terminated;
@@ -312,15 +298,12 @@ async function terminatePids(
     if (isPidAlive(pid)) {
       try {
         process.kill(pid, "SIGKILL");
-      } catch {
-        // Best-effort cleanup only.
-      }
+      } catch {}
     }
   }
   return terminated;
 }
 
-/** Terminate one validated OpenClaw-owned ACPX wrapper process tree. */
 export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
   rootPid?: number;
   rootCommand?: string;
@@ -346,9 +329,6 @@ export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
   }
 
   const listedTree = collectProcessTree(processes, rootPid);
-  // Session-store PIDs are stale data. If the live process table cannot prove
-  // that this PID still belongs to an OpenClaw-owned wrapper, fail closed to
-  // avoid killing an unrelated process after PID reuse.
   if (listedTree.length === 0) {
     return { terminatedPids: [], skippedReason: "unverified-root" };
   }
@@ -385,7 +365,6 @@ export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
   };
 }
 
-/** Recover a pending lease by matching its exact live wrapper identity. */
 export async function cleanupOpenClawOwnedAcpxPendingLease(params: {
   leaseId: string;
   gatewayInstanceId: string;
@@ -434,7 +413,6 @@ export async function cleanupOpenClawOwnedAcpxPendingLease(params: {
   };
 }
 
-/** Reap orphaned OpenClaw-owned ACPX wrapper trees during runtime startup. */
 export async function reapStaleOpenClawOwnedAcpxOrphans(params: {
   wrapperRoot: string;
   assertCurrent?: () => void;
@@ -451,18 +429,12 @@ export async function reapStaleOpenClawOwnedAcpxOrphans(params: {
   const orphans = processes.filter(
     (processInfo) =>
       processInfo.ppid === 1 &&
-      // Lease-aware wrapper roots are recovered one lease at a time. This
-      // temporary marker fallback remains only for direct agents and
-      // reparented descendants that upstream acpx cannot identify yet.
       !readAcpxProcessLeaseIdentity(processInfo.command) &&
       isOpenClawOwnedAcpxProcessCommand({
         command: processInfo.command,
         wrapperRoot: params.wrapperRoot,
       }),
   );
-  // Startup reaping starts from currently visible orphan roots and then expands
-  // each tree, so adapter grandchildren do not survive as fresh orphans after
-  // the wrapper root exits.
   const orphanTrees = orphans.map((orphan) => collectProcessTree(processes, orphan.pid));
   const pids = uniquePids(orphanTrees.flatMap((tree) => tree.toReversed()));
   return {

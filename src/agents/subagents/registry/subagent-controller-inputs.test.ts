@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
@@ -18,8 +18,10 @@ import { resetSessionControllerStateForTest } from "../../../sessions/session-li
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import * as announce from "../../announce-idempotency.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
+import { captureExecRequestSubagentSelection } from "./subagent-control-scope.js";
 import {
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
@@ -71,7 +73,6 @@ function reserve(
       storeScope: scope.storePath ?? storePath,
       sessionKey,
       agentId: scope.agentId ?? "main",
-      // Unrelated requester keys must not alias the same physical session.
       incarnation: `requester-session:${sessionKey}`,
     }),
   });
@@ -89,21 +90,31 @@ afterEach(async () => {
   resetSessionControllerStateForTest();
 });
 
-it("retires only the exact legacy completion source in its physical requester", () => {
-  const entry = child({ generation: undefined });
-  const completionId = "subagent-completion:child-a:0";
-  const unrelated = [
-    reserve("subagent-completion:other-child:4"),
-    reserve("subagent-completion:child-a:3"),
-    reserve(completionId, { storePath: "/private/tmp/other/sessions.json" }),
-    reserve(completionId, { sessionKey: "other-requester" }),
-    reserve(completionId, { agentId: "research" }),
-  ];
-  expect(hasInput(entry)).toBe(false);
+it.each(["completion", "correction"] as const)(
+  "retires only the exact %s source in its physical requester",
+  (kind) => {
+    const entry = child({
+      generation: undefined,
+      ...(kind === "correction" ? { lateExecCompletion: { runId: "command-result" } } : {}),
+    });
+    const completionId =
+      kind === "correction"
+        ? "subagent-completion:child-a:0:late-exec:command-result"
+        : "subagent-completion:child-a:0";
+    const unrelated = [
+      reserve("subagent-completion:other-child:4"),
+      reserve("subagent-completion:child-a:0:late-exec:other-result"),
+      reserve("subagent-completion:child-a:3"),
+      reserve(completionId, { storePath: "/private/tmp/other/sessions.json" }),
+      reserve(completionId, { sessionKey: "other-requester" }),
+      reserve(completionId, { agentId: "research" }),
+    ];
+    expect(hasInput(entry)).toBe(false);
 
-  const exact = reserve(completionId);
-  expectRetired(entry, exact, ...unrelated);
-});
+    const exact = reserve(completionId);
+    expectRetired(entry, exact, ...unrelated);
+  },
+);
 
 it.each(["default", "custom", "memory"] as const)(
   "retires a real completion reservation with its %s requester store",
@@ -136,7 +147,6 @@ it.each(["default", "custom", "memory"] as const)(
         expect(input.target?.storeScope).toBe(layout === "memory" ? physicalStore : logicalStore);
         expect(hasInput(entry)).toBe(true);
         const target = expectDefined(input.target, "Requester reservation target");
-        // A later binding can change the mailbox observation, but not this source's store.
         bindSessionControllerEntryTarget(
           input.mailbox.owner,
           captureSessionTarget({ ...target, physicalStorePath: physicalStore + ".other" }),
@@ -182,6 +192,45 @@ it("lets a restart resume claim the requester ahead of a competing child complet
       inputs.push(expectDefined(await completion, "Child completion reservation"));
     }
   });
+});
+
+it("derives one announcement ID per batch during selection and none during retirement", () => {
+  const ids = ["child-".repeat(48), "sibling"] as const;
+  for (const runId of [ids[0], "other", ids[1]]) {
+    subagentRuns.set(
+      runId,
+      child({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterStorePath: undefined,
+        requesterSettleWake: pendingWake(runId === "other" ? [runId] : [...ids]),
+      }),
+    );
+  }
+  const key = `requester-settle:main:global:${ids.join(",")}:yield-4`;
+  const other = reserve("requester-settle:main:global:other:yield-4");
+  const exact = reserve(key);
+  const requesterTurnRunId = announce.buildAnnounceIdempotencyKey(key);
+  using derive = vi.spyOn(announce, "buildAnnounceIdempotencyKey");
+  const { runs } = captureExecRequestSubagentSelection({
+    cfg: {},
+    controller: {
+      controllerSessionKey: requesterKey,
+      controllerAgentId: "main",
+      callerSessionKey: requesterKey,
+      callerIsSubagent: false,
+      controlScope: "children",
+    },
+    requesterTurnRunId,
+    owners: [],
+  });
+  expect(runs.map((run) => run.runId)).toEqual(ids);
+  expect(derive).toHaveBeenCalledTimes(2);
+  derive.mockClear();
+  runs.forEach(retireInputs);
+  expect(exact.abortSignal.aborted).toBe(true);
+  expect(other.abortSignal.aborted).toBe(false);
+  expect(derive).not.toHaveBeenCalled();
 });
 
 const batchIds = ["child-a", "child-b", "child-c"];

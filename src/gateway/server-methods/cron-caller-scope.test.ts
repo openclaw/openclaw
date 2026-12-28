@@ -121,7 +121,6 @@ it.each([
         payload: { kind: "agentTurn", message: "creator", toolsAllow: ["message"] },
         scheduledToolPolicy: cronAccountPolicy(ownerSessionKey, "work"),
       });
-      // Created from that chat: the stored origin is the external channel.
       const created: CronStoredJob = {
         ...job,
         toolsAllowProvenance: {

@@ -64,7 +64,6 @@ export class SecretsPageState {
     this.lifecycle.invalidate();
     this.lifecycle.transition(source.snapshot);
     this.resetGatewayState(source.snapshot);
-    // Gateway receipts replace secret request state and close dialogs before old requests can settle.
     const release = source.subscribe((snapshot) => {
       if (this.context.gateway !== source) {
         return;
@@ -254,7 +253,6 @@ export class SecretsPageState {
       }
     }
     this.draft = { ...this.draft, ...patch };
-    // Host edits can commit before runtime refresh fails. Keep that outcome until the next save.
     if (this.dialogMode !== "hosts") {
       this.formError = null;
     }
@@ -380,8 +378,6 @@ export class SecretsPageState {
   }
 
   async removeEntry(entry: (typeof this.store.entries)[number]) {
-    // A confirmation belongs to the client that opened it. Same-client reconnects remain valid,
-    // but a replacement client must never inherit this destructive action.
     const gateway = this.context.gateway;
     const client = this.store.client;
     if (

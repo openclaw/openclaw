@@ -29,8 +29,6 @@ const storeMocks = vi.hoisted(() => ({
   sqliteFailure: undefined as Error | undefined,
 }));
 
-// PostgreSQL state holds "store-token"; the default SQLite store holds sqliteToken, if any,
-// and is unavailable while sqliteFailure is set.
 vi.mock("../secrets/resolve-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../secrets/resolve-store.js")>()),
   resolveStoreRefs: async (params: { refs: Array<{ id: string }>; providerName: string }) => {
@@ -199,6 +197,40 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
     expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
     expectProviderUnavailableMessage(error, canary);
   });
+
+  it.each([
+    { name: "missing", env: {}, names: true },
+    { name: "empty", env: { GATEWAY_TOKEN_VARIABLE: "" }, names: true },
+    {
+      name: "not allowed",
+      env: { GATEWAY_TOKEN_VARIABLE: "hidden-value" },
+      allowlist: ["OTHER"],
+      names: true,
+    },
+    { name: "missing from an unconfigured provider", env: {}, provider: "other", names: false },
+  ])(
+    "names the environment variable but never its value ($name)",
+    async ({ env, allowlist, provider = "default", names }) => {
+      const id = "GATEWAY_TOKEN_VARIABLE";
+      const error = await resolveGatewayCredentialsWithSecretInputs({
+        config: {
+          ...(allowlist
+            ? { secrets: { providers: { default: { source: "env", allowlist } } } }
+            : {}),
+          gateway: {
+            mode: "local",
+            auth: { mode: "token", token: { source: "env", provider, id } },
+          },
+        },
+        env,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+      const { message } = error as Error;
+      expect(message.includes(`environment variable ${id} is missing`)).toBe(names);
+      expect(message).not.toContain("hidden-value");
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "distinguishes an exec provider failure from a missing key",

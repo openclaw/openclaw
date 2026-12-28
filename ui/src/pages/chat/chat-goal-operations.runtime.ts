@@ -9,7 +9,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
-  chatGoalOperations,
   chatGoalPending,
   currentChatGoalSession,
   mutateChatGoal,
@@ -25,7 +24,6 @@ registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 const GOAL_REQUEST_TIMEOUT_MS = 30_000;
 
-/** Goal writes are idempotent by state, so one retry after a lost ACK is safe. */
 export async function executeChatGoalOperation(
   host: ChatHost,
   operation: {
@@ -35,7 +33,6 @@ export async function executeChatGoalOperation(
     sessionId: string;
     rowAgentId: string | undefined;
     targetIsCurrent: () => boolean;
-    operations: ReturnType<typeof chatGoalOperations>;
   },
 ): Promise<boolean> {
   const { client, params, sessionKey, sessionId, rowAgentId, targetIsCurrent } = operation;
@@ -84,7 +81,6 @@ export async function executeChatGoalOperation(
       entry.sessionId === sessionId &&
       (entry.agentId === undefined || entry.agentId === rowAgentId),
   );
-  // A newer event or a replacement goal wins over a delayed mutation response.
   if (
     row?.goal?.id === params.goalId &&
     (!result.goal || result.goal.updatedAt >= row.goal.updatedAt)
@@ -92,13 +88,12 @@ export async function executeChatGoalOperation(
     if (rowAgentId) {
       host.sessions.patchRowLocal(
         row.key,
-        { goal: result.goal },
+        { goal: result.goal, ...(result.goal?.status !== "active" && { goalRunState: undefined }) },
         { agentId: rowAgentId, sessionId },
       );
     }
     if (result.status === "started" && result.runId) {
       adoptStartedChatRun(host, result.runId, Date.now());
-      operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
   }
   return true;

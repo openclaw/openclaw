@@ -143,18 +143,15 @@ export default defineSingleProviderPluginEntry({
           if (
             !cache ||
             usage.cacheTelemetry?.state !== "unavailable" ||
-            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt
+            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt ||
+            cache.read > usage.input
           ) {
             return;
           }
           usage.input -= cache.read;
           usage.cacheRead = cache.read;
           usage.cacheTelemetry = { state: "available" };
-          const billedTotal = usage.cost.total;
           calculateCost(model, usage);
-          if (usage.cost.totalOrigin === "provider-billed") {
-            usage.cost.total = billedTotal;
-          }
         });
       };
     },

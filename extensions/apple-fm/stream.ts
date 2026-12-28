@@ -12,8 +12,6 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AppleFmNative } from "./native.js";
 
-// Strip unsupported metadata from native generation. The host checks the original formats.
-// References and unsupported structural constraints still reach the helper and fail explicitly.
 const OMITTED_GENERATION_KEYWORDS = new Set([
   "$comment",
   "$id",
@@ -39,7 +37,6 @@ function nativeGenerationSchema(schema: unknown): unknown {
     : schema;
 }
 
-/** Native tools propose calls; the OpenClaw agent loop validates and executes them. */
 export function createAppleFmStream(
   native: Pick<AppleFmNative, "run">,
   timeoutSeconds?: number,
@@ -106,7 +103,6 @@ export function createAppleFmStream(
           let value: unknown;
           try {
             value = JSON.parse(result.text, (_key, parsedValue: unknown) => {
-              // The literal detector excludes exponent forms; preserve numeric types while checking them too.
               if (
                 typeof parsedValue === "number" &&
                 (!Number.isFinite(parsedValue) ||
@@ -121,7 +117,6 @@ export function createAppleFmStream(
               throw error;
             }
           }
-          // JSON cannot encode undefined; discard syntax errors that may contain model response text.
           if (value === undefined) {
             throw new Error(
               "Apple Foundation Models returned an invalid structured response: malformed JSON.",

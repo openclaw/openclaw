@@ -50,7 +50,6 @@ it("returns only scoped subscriptions from persistence without dropping cursor f
   }
 });
 
-// Stores a NUL-containing text key, unsupported by PostgreSQL text.
 test("keeps exact card matching and refreshes between calls", async () => {
   const { store, list, subscribe } = setup();
   const lower = await subscribe({ cardId: "card" });
@@ -78,11 +77,13 @@ test("isolates malformed subscriptions while deleting a board with empty metadat
   await store.archive(card.id, true);
   await expect(store.deleteBoard("ops")).rejects.toThrow("board still has cards");
   await expect(list({ boardId: "ops" })).resolves.toMatchObject([{ boardId: "ops" }]);
-  await store.delete(card.id);
+  const cardSubscription = await subscribe({ boardId: "ops", cardId: card.id });
   await store.create({ title: "Other board card", boardId: "product" });
   const unrelated = await subscribe({ boardId: "product", target: "session:unrelated" });
   using raw = new DatabaseSync(dbPath);
   raw.prepare(`UPDATE ${table} SET event_kinds_json = ? WHERE id = ?`).run("{", unrelated.id);
+  expect(await list({ boardId: "ops" })).toEqual([selected, cardSubscription]);
+  await expect(store.delete(card.id)).resolves.toEqual({ deleted: true });
   expect(await list({ boardId: "ops" })).toEqual([selected]);
   await expect(list({ boardId: "product" })).rejects.toThrow();
   await expect(list()).rejects.toThrow();

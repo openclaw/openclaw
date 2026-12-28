@@ -116,7 +116,6 @@ async function reconnectFixture(holdStreamAfter = Infinity, missing = false, new
         streamSocket = request.socket;
         streamSocket.once("close", () => streamClosed.resolve());
         const frame = `id:21${newline}data: {"id":1,${newline}data: "json":{"message":"delivered😀"}}${newline}${newline}`;
-        // A valid LF sentinel exposes lost multiline delivery without timing out.
         response.write(
           newline
             ? `${frame}id:22\ndata:{"id":1,"json":{"marker":"sentinel"}}\n\n`

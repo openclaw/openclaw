@@ -19,13 +19,8 @@ export function resolveSlackCommandSource(
   );
 }
 
-/**
- * Strip Slack mentions (<@U123>, <@U123|name>) so command detection works on
- * normalized text. Use in both prepare and debounce gate for consistency.
- */
 export function stripSlackMentionsForCommandDetection(text: string): string {
   const body = text.replace(/<@[^>]+>/g, " ").trim();
-  // Multiline command arguments must survive mention removal before core dispatch.
   return body.startsWith("/") && /[\r\n]/.test(body) ? body : body.replace(/\s+/g, " ");
 }
 

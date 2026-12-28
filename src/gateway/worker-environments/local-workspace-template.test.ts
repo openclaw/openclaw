@@ -63,6 +63,7 @@ import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const mocks = vi.hoisted(() => ({
   backend: vi.fn(),
+  identity: vi.fn<() => Promise<{ key: string; docker: { workdir: string } } | undefined>>(),
   install: vi.fn<typeof prepareSandboxDependencyTemplate>(),
   preparation: vi.fn(),
 }));
@@ -77,10 +78,7 @@ vi.mock("../../agents/worktrees/filesystem-backend.js", () => ({
 }));
 // mock-isolation: The installer writes synthetic dependencies; no real container engine is used.
 vi.mock("../../agents/sandbox/dependency-template.js", () => ({
-  resolveSandboxDependencyTemplateIdentity: async () => ({
-    key: "pinned-guest-image",
-    docker: { workdir: "/workspace" },
-  }),
+  resolveSandboxDependencyTemplateIdentity: mocks.identity,
   prepareSandboxDependencyTemplate: mocks.install,
   retireSandboxDependencyTemplate: async () => {},
 }));
@@ -176,6 +174,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.backend.mockResolvedValue(createCopyWorktreeBackend());
+  mocks.identity.mockResolvedValue({
+    key: "pinned-guest-image",
+    docker: { workdir: "/workspace" },
+  });
   mocks.install.mockImplementation(async ({ directory }) => {
     await expectMissing(directory, ...hostSecrets);
     return installFiles(directory, {
@@ -256,7 +258,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   const timing = startChatSendDiagnostics(log);
   timing.acknowledge();
   const first = await withDiagnosticsTimelineObserver(timing.observeSpan, () => clone("first"));
-  // Force only reporting over the slow threshold; the owner phases remain real measurements.
   {
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(performance.now() + 2_000);
@@ -283,7 +284,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   };
   const indexPath = path.join(template.path, ".git", "index");
   const originalIndex = await fs.readFile(indexPath);
-  // Reuse consumes producer validation without rescanning or changing the shared index.
   await fs.utimes(path.join(template.path, "source.ts"), 1, 1);
   await write(first, dependencyFile, "consumer edit\n");
   using commands = vi.spyOn(worktreeGit, "runGit");
@@ -294,7 +294,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   expect(await read(first, dependencyFile)).toBe("consumer edit\n");
   expect(await git(second, "branch", "--show-current")).toBe("openclaw/second");
   expect(mocks.install).toHaveBeenCalledOnce();
-  // Replacement refs must not hide same-size changes from exact-commit refreshes.
   await git(source, "replace", sourceCommit, baseCommit);
   let refreshed: string[];
   try {
@@ -333,8 +332,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   );
   assert(currentReader, "Current generation reader was not retained");
   readers.push(currentReader);
-  // Count file replacements at the real checkout boundary, after the copy has
-  // assigned new stat identities. Cold builds start with no retained files.
   const priorStats = new Map<string, Map<string, Awaited<ReturnType<typeof fs.stat>>>>();
   const copy = backend.cloneTemplate;
   backend.cloneTemplate = async (...args) => {
@@ -406,7 +403,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
         const media = [
           { path: original, url: "media://inbound/template-photo.png", contentType: "image/png" },
         ];
-        // Admission precedes staging; replay retains the original reference, not the private copy.
         const message = buildPersistedUserTurnMessage({ text: "Describe the photo", media });
         const ctx: RuntimeMsgContext = { media };
         await stageSandboxMedia({
@@ -607,7 +603,6 @@ it.for(["none", "same", "previous"])(
       vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
       expect(await git(projectionPath, "config", "--get-all", "remote.origin.url")).toBe(url);
       expect(await git(projectionPath, "config", "--get-all", "openclaw.projection")).toBe("true");
-      // The same-origin template and its projection each apply the fetch defaults.
       const config = await read(projectionPath, ".git/config");
       for (const remote of ["origin", url.slice(0, -4), url]) {
         expect(config.split(`[remote "${remote}"]`)).toHaveLength(2);
@@ -837,6 +832,9 @@ it("prepares the exact non-default commit after a source-only chat starts", asyn
     await withinTest(install.waitForStart(preparation), signal);
     using concurrent = await start("concurrent");
     assert(concurrent);
+    // The only ready generation sits across a .gitattributes change, so this start is
+    // source-only rather than a clone that would keep the newer line endings.
+    expect(await git(concurrent.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
     await expectMissing(concurrent.workspaceDir, dependencyFile);
     install.release.resolve();
     await preparation;
@@ -1006,8 +1004,10 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
         );
       }
       expect(await read(workspaceDir, "pnpm-lock.yaml")).toBe(index >= 3 ? secondLock : firstLock);
+      // Incompatible manifests or lockfiles still clone a ready generation; its dependencies
+      // can predate the session's lockfile until the agent reinstalls.
       if (index >= 2) {
-        await expectMissing(workspaceDir, dependencyFile);
+        await fs.access(path.join(workspaceDir, dependencyFile));
       } else {
         expect(await read(workspaceDir, dependencyFile)).toBe(firstLock);
       }
@@ -1030,6 +1030,44 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
     }
     clearRuntimeConfigSnapshot();
   }
+});
+
+it("asks the container engine for the image only when a template can match", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  const templateRoot = path.join(warmed.state, "worktree-projections");
+  await fs.mkdir(templateRoot, { recursive: true });
+  const select = () =>
+    prepareLocalWorkspaceTemplate({
+      source,
+      repoRoot: source,
+      baseCommit,
+      temporaryRoot: templateRoot,
+      templateRoot,
+      env: warmed.env,
+      sandbox,
+      requestForAgent: "main",
+      buildCacheInputs: [],
+      guard: {
+        signal,
+        commitGuard: () => signal.throwIfAborted(),
+        waitBudget: { remainingMs: 60_000 },
+      },
+    });
+  mocks.identity.mockClear();
+  expect(await select()).toBeUndefined();
+  expect(mocks.identity).not.toHaveBeenCalled();
+
+  mocks.identity.mockResolvedValueOnce(undefined);
+  await warmed.prepare(signal);
+  expect(mocks.install).not.toHaveBeenCalled();
+  await warmed.prepare(signal);
+  expect(mocks.install).toHaveBeenCalledOnce();
+
+  mocks.identity.mockClear();
+  const ready = await select();
+  expect(ready?.record.sourceCommit).toBe(baseCommit);
+  expect(mocks.identity).toHaveBeenCalledOnce();
+  await ready?.record.release();
 });
 
 it("defers dependency builds while maintenance reports pressure", async ({ signal }) => {
@@ -1271,15 +1309,18 @@ it.each(["shutdown", "config", "base advance"])(
       expect(settled).toBe(false);
       release.resolve();
       await preparation;
-      expect(await listTemplatesAsync(warmed.env)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            backend: "sandbox-btrfs",
-            sourceCommit: builtCommit,
-            status: reason === "base advance" ? "ready" : "preparing",
-          }),
-        ]),
+      const sandboxTemplates = (await listTemplatesAsync(warmed.env)).filter(
+        (row) => row.backend === "sandbox-btrfs",
       );
+      // An abandoned build is discarded instead of being left preparing.
+      expect(sandboxTemplates.filter((row) => row.status === "preparing")).toEqual([]);
+      if (reason === "base advance") {
+        expect(sandboxTemplates).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sourceCommit: builtCommit, status: "ready" }),
+          ]),
+        );
+      }
     } finally {
       controller.abort();
       release.resolve();

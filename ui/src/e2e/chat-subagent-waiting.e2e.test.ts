@@ -347,7 +347,6 @@ suite.define(() => {
           childSessions: [child.key],
         });
         await changeSession(runningChild, delegatingParent, "run-start");
-        // While the parent still works, its own line counts the running subagents.
         await indicator
           .locator(".chat-working-indicator__subagents")
           .getByText("1 subagent running", { exact: true })
@@ -361,7 +360,6 @@ suite.define(() => {
         };
         const childHistoryReads = () =>
           gateway.getRequests("chat.history", { sessionKey: child.key });
-        // Listing a working child leaves transcript reads with its detail.
         expect(await panel.isVisible()).toBe(false);
         await selectChatLayoutAction(activePane, "Subagents");
         await panelRow.waitFor();
@@ -372,8 +370,6 @@ suite.define(() => {
         expect(await childHistoryReads()).toHaveLength(childReadsAfterClose);
         expect(await activePane.locator(".chat-thread .chat-subagent-activity").count()).toBe(0);
         expect(await indicator.textContent()).not.toContain("Backend implementation");
-        // The ordinary launch tool remains readable and navigable; only the separate
-        // transcript activity presentation is gone.
         const launchRow = activePane.locator(".chat-tool-row--subagent");
         const launchName = launchRow.locator(".chat-tool-row__subagent-link");
         const launchState = launchRow.locator(".chat-tool-row__subagent-state");
@@ -381,7 +377,6 @@ suite.define(() => {
         await launchName.waitFor();
         expect((await launchName.textContent())?.trim()).toBe("Backend implementation");
         expect(await launchRow.textContent()).not.toContain("Reply with the result only");
-        // The count leads to the list of them, beside the conversation.
         const runningCount = indicator.getByRole("button", {
           name: "1 subagent running",
           exact: true,
@@ -392,15 +387,12 @@ suite.define(() => {
             .first()
             .evaluate((element) => element.matches(":focus"));
         const countHasFocus = () => runningCount.evaluate((element) => element.matches(":focus"));
-        // Measure the phone layout itself, not the frame before the shell collapses.
         await page.setViewportSize({ width: 390, height: 900 });
         await page.locator(".shell--mobile-nav").waitFor();
         await indicator.locator(".chat-working-indicator__subagents").waitFor();
         expect(
           await indicator.evaluate((element) => element.scrollWidth <= element.clientWidth),
         ).toBe(true);
-        // Mobile opens the panel in its dock while keeping the conversation
-        // and the count that opened it available.
         await activePane.locator(".sidebar-region--narrow").waitFor();
         await runningCount.click();
         await panelRow.waitFor();
@@ -409,13 +401,10 @@ suite.define(() => {
           "dock",
         );
         await expect.poll(countHasFocus).toBe(true);
-        // A subagent opened there keeps its own header, with the way back to the list.
         await panelRow.locator(".chat-subagents-mobile__open").click();
         const backToList = panel.getByRole("button", { name: "Back to Subagents", exact: true });
         await backToList.click();
         await panelRow.waitFor();
-        // Closing the mobile dock returns to its opener while retaining the tab.
-        // Closing the last tab after reopening returns to that same count.
         await selectChatLayoutAction(activePane, "Minimize side panel");
         await indicator.waitFor();
         await panel.waitFor({ state: "hidden" });
@@ -426,15 +415,12 @@ suite.define(() => {
         await closePanel();
         await indicator.waitFor();
         await expect.poll(countHasFocus).toBe(true);
-        // With room, the panel opens beside the conversation and leaves focus alone.
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.locator(".shell:not(.shell--mobile-nav)").waitFor();
         await runningCount.click();
         await panelRow.waitFor();
         expect(await indicator.isVisible()).toBe(true);
         expect(await panelTabHasFocus()).toBe(false);
-        // The mobile dock preserves its last closed choice across desktop use.
-        // Reopening it keeps the retained child list and desktop side panel.
         await page.setViewportSize({ width: 390, height: 900 });
         await page.locator(".shell--mobile-nav").waitFor();
         await indicator.waitFor();
@@ -508,7 +494,6 @@ suite.define(() => {
           chatEvent(runId, parent.key, "final", { yielded: true }),
         );
         await gateway.waitForRequest("chat.history", { after: historyReads });
-        // Both before and after captures follow the same committed transcript boundary.
         await page
           .locator(".chat-thread p")
           .getByText("Backend work is now delegated.", { exact: true })
@@ -526,7 +511,6 @@ suite.define(() => {
             ]);
           }
         };
-        // The parent wait is generic; child state and navigation stay in Details.
         const waitingOn = indicator.getByText("Waiting for subagents", { exact: true });
         await waitingOn.waitFor();
         expect(await indicator.count()).toBe(1);
@@ -550,8 +534,6 @@ suite.define(() => {
           await indicator.evaluate((element) => element.scrollWidth <= element.clientWidth),
         ).toBe(true);
         await page.setViewportSize({ width: 1280, height: 900 });
-        // The full panel reads activity from session snapshots; the compact
-        // Details observer stream is covered independently above.
         await changeSession(
           snapshot(runningChild, 63_001, {
             observerDigest: {
@@ -566,7 +548,6 @@ suite.define(() => {
           waitingParent,
           "run-start",
         );
-        // The Subagents panel opens the collection; opening a child does not navigate the parent.
         const selectedTitle = activePane.locator(".chat-pane__session-title-text").first();
         const detailTitle = panel.locator(".subagents-desktop__child-name");
         await selectChatLayoutAction(activePane, "Subagents");
@@ -580,7 +561,6 @@ suite.define(() => {
         await backToList.click();
         await panelRow.waitFor();
         await closePanel();
-        // Leaving the conversation and coming back restores the wait from a fresh roster.
         const childRosterQuery = { spawnedBy: parent.key, limit: 10_000 };
         await gateway.waitForRequest("sessions.list", { match: childRosterQuery });
         const childRosterReads = (await gateway.getRequests("sessions.list", childRosterQuery))
@@ -598,7 +578,6 @@ suite.define(() => {
           after: childRosterReads,
           match: childRosterQuery,
         });
-        // Await the restored pane's hydration before measuring event-only updates.
         await gateway.resolveDeferred(
           "sessions.list",
           sessionsListResponse([
@@ -637,7 +616,6 @@ suite.define(() => {
         });
         await changeSession(settledChild, settledParent, "run-settled");
         await indicator.waitFor({ state: "detached" });
-        // A later child start must update the selected parent's held row without a reload.
         const restartedChild = snapshot(runningChild, 64_500, {
           activeRunIds: ["backend-review-run"],
         });
@@ -655,8 +633,6 @@ suite.define(() => {
           session: restartedChild,
           ancestorSessions: [waitingAgain],
         });
-        // A later batch restores the wait without reopening the panel.
-        // An explicit open still hydrates its independent roster.
         await waitingOn.waitFor();
         expect(await indicator.count()).toBe(1);
         expect(await panel.isVisible()).toBe(false);
@@ -673,9 +649,6 @@ suite.define(() => {
           startedAt: now + 65_000,
         });
         await changeSession(resumedParent, null, "run-start", [restartedChild]);
-        // The resumed run continues the block that handed off. That holds even
-        // before its first output, when the pane cannot name the run yet: the
-        // claw is already there, on the request's clock, with the tokens so far.
         const block = activePane.locator(".chat-group.assistant", {
           hasText: "Backend work is now delegated.",
         });
@@ -716,8 +689,6 @@ suite.define(() => {
           indicator,
           activePane.locator(".agent-chat__composer-combobox"),
         ]);
-        // Still one assistant row once it answers, on the same clock, and both
-        // runs' tokens count on its line.
         await block.getByText(answerText, { exact: true }).waitFor();
         expect(await activePane.locator(".chat-group.assistant").count()).toBe(1);
         expect((await requestClock())?.trim()).toBe("1m 13s");
@@ -774,7 +745,6 @@ suite.define(() => {
         });
         await block.getByText(answerText, { exact: true }).waitFor();
         expect(await activePane.locator(".chat-group.assistant").count()).toBe(1);
-        // Completed duration and child navigation remain available in Subagents.
         await expect
           .poll(() => panelRow.locator(".subagents-desktop__elapsed").textContent())
           .toBe("1m 4s");

@@ -7,19 +7,18 @@ export function normalizeGroupActivation(raw?: string | null): GroupActivationMo
   return value === "mention" || value === "always" ? value : undefined;
 }
 
+export function matchActivationCommand(raw?: string) {
+  return raw
+    ?.trim()
+    .replace(/^\/activation\s*:(.*)$/i, "/activation $1")
+    .match(/^\/activation(?:\s+([a-zA-Z]+))?\s*$/i);
+}
+
 export function parseActivationCommand(raw?: string): {
   hasCommand: boolean;
   mode?: GroupActivationMode;
 } {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return { hasCommand: false };
-  }
-  const normalized = trimmed.replace(/^\/([^\s:]+)\s*:(.*)$/, (_, cmd: string, rest: string) => {
-    const trimmedRest = rest.trimStart();
-    return trimmedRest ? `/${cmd} ${trimmedRest}` : `/${cmd}`;
-  });
-  const match = normalized.match(/^\/activation(?:\s+([a-zA-Z]+))?\s*$/i);
+  const match = matchActivationCommand(raw);
   if (!match) {
     return { hasCommand: false };
   }

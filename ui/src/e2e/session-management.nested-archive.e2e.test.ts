@@ -126,7 +126,6 @@ suite.define(() =>
           const geometry = await modal.locator("openclaw-modal-actions").evaluate((footer) => {
             const edge = footer.getBoundingClientRect();
             const inset = getComputedStyle(footer);
-            // The footer owns the dialog's padding, so buttons align to its content box.
             const box = {
               left: edge.left + Number.parseFloat(inset.paddingLeft),
               right: edge.right - Number.parseFloat(inset.paddingRight),

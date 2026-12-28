@@ -278,7 +278,6 @@ describe("catalog list completion ownership", () => {
       root!.run(() =>
         lifetime.runProvider(publish, async (params) => {
           publication = release.promise.then(() => params.onHost(host));
-          // EventEmitter invokes the callback in the emitter's current context.
           callback.once("register", () => {
             params.waitUntil(publication!);
             registered.resolve();

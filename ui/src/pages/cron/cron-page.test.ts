@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
@@ -10,6 +10,7 @@ import { startCronClone } from "../../lib/cron/index.ts";
 import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { waitForCronPage as waitFor } from "./cron-page.test-support.tsx";
@@ -70,10 +71,7 @@ async function chooseOneTime(page: ReturnType<typeof harness.createPage>) {
   dom.fillInput(page, "#cron-schedule-at", "2099-01-01T12:00");
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("allows offline drafting but disables submission without a live connection", async () => {
   const request = harness.createRequest();
@@ -130,7 +128,6 @@ it("does not treat an accepted edit as completion of a newer clone", async () =>
     submit.click();
     await page.settle();
     expect(dom.callsFor(request, "cron.update")).toHaveLength(1);
-    // Exercise controller intent replacement; the ordinary clone button is busy-disabled.
     startCronClone(page.cron, job);
     page.cron.cronCreateOpen = true;
     page.refreshView();
@@ -255,7 +252,6 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
       deliveryStatuses: ["not-delivered"],
     }),
   ]);
-  // The model catalog loads only for the settings.
   expect(dom.callsFor(request, "models.list")).toHaveLength(0);
   dom.click(page, dom.testId("cron-edit"));
   await waitFor(() => expect(dom.callsFor(request, "models.list")).toHaveLength(1));
@@ -330,7 +326,6 @@ it.each(["selecting another job", "changing agent scope", "opening another link"
       action === "selecting another job" || action === "opening another link" ? selected.id : null;
     await waitFor(() => expect(page.cron.cronEditingJob?.id ?? null).toBe(expectedJobId));
     pending.resolve(linked);
-    // Drain the held response and its page update before checking the user's selection.
     await pending.promise;
     await settle();
     await page.settle();
@@ -445,7 +440,6 @@ it.each([
     (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
     await expectRpc(request, "models.list", { agentId: "writer", view: "configured" });
     await waitFor(() => expect(page.querySelector("#cron-payload-text")).not.toBeNull());
-    // New automations have no name field; the Gateway names them from the prompt.
     expect(page.querySelector("#cron-name")).toBeNull();
     dom.fillInput(page, "#cron-payload-text", "Run for the selected agent");
     await submitWhenReady(page);
@@ -493,12 +487,9 @@ it.each([
     await harness.openJob(page, alpha.id);
     (await dom.waitForElement(page, dom.testId("cron-run-now"))).click();
     await expectRpc(request, "cron.run", { id: alpha.id, mode: "force" });
-    // Another automation can open while the run is still being acknowledged.
     await harness.openJob(page, beta.id);
-    // The automation opens on its history.
     await waitFor(() => expect(betaReads).toBe(1));
     await page.settle();
-    // A notification queued before the acknowledgement must not rescue the stale target.
     expect(page.querySelector(".cron-history")).not.toBeNull();
     emitEvent(gateway, "cron", { jobId: alpha.id, action: "finished" });
     run.resolve(result);
@@ -554,7 +545,6 @@ it("updates the open automation after a rename without replacing an active edit"
   await waitFor(() => expect(page.cron.cronJobs[0]?.name).toBe("Evening digest"));
   expect(dom.inputValue(page, "#cron-name")).toBe("My draft");
   expect(page.cron.cronEditingJob?.configRevision).toBe("renamed");
-  // A warm inventory could hide an unnecessary table read on either tab change.
   clearCronInventory(client);
   request.mockClear();
   dom.click(page, dom.testId("cron-cancel"));
@@ -618,7 +608,6 @@ it.each([
   await dom.waitForElement(page, ".cron-job-menu");
   await openCronMenu(page, ".cron-job-menu");
   dom.click(page, '.cron-job-menu [data-value="clone"]');
-  // A copy shows its name field, prefilled from the source.
   await dom.waitForElement(page, "#cron-name");
   expect((page.querySelector("#cron-name") as HTMLInputElement).value).toBe("Daily ping copy");
   if (once) {
@@ -672,7 +661,6 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
   await waitFor(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved-revision"));
   await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
   expect(page.cron.cronEditingJob?.name).toBe(saved.name);
-  // A saved edit returns to the automation's prompt and history.
   await waitFor(() => expect(page.querySelector('.cron-page[data-view="detail"]')).not.toBeNull());
   const submitted = request.mock.calls.find(([method]) => method === "cron.update")?.[1];
   expect(submitted).toMatchObject({

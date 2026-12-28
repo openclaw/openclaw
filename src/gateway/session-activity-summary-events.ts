@@ -27,7 +27,6 @@ export async function broadcastSessionActivitySummary(
   }
   let release: (() => void) | undefined;
   const publish = (read?: SessionRowReadView) => {
-    // A new summary during delivery must not join the snapshot already being sent.
     release?.();
     if (projection && (!captured || !projection.isCurrent(captured))) {
       return;
@@ -63,7 +62,6 @@ export async function broadcastSessionActivitySummary(
   if (projection) {
     const publications = sessionEventPublicationRows(projection);
     const work = publications.track(
-      // Leave publication/transport headroom within the one-second delivery budget.
       new Promise<void>((resolve) => {
         setTimeout(resolve, 750);
       }).then(() => publications.withReadyRows(() => [query], publish, { includeAncestors: true })),

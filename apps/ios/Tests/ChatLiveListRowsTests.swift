@@ -1,4 +1,5 @@
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import UIKit
 import XCTest
@@ -7,6 +8,90 @@ import XCTest
 
 @MainActor
 final class ChatLiveListRowsTests: XCTestCase {
+    func testQueuedMessagesWaitOutsideTheTranscriptAndAFailedOneReturns() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.keyWindow
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        let answer = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "The tests pass.")], timestamp: nil)
+        let messages = ["Check the tests.", "Send the log."].map {
+            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: $0)], timestamp: nil)
+        }
+        model.replaceMessages([answer] + messages)
+        for message in messages {
+            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+            model.outboxStatesByMessageID[message.id] = .queued
+        }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsComposer: false)
+            .transaction { $0.disablesAnimations = true })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            model.detachTransport()
+        }
+        func hasRow(_ id: UUID, in view: UIView) -> Bool {
+            if let row = view as? ChatReadingPosition.Marker, row.key == .cell(.row(id)) { return true }
+            return view.subviews.contains { hasRow(id, in: $0) }
+        }
+        func waitUntil(_ condition: () -> Bool) async throws -> Bool {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            repeat {
+                window.layoutIfNeeded()
+                if condition() { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            return false
+        }
+        let answerShown = try await waitUntil { hasRow(answer.id, in: window) }
+        XCTAssertTrue(answerShown)
+        XCTAssertFalse(hasRow(messages[0].id, in: window))
+        XCTAssertFalse(hasRow(messages[1].id, in: window))
+        model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
+        let failedShown = try await waitUntil { hasRow(messages[1].id, in: window) }
+        XCTAssertTrue(failedShown)
+        XCTAssertFalse(hasRow(messages[0].id, in: window))
+    }
+
+    func testOlderPageWaitsForTheReopenedReader() throws {
+        final class DraggingList: UICollectionView {
+            override var isDragging: Bool {
+                true
+            }
+        }
+
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        model.isLoadingOlderHistory = true
+        model.olderHistoryCanPublish = { true }
+        let scroll = ChatScrollFollowState()
+        let host = UIHostingController(rootView: ScrollView { Text("Current page") }
+            .chatOlderHistoryTrigger(ChatOlderHistoryReader(), viewModel: model, scroll: scroll, load: {}))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+
+        let list = DraggingList(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())
+        let marker = UIView()
+        list.addSubview(marker)
+        window.addSubview(list)
+        scroll.readingPosition.attach(from: marker)
+        XCTAssertFalse(scroll.readingPosition.canPublishOlderHistory)
+        XCTAssertEqual(model.olderHistoryCanPublish?(), false)
+        list.removeFromSuperview()
+        XCTAssertEqual(model.olderHistoryCanPublish?(), true)
+    }
+
     func testUngroupedStreamingAndWorkingKeepSeparateListRows() async throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -20,7 +105,7 @@ final class ChatLiveListRowsTests: XCTestCase {
             let input = OpenClawChatMessage(
                 role: "user",
                 content: [.init(type: "text", text: "Check the riverside route.")],
-                timestamp: nil,
+                timestamp: 100,
                 transcriptRunID: overlapping ? "route" : nil)
             model.replaceMessages([input])
             model.adoptRun(runId: "route", bufferedText: "The riverside route is open.")
@@ -63,8 +148,20 @@ final class ChatLiveListRowsTests: XCTestCase {
                 liveRows.count,
                 2,
                 "Streaming text and Working need independent native rows; overlapping=\(overlapping)")
+            let streamTop = try XCTUnwrap(liveRows.map(\.frame.minY).min())
+            model.upsertQuestion(QuestionRecord(
+                id: "route-choice",
+                questions: [Question(
+                    questionid: "path", header: "Path", question: "Which route?",
+                    options: [QuestionOption(label: "Riverside")])],
+                runid: "route", createdatms: 200, expiresatms: 300, status: .answered,
+                answers: QuestionAnswers(answers: ["path": AnyCodable(["Riverside"])])))
             try await Task.sleep(for: .milliseconds(350))
             Self.finishAnimations(in: window.layer)
+            let updated = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
+            XCTAssertGreaterThan(
+                try XCTUnwrap(updated.map(\.frame.minY).min()), streamTop,
+                "The submitted answer must take space before the streaming reply")
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             })

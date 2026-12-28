@@ -91,7 +91,6 @@ type SecretStoreLogger = {
   debug?: (message: string) => void;
 };
 
-/** Owns redaction-first store writes and the runtime refresh shared by Gateway RPCs. */
 export function createSecretStoreWriteService(params: {
   reloadSecrets: SecretStoreReload;
   log?: SecretStoreLogger;
@@ -119,8 +118,6 @@ export function createSecretStoreWriteService(params: {
     if (refKeys.size === 0) {
       return { reloaded: false };
     }
-    // Explicit replacement must cold-refresh affected owners instead of
-    // retaining an older credential from the active runtime snapshot.
     try {
       const reload = await params.reloadSecrets({ forceColdRefKeys: refKeys, joinInFlight: false });
       return { reloaded: true, warningCount: reload.warningCount };
@@ -134,8 +131,6 @@ export function createSecretStoreWriteService(params: {
     resolveUpdatedBy: storeUpdatedBy,
     reloadReference,
     write(input: Omit<Parameters<typeof writeSecretStoreEntry>[0], "scope" | "database">) {
-      // Registration precedes validation and SQLite so even write failures
-      // cannot disclose the submitted credential through downstream logging.
       registerSecretValueForRedaction(input.value);
       return writeSecretStoreEntry({ scope: teamScope, ...input });
     },
@@ -147,8 +142,6 @@ export type SecretStoreWriteService = ReturnType<typeof createSecretStoreWriteSe
 function invalidSecretsResolveField(
   errors: ValidationError[] | null | undefined,
 ): keyof SecretsResolveParams {
-  // Return the offending top-level field only. Detailed validator output can
-  // include paths and schema internals that are not useful for callers here.
   for (const issue of errors ?? []) {
     const instancePath = issue.instancePath ?? "";
     if (
@@ -303,8 +296,6 @@ export function createSecretsHandlers(params: {
         return;
       }
       const targetIds = normalizeTrimmedStringList(requestParams.targetIds);
-      // Normalize allow/force/optional path lists before resolving so secrets
-      // code receives policy paths, not UI whitespace artifacts.
       const allowedPaths = normalizeArrayBackedTrimmedStringList(requestParams.allowedPaths);
       const forcedActivePaths = normalizeArrayBackedTrimmedStringList(
         requestParams.forcedActivePaths,
@@ -321,8 +312,6 @@ export function createSecretsHandlers(params: {
           : {}),
       };
 
-      // Target ids are a closed registry. Reject unknown ids before resolving
-      // so callers cannot probe arbitrary config paths through this method.
       for (const targetId of targetIds) {
         if (!isKnownCoreSecretTargetId(targetId) && !isKnownSecretTargetId(targetId)) {
           respondError(
@@ -350,8 +339,6 @@ export function createSecretsHandlers(params: {
           inactiveRefPaths: result.inactiveRefPaths,
         };
         if (!validateSecretsResolveResult(payload)) {
-          // Validate the returned shape as a final boundary check before any
-          // secret assignment payload leaves the gateway.
           throw new Error("secrets.resolve returned invalid payload.");
         }
         respond(true, payload);

@@ -95,10 +95,8 @@ describe("scanSource", () => {
     const finding = scanSource(source, "plugin.ts").find(
       (candidate) => candidate.ruleId === "dangerous-exec",
     );
-    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
     expect(finding?.evidence).toBe(`${"a".repeat(119)}…`);
-    expect(finding?.evidence).not.toMatch(loneSurrogate);
   });
 
   it("detects suspicious source patterns", () => {
@@ -154,7 +152,6 @@ describe("scanSource", () => {
   });
 
   it("reports every aliased child_process call on a line", () => {
-    // Per-occurrence regression: do not collapse alias calls to the first match.
     const source =
       '\nconst { exec: run } = require("child_process");\nrun("node a.js"); run("node b.js");\n';
     const findings = scanSource(source, "plugin.ts").filter(

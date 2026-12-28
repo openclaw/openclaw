@@ -162,7 +162,6 @@ function isCurrent(authority: RequesterCronAuthority): boolean {
   ) {
     return false;
   }
-  // Earlier partitions leave the authority; its remaining members keep their frozen cohort.
   return batch.every((entry) => {
     const wake = entry.requesterSettleWake;
     return (
@@ -185,7 +184,6 @@ export type PreparedRequesterCronAuthority = {
   release(): void | Promise<void>;
 };
 
-/** Capture automation management before registry hydration can yield. */
 export function prepareRequesterCronAuthority(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -209,7 +207,6 @@ export function prepareRequesterCronAuthority(params: {
     agentId: requesterAgentId,
     allowMissing: true,
   });
-  // Hydration can fail before this accepted preparation is consumed.
   let readyFacts: SessionFactsRead<PreparedSessionMutationFacts> | undefined;
   void preparedFacts.then(
     (facts) => {
@@ -316,7 +313,6 @@ export function prepareRequesterCronAuthority(params: {
   };
 }
 
-/** The committed complete cohort, rather than a child result, owns continuation authority. */
 export function promoteRequesterCronAuthority(params: {
   requesterTurnRunId: string;
   batch: readonly SubagentRunRecord[];
@@ -341,7 +337,6 @@ export function promoteRequesterCronAuthority(params: {
   }
 }
 
-/** Preserve only the registry's committed same-task replacement and its remapped cohort. */
 export function replaceRequesterCronAuthorityEntry(params: {
   previous: SubagentRunRecord;
   next: SubagentRunRecord;
@@ -369,7 +364,6 @@ export function replaceRequesterCronAuthorityEntry(params: {
   }
 }
 
-/** Child retirement releases its pending capture; an admitted requester owns its own lifetime. */
 export function retireRequesterFollowupAuthority(entry: SubagentRunRecord): void {
   const key = getSubagentRunRuntimeKey(entry);
   const authority = state.byEntry.get(key);
@@ -383,14 +377,12 @@ export function retireRequesterFollowupAuthority(entry: SubagentRunRecord): void
   }
 }
 
-/** A new direct user turn cannot lend its identity to an older pending batch. */
 export function revokeRequesterCronAuthority(sessionKey: string): void {
   for (const authority of state.bySession.get(sessionKey) ?? []) {
     discard(authority);
   }
 }
 
-/** Committed outbox cleanup releases only its exact generation, including cancelled batches. */
 export function revokeRequesterCronAuthorityBatch(
   batch: readonly SubagentRunRecord[],
   rearmGeneration: number | undefined,
@@ -409,7 +401,6 @@ export function revokeRequesterCronAuthorityBatch(
       ) {
         continue;
       }
-      // A partition settled ahead of its siblings leaves; the last partition keeps the authority.
       const remaining = authority.batch.filter(
         (member) => !batch.some((settled) => isSameSubagentRunOwner(settled, member)),
       );
@@ -493,15 +484,12 @@ async function withRequesterCronAuthority<T>(
   try {
     return await activeDispatch.run(dispatch, run);
   } finally {
-    // The committed settlement owner retires this cohort. A returned delivery
-    // failure can still need a retry, just like a thrown transport error.
     if (!isCurrent(authority)) {
       discard(authority);
     }
   }
 }
 
-/** Captures the exact requester identity reference for one yielded continuation source. */
 export function captureRequesterContinuationCaller(params: {
   requesterSessionKey: string;
   requesterSessionId: string;
@@ -534,7 +522,6 @@ async function runRequesterFollowupAuthority<T>(
   );
 }
 
-/** A registry completion returns the captured channel owner only to its original requester. */
 export function captureRequesterFollowupContinuationCaller(
   entry: SubagentRunRecord,
   runId: string,
@@ -547,7 +534,6 @@ export function captureRequesterFollowupContinuationCaller(
     : undefined;
 }
 
-/** Child followup results return the captured owner only to their exact requester. */
 export function captureRequesterFollowupAuthority(params: {
   requesterTurnRunId: string;
   requesterAgentId: string;
@@ -562,7 +548,6 @@ export function captureRequesterFollowupAuthority(params: {
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
   });
-  // A channel owner's followup returns its automation management to the exact requester.
   if (
     !capture ||
     (!capture.personalProfileId && capture.managementEntitlement?.source !== "channel-owner") ||
@@ -606,14 +591,11 @@ export function captureRequesterFollowupAuthority(params: {
       state.byEntry.set(key, authority);
     },
     release: () => {
-      // The registry or admitted requester run owns this capture after observation ends.
       if (authority.admittedRunId === undefined && !authority.binding) {
         discard(authority);
       }
     },
     async run<T>(runId: string, run: () => Promise<T>): Promise<T> {
-      // The followup owner retains caller restrictions separately. This scope
-      // supplies only the captured automation management to the returning parent.
       return await runRequesterFollowupAuthority(authority, runId, run);
     },
   };
@@ -627,7 +609,6 @@ export function captureRequesterCronAuthorityAdmissionAssertion(params: Requeste
   if (!matchesRequesterCronAuthorityAdmission(dispatch, params)) {
     throw new Error("Requester authority does not own this continuation");
   }
-  // Storage can invoke the pre-commit guard outside this dispatch's async context.
   return () => {
     if (!dispatch.consumed && !dispatch.isCurrent()) {
       throw new Error("Requester continuation ended");
@@ -694,12 +675,9 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
         throw new Error("Requester automation authority no longer owns this run scope");
       }
       if (dispatch.pause) {
-        // Admission owns this turn even after notice consumption; final custody stays with the cohort.
         dispatch.pause.scope = scope;
         return;
       }
-      // The admitted run scope now owns the entitlement and per-operation grants.
-      // Its lifetime is independent of later cohort cleanup; queue ACK alone is not delivery.
       dispatch.authority.runScopeBound = true;
       if (dispatch.authority.kind === "yield") {
         for (const entry of dispatch.authority.batch) {

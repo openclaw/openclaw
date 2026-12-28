@@ -33,7 +33,6 @@ import type {
 } from "./session-cost-usage-worker.types.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
-// Computation holds no actor FIFO turn. Direct detail waits; background overlaps return busy.
 const refreshes = new Map<string, Deferred>();
 type UsageCostOwnerLocation = Pick<SessionActorStorageBinding, "agentId" | "path">;
 type CapturedUsageCostOwner = NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
@@ -69,7 +68,6 @@ function transcriptFile(
   };
 }
 
-/** Selected memory acquisition bypasses the database worker and its host SQL requests completely. */
 export async function runSessionActorUsage(
   binding: SessionActorStorageBinding | CapturedUsageCostOwner,
   operation: UsageCostWorkerOperation,
@@ -120,7 +118,6 @@ async function runCapturedSessionActorUsage(
     operation.kind === "timeseries" ||
     operation.kind === "latency"
   ) {
-    // The overview loader reads private sessions through their whole in-memory rollups.
     throw new Error("Private session usage has no overview quarter rows");
   }
   const refresh = operation.kind === "refresh";
@@ -290,7 +287,6 @@ async function runCapturedSessionActorUsage(
               })),
               remainingReportBytes: Math.max(0, decodeBudget.remainingBytes),
             };
-      // This is the disclosure boundary; ordinary bookkeeping uses the captured immutable snapshot.
       binding.actor?.snapshot(binding.authority);
       return { ...result, invalidRows: [...invalidRows.values()] };
     }

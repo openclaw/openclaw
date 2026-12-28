@@ -1,10 +1,12 @@
-// `update.run`: admit the request, record the run, answer with its ID, then prepare the
-// release in the background. A pending trial ends with a cooperative restart; the launcher
-// switches and the Gateway that starts next finishes the run (src/update/gateway-trial.ts).
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { UpdatePreMutationError } from "../../cli/update-cli/shared.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
+import { beginGatewayUpdatePreparation } from "../../infra/restart-pending.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
   normalizeUpdateChannel,
@@ -14,7 +16,8 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-conversation-notice.js";
+import { UPDATE_RESTART_WAIT_STEP } from "../../infra/update-run-record.js";
 import {
   createUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -28,23 +31,25 @@ import {
 } from "../../utils/message-channel.js";
 import { VERSION } from "../../version.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { admitGatewayUpdateRequest } from "./update-admission.js";
-import { appUpdateNoticePublisher } from "./update-app-notice.js";
+import { admitGatewayUpdateRequest, readSavedUpdateChannel } from "./update-admission.js";
 import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
 import { updateReportHandler } from "./update-report.js";
 import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
+  using _ = beginGatewayUpdatePreparation(currentUpdateCheckLifecycle().signal);
   const installed = await readInstallStatus();
   const params = await admitGatewayUpdateRequest(request, installed.root ?? installed.status.root);
   if (!params) {
     return;
   }
-  const refusal = resolveGatewayUpdateRefusal();
+  const refusal = await resolveGatewayUpdateRefusal();
   if (refusal) {
+    context.logGateway?.warn(`update.run refused: ${refusal.message}`);
     respond(true, {
       runId: null,
       ok: false,
@@ -71,8 +76,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   }
   const config = context.getRuntimeConfig();
   const requester = params.requester;
-  const fromChat = Boolean(requester?.channel && !isInternalMessageChannel(requester.channel));
-  if (fromChat && requester) {
+  const internalChat = isInternalMessageChannel(requester?.channel);
+  const sessionKey = requester?.channel ? params.sessionKey : undefined;
+  if (requester?.channel && !internalChat) {
     const authority = await prepareCommandOwnerAuthority(config, requester);
     const reason = !authority?.isCurrent(config)
       ? "owner_required"
@@ -94,7 +100,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  // A scheduled campaign pins its commit; a manual request applies that commit, as package installs do.
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
@@ -116,27 +121,28 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
+  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
   const tag = campaign?.target.kind === "package" ? campaign.target.version : undefined;
-  const trigger = fromChat
+  const noticeInApp =
+    !requester?.channel &&
+    !client?.internal?.syntheticClient &&
+    isControlUiClient(client?.connect.client);
+  const trigger = requester?.channel
     ? "chat"
-    : isBrowserOperatorUiClient(client?.connect.client) || params.sessionKey
+    : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
-  // Desktop and browser requests see the run outside the conversation, as package installs do.
-  const publishAppUpdate = fromChat
-    ? undefined
-    : appUpdateNoticePublisher(request, requester?.channel);
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {
-      ...(publishAppUpdate ? { noticeSurface: "app" as const } : {}),
+      ...(noticeInApp ? { noticeSurface: "app" as const } : {}),
       ...(campaign ? { campaignId: campaign.campaignId } : {}),
       ...(requester ? { requester } : {}),
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      ...(fromChat ? {} : { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } }),
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(internalChat ? { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } } : {}),
     },
     before: { version: VERSION },
     ...(sha ? { target: { kind: "git", sha } } : {}),
@@ -145,12 +151,17 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   if (campaign) {
     currentUpdateCheckLifecycle().campaign?.bindRun(campaign.campaignId, run.runId);
   }
-  publishAppUpdate?.(run);
+  if (noticeInApp) {
+    context.broadcast?.(GATEWAY_EVENT_UPDATE_RUN_CHANGED, {
+      runId: run.runId,
+      phase: run.phase,
+      status: run.status,
+      updatedAtMs: run.updatedAtMs,
+    });
+  }
   context.logGateway?.info(
     `update.run ${run.runId} ${formatControlPlaneActor(resolveControlPlaneActor(client))}`,
   );
-  // The requester hears that the update started; the Gateway after the switch sends the outcome.
-  // The notifier writes nothing for an app-surface run.
   const { createUpdateRunNotifier } = await import("../update-run-notice.runtime.js");
   const notify = await createUpdateRunNotifier(run, () => context.getRuntimeConfig(), context.deps);
   const ack = await notify(run, "ack");
@@ -159,7 +170,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ok: true,
     ackDelivered: ack.delivered,
     ackQueued: ack.owned,
-    ...(publishAppUpdate
+    ...(noticeInApp
       ? { noticeInApp: true }
       : ack.skipped
         ? {
@@ -175,14 +186,15 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   void runUpdateInBackground(run.runId, {
     root,
     installKind: installed.status.installKind,
-    channel: normalizeUpdateChannel(config.update?.channel),
+    channel,
     git: installed.status.git,
     sha,
     tag,
     timeoutMs: params.timeoutMs,
     acceptCapabilities: params.acceptCapabilities,
     restartDelayMs: params.restartDelayMs,
-    sessionKey: params.sessionKey,
+    sessionKey,
+    refuseOlder: trigger !== "api" || client?.internal?.syntheticClient,
   }).catch((error: unknown) => {
     context.logGateway?.warn(`update.run ${run.runId} failed: ${String(error)}`);
   });
@@ -194,18 +206,18 @@ async function runUpdateInBackground(
     root: string;
     installKind: StartupInstallStatus["status"]["installKind"];
     channel: ReturnType<typeof normalizeUpdateChannel>;
-    /** The checkout's tag and branch facts; a stable tag keeps a configless checkout on stable. */
     git?: { tag?: string | null; branch?: string | null };
     sha?: string;
     tag?: string;
-    /** The requester's overall budget (`timeoutMs`). */
     timeoutMs?: number;
     acceptCapabilities?: boolean;
-    /** The requester's `restartDelayMs`, as the package route honors it. */
     restartDelayMs?: number;
     sessionKey?: string;
+    refuseOlder?: boolean;
   },
 ) {
+  const { signal } = currentUpdateCheckLifecycle();
+  using _ = beginGatewayUpdatePreparation(signal);
   const channel = resolveEffectiveUpdateChannel({
     configChannel: options.channel,
     currentVersion: VERSION,
@@ -221,6 +233,13 @@ async function runUpdateInBackground(
     tag: options.tag,
     timeoutMs: options.timeoutMs,
     acceptCapabilities: options.acceptCapabilities,
+    admitTarget: async (_current, version) => {
+      if (options.refuseOlder && (compareSemverStrings(VERSION, version ?? null) ?? 0) > 0) {
+        const message = `${version} is older than the running ${VERSION}, so nothing was changed. To go back on purpose, run \`${formatRecoveryCommand(`openclaw update --tag ${version}`)}\` in a terminal on the Gateway host. The next release newer than ${VERSION} installs normally.`;
+        throw new UpdatePreMutationError("downgrade-confirmation-required", message);
+      }
+    },
+    signal,
   });
   const restart = {
     reason: "update.run",
@@ -228,16 +247,16 @@ async function runUpdateInBackground(
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
-  // Core activation and changed plugins use the same process-replacing restart.
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
     scheduleGatewayRestart(restart);
     if (outcome.status === "pending") {
-      await recordUpdateRunPhaseAsync(runId, "restarting");
+      await recordUpdateRunPhaseAsync(runId, "restarting", {
+        step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
+      });
     }
   }
 }
 
-/** The install facts update admission and `update.status` already use. */
 async function readInstallStatus() {
   const lifecycle = currentUpdateCheckLifecycle();
   return await lifecycle.run((signal) =>
@@ -245,7 +264,6 @@ async function readInstallStatus() {
   );
 }
 
-/** All owned installs update through prepared releases. */
 export const routedUpdateHandlers: GatewayRequestHandlers = {
   ...updateStatusHandlers,
   "update.report": updateReportHandler,

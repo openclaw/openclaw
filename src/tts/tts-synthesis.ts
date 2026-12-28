@@ -2,7 +2,10 @@ import { resolveChannelTtsVoiceDelivery } from "../channels/plugins/tts-capabili
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
@@ -20,6 +23,7 @@ export type TtsAudioPersistence = (params: {
   cfg: OpenClawConfig;
   fileExtension: string;
   outputFormat?: string;
+  signal?: AbortSignal;
 }) => Promise<string>;
 
 export async function textToSpeechCore(
@@ -27,6 +31,7 @@ export async function textToSpeechCore(
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<TtsResult> {
   const synthesis = await synthesizeSpeech(params);
+  params.signal?.throwIfAborted();
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
       success: false,
@@ -47,18 +52,21 @@ export async function textToSpeechCore(
     if (preferred) {
       const sourceExt = fileExtension.trim().toLowerCase().replace(/^\./, "");
       if (sourceExt !== preferred) {
-        const outcome = await transcodeAudioBuffer({
-          audioBuffer,
-          sourceExtension: sourceExt,
-          targetExtension: preferred,
-        });
+        const convert = () =>
+          transcodeAudioBuffer({
+            audioBuffer,
+            sourceExtension: sourceExt,
+            targetExtension: preferred,
+          });
+        const outcome = await (params.signal
+          ? withCommandProcessScope(convert, params.signal)
+          : convert());
+        params.signal?.throwIfAborted();
         if (outcome.ok) {
           audioBuffer = outcome.buffer;
           fileExtension = `.${preferred}`;
           outputFormat = preferred;
         } else if (outcome.reason === "transcoder-failed") {
-          // Surface only the case where the host actually attempted the transcode
-          // and it broke. The other reasons are by-design skips and would just be log noise.
           logVerbose(
             `TTS: pre-transcode ${sourceExt}->${preferred} for channel=${transcodeChannel ?? "?"} failed: ${outcome.detail ?? "unknown"}`,
           );
@@ -76,14 +84,17 @@ export async function textToSpeechCore(
   };
 
   let audioPath: string;
+  params.signal?.throwIfAborted();
   try {
     audioPath = await persistTtsAudio({
       audioBuffer,
       cfg: params.cfg,
       fileExtension,
       outputFormat,
+      signal: params.signal,
     });
   } catch (err) {
+    params.signal?.throwIfAborted();
     logVerbose(`TTS: audio persistence failed: ${sanitizeTtsErrorForLog(err)}`);
     return {
       success: false,
@@ -92,6 +103,7 @@ export async function textToSpeechCore(
     };
   }
 
+  params.signal?.throwIfAborted();
   return {
     success: true,
     audioPath,
@@ -117,16 +129,17 @@ type SpeechSynthesisParams = {
   overrides?: TtsDirectiveOverrides;
   disableFallback?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   agentId?: string;
   accountId?: string;
 };
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+  params.signal?.throwIfAborted();
   assertSpeechRuntimeAvailable();
   return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
 
-/** Host-only Talk synthesis retains its own capability boundary instead of bypassing public TTS. */
 export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
@@ -165,28 +178,44 @@ async function synthesizeSpeechInternal(
       }
 
       const target = resolveTtsSynthesisTarget(params.channel);
-      return await executeTtsProviderAttempts({
-        ...setup,
-        isTalk,
-        synthesisText,
-        providerOverrides: params.overrides?.providerOverrides,
-        timeoutMs: params.timeoutMs,
-        target,
-        logLabel: "TTS",
-        selectOperation: ({ resolvedProvider }) => ({
-          kind: "ready",
-          synthesize: (request) => resolvedProvider.provider.synthesize(request),
-        }),
-        buildSuccess: ({ synthesis, ...metadata }) => ({
-          success: true,
-          ...metadata,
-          audioBuffer: synthesis.audioBuffer,
-          outputFormat: synthesis.outputFormat,
-          voiceCompatible: synthesis.voiceCompatible,
-          fileExtension: synthesis.fileExtension,
+      const run = (signal?: AbortSignal): Promise<TtsSynthesisResult> =>
+        executeTtsProviderAttempts({
+          ...setup,
+          isTalk,
+          synthesisText,
+          providerOverrides: params.overrides?.providerOverrides,
+          timeoutMs: params.timeoutMs,
+          signal,
           target,
-        }),
-      });
+          logLabel: "TTS",
+          selectOperation: ({ resolvedProvider }) => ({
+            kind: "ready",
+            synthesize: (request) => resolvedProvider.provider.synthesize(request),
+          }),
+          buildSuccess: ({ synthesis, ...metadata }) => ({
+            success: true,
+            ...metadata,
+            audioBuffer: synthesis.audioBuffer,
+            outputFormat: synthesis.outputFormat,
+            voiceCompatible: synthesis.voiceCompatible,
+            fileExtension: synthesis.fileExtension,
+            target,
+          }),
+        });
+      const signal = params.signal;
+      return await (signal
+        ? withCommandProcessScope(async () => {
+            const work = new AsyncWorkScope();
+            try {
+              return await work.track(() => runWithTrackedCancellation(signal, run));
+            } finally {
+              await AsyncWorkScope.runWhenAllIdle(
+                () => [work],
+                () => work.drain(),
+              );
+            }
+          })
+        : run());
     },
   );
 }

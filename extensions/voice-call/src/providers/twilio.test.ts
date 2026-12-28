@@ -1,4 +1,3 @@
-// Voice Call tests cover twilio plugin behavior.
 import { createHmac } from "node:crypto";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -600,11 +599,8 @@ describe("TwilioProvider", () => {
     const firstInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA711");
     const secondInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA722");
 
-    // First call gets streaming TwiML but never connects a media stream
-    // (no registerCallStream ever fires for CA711)
     provider.parseWebhookEvent(firstInbound);
 
-    // Second inbound call should NOT be queued — no active stream is registered
     const secondResult = provider.parseWebhookEvent(secondInbound);
 
     const secondBody = requireResponseBody(secondResult.providerResponseBody);

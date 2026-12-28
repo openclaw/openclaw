@@ -16,10 +16,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import {
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
+import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
@@ -28,6 +25,8 @@ import {
   useAutoCleanupTempDirTracker,
 } from "../../test/helpers/temp-dir.js";
 import type { McpConfig, McpServerConfig as ConfiguredMcpServer } from "../config/types.mcp.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -116,16 +115,9 @@ vi.mock("./mcp-auth-profile.js", () => ({
 const tempDirs: string[] = [];
 const cleanupTasks: Array<() => Promise<void>> = [];
 const cleanupOwned = () => Promise.all(cleanupTasks.splice(0).map((dispose) => dispose()));
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager must not retain another test file's mocked config loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   await bindSessionMcpRuntimeTestScheduler();
 });
@@ -271,7 +263,10 @@ function fixtureFiles(prefix: string) {
     file,
     pidPath: file("server.pid"),
     write: (options: StdioOptions) =>
-      writeListToolsMcpServer({ filePath: serverPath, logPath, ...options }, receipts.endpoint),
+      writeListToolsMcpServer(
+        { filePath: serverPath, logPath, ...options },
+        getReceipts().endpoint,
+      ),
   };
 }
 
@@ -350,7 +345,6 @@ function readMcpText(
   return content.text;
 }
 
-// Logs precede replies; if settlement beats receipts, verify the event in the fixture log.
 async function fixtureEventBeforeSettlement(
   logPath: string,
   text: string,
@@ -380,7 +374,7 @@ async function fixtureEventBeforeSettlement(
         );
       }
     });
-  await Promise.race([receipts.waitFor(logPath, text, count), settled]);
+  await Promise.race([getReceipts().waitFor(logPath, text, count), settled]);
 }
 
 function waitForInvalidation(runtime: SessionMcpRuntime, signal: AbortSignal) {
@@ -719,8 +713,8 @@ describe("session MCP runtime", () => {
     const listTools = mcpCatalogListing.listAllMcpTools;
     const listing = vi
       .spyOn(mcpCatalogListing, "listAllMcpTools")
-      .mockImplementation((client, _timeoutMs, requestSignal) =>
-        listTools(client, 50, requestSignal),
+      .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+        listTools(client, 50, requestSignal, runRequest),
       );
     onTestFinished(() => listing.mockRestore());
     const { runtime, logPath } = await stdioRuntime("hangingListTools", { hang: true });
@@ -731,7 +725,12 @@ describe("session MCP runtime", () => {
     try {
       await waitForFixture(signal, logPath, "recv tools/list", catalogResult);
       const result = await withinTest(catalogResult, signal);
-      expect(listing).toHaveBeenCalledWith(expect.anything(), 10_000, expect.any(AbortSignal));
+      expect(listing).toHaveBeenCalledWith(
+        expect.anything(),
+        10_000,
+        expect.any(AbortSignal),
+        expect.any(Function),
+      );
       expect(result.status).toBe("resolved");
       expect(result).toHaveProperty("catalog.tools", []);
       expect(result).toHaveProperty("catalog.servers", {});
@@ -830,7 +829,6 @@ describe("session MCP runtime", () => {
                     serverInfo: { name: "wire-proof", version: "1" },
                   }
                 : values[message.method];
-            // Raw JSON keeps server-side SDK parsing from hiding the client regression.
             respondJson(response, { jsonrpc: "2.0", id: message.id, result });
           })().catch(() => response.destroy());
         }),
@@ -907,10 +905,9 @@ describe("session MCP runtime", () => {
       notifyListChangedReleasePath: pathFor("notify.release"),
       exitOnListCall: 2,
     }));
-    // A call starts this session's own server; a cold listing alone would not keep one.
     await expectHealthyCall(runtime, "child");
     await fs.writeFile(file("notify.release"), "release", "utf8");
-    await withinTest(receipts.waitFor(logPath, "notify tools/list_changed"), signal);
+    await withinTest(getReceipts().waitFor(logPath, "notify tools/list_changed"), signal);
     await fs.rm(file("notify.release"));
     await waitForInvalidation(runtime, signal);
     const refreshedCatalog = await refreshMcpCatalog(runtime, signal);
@@ -1070,7 +1067,6 @@ describe("session MCP runtime", () => {
   });
 
   it("cancels materialized MCP calls without pausing the healthy server", async ({ signal }) => {
-    // Hold every reply so each request is still in flight when its caller cancels it.
     const {
       runtime,
       logPath,
@@ -1103,7 +1099,7 @@ describe("session MCP runtime", () => {
         controller.abort(new Error(`turn cancelled ${attempt}`));
         await expect(pending).rejects.toThrow(`turn cancelled ${attempt}`);
       }
-      await withinTest(receipts.waitFor(logPath, "recv notifications/cancelled", 3), signal);
+      await withinTest(getReceipts().waitFor(logPath, "recv notifications/cancelled", 3), signal);
       await fs.writeFile(releasePath, "release", "utf8");
       await expectHealthyCall(runtime, "healthy");
       await materialized.dispose();
@@ -1123,7 +1119,6 @@ describe("session MCP runtime", () => {
       callToolJsonRpcError: true,
       callToolJsonRpcErrorCode: -32001,
     }));
-    // The first call starts this session's own server; its pid must survive the failures.
     const call = () => runtime.callTool("responsive", "slow_tool", {});
     await expect(call()).rejects.toThrow("tool request failed");
     const pid = await readPid(pidPath);
@@ -1144,7 +1139,6 @@ describe("session MCP runtime", () => {
         pidPath: files.pidPath,
         hangToolCallsUntilRestartMarkerPath: files.file("first-server.marker"),
       }),
-      // One runtime's process lifecycle; shared catalog discovery is out of scope here.
       { direct: true, server: { requestTimeoutMs: 500 } },
     );
     expect((await runtime.getCatalog()).tools).toHaveLength(1);
@@ -1205,9 +1199,18 @@ describe("session MCP runtime", () => {
         ?.filter((tool) => tool.excludedFromOpenClawCatalog)
         .map((tool) => tool.toolName),
     ).toEqual(["task_only-1", "task_only-2"]);
-    await expect(runtime.callTool("paged", "structured-1", {})).rejects.toThrow(
-      "does not match the tool's output schema",
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startMcpRequest: (_, request) => (request.method === "tools/call" ? end : undefined),
+      }),
     );
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    await expect(
+      runWithDiagnosticTraceContext(trace, () => runtime.callTool("paged", "structured-1", {})),
+    ).rejects.toThrow("does not match the tool's output schema");
+    expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
   });
 
   it("isolates cyclic catalogs from healthy siblings", async () => {
@@ -1400,7 +1403,6 @@ describe("session MCP runtime", () => {
         expect(() => process.kill(pid, 0)).not.toThrow();
         expect(() => database.exec("BEGIN IMMEDIATE")).toThrow(/database is locked|SQLITE_BUSY/iu);
         const view = expectDefined(getMcpAppViewLease(appView.viewId, runtime), "MCP App view");
-        // Exercise the real expiry/deletion owner, not a manual retirement completion.
         const clock = vi.spyOn(Date, "now").mockReturnValue(view.expiresAtMs);
         try {
           expect(getMcpAppViewLease(appView.viewId, runtime)).toBeUndefined();
@@ -1644,7 +1646,6 @@ describe("requester-scoped MCP connection resolution", () => {
         toolOverrides: { mcpToolsDeny: { shared: ["private", "private"] } },
       });
       await checkParity({}, []);
-      // OAuth partitioning must preserve full-set safe-name collision ownership.
       await checkParity(
         mcpConfig({
           "shared name": { command: "true" },
@@ -1657,7 +1658,6 @@ describe("requester-scoped MCP connection resolution", () => {
         }),
         ["shared name", "shared-name"],
       );
-      // Resolver registration must not make tools.effective report a stale static fingerprint.
       register(async () => null);
       await checkParity(cfg, ["shared", "user-mail"], { requesterSenderId: "sender-a" });
     }),
@@ -1773,7 +1773,6 @@ describe("requester-scoped MCP connection resolution", () => {
       const params = makeRequesterParams("session-serialize", scopedConfig, "sender-a");
       const first = manager.getOrCreate(params);
       await firstStarted.promise;
-      // A changed workspace requires fresh credentials after the queued admission.
       const successorParams = { ...params, workspaceDir: "/replacement" };
       const second = manager.getOrCreate(successorParams);
       try {
@@ -2067,7 +2066,6 @@ describe("requester-scoped MCP connection resolution", () => {
     "requires approval before real requester dispatch",
     { timeout: 15_000 },
     withRequesterProof(async (proof) => {
-      // Auto mode requires approval: a denial must never reach the real server.
       const denied = await requesterTools({
         ...harnessParams("session-approval-proof"),
         requestInteractiveCodexApproval: async () => {
@@ -2138,7 +2136,6 @@ describe("disposeSession timeout", () => {
       ).resolves.toMatchObject({
         content: [{ type: "text", text: "recovered server-session-1" }],
       });
-      // Expire the server-side session; the failed mutating request must not be replayed.
       state.activeServerSessionId = undefined;
       await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
         "Session not found",
@@ -2146,7 +2143,6 @@ describe("disposeSession timeout", () => {
       expect(runtime.peekCatalog()?.diagnostics).toEqual([
         expect.objectContaining({ serverName: "stateful" }),
       ]);
-      // A new explicit call must wait for recovery without a separate catalog warmup.
       await expect(
         runtime.callTool("stateful", "probe", { attempt: "after" }),
       ).resolves.toMatchObject({
@@ -2200,8 +2196,8 @@ describe("disposeSession timeout", () => {
       const listTools = mcpCatalogListing.listAllMcpTools;
       const listing = vi
         .spyOn(mcpCatalogListing, "listAllMcpTools")
-        .mockImplementation((client, _timeoutMs, requestSignal) =>
-          listTools(client, 4_000, requestSignal),
+        .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+          listTools(client, 4_000, requestSignal, runRequest),
         );
       onTestFinished(() => listing.mockRestore());
       const runtime = createConfiguredRuntime("session-catalog-single-flight", {
@@ -2219,7 +2215,6 @@ describe("disposeSession timeout", () => {
         }
       };
       try {
-        // Expire intentional hangs without racing healthy HTTP calls against wall time.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const initialCatalog = await runtime.getCatalog();
         expect(initialCatalog.tools, JSON.stringify(initialCatalog)).toHaveLength(2);
@@ -2310,11 +2305,10 @@ describe("disposeSession timeout", () => {
     async ({ signal }) => {
       const tempDir = makeTempDir(tempDirs, "bundle-mcp-inflight-connect-");
       const { invalidatingServer, slowConnectServer, invalidatingRuntime, runtime } =
-        await createConnectionInvalidationMcpFixture(tempDir, receipts.endpoint);
+        await createConnectionInvalidationMcpFixture(tempDir, getReceipts().endpoint);
       try {
         useMcpHandshakeClock();
         const firstCatalog = runtime.getCatalog();
-        // Hold the sibling handshake, not a startup-dependent delay, across invalidation.
         await Promise.all([
           waitForFixture(
             signal,
@@ -2329,7 +2323,7 @@ describe("disposeSession timeout", () => {
           "invalidating server's initial catalog published",
           signal,
         );
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
         await waitForFixture(
           signal,
           invalidatingServer.logPath,
@@ -2338,7 +2332,7 @@ describe("disposeSession timeout", () => {
         );
         await waitForInvalidation(invalidatingRuntime, signal);
         const secondCatalogPromise = runtime.getCatalog();
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         const secondCatalog = await secondCatalogPromise;
         await firstCatalog;
         expect(Object.keys(secondCatalog.servers).toSorted()).toEqual([
@@ -2347,8 +2341,8 @@ describe("disposeSession timeout", () => {
         ]);
         expect(secondCatalog.diagnostics ?? []).toEqual([]);
       } finally {
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         await runtime.dispose();
       }
     },
@@ -2388,7 +2382,6 @@ describe("disposeSession timeout", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       const failure = expectDefined((await firstCatalog).diagnostics?.[0], "slow diagnostic");
       const secondCatalog = await secondCatalogPromise;
-      // A sibling notification cannot restart this failed server before its own retry.
       expect(failure).toMatchObject({
         serverName: "slow",
         message: expect.stringContaining("timed out"),

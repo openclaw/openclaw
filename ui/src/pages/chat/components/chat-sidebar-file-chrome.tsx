@@ -7,7 +7,7 @@ import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import "../../../components/tooltip.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../../../lib/editor-links.ts";
 import "../../../styles/session-panel-rail.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -19,7 +19,7 @@ import type { FileReaderWorkspace } from "./chat-sidebar-view-types.ts";
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 registerCodeBlocksEnglish();
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function DesktopFileNavigation(props: {
   name: string;
@@ -89,7 +89,6 @@ export function DesktopFileNavigation(props: {
 export function DesktopFileChrome(props: FileReaderChromeProps) {
   const id = createUniqueId();
   const searchMenus: Partial<Record<"wide" | "compact", MenuHandle>> = {};
-  // Resolve on Escape: container layout can change while Find is open.
   const searchTrigger = () =>
     Object.values(searchMenus)
       .map((handle) => handle.overlay.trigger)

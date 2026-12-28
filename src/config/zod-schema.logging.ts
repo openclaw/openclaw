@@ -1,3 +1,4 @@
+import { parseIpAddressOrCidr } from "@openclaw/net-policy/ip";
 import { z } from "zod";
 import { LoggingLevelSchema } from "./zod-schema.root-support.js";
 
@@ -30,6 +31,18 @@ export const DiagnosticsConfigSchema = z
         sampleRate: z.number().min(0).max(1).optional(),
         flushIntervalMs: z.number().int().nonnegative().optional(),
         captureContent: z.boolean().optional(),
+        controlUi: z.boolean().optional(),
+        httpTraceparentProxies: z
+          .array(
+            z
+              .string()
+              .refine(
+                (peer) => parseIpAddressOrCidr(peer) !== undefined,
+                "Expected a proxy IP address or CIDR",
+              ),
+          )
+          .optional(),
+        postgresTraceComment: z.boolean().optional(),
       })
       .optional(),
     cacheTrace: z
@@ -53,6 +66,8 @@ export const LoggingConfigSchema = z
         enabled: z.boolean().optional(),
         executionIdentity: z.boolean().optional(),
         messages: z.union([z.literal("off"), z.literal("direct"), z.literal("all")]).optional(),
+        /** Record committed Gateway display-name changes in admin history. Default: false. */
+        profileChanges: z.boolean().optional(),
       })
       .optional(),
   })

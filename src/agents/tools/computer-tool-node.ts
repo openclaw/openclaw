@@ -10,6 +10,7 @@ import type {
   ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import {
+  COMPUTER_ACT_V1_ACTION_NAMES,
   COMPUTER_CONTRACT_MISMATCH,
   COMPUTER_STALE_OBSERVATION,
   parseComputerActResult,
@@ -39,6 +40,7 @@ import type {
 import {
   COMPUTER_ACT_COMMAND,
   computerHostKey,
+  isComputerObservationAction,
   SCREENSHOT_QUALITY,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./computer-tool-shared.js";
@@ -54,6 +56,11 @@ const DANGEROUS_DENY_HINT = "blocked by gateway.nodes.commands.deny";
 const PLATFORM_ALLOWLIST_HINT = "is not in the allowlist for platform";
 const BUTTON_NOT_HELD_HINT = "left button is not held by computer control";
 const COMPUTER_CLOSE_WAIT_MS = 5_000;
+const GATEWAY_PRE_EFFECT_STALE_ERRORS = new Set([
+  `${COMPUTER_STALE_OBSERVATION}: refresh the Gateway computer before acting`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer is unavailable`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer generation changed`,
+]);
 const cleanupLog = createSubsystemLogger("agents/computer/cleanup");
 const DEFINITIVE_NODE_COMMAND_REASONS = new Set([
   "command required",
@@ -176,10 +183,20 @@ export class ComputerToolSession {
     }
   }
 
+  retainFrame(target: ComputerTarget): void {
+    const state = this.computerState;
+    if (
+      state.kind !== "frame" ||
+      computerHostKey(state.target) !== computerHostKey(target) ||
+      state.target.screenIndex !== target.screenIndex
+    ) {
+      this.setTarget(target);
+    }
+  }
+
   private visibleFrameForTarget(target: ComputerTarget): ComputerFrame | undefined {
     const frame = this.computerState;
     const contextEpoch = this.options.contextEpoch;
-    // Without context tracking, the earlier screenshot may already have been pruned.
     if (
       contextEpoch?.frameImageIdentity &&
       frame.kind === "frame" &&
@@ -193,7 +210,6 @@ export class ComputerToolSession {
   }
 
   private prepareScreenshotTarget(target: ComputerTarget): void {
-    // Retain the visible frame only until replacement pixels are verified; failures clear it.
     if (!this.visibleFrameForTarget(target)) {
       this.setTarget(target);
     }
@@ -208,7 +224,6 @@ export class ComputerToolSession {
     if (!frame || this.options.contextEpoch?.frameImageIdentity !== params.imageIdentity) {
       return undefined;
     }
-    // Keep the model's original image/frame binding while refreshing the node's capture token.
     frame.displayFrameId = params.capture.displayFrameId;
     return frame;
   }
@@ -330,8 +345,6 @@ export class ComputerToolSession {
           gatewayOpts: selectionGatewayOpts,
           signal: params.signal,
         });
-    // Each attached preparation owns resources even when selection reuses an
-    // earlier binding. Retain it before selection or validation can reject it.
     if (resolvedBinding.host.host === "node" && resolvedBinding.host.environmentId !== undefined) {
       this.cleanupBindings.add(resolvedBinding);
     }
@@ -340,8 +353,6 @@ export class ComputerToolSession {
     const refreshNode =
       explicitNode !== undefined && !this.options.transport && resolvedBinding.host.host === "node";
     const binding = refreshNode ? resolvedBinding : (existingBinding ?? resolvedBinding);
-    // Cleanup drains the action queue before these bindings. Take custody before
-    // the closed-session fence can reject a newly resolved binding.
     this.executionTargets.set(targetKey, binding);
     this.assertOpen();
     const capabilities = binding.capabilities;
@@ -350,13 +361,6 @@ export class ComputerToolSession {
       capabilities?.actions ?? COMPUTER_TOOL_ACTIONS,
       this.options.registerRunCleanup !== undefined,
     );
-    if (
-      params.action === "take_control" &&
-      !this.options.transport &&
-      !(binding.host.host === "node" && binding.host.environmentId)
-    ) {
-      throw new Error("take_control is only available for an attached or session desktop");
-    }
     const providerAction = params.action === "take_control" ? "screenshot" : params.action;
     if (!advertisedActions.includes(providerAction)) {
       return { unavailableAction: params.action, availableActions: advertisedActions };
@@ -420,7 +424,12 @@ export class ComputerToolSession {
       this.heldButtonTarget?.screenIndex ??
       targetForHost?.screenIndex ??
       0;
-    return { target: { ...binding.host, screenIndex }, frame, capabilities };
+    // Only native screen coordinates are bound to the validated desktop frame.
+    return {
+      target: { ...binding.host, screenIndex },
+      frame: needsFrame ? frame : undefined,
+      capabilities,
+    };
   }
 
   async takeControl(
@@ -430,12 +439,10 @@ export class ComputerToolSession {
   ): Promise<void> {
     this.assertOpen();
     signal?.throwIfAborted();
-    // Human input invalidates both coordinate frames and targeted observation refs.
-    // Clear before dispatch, including uncertain failures, so no old target is reused.
     this.setTarget(resolved.target);
     this.observationState = undefined;
     const binding = this.executionTargets.get(computerHostKey(resolved.target))!;
-    await binding.invoke({
+    const request: Parameters<ComputerBinding["invoke"]>[0] = {
       command: COMPUTER_ACT_COMMAND,
       commandParams: { action: "__take_control", executionId: this.options.executionId },
       idempotencyKey: nodeToolIdempotencyKey({
@@ -444,8 +451,47 @@ export class ComputerToolSession {
         toolCallId,
       }),
       signal,
-    });
+    };
+    try {
+      await binding.invoke(request);
+    } catch (error) {
+      if (
+        binding.host.host !== "gateway" ||
+        !(error instanceof Error) ||
+        !GATEWAY_PRE_EFFECT_STALE_ERRORS.has(error.message.replace(/^Error: /u, ""))
+      ) {
+        throw error;
+      }
+      const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
+      await refreshed.invoke(request);
+    }
     signal?.throwIfAborted();
+  }
+
+  private async refreshGatewayBinding(
+    binding: ComputerBinding,
+    target: ComputerTarget,
+    signal?: AbortSignal,
+  ): Promise<ComputerBinding> {
+    this.setTarget(target);
+    this.observationState = undefined;
+    this.assertOpen();
+    signal?.throwIfAborted();
+    const refreshed = await resolveComputerBinding({
+      executionId: this.options.executionId,
+      target: "gateway",
+      gatewayOpts: binding.gatewayOpts,
+      signal,
+    });
+    this.cleanupBindings.add(binding);
+    this.executionTargets.set(computerHostKey(target), refreshed);
+    this.assertOpen();
+    signal?.throwIfAborted();
+    this.bindCapabilities(refreshed);
+    if (binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation) {
+      this.heldButtonTarget = undefined;
+    }
+    return refreshed;
   }
 
   async captureScreenshot(
@@ -482,27 +528,7 @@ export class ComputerToolSession {
         ) {
           throw error;
         }
-        // Only a fresh screen read can reopen the same Gateway after native retirement.
-        this.setTarget(resolved.target);
-        this.observationState = undefined;
-        this.assertOpen();
-        signal?.throwIfAborted();
-        const refreshed = await resolveComputerBinding({
-          executionId: this.options.executionId,
-          target: "gateway",
-          gatewayOpts: binding.gatewayOpts,
-          signal,
-        });
-        this.cleanupBindings.add(binding);
-        this.executionTargets.set(targetKey, refreshed);
-        this.assertOpen();
-        signal?.throwIfAborted();
-        this.bindCapabilities(refreshed);
-        if (
-          binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation
-        ) {
-          this.heldButtonTarget = undefined;
-        }
+        const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
         payload = await capture(refreshed);
       }
       const parsed = parseScreenSnapshotResult(payload);
@@ -537,14 +563,18 @@ export class ComputerToolSession {
     const invokeTimeoutMs = durationMs ? durationMs + 10_000 : undefined;
     params.signal?.throwIfAborted();
     const commandParams: Record<string, unknown> = { ...params.wireParams };
+    if (COMPUTER_ACT_V1_ACTION_NAMES.includes(params.wireParams.action)) {
+      commandParams.screenIndex = params.resolved.target.screenIndex;
+      if (params.resolved.frame?.displayFrameId) {
+        commandParams.displayFrameId = params.resolved.frame.displayFrameId;
+      }
+    }
     const imageCoordinates =
       commandParams.windowRef &&
       commandParams.observationId === this.observationState?.observationId
         ? this.observationState?.imageCoordinates
         : undefined;
     if (imageCoordinates) {
-      // Map only the image bound to this validated observation. Browser CSS requests
-      // have no windowRef; native coordinate spaces and element refs remain unchanged.
       for (const [x, y] of [
         ["x", "y"],
         ["fromX", "fromY"],
@@ -562,9 +592,14 @@ export class ComputerToolSession {
         }
       }
     }
-    this.prepareScreenshotTarget(params.resolved.target);
+    const dialogAction =
+      "dialogAction" in params.wireParams ? params.wireParams.dialogAction : undefined;
+    if (isComputerObservationAction(params.wireParams.action, dialogAction)) {
+      this.retainFrame(params.resolved.target);
+    } else {
+      this.prepareScreenshotTarget(params.resolved.target);
+    }
     if (params.purpose === "follow-up-observation") {
-      // Input may have changed the window. A failed refresh must not leave its old refs usable.
       this.observationState = undefined;
     }
     if (params.wireParams.action === "left_mouse_down") {
@@ -615,7 +650,6 @@ export class ComputerToolSession {
       .getOperationQueue()
       .catch(() => {})
       .then(async () => {
-        // Distinct preparations can share a host; only identical bindings share cleanup.
         const targets = [...new Set([...this.executionTargets.values(), ...this.cleanupBindings])];
         this.executionTargets.clear();
         this.cleanupBindings.clear();
@@ -650,8 +684,6 @@ export class ComputerToolSession {
             }
           }),
         );
-        // Ordinary paired nodes can disconnect during best-effort cleanup.
-        // A bound session owner must observe cleanup failure before acknowledging its turn.
         const ownsCleanup = (binding: ComputerBinding | undefined) =>
           this.options.transport ||
           binding?.host.host === "gateway" ||

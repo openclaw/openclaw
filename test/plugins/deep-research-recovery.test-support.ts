@@ -10,7 +10,6 @@ import {
 import { sessionChanges } from "../../src/sessions/session-row-changes.js";
 import type { OpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
 
-/** Probe real sibling entry points under the fixture's accepted recovery borrow. */
 export function probeUnadmittedRuntimeSiblings(context: GatewayRequestContext, sessionKey: string) {
   const nodes = createGatewayNodesRuntime(() => context);
   return Promise.allSettled([
@@ -22,15 +21,12 @@ export function probeUnadmittedRuntimeSiblings(context: GatewayRequestContext, s
       pluginRuntimeOwnerId: "deep-research",
       resolveGatewayContext: () => context,
     }).then((prepared) => {
-      // The unfixed path creates a real lease. Release it even when the negative
-      // assertion will fail; a test must not manufacture a teardown deadlock.
       prepared.release();
       return "unadmitted agent preparation succeeded";
     }),
   ]);
 }
 
-/** Invalidate real projection facts after source capture, before any router/handler entry. */
 export function interruptPendingResearchCapture(
   sessionKey: string,
   pending: () => Promise<boolean>,
@@ -60,7 +56,6 @@ export function interruptPendingResearchCapture(
   };
 }
 
-/** Shared real service fixture configuration; the second agent has independent model/auth owners. */
 export async function prepareResearchRecoveryConfig(
   state: OpenClawTestState,
   options: {

@@ -4,7 +4,6 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kys
 import { withOpenClawStateDatabaseReadOnly } from "../../src/state/openclaw-state-db-readonly.js";
 import type { DB } from "../../src/state/openclaw-state-db.generated.js";
 
-/** Observe a child Gateway's committed native execution/outbox rows without joining its writers. */
 export function readQaSubagentRuns(env: NodeJS.ProcessEnv): SubagentRunRecord[] {
   return withOpenClawStateDatabaseReadOnly(
     ({ db }) => {

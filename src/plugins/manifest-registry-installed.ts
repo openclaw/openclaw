@@ -175,6 +175,12 @@ function normalizePackageChannelDoctorCapabilities(
   const normalized: NonNullable<PluginPackageChannel["doctorCapabilities"]> = {};
   const { dmAllowFromMode, groupModel } = doctorCapabilities;
   if (
+    typeof doctorCapabilities.dmAllowFromKey === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(doctorCapabilities.dmAllowFromKey)
+  ) {
+    normalized.dmAllowFromKey = doctorCapabilities.dmAllowFromKey;
+  }
+  if (
     dmAllowFromMode === "topOnly" ||
     dmAllowFromMode === "topOrNested" ||
     dmAllowFromMode === "nestedOnly"
@@ -185,6 +191,7 @@ function normalizePackageChannelDoctorCapabilities(
     normalized.groupModel = groupModel;
   }
   for (const key of [
+    "dmSupportsPairing",
     "openDmRequiresAllowFromWildcard",
     "groupAllowFromFallbackToAllowFrom",
     "warnOnEmptyGroupSenderAllowlist",

@@ -7,6 +7,8 @@ import {
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
 import {
   extendResponsesMessageText,
+  isRefusalMessageItem,
+  isRefusalPart,
   renderResponsesMessageText,
   responsesTextSignature,
 } from "../providers/openai-responses-message-text.js";
@@ -23,6 +25,7 @@ import {
   type ResponsesToolCallState,
 } from "../providers/openai-responses-tool-call-tracker.js";
 import type { Api, AssistantMessage, Model, TextContent, ToolCall } from "../types.js";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import {
   createToolArgumentPreviewSchedule,
   parseStreamingJson,
@@ -90,6 +93,7 @@ export async function processResponsesStream<TApi extends Api>(
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
+  let refused = false;
   let lastTextBlock: TextBlockReference | null = null;
   const blocks = output.content;
   const createTextBlock = (item: ResponsesStreamOutputMessage, text: string): TextContent => ({
@@ -297,6 +301,15 @@ export async function processResponsesStream<TApi extends Api>(
         outputs.observeEvent(event, outputSlots),
         RESPONSES_BOOKKEEPING_TIMEOUT_MS,
       );
+      refused ||=
+        event.type === "response.refusal.delta" ||
+        event.type === "response.refusal.done" ||
+        ((event.type === "response.content_part.added" ||
+          event.type === "response.content_part.done") &&
+          isRefusalPart(event.part)) ||
+        ((event.type === "response.output_item.added" ||
+          event.type === "response.output_item.done") &&
+          isRefusalMessageItem(event.item));
       if (
         event.type === "response.output_item.done" &&
         event.item.type === "function_call" &&
@@ -638,6 +651,13 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if (refused || (event.response.output ?? []).some(isRefusalMessageItem)) {
+          appendAssistantMessageDiagnostic(output, {
+            type: "provider_refusal",
+            timestamp: Date.now(),
+            details: { provider: model.provider, category: "refusal" },
+          });
+        }
         terminal.finalizeResponse(event.response, event.type, rejectedToolCall);
         if (event.type === "response.completed" || output.stopReason === "length") {
           const items = event.response.output ?? [];

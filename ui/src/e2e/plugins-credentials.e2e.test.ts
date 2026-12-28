@@ -132,7 +132,6 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}settings/plugins/workboard?view=settings`);
           if (readOnly) {
-            // A read-scope config.get carries no plugin config, so no credential form of defaults.
             await page
               .getByText("These settings require Gateway admin access. Ask an admin for help.")
               .waitFor();
@@ -448,7 +447,6 @@ suite.define(() => {
             return;
           }
           if (width === 1174) {
-            // Arm the failure and click in one task so a poll cannot consume Cancel's deferral.
             const deferCancelRead = async () => {
               const reads = await cancel.evaluate((button: HTMLButtonElement) => {
                 const mock = (

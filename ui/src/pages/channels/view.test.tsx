@@ -409,7 +409,6 @@ describe("channel status issues", () => {
       channelAccounts: { telegram: [accounts[1]!] },
     };
     renderChannelView(ChannelsView, props, container);
-    // Only the one matching account is implicit; unrelated issues keep their IDs.
     expect(labels()).toEqual(["third", "fourth", "fifth", "absent"]);
   });
 
@@ -557,7 +556,6 @@ describe("channel config access", () => {
       props,
       container,
     );
-    // Without operator.admin, config.get carries no channel config: show no form of defaults.
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
     expect(inputs.length > 1).toBe(canAdmin);
     expect(inputs.every((input) => !input.disabled)).toBe(true);
@@ -664,7 +662,6 @@ describe("channel detail", () => {
       );
       expect(text(container, heading)).toContain(title);
       expect(text(container, ".channels-detail__status .settings-status")).toBe("Running");
-      // A fact with no value isn't shown, and a channel with none has no Details at all.
       expect(facts(container)).toEqual(extraFacts);
       expect(container.textContent).not.toContain("n/a");
       container.querySelector<HTMLButtonElement>(probeButton)!.click();
@@ -885,4 +882,27 @@ it("announces a stale refresh without adding a notice to the page", () => {
   expect(
     container.querySelector(".settings-control__sr-label[role='status']")?.textContent,
   ).toContain("Showing the last available status");
+});
+
+it("keeps the last message and refresh ages current between snapshots", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const lastInboundAt = Date.now() - 2 * 60_000;
+  const props = channelProps(
+    { slack: { configured: true, running: true } },
+    { channelAccounts: { slack: [{ accountId: "default", lastInboundAt }] } },
+  );
+  props.channels.channelsLastSuccess = lastInboundAt;
+  const hub = renderHub(props);
+  const tooltip = () =>
+    hub.querySelector("button[aria-label='Refresh']")?.closest("openclaw-tooltip")?.content;
+  expect(hub.textContent).toContain("Last message 2m ago");
+  expect(tooltip()).toBe("Updated 2m ago");
+
+  await vi.advanceTimersByTimeAsync(6 * 60_000);
+  expect(hub.textContent).toContain("Last message 8m ago");
+  expect(tooltip()).toBe("Updated 8m ago");
 });

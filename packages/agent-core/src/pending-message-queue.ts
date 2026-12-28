@@ -1,11 +1,15 @@
+import { separateRequestInputs } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import type { AgentMessage, QueueMode } from "./types.js";
 
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<() => void>();
-  private readonly submitted = new Set<AgentMessage>();
+  private readonly inputListeners = new Set<
+    (message: AgentMessage, timing?: "after-tool") => void
+  >();
+  private readonly afterTool = new WeakSet<AgentMessage>();
+  private readonly submitted = new Map<AgentMessage, boolean>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
   public mode: QueueMode;
@@ -18,16 +22,22 @@ export class PendingMessageQueue {
     this.admit(message)();
   }
 
-  admit(message: AgentMessage): () => void {
+  admit(message: AgentMessage, timing?: "after-tool"): () => void {
     this.messages.push(message);
+    if (timing === "after-tool") {
+      this.afterTool.add(message);
+    } else {
+      this.afterTool.delete(message);
+    }
     return () => {
       const errors: unknown[] = [];
-      const listeners = this.onChange
-        ? [this.onChange, ...this.inputListeners]
-        : [...this.inputListeners];
+      const listeners =
+        !timing && this.onChange
+          ? [this.onChange, ...this.inputListeners]
+          : [...this.inputListeners];
       for (const listener of listeners) {
         try {
-          listener();
+          listener(message, timing);
         } catch (error) {
           errors.push(error);
         }
@@ -41,7 +51,7 @@ export class PendingMessageQueue {
     };
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (message: AgentMessage, timing?: "after-tool") => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);
@@ -52,12 +62,16 @@ export class PendingMessageQueue {
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
     );
-    return messages.slice(0, this.mode === "all" ? undefined : 1);
+    const boundary = messages.findIndex(
+      (message) => this.afterTool.has(message) || separateRequestInputs.has(message),
+    );
+    const end = boundary < 0 ? messages.length : boundary;
+    return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
   }
 
-  reserve(messages: readonly AgentMessage[]): () => void {
+  reserve(messages: readonly AgentMessage[], claimed = false): () => void {
     for (const message of messages) {
-      this.submitted.add(message);
+      this.submitted.set(message, claimed);
     }
     return () => {
       for (const message of messages) {
@@ -87,9 +101,16 @@ export class PendingMessageQueue {
     return next !== undefined && !this.submitted.has(next);
   }
 
-  drain(): AgentMessage[] {
+  drain({ joiningPrompt = false } = {}): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;
+    const separate = input.findIndex((message) => separateRequestInputs.has(message));
+    if (joiningPrompt && separate === 0) {
+      return [];
+    }
+    if (separate >= 0) {
+      count = Math.min(count, Math.max(1, separate));
+    }
     const boundary = input.findIndex((message) => !this.submitted.has(message));
     if (boundary > 0) {
       count = Math.min(count, boundary);
@@ -136,14 +157,14 @@ export class PendingMessageQueue {
     const pendingIndex = this.messages.findIndex(predicate);
     const pendingMessage = this.messages[pendingIndex];
     if (pendingMessage) {
-      if (this.submitted.has(pendingMessage)) {
+      if (this.submitted.get(pendingMessage)) {
         return undefined;
       }
       return this.messages.splice(pendingIndex, 1)[0];
     }
     const inFlightIndex = this.inFlight.findIndex(predicate);
     const message = this.inFlight[inFlightIndex];
-    if (!message || this.submitted.has(message)) {
+    if (!message || this.submitted.get(message)) {
       return undefined;
     }
     this.inFlight.splice(inFlightIndex, 1);

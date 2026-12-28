@@ -24,7 +24,6 @@ const policies = new WeakMap<
   }
 >();
 
-/** Current credential and identity grants, independent of a transport fingerprint. */
 export function resolveGatewayAuthPolicyGrant(
   config: OpenClawConfig,
   principal: Parameters<typeof captureGatewayAuthPolicy>[1],
@@ -84,7 +83,6 @@ export function resolveGatewayAuthPolicyGrant(
   };
 }
 
-/** Capture the grant principal together with its generation; null means no identity-derived scopes. */
 export function captureGatewayAuthPolicy(
   config: OpenClawConfig,
   principal: Pick<
@@ -93,7 +91,6 @@ export function captureGatewayAuthPolicy(
   > | null,
 ): GatewayAuthPolicy {
   let cached = policies.get(config);
-  // Only this config's issued, non-contextual policies can skip principal serialization.
   const captured = principal && cached?.captured.get(principal);
   if (captured) {
     return captured;
@@ -104,8 +101,6 @@ export function captureGatewayAuthPolicy(
   const authModeOverride = principal?.authModeOverride;
   const browserOrigin = principal?.browserOrigin;
   const delegation = principal?.delegation;
-  // Contextual grants carry live service closures. Never retain them in config's
-  // process-lived principal cache or share authority between matching audiences.
   const contextualIngress =
     browserOrigin?.remoteControlUiIngress !== undefined || delegation !== undefined;
   if (!cached) {
@@ -113,7 +108,6 @@ export function captureGatewayAuthPolicy(
     const trustedProxy = gateway?.auth?.trustedProxy;
     cached = {
       global: stableStringify({
-        // Named roles are enforced per profile, independently of transport admission.
         trustedProxies: gateway?.trustedProxies?.toSorted(),
         allowRealIpFallback: gateway?.allowRealIpFallback,
         allowTailscale: gateway?.auth?.allowTailscale,
@@ -152,16 +146,13 @@ export function captureGatewayAuthPolicy(
   return policy;
 }
 
-/** Preserve persisted fingerprints while accepting equivalent identity-scope spellings. */
-function areGatewayAuthGrantsEquivalent(
+export function areGatewayAuthGrantsEquivalent(
   previousGeneration: string,
   nextGeneration: string,
 ): boolean {
   if (previousGeneration === nextGeneration) {
     return true;
   }
-  // Stable fingerprints include literal undefined values. Only their scope array is JSON;
-  // every surrounding byte must still match the current authority owner's fingerprint.
   const grantPattern = /^(.*"grant":)(\[[^\]]*\])(,.*)$/u;
   const previous = grantPattern.exec(previousGeneration);
   const next = grantPattern.exec(nextGeneration);
@@ -244,7 +235,6 @@ export function isGatewayAuthPolicyCurrent(
   );
 }
 
-/** Accepted work follows committed access grants, not a transport's need to reauthenticate. */
 export function isGatewayAuthGrantCurrent(
   policy: GatewayAuthPolicy | undefined,
   config?: OpenClawConfig | null,

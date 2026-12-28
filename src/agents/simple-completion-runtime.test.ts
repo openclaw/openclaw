@@ -1,5 +1,3 @@
-// Simple completion runtime tests cover model resolution, provider auth, and
-// one-shot completion wiring before requests reach the shared LLM stream path.
 import { createApiRegistry } from "@openclaw/ai";
 import { assignTransportErrorDetails } from "@openclaw/ai/transports";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,8 +20,6 @@ import { assertPrepared } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-// Hoisted mocks keep Vitest module replacement stable while the implementation
-// under test imports auth, model resolution, and transport helpers at module load.
 const hoisted = vi.hoisted(() => ({
   acquireRuntimeLeaseMock: vi.fn(),
   resolveModelAsyncMock: vi.fn(),
@@ -496,9 +492,6 @@ describe("acquireSimpleCompletionModelForAgent", () => {
       expect(hoisted.getApiKeyForModelMock.mock.calls[0]?.[0]).toMatchObject({
         model: { api: "openai-responses" },
       });
-      // Route materialization re-resolves the model on a multi-agent config; both
-      // calls must keep the authorized agentId or the second falls back to
-      // resolveDefaultAgentId, which throws on a multi-agent config.
       expect(modelResolver.mock.calls[0]?.[4]).toMatchObject({ agentId: "main" });
       expect(modelResolver.mock.calls[1]?.[4]).toMatchObject({ agentId: "main" });
       expect(modelResolver.mock.calls[0]?.[4]?.abortSignal).toBe(signal);
@@ -647,7 +640,6 @@ describe("acquireSimpleCompletionModelForAgent", () => {
 });
 
 describe("acquired simple completion profile failover", () => {
-  // Mock health writes; exercise real planning, classification, and advancement.
   beforeEach(() => {
     vi.spyOn(authProfileRecords, "markAuthProfileSuccess").mockImplementation(
       hoisted.markAuthProfileSuccessMock,
@@ -808,7 +800,6 @@ describe("acquired simple completion profile failover", () => {
 
   it("rotates past a connection dropped before any response without cooling the profile", async () => {
     const fixture = await acquireProfiles();
-    // Shape of an undici socket close before the response: TypeError("fetch failed") over SocketError.
     const socketClosed = Object.assign(new Error("other side closed"), {
       name: "SocketError",
       code: "UND_ERR_SOCKET",

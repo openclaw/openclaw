@@ -63,7 +63,6 @@ export function prepareSubagentKillSessionReads(
   });
 }
 
-/** Retain the original session generation before native cancellation can yield. */
 export async function prepareSubagentKillSession(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -128,7 +127,6 @@ export async function prepareSubagentKillSession(
           throw read.error;
         }
         const entry = read.value;
-        // An absent child row is missing evidence, not a conflicting incarnation.
         const readLegacySession = prepareLegacySession(entry);
         if (readLegacySession) {
           return readLegacySession;
@@ -174,7 +172,6 @@ export async function prepareSubagentKillSession(
             lifecycleRevision: entry?.lifecycleRevision,
           },
         );
-        // The reader can reject after consumption; custody transfers only when it returns.
         releaseLifetime = lifetime.release;
         owner.assertCurrent();
         const assertCurrent = () => {
@@ -203,7 +200,6 @@ export async function prepareSubagentKillSession(
                   throw error;
                 }
               }
-              // The consumer publishes a truthful revoked-owner outcome under the FIFO.
               assertOwner();
               return run();
             }),

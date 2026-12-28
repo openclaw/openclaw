@@ -19,7 +19,6 @@ export type QuestionPanelViewModel = {
   drafts: Map<string, QuestionDraft>;
   error?: string | null;
   notice?: string;
-  /** Display name of the child session that asked, when it is not this conversation. */
   requestedBySession?: string;
   requestedBySessionHref?: string;
   requestPosition?: { current: number; total: number };

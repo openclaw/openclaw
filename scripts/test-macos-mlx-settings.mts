@@ -12,7 +12,7 @@ import {
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { NativeCiBudget } from "./lib/native-ci-budget.mts";
 
-const stableSHA = "847611dcaa3bf0e2783335f961dd1fd0580e4d9f"; // Named v2026.11.3 baseline.
+const stableSHA = "847611dcaa3bf0e2783335f961dd1fd0580e4d9f";
 const overlays = [
   "test/helpers/macos-mlx-settings-producer.ts",
   "apps/macos/Tests/OpenClawIPCTests/MLXSettingsUpgradeTests.swift",
@@ -27,7 +27,7 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
       env.GITHUB_REPOSITORY === "openclaw/openclaw" &&
       process.platform === "darwin",
   );
-  assert.equal(process.version, "v24.22.1");
+  assert.equal(process.version, "v24.24.0");
   const [proofPath, started, selectedSHA] = process.argv.slice(2);
   assert(proofPath && started && selectedSHA && /^[a-f0-9]{40}$/.test(selectedSHA));
   const budget = new NativeCiBudget(started);
@@ -183,8 +183,6 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
     const stableTree = await entries(stableSHA);
     const archive = path.join(scratch, "stable.tar");
     await run("git", ["archive", "--format=tar", "--output", archive, stableSHA], current);
-    // The complete App/root dependency graph needs a full source export. Reject
-    // escaping links and non-source entries; never copy a candidate build graph.
     await run(
       "python3",
       [
@@ -249,8 +247,6 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
       fixed: { sha: selectedSHA, inputs: dependencyInputs(current, currentTree) },
       overlays: overlayHashes,
     };
-    // Source-path imports reach beyond root-manifest dependency edges. Each
-    // revision needs its own full frozen workspace install, sharing only CAS.
     const pm = JSON.parse(
       fs.readFileSync(path.join(stable, "package.json"), "utf8"),
     ).packageManager;
@@ -422,8 +418,6 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
     fs.writeFileSync(manifest, JSON.stringify(identities), { mode: 0o600 });
     phase = "ordered settings consumers";
     phaseEnd = budget.cleanupEnd;
-    // The nested owner re-samples the ORIGINAL Python job start, retaining its
-    // cleanup allowance even when this owner's work budget is nearly exhausted.
     canRemove = false;
     const code = await runManagedCommand({
       bin: process.execPath,

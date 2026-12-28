@@ -28,6 +28,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildSubagentsStatusLine } from "./commands-status-subagents.js";
@@ -165,6 +167,36 @@ describe("subagents status", () => {
 describe("subagents command snapshots", () => {
   beforeEach(async () => {
     await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });
+  });
+
+  it("shows an approval wait in the list only while the approval is pending", async () => {
+    const runId = "list-approval-run";
+    const sessionKey = "agent:main:subagent:list-approval-child";
+    const approvalId = "list-approval-request";
+    const startedAt = Date.now() - 2_000;
+    seedRun({ runId, childSessionKey: sessionKey, createdAt: startedAt, startedAt });
+    registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+    try {
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "pending" } },
+      });
+      expect(await replyText(runCommand("/subagents list"))).toContain("waiting for approval");
+
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "resolved" } },
+      });
+      expectText(
+        await replyText(runCommand("/subagents list")),
+        ["running"],
+        ["waiting for approval"],
+      );
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 
   it("renders the captured controlled run and descendant facts after a concurrent settlement", async () => {

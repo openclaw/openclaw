@@ -24,7 +24,6 @@ vi.mock(
   }),
 );
 
-// This boundary consumes prepared policy; policy selection has its own owner tests.
 vi.mock(import("./app-server/sandbox-guard.js"), async (original) => ({
   ...(await original()),
   prepareCodexNativeSandboxBlock: async () => ({ block: undefined, assertCurrent, release() {} }),

@@ -1,6 +1,3 @@
-// This facade owns the process-default AI runtime wiring: it installs the
-// OpenClaw host policy ports and registers built-in providers exactly once,
-// before any caller imports the stream API.
 import { defaultApiRegistry, defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
@@ -25,15 +22,12 @@ import type {
 } from "./types.js";
 import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
-// Loading a plugin companion can evaluate this facade again. Keep the original
-// adapters paired with the host that reads their encoded request bodies.
 const installation = configureAiTransportBaseHost();
 if (!installation.defaultProviders) {
   registerBuiltInApiProviders(defaultApiRegistry);
   installation.defaultProviders = true;
 }
 
-// The process host outlives requests; only provider invocation carries caller authority.
 const loadTransportRuntimeHost = createLazyPromise(
   () => runInDetachedAsyncContext(() => import("../agents/ai-transport-runtime-host.js")),
   { cacheRejections: true },
@@ -45,7 +39,6 @@ async function ensureTransportRuntimeHost(): Promise<void> {
 }
 
 function createRuntimeHostErrorMessage(model: Model, error: unknown): AssistantMessage {
-  // A message cannot retain the error graph, so preserve its strongest continuation fence.
   const storageFailure = hasSqliteWorkerOutcomeUnknown(error)
     ? "session_actor_reconciliation"
     : classifyGatewayStorageFailure(error);
@@ -157,7 +150,6 @@ export async function completeSimple<TApi extends Api>(
   const admission = createProviderRateLimitRequest(model, options ?? {});
   const transportContext = getModelTransportContext();
   await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
-  // Runtime setup can outlive its caller. Admit only a current request to the provider.
   assertCurrent?.();
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();

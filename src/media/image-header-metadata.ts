@@ -4,7 +4,6 @@ export function resolveDisplayImageMetadata(probe: ImageProbe | null): ImageMeta
   if (!probe) {
     return null;
   }
-  // Rastermill reports encoded axes; orientations 5-8 swap the displayed axes.
   if (probe.orientation && probe.orientation >= 5 && probe.orientation <= 8) {
     return { width: probe.height, height: probe.width };
   }
@@ -34,7 +33,6 @@ export function readImageMetadataFromPrefix(buffer: Buffer): ImageMetadata | nul
   return readImageMetadataFromHeader(buffer);
 }
 
-/** Reads display dimensions from image header bytes without invoking a full image decode. */
 export function readImageMetadataFromHeader(buffer: Buffer): ImageMetadata | null {
   return resolveDisplayImageMetadata(readImageProbeFromHeader(buffer));
 }

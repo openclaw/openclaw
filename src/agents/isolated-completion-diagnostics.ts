@@ -6,6 +6,11 @@ import {
   emitTrustedDiagnosticEvent,
   isDiagnosticsEnabled,
 } from "../infra/diagnostic-events.js";
+import {
+  createChildDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { isSessionObserverPurpose } from "../infra/diagnostic-trace-propagation.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import type { IsolatedCompletionResult } from "./isolated-completion-output.js";
@@ -31,7 +36,6 @@ type CompletionUsageOwner = {
   assertCurrent?: () => void;
 };
 
-/** Plugin completions finalize usage with host-plugin attribution; core callers have no other path. */
 async function emitIsolatedCompletionUsage(
   params: CompletionUsageOwner & {
     attemptId: string;
@@ -46,8 +50,10 @@ async function emitIsolatedCompletionUsage(
   const available = hasObservedModelUsage(usage) && usage.usageReport?.state !== "unavailable";
   const provider = result?.provider ?? params.provider;
   const model = result?.model ?? params.model;
+  const observer = isSessionObserverPurpose(params.purpose) && getActiveDiagnosticTraceContext();
   emitTrustedDiagnosticEvent({
     type: "model.usage",
+    ...(observer ? { trace: createChildDiagnosticTraceContext(observer) } : {}),
     agentId: params.agentId,
     provider,
     model,
@@ -76,7 +82,6 @@ async function emitIsolatedCompletionUsage(
   });
 }
 
-/** Account for a dispatched attempt even when its result is rejected or its caller has retired. */
 export async function observeIsolatedCompletionUsage<T>(
   params: CompletionUsageOwner,
   run: (observe: (result: T) => void) => Promise<T>,
@@ -98,9 +103,7 @@ export async function observeIsolatedCompletionUsage<T>(
           attemptId,
           ...(result === undefined ? {} : { result: project(result) }),
         });
-      } catch {
-        // Accounting must neither authorize stale output nor replace the runtime's outcome.
-      }
+      } catch {}
     })();
   };
   try {
@@ -108,13 +111,11 @@ export async function observeIsolatedCompletionUsage<T>(
     observe(result);
     return result;
   } finally {
-    // Logical abort can precede settlement. Only this actual dispatch closes its observation.
     observe();
     await observation;
   }
 }
 
-/** Measure runtime dispatch, not provider-wire inference or an inferred queue wait. */
 export function createIsolatedCompletionDiagnostics(params: {
   config?: OpenClawConfig;
   purpose?: IsolatedCompletionPurpose;
@@ -150,7 +151,6 @@ export function createIsolatedCompletionDiagnostics(params: {
       try {
         return run().finally(finish);
       } catch (error) {
-        // Keep synchronous dispatch failures synchronous for the profile-attempt owner.
         finish();
         throw error;
       }
@@ -178,16 +178,13 @@ export function createIsolatedCompletionDiagnostics(params: {
             outcome,
             settlementOutcome,
             attempts,
-            // Later profile preparation remains in resultDurationMs, not runtime dispatch.
             initialPreparationMs: (firstDispatch ?? resultAt) - started,
             runtimeDurationMs,
             resultDurationMs: resultAt - started,
             settlementDurationMs: settledAt - resultAt,
           },
         });
-      } catch {
-        // Optional telemetry must not replace the result or prevent resource release.
-      }
+      } catch {}
     },
   };
 }

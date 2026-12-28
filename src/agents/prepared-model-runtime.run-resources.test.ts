@@ -256,7 +256,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
           cleanupPluginLoaderFixturesForTest();
           clearPluginMetadataLifecycleCaches();
           await closeOpenClawStateDatabaseAsync();
-          // The original raw producer has no disposer; fixture cleanup owns those handles.
           cleanupNativeFixture(key, registrations);
         }
       },
@@ -496,8 +495,6 @@ it("joins registered plugin disposal after cache retirement during catalog acqui
         const cache = getPluginCache();
         resetPluginCache();
         expect(getPluginCacheRetirementSignal(cache).aborted).toBe(true);
-        // Inspection resources have their own cache; final model close must still
-        // join their disposal after the metadata inventory has finished retiring.
         closing = waitForPluginCacheRetirement(true).then(() => {
           metadataRetired.resolve();
           return closePreparedModelRuntimeSnapshots();

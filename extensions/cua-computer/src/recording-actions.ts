@@ -154,9 +154,6 @@ export async function handleRecordingAct(
           details: projectRecordingState(native, resource.handle),
         });
       } catch (error) {
-        // A failed call can still have landed. End this exact trusted driver
-        // session so upstream stops only its owned recording; the public stop
-        // tool is unconditional and could tear down another session's work.
         await driver.dispose().catch(() => {});
         await resources.discard(resource.handle).catch(() => {});
         throw error;

@@ -312,7 +312,6 @@ describe("prepareHarnessContextMedia", () => {
     const loaded = { images: [image], refused: false };
     const refused = { images: [], refused: true };
 
-    // The agent's canonical workspace is the shared state workspace by default, or a configured one.
     const makeWorld = (state: { root: string; stateDir: string }, configured: boolean) => {
       const canonicalWorkspace = configured
         ? path.join(state.root, "agent-home")
@@ -331,7 +330,6 @@ describe("prepareHarnessContextMedia", () => {
           await fs.writeFile(file, png);
           return file;
         },
-        // A later turn rebuilds the retained fact exactly as staging recorded it.
         replay: async (params: {
           workspaceDir: string;
           imagePath: string;
@@ -433,7 +431,6 @@ describe("prepareHarnessContextMedia", () => {
             factWorkspaceDir: string,
             admittedRunContext: EmbeddedRunAttemptParams["admittedRunContext"],
           ) => replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, admittedRunContext });
-          // Control: the same admitted operator path without a ceiling widens.
           const operator = createTestOperatorAuthority({ profileId: "guest", scopes: [] });
           const open = prepareSystemAgentRunAdmission(
             {},
@@ -471,7 +468,6 @@ describe("prepareHarnessContextMedia", () => {
                 );
           await fs.mkdir(path.dirname(foreign), { recursive: true });
           await fs.writeFile(foreign, png);
-          // The ../ form is relative to the session's own worktree.
           const imagePath = where === "../ path" ? path.relative(worktree, foreign) : foreign;
           const factWorkspaceDir = where === "sibling worktree" ? siblingWorktree : worktree;
           expect(await replay({ workspaceDir: worktree, imagePath, factWorkspaceDir })).toEqual(

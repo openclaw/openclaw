@@ -1,7 +1,3 @@
-// Production-bundle navigation benchmark. Native HTTP cache, clocks, rendering and input.
-// Example: node --import ./scripts/tsx.mjs scripts/bench-control-ui-navigation.ts \
-//   --bundle-dir <base> --compare-bundle-dir <head> --pairs 10 --output <proof-dir>
-// --trace adds timeline capture and exact input-to-ready thread CPU; no sampling profiler.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
@@ -32,6 +28,7 @@ import {
   emulateNavigationWorkerNetwork,
   type NavigationWorkerRequest,
 } from "./lib/control-ui-navigation-network.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 function summarizeMarkedThreadCpu(rawEvents: readonly unknown[]) {
   const records = rawEvents.map(asRecord).filter((event) => event !== null && event !== undefined);
@@ -319,7 +316,6 @@ function createFixture(buildId: string, version: string) {
   const fixture = createInteractionFixture(buildId, version);
   const config = {
     ...fixture.methodResponses["config.get"].config,
-    // Historical bundles called this catalog Claws before the Templates rename.
     gateway: { controlUi: { experimental: { templates: true, claws: true } } },
   };
   return {
@@ -402,7 +398,6 @@ async function prepareTarget(
       .click();
   }
   if (scenario.routeId === "sessions") {
-    // Historical bundles list Sessions in Pages; current bundles open it from its sidebar.
     await page.locator(".sidebar-pages:visible").waitFor();
     if ((await target.count()) === 0) {
       await page.keyboard.press("Escape");
@@ -438,8 +433,6 @@ try {
     const fixture = createFixture(build.buildId, build.version);
     const servingDirectory = path.join(output, "bundles", String(servers.length));
     await mkdir(servingDirectory, { recursive: true });
-    // Match src/gateway/control-ui-index.ts before deep-link document parsing.
-    // Relative preview URLs otherwise give prefetched modules a different identity.
     await writeFile(
       path.join(servingDirectory, "index.html"),
       selectControlUiRoutePreloads(html, "chat")
@@ -526,7 +519,6 @@ try {
         endedAt: "",
         endLoad: [] as number[],
       };
-      // Alternate which bundle goes first to avoid giving one revision all cold-host slots.
       const order = servers.map((_, index) => index);
       if (pair % 2) {
         order.reverse();
@@ -756,7 +748,6 @@ try {
               ["layoutMs", "LayoutDuration"],
               ["styleMs", "RecalcStyleDuration"],
             ] as const) {
-              // Duration counters reset at document navigation, unlike Timestamp.
               row[key] = (after[metric]! - (boot ? 0 : before[metric]!)) * 1000;
               if (!Number.isFinite(row[key]) || row[key] < 0) {
                 throw new Error(
@@ -967,16 +958,6 @@ try {
   }
 }
 
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
-}
 const cells = [
   ...new Set(results.map((row) => `${row.profile}/${row.scenario}/${row.mode}/${row.bundle}`)),
 ].map((key) => {

@@ -1,6 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-prompt-stats-measure.ts
-// Use --ownership mutable|content|message and --owner <baseline-module> for paired
-// allocation runs; --mode timing keeps GC and event-loop measurements untraced.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -117,7 +114,6 @@ if (values.lifecycle) {
   };
 }
 function verifyStats(stats: ReturnType<typeof measure>) {
-  // Default listeners need lifecycle facts, not prompt sizes. Baseline still produces them.
   if (stats !== undefined || !values.lifecycle) {
     assert.deepEqual(stats, expected);
   }
@@ -130,7 +126,6 @@ const coldUsed = process.cpuUsage(coldCpu);
 verifyStats(coldStats);
 verifyStats(measure(context));
 
-// Count payload traversal independently of timing and allocation instrumentation.
 let payloadVisits = 0;
 const nativeStringify = JSON.stringify;
 const stringify = mock.method(JSON, "stringify", (value: unknown, replacer: unknown) => {
@@ -150,7 +145,6 @@ try {
   stringify.mock.restore();
 }
 
-// Count record creation separately so instrumentation is outside the profiles.
 const records = new WeakSet<object>();
 // oxlint-disable-next-line typescript/unbound-method -- The probe forwards the original receiver.
 const originalSet = WeakMap.prototype.set;
@@ -267,7 +261,6 @@ if (!global.gc) {
 const inspector = new Session();
 inspector.connect();
 function ownerBytes(node: HeapProfiler.SamplingHeapProfileNode, owned = false): number {
-  // V8 can inline jsonLength into the prompt-stat owner after warmup.
   const underOwner =
     owned ||
     node.callFrame.functionName === "jsonLength" ||

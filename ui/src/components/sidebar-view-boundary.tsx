@@ -31,7 +31,6 @@ function SidebarViewError(props: { error: unknown; reset: () => void }) {
   );
 }
 
-/** The fixed sidebar shell stays mounted while an optional view loads. */
 export function SidebarViewBoundary(
   props: ParentProps<{ fallback?: import("@solidjs/web").JSX.Element }>,
 ) {

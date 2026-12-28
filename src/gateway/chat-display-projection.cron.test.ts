@@ -93,7 +93,6 @@ it("batches automation names across history reads after rename and deletion with
       maxHistoryBytes: 1_000_000,
       effectiveMaxChars: 100_000,
     };
-    // Host-boundary counts exclude the history worker's independent connection.
     const measure = async <T>(
       read: () => T | Promise<T>,
       forbidden = /\bfrom\s+"?cron_jobs"?\b/iu,

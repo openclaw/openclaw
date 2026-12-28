@@ -1,6 +1,7 @@
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { formatCompactionModelRef } from "./compaction-notice.js";
 
 export function startMemoryFlushStallGuard(
@@ -8,10 +9,13 @@ export function startMemoryFlushStallGuard(
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
-  if (!replyOperation) {
-    return undefined;
-  }
   const windowMs = resolveCompactionTimeoutMs(cfg);
+  const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
+  const parentWait = replyOperation?.watchdog.beginWait({
+    kind: "deferred_maintenance",
+    deadlineAtMs: parentWaitDeadline(),
+    isCurrent: () => true,
+  });
   const controller = new AbortController();
   let modelRef = formatCompactionModelRef(model.provider, model.model);
   let stall: Error | undefined;
@@ -34,14 +38,19 @@ export function startMemoryFlushStallGuard(
       return {
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
-            replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
+            replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
             timer.refresh();
+            parentWait?.updateDeadline(parentWaitDeadline());
           }
         },
       };
     },
     stop() {
       clearTimeout(timer);
+      if (!stall) {
+        replyOperation?.watchdog.progress("semantic", "memory_flush:exited");
+        parentWait?.close();
+      }
     },
   };
 }

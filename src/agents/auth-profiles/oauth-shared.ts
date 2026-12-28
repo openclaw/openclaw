@@ -88,7 +88,6 @@ export function selectNewerMainOAuthCredential(
     : null;
 }
 
-/** Overlays runtime external OAuth profiles on a cloned store. */
 export function overlayRuntimeExternalOAuthProfiles(
   store: AuthProfileStore,
   profiles: Iterable<RuntimeExternalOAuthProfile>,
@@ -112,8 +111,6 @@ export function overlayRuntimeExternalOAuthProfiles(
       .filter((profile) => profile.persistence !== "persisted")
       .map((profile) => profile.profileId),
   );
-  // Preserve previous runtime-only profile ids that still exist so repeated
-  // overlays do not accidentally persist or drop external profile metadata.
   for (const profileId of store.runtimeExternalProfileIds ?? []) {
     if (next.profiles[profileId]) {
       runtimeOnlyProfileIds.add(profileId);
@@ -125,7 +122,6 @@ export function overlayRuntimeExternalOAuthProfiles(
       : undefined;
   next.runtimeExternalProfileIdsAuthoritative =
     options?.runtimeExternalProfileIdsAuthoritative === true ? true : undefined;
-  // Match the stored JSON shape so an unchanged scoped lookup skips snapshot publication.
   return omitUndefinedFields(next);
 }
 

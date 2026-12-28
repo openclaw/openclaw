@@ -10,7 +10,6 @@ export function observeCodexAppServerStderr(
 ): void {
   stderr.setEncoding("utf8");
   stderr.on("data", consume);
-  // Diagnostic stream failure does not invalidate the JSON-RPC stdout connection.
   stderr.on("error", () => embeddedAgentLog.warn("codex app-server stderr stream failed"));
 }
 

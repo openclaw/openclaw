@@ -1,5 +1,3 @@
-// Device-join ingress tests prove the public exchange consumes the Gateway's
-// prepared attribution instead of rediscovering a loopback proxy socket.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.js";

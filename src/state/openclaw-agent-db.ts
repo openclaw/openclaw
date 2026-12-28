@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { resolveStateDir } from "../config/paths.js";
+import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync.js";
@@ -15,10 +16,7 @@ import {
   sqlPublicationAnchor,
   type EngineConnection,
 } from "../infra/sql-connection.js";
-import {
-  readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanCloseRefusal,
-} from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import {
   isTerminalSqliteIntegrityError,
@@ -33,7 +31,7 @@ import {
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
-  configureSqliteConnectionPragmas,
+  configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
@@ -47,7 +45,11 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  assertAgentDatabaseAdmitted,
+  classifyAgentDatabaseFailure,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -67,6 +69,7 @@ import type {
 import { agentEngineInput, openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import {
   assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
   registerOpenClawAgentDatabaseIdentity,
 } from "./openclaw-agent-db-identity.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
@@ -310,6 +313,7 @@ function* openOpenClawAgentDatabaseSteps(
       { allowExtension, timeout: engineInput ? undefined : OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
     );
     openedDb = db;
+    registerSessionTranscriptSearchSqlite(db);
     let selected: EngineConnection = db;
     registerOpenClawAgentDatabaseIdentity(db, resolveOpenClawStateSqlitePath(leaseEnvironment));
     assertCurrent({ db, path: pathname });
@@ -387,7 +391,7 @@ function* openOpenClawAgentDatabaseSteps(
           hasRevokedOpenClawAgentDatabaseValidation(pathname, validation)
             ? "revoked"
             : reuseIntegrity
-              ? (readSqliteDatabaseCleanCloseRefusal(db) ?? "no-proof")
+              ? "no-proof"
               : "lease-class";
         let verification: { verifiedAt: number } | undefined;
         if (diagnostics.integrityGateReason === "revoked") {
@@ -401,7 +405,7 @@ function* openOpenClawAgentDatabaseSteps(
           agentId,
           pathname,
           {
-            runtimeAdmission: !preparedLease?.startupIntegrityRequired,
+            runtimeAdmission: true,
             diagnostics,
             verification,
             reuseRuntimeIntegrity:
@@ -427,14 +431,24 @@ function* openOpenClawAgentDatabaseSteps(
         configureSqlitePreSchemaPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         });
-        walMaintenance = configureSqliteConnectionPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          autoCheckpointPages: 0,
-          databaseLabel: `openclaw-agent:${agentId}`,
-          databasePath: pathname,
-          foreignKeys: true,
-          synchronous: "NORMAL",
-        });
+        const writer =
+          preparedLease && !isMainThread ? readOpenClawAgentDatabaseIdentity({ db }) : undefined;
+        walMaintenance = configureStateSqliteConnectionPragmas(
+          db,
+          {
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            autoCheckpointPages: 0,
+            databaseLabel: `openclaw-agent:${agentId}`,
+            databasePath: pathname,
+            foreignKeys: true,
+            synchronous: "NORMAL",
+          },
+          writer && {
+            canonicalPath: writer.canonicalPath,
+            key: `file:${writer.identity}`,
+            birthtime: writer.birthtime,
+          },
+        );
         openedWalMaintenance = walMaintenance;
         finishPhase("configuration");
         assertCurrent(validationDatabase);
@@ -472,13 +486,15 @@ function* openOpenClawAgentDatabaseSteps(
       if (!current || current.db === db) {
         invalidateOpenClawAgentDatabaseValidation(pathname, "a failed open");
       }
+      const refused = classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
       if (
+        !(refused instanceof AgentDatabaseAdmissionError) &&
         err instanceof Error &&
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      throw err;
+      throw refused;
     }
     assertCurrent({ db: selected, path: pathname });
     ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);

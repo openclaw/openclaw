@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { commitBackgroundPayloadsToSession } from "../sessions/background-result-payloads.js";
+import type { BackgroundSessionTurn } from "../sessions/background-session-result.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
 import { createCronExecutionId } from "./run-id.js";
@@ -11,6 +12,7 @@ export type CronConversationResultParams = {
   agentId: string;
   jobId: string;
   runStartedAt: number;
+  turn?: BackgroundSessionTurn;
   idempotencyKey?: string;
   conversation: { sessionKey: string };
   displayOnly?: true;
@@ -31,7 +33,12 @@ export async function commitCronConversationResult(
     sessionKey: params.conversation.sessionKey,
     payloads: params.payloads,
     idempotencyKey: params.idempotencyKey ?? `cron-current-completion:${runId}`,
-    provenance: { kind: "cron", jobId: params.jobId, runId },
+    provenance: {
+      kind: "cron",
+      jobId: params.jobId,
+      runId,
+      ...(params.turn && { turn: params.turn }),
+    },
     displayOnly: params.displayOnly,
     config: params.config,
     signal: params.signal,

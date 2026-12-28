@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
@@ -52,7 +53,6 @@ suite.define(() => {
         await accentSection.locator(`[data-accent-preset="${preset}"]`).click();
         const request = await gateway.waitForRequest("users.prefs.set", { after });
         expect(request.params).toEqual({ entries: { "ui.accent": accent } });
-        // Profile reads must observe the commit before its successful reply.
         await gateway.setMethodResponse("users.prefs.get", {
           status: "ok",
           entries: accent === null ? {} : { "ui.accent": accent },
@@ -86,6 +86,81 @@ suite.define(() => {
       await selectAccent("default", null);
       await expectSelection("default", 0);
       await expect.poll(storedSettings).not.toHaveProperty("accent");
+    });
+  });
+
+  it("keeps a personal accent on reload and resets to the new Gateway default", async () => {
+    await suite.withPage(settingsPageOptions, async ({ page }) => {
+      const defaults = (accent: string, hash: string) => {
+        const prefs = { accent, themeMode: "light", locale: "en" };
+        return configSnapshot({ ui: { prefs } }, hash, true);
+      };
+      const updated = defaults("#52c99a", "updated");
+      const gateway = await installMockGateway(page, {
+        presenceUsers: [{ id: "appearance-user", name: "Appearance User", self: true }],
+        methodResponses: { "config.get": defaults("#5b9cf6", "initial") },
+      });
+      const expectAppearance = async (accent: string) => {
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const root = document.documentElement;
+              return {
+                accent: getComputedStyle(root).getPropertyValue("--accent").trim(),
+                mode: root.dataset.themeMode,
+              };
+            }),
+          )
+          .toEqual({ accent, mode: "light" });
+      };
+      const expectWrites = async (accent?: string | null) => {
+        const writes = await gateway.getRequests("users.prefs.set");
+        expect(writes.map((request) => request.params)).toEqual(
+          accent === undefined ? [] : [{ entries: { "ui.accent": accent } }],
+        );
+        for (const method of ["config.patch", "config.set", "config.apply", "themes.set"]) {
+          expect(await gateway.getRequests(method), method).toHaveLength(0);
+        }
+      };
+      const reload = async () => {
+        await page.reload();
+        await waitForControlUiSettingsTakeover(page);
+        await gateway.waitForRequest("users.prefs.get");
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (app) => app.runtimeConfig.state.configSnapshot?.appliedConfigHash,
+            ),
+          )
+          .toBe(updated.hash);
+      };
+
+      await page.goto(`${suite.server.baseUrl}settings/appearance`);
+      await waitForControlUiSettingsTakeover(page);
+      await expectAppearance("#5b9cf6");
+      await page.locator('[data-accent-preset="coral"]').click();
+      await gateway.waitForRequest("users.prefs.set");
+      await expectAppearance("#ff8066");
+      await expectWrites("#ff8066");
+
+      await gateway.setMethodResponse("config.get", updated);
+      await page.addInitScript((key) => {
+        const settings: Record<string, unknown> = JSON.parse(localStorage.getItem(key) ?? "{}");
+        delete settings.accent;
+        localStorage.setItem(key, JSON.stringify(settings));
+      }, controlUiBundledSettingsStorageKey(suite.server.baseUrl));
+      await reload();
+      await expectAppearance("#ff8066");
+      await expectWrites();
+      await page.locator('[data-accent-preset="default"]').click();
+      await gateway.waitForRequest("users.prefs.set");
+      await expectAppearance("#52c99a");
+      await expectWrites(null);
+
+      await reload();
+      await expectAppearance("#52c99a");
+      await expectWrites();
     });
   });
 });

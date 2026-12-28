@@ -80,10 +80,6 @@ function withSourceBoundCompletionMessage(
   return { ...policy, allow: attachToolAllowlistIntersection(extended.flat(), extended) };
 }
 
-/**
- * Resolves the shared policy layers once so local and remote fixed tool surfaces cannot
- * diverge on profile `alsoAllow`, sender, sandbox, delegation, or runtime-cap semantics.
- */
 export function resolveConversationToolPolicies(params: {
   capabilityProfile: Pick<ResolvedConversationCapabilityProfile, "policy">;
   additionalProfileAllow?: readonly string[];
@@ -124,11 +120,11 @@ export function resolveConversationToolPolicies(params: {
   };
 }
 
-/** Builds the canonical ordered policy pipeline for a resolved conversation. */
 export function buildConversationToolPolicyPipelineSteps(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   policies: ReturnType<typeof resolveConversationToolPolicies>;
   includeRuntimeToolPolicy: boolean;
+  includeParticipation?: boolean;
   unavailableCoreToolReason?: string;
 }): ToolPolicyPipelineStep[] {
   const profile = params.capabilityProfile.policy;
@@ -166,7 +162,7 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       ? [step(params.policies.runtimeToolPolicy, "runtime tools.allow", "runtime")]
       : []),
     step(params.policies.inheritedToolPolicy, "inherited tools"),
-    ...(profile.operatorAuthority?.participationCeiling
+    ...(profile.operatorAuthority?.participationCeiling && params.includeParticipation !== false
       ? [
           step(
             participationToolPolicy(profile.operatorAuthority.participationCeiling),
@@ -178,7 +174,6 @@ export function buildConversationToolPolicyPipelineSteps(params: {
   ];
 }
 
-/** Projects a fixed runtime catalog through the exact conversation policy pipeline. */
 export function projectConversationToolNames<TName extends string>(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   toolNames: readonly TName[];

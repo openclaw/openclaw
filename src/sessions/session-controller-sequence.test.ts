@@ -24,6 +24,7 @@ import {
   type SessionControllerMailboxClaim,
 } from "./session-controller.mailbox.js";
 import { getSessionControllerOperation } from "./session-controller.state.js";
+import { SESSION_WATCHDOG_CLEANUP_MS } from "./session-controller.watchdog-state.js";
 
 type Native = EmbeddedAgentQueueHandle & ReplyBackendHandle;
 function nativeHandle(cancel: () => void): Native {
@@ -46,6 +47,57 @@ function required<T>(value: T | undefined): T {
 const targetFor = (name: string) => controllerTarget("sequence.sqlite", "agent:main:" + name, name);
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+it.each([true, false])(
+  "resumes fenced direct turns after cleanup (initial session ID: %s)",
+  async (bound) => {
+    const target = targetFor("fenced-direct");
+    const producer = gate();
+    const events: string[] = [];
+    const cleanup = gate(() => events.push("cleanup"));
+    const next = gate(() => events.push("next"));
+    const fail = async (operation: ReplyOperation) => {
+      operation.setPhase("running");
+      operation.registerTerminalProducerFence(async () => {
+        events.push("fence");
+        return getSessionControllerOperation(target.sessionKey, target) === operation;
+      });
+      operation.fail("run_failed", new Error("terminal failure"));
+      await producer.run();
+    };
+    const first = withSessionTurn({ ...turn(target, bound), onSettled: cleanup.run }, (current) =>
+      current
+        ? fail(current)
+        : withSessionTurn(turn(target), async (nested) => fail(required(nested))),
+    );
+    await producer.entered;
+    const owner = required(getSessionControllerOperation(target.sessionKey, target));
+    const second = withSessionTurn(turn(target), next.run);
+    const third = withSessionTurn(turn(target), async () => {
+      events.push("last");
+    });
+    try {
+      await owner.watchdog.tick(Date.now() + SESSION_WATCHDOG_CLEANUP_MS + 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toEqual(["fence", "cleanup"]);
+      cleanup.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toEqual(["fence", "cleanup", "next"]);
+      const successor = required(getSessionControllerOperation(target.sessionKey, target));
+      producer.release();
+      await first;
+      expect(getSessionControllerOperation(target.sessionKey, target)).toBe(successor);
+      next.release();
+      await Promise.all([second, third]);
+      expect(events).toEqual(["fence", "cleanup", "next", "last"]);
+    } finally {
+      producer.release();
+      cleanup.release();
+      next.release();
+      await Promise.allSettled([first, second, third]);
+    }
+  },
+);
 
 it.each(["owner-first", "source-first"] as const)(
   "keeps a mutation and successor behind raw cleanup receipts (%s)",

@@ -7,7 +7,6 @@ const TELEGRAM_FORUM_SERVICE_FIELDS = [
   "general_forum_topic_unhidden",
 ] as const;
 
-// Forum service messages must not trigger implicit reply-to-bot mentions.
 export function isTelegramForumServiceMessage(msg: unknown): boolean {
   if (!msg || typeof msg !== "object") {
     return false;
@@ -18,7 +17,6 @@ export function isTelegramForumServiceMessage(msg: unknown): boolean {
   );
 }
 
-/** Returns true only for title-bearing forum-topic service updates. */
 export function isTelegramForumTopicTitleUpdate(msg: unknown): boolean {
   if (!msg || typeof msg !== "object") {
     return false;

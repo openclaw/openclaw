@@ -93,7 +93,7 @@ async function openDialog(page: Page, label: string, title = label) {
   return modal(page, title);
 }
 
-async function rowAction(page: Page, name: string, action: "edit" | "delete") {
+async function rowAction(page: Page, name: string, action: "edit" | "delete" | "hosts") {
   const row = page.getByRole("listitem", { name: new RegExp(name, "u") });
   await button(row, `Actions: ${name}`).click();
   await row.locator(`.oc-menu-item[data-value="${action}"]`).click();
@@ -128,7 +128,7 @@ suite.define(() => {
     { width: 390, height: 844, phone: true },
   ])("contains long secret names (phone: $phone)", async ({ width, height, phone }) => {
     await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
-      await openStore(page, { list: { entries: [longNameSecretEntry] } });
+      await openStore(page, { list: { ownerId: "example-owner", entries: [longNameSecretEntry] } });
       const row = page.getByRole("listitem", { name: longNameSecretEntry.name });
       const name = row.locator(".secrets-store__name");
       expect(await name.textContent()).toBe(longNameSecretEntry.name);
@@ -162,6 +162,15 @@ suite.define(() => {
           });
           expect(fits, `${selector} stays inside the phone viewport`).toBe(true);
         }
+        await rowAction(page, longNameSecretEntry.name, "hosts");
+        const editor = modal(page, "Edit allowed hosts");
+        const target = editor.getByText(longNameSecretEntry.name, { exact: true });
+        await target.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const hosts = editor.locator('textarea[name="allowed-hosts"]');
+        const right = (element: Element) => element.getBoundingClientRect().right;
+        expect(await target.evaluate(right)).toBeLessThanOrEqual((await hosts.evaluate(right)) + 1);
+        await button(editor, "Cancel").click();
       }
     });
   });
@@ -232,7 +241,6 @@ suite.define(() => {
       expect(await tableBodyContrast(page)).toBeGreaterThanOrEqual(9.5);
 
       async function reject(dialog: Locator, text = "Enter a value.") {
-        // Complete the modal's opening transition before submitting its form.
         await dialog.locator('dialog[data-phase="open"]').waitFor();
         await button(dialog, "Save").click();
         await dialog.getByRole("alert").getByText(text).waitFor();

@@ -20,7 +20,6 @@ import type {
 import { backgroundImageReadIdentity, readBackgroundImage } from "./session-background-image.ts";
 import type { SessionBackgroundLayoutTarget } from "./session-background-layout-context.tsx";
 
-/** Observe layout changes, never scrolling or animation frames. */
 function createBackgroundFadeLayout(host: HTMLElement) {
   let observer: ResizeObserver | null = null;
   let targets: Element[] = [];
@@ -95,7 +94,6 @@ type BackgroundImageRequest = {
   panes: number;
 };
 
-// Only completed, still-owned photos can be handed to another pane. Pending reads stay pane-local.
 const loadedPhotos = new WeakMap<ApplicationContext, BackgroundImageRequest>();
 
 function releasePanePhoto(photo: BackgroundImageRequest | null) {
@@ -126,7 +124,6 @@ function backgroundSourceForSurface(
   return enabled && preference.visibility > 0 ? preference.source : { kind: "none" };
 }
 
-/** One decoration per presented pane, outside its transcript/draft scroll container. */
 export function SessionBackgroundContent(
   props: SessionBackgroundProps & { host: SessionBackground },
 ) {
@@ -168,7 +165,6 @@ export function SessionBackgroundContent(
   };
   const currentIdentity = () => {
     const source = currentSource();
-    // A parked pane may keep a finished photo, never an in-flight or unauthorized read.
     return context() &&
       (props.presented || request?.url) &&
       !accessibility?.matches &&
@@ -194,7 +190,6 @@ export function SessionBackgroundContent(
     request = null;
     setImage(undefined);
     if (prior?.url) {
-      // Clear private pixels in the owner notification, before deferred DOM work.
       imageElement?.removeAttribute("src");
       host.removeAttribute("data-painted");
       syncSurface(surface);
@@ -253,7 +248,6 @@ export function SessionBackgroundContent(
         releaseImage();
         notify();
       });
-    // A warm lazy renderer can settle before its host joins the outer Solid tree.
     queueMicrotask(() => {
       if (host.isConnected) {
         notify();
@@ -274,7 +268,6 @@ export function SessionBackgroundContent(
     const source = currentSource();
     const fullBleed = preference()?.presentation === "full-bleed";
     const visible = props.presented && !accessibility?.matches;
-    // Direct Solid mounts compute before the bridge host inherits its palette.
     if (visible && source?.kind === "custom" && host.isConnected) {
       const key = backgroundPaletteKey(host);
       if (paletteKey !== key) {
@@ -283,7 +276,6 @@ export function SessionBackgroundContent(
       }
     }
     const visibility = preference()?.visibility ?? 0;
-    // Plugin artwork is pre-dimmed like an upload; only bundled art needs the Full bleed cap.
     const pluginArtwork = host.ownerDocument.documentElement.dataset.themeBackground === "plugin";
     const opacity =
       source?.kind === "theme"
@@ -361,7 +353,6 @@ export function SessionBackgroundContent(
       request = pending;
       void readBackgroundImage(state.context, state.source.assetId, {
         signal: pending.controller.signal,
-        // The reader rechecks gateway/profile identity; this effect retires presentation changes.
         isCurrent: () => host.isConnected && request === pending,
       })
         .then((url) => {
@@ -373,9 +364,7 @@ export function SessionBackgroundContent(
           loadedPhotos.set(pending.context, pending);
           setImage(url);
         })
-        .catch(() => {
-          /* Missing/deleted/offline images leave the theme-colored canvas. */
-        });
+        .catch(() => {});
     },
   );
   return (

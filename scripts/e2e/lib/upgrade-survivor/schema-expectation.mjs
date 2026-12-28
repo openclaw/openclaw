@@ -18,7 +18,6 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-// Match the shared-state reader without importing stores that can migrate.
 function readContentVersion(database, kind, published) {
   if (
     kind !== "state" ||
@@ -67,7 +66,6 @@ function readSchemas(stateDir) {
           contentVersion: null,
         };
       }
-      // Never import a runtime store: the observer must not perform a migration.
       return readDatabase(databasePath, (database) => {
         const userVersion = database.prepare("PRAGMA user_version").get().user_version;
         return {
@@ -94,8 +92,6 @@ function databaseFamily(databasePath) {
 
 function observeDeferredSchema(databasePath) {
   const before = databaseFamily(databasePath);
-  // One short snapshot binds header, ownership metadata and content. Close the
-  // reader before Doctor so the witness cannot prolong deferred publication.
   const schema = readDatabase(databasePath, (database) => {
     database.exec("BEGIN");
     try {
@@ -128,7 +124,6 @@ function prepareDoctorWitness(snapshotFile, captureFile) {
     (database) => database.relative === "state/openclaw.sqlite",
   )?.userVersion;
   const { userVersion, metadataVersion, contentVersion } = observation.schema;
-  // The published 2026.9.2 writer owns header 15; content follows the selected TGZ.
   const status =
     userVersion === 15 &&
     userVersion === baselinePublishedVersion &&
@@ -170,8 +165,6 @@ function assertDoctorWitness(captureFile, exitCode, reportFile, proofFile) {
   };
   if (capture.status === "observed") {
     const after = observeDeferredSchema(capture.databasePath);
-    // Capture CLI effects before the second observer opens SQLite; observer
-    // sidecar changes are reported separately from the joined command's effects.
     fs.writeFileSync(captureFile + ".after", JSON.stringify(after) + "\n", { mode: 0o600 });
     assert.deepEqual(
       after.before.main,
@@ -329,7 +322,6 @@ function readSeededAgents(stateDir, configFile, artifactRoot) {
         } else if (
           /^sessions\/skills-prompts\/sha256\/[a-f0-9]{2}\/[a-f0-9]{64}\.txt$/u.test(local)
         ) {
-          // skill-prompt-blobs.ts retains content-addressed source artifacts during Doctor import.
           files.push({ ...specimen, kind: "skill-prompt" });
         } else {
           throw new Error(`unclassified baseline agent specimen: ${relative}`);
@@ -337,12 +329,13 @@ function readSeededAgents(stateDir, configFile, artifactRoot) {
       }
     }
     visitSessions(path.join(agentRoot, "sessions"));
-    // Model catalogs and other per-agent artifacts have separate owners.
     const runtimeDir = path.join(agentRoot, "agent");
     if (fs.existsSync(runtimeDir)) {
       for (const entry of fs.readdirSync(runtimeDir, { withFileTypes: true })) {
-        // WAL, shared memory, and reindex scratch belong to the existing SQLite owner.
         if (!entry.name.startsWith("openclaw-agent.sqlite")) {
+          continue;
+        }
+        if (entry.name === "openclaw-agent.sqlite.trajectories" && entry.isDirectory()) {
           continue;
         }
         assert(entry.isFile(), `non-file baseline SQLite specimen: ${entry.name}`);
@@ -412,7 +405,6 @@ function assertSeededAgents(snapshot) {
           );
           continue;
         }
-        // doctor-session-sqlite.ts moves verified originals; recovery manifests own their destinations.
         assert(!fs.existsSync(source), `legacy agent specimen was not retired: ${file.relative}`);
         const move = targets
           .filter(
@@ -437,7 +429,6 @@ function assertSeededAgents(snapshot) {
         );
         const archiveBytes = readSessionArchiveBytes(move);
         if (file.kind === "legacy-store") {
-          // Earlier Doctor passes may normalize the entry, but keys and session identities must survive.
           assert.deepEqual(
             sessionIdentities(JSON.parse(archiveBytes.toString("utf8"))),
             file.sessions,
@@ -516,8 +507,6 @@ function prepare(baselineVersion, candidateTarball, stateDir, snapshotFile, conf
 
 function assertOutcome(snapshotFile, exitCode, installedVersion, acceptedOutcome, afterFile) {
   const snapshot = readJson(snapshotFile);
-  // The updater result classifier owns post-core warnings; they can exit 1
-  // after installing the candidate and completing its schema migrations.
   assert(
     acceptedOutcome === "success" || acceptedOutcome === "recoverable",
     "update outcome was not accepted by the updater result checks",
@@ -566,7 +555,6 @@ try {
   }[command];
   process.stdout.write(`${action(...args)}\n`);
 } catch (error) {
-  // Assertion diffs and filesystem errors can contain private paths and inode IDs.
   const message =
     command === "doctor-before" || command === "doctor-after"
       ? "deferred-schema Doctor witness refused; inspect private run evidence"

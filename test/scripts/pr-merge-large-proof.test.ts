@@ -9,8 +9,6 @@ const { preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 
 function largeCandidate() {
   const f = preExistingCandidate();
-  // A real verifier proof exceeded 646 KB. Keep every byte, well beyond Linux's
-  // 128 KiB per-argument limit, without creating thousands of fixture files.
   f.evidence.reason = "Inspected baseline evidence\n".repeat(24_000);
   writeFileSync(f.path, JSON.stringify(f.evidence));
   return f;

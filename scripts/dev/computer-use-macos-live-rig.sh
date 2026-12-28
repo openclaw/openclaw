@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -7,7 +7,7 @@ fi
 set -euo pipefail
 umask 077
 
-# Proof config and credentials must win over the invoking operator's environment.
+
 unset OPENCLAW_GATEWAY_TOKEN OPENCLAW_GATEWAY_PASSWORD OPENCLAW_GATEWAY_URL OPENCLAW_GATEWAY_PORT
 unset OPENCLAW_CONFIG_PATH OPENCLAW_STATE_DIR OPENCLAW_PROFILE OPENCLAW_HOME OPENCLAW_AGENT_DIR
 
@@ -166,7 +166,7 @@ NODE
 }
 
 write_rig_configs() {
-  # Generate once inside Node: the token never enters shell arguments or output.
+
   node - "$@" <<'NODE'
 const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
@@ -390,9 +390,9 @@ run_nodes() {
   [[ $# -eq 1 ]] || { usage; exit 2; }
   local scratch="$1"
   load_rig "$scratch"
-  # Read-only CLI calls do not create device identities. The proof token admits
-  # loopback operator calls without pairing; node identity checks stay enabled.
-  # Keep CLI state separate from the proof runner's operator.write state.
+
+
+
   exec env \
     OPENCLAW_CONFIG_PATH="$OPENCLAW_CU_RIG_GATEWAY_CONFIG" \
     OPENCLAW_STATE_DIR="$scratch/cli-state" \

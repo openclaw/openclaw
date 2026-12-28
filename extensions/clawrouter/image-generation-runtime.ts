@@ -17,7 +17,6 @@ import {
   resolveClawRouterImageHttpContext,
 } from "./image-model-catalog.js";
 
-// ClawRouter's JSON Images API ingress cap includes base64 references and all options.
 const MAX_EDIT_REQUEST_BYTES = 8 * 1024 * 1024;
 
 export { generateClawRouterGoogleImage } from "./image-google.js";

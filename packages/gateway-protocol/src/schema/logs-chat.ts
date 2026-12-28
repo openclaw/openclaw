@@ -1,3 +1,7 @@
+import {
+  asDateTimestampMs,
+  MAX_DATE_TIMESTAMP_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
@@ -98,6 +102,8 @@ export const ChatPendingInputsPageSchema = closedObject({
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
       steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
+      /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
+      stuck: Type.Optional(Type.Literal(true)),
       endCause: Type.Optional(
         Type.String({
           enum: [
@@ -123,6 +129,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -351,6 +358,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
@@ -415,6 +423,8 @@ export const ChatSendParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
+  requireIdle: Type.Optional(Type.Literal(true)),
+  retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
   appContext: Type.Optional(
@@ -561,6 +571,9 @@ const ChatErrorDetailSchema = closedObject({
   provider: ChatErrorDetailTextSchema,
   model: ChatErrorDetailTextSchema,
   failoverReason: ChatErrorDetailTextSchema,
+  rateLimitResetAt: Type.Optional(
+    Type.Number({ exclusiveMinimum: 0, maximum: MAX_DATE_TIMESTAMP_MS }),
+  ),
   providerRuntimeFailureKind: ChatErrorDetailTextSchema,
   providerErrorCode: ChatErrorDetailTextSchema,
   providerErrorType: ChatErrorDetailTextSchema,
@@ -580,10 +593,16 @@ export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | 
       ? truncateUtf16Safe(value.trim(), CHAT_ERROR_DETAIL_MAX_CHARS)
       : undefined;
   const httpStatus = typeof source.httpStatus === "number" ? source.httpStatus : undefined;
+  const failoverReason = readText(source.failoverReason);
+  const rateLimitResetAt = asDateTimestampMs(source.rateLimitResetAt);
   const detail: ChatErrorDetail = {
     provider: readText(source.provider),
     model: readText(source.model),
-    failoverReason: readText(source.failoverReason),
+    failoverReason,
+    rateLimitResetAt:
+      failoverReason === "rate_limit" && rateLimitResetAt !== undefined && rateLimitResetAt > 0
+        ? rateLimitResetAt
+        : undefined,
     providerRuntimeFailureKind: readText(source.providerRuntimeFailureKind),
     providerErrorCode: readText(source.providerErrorCode),
     providerErrorType: readText(source.providerErrorType),
