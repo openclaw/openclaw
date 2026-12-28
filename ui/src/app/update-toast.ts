@@ -59,6 +59,7 @@ export function bindUpdateToast(
       description,
       severity,
       placement: "top-right",
+      updateRun: true,
       durationMs: running ? null : 10_000,
       dismissible: !running,
       dedupeKey: run.runId,

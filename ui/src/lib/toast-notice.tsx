@@ -67,6 +67,26 @@ export function ToastNotice(props: {
     measure();
     return () => observer.disconnect();
   });
+  onSettled(() => {
+    if (!toast().updateRun) {
+      return;
+    }
+    const card = contentElement.closest<HTMLElement>(".app-toast");
+    const shell = card?.closest<HTMLElement>(".shell");
+    if (!card || !shell) {
+      return;
+    }
+    shell.dataset.updateStrip = "";
+    const observer = new ResizeObserver(() => {
+      shell.style.setProperty("--update-strip-height", `${card.offsetHeight}px`);
+    });
+    observer.observe(card, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      delete shell.dataset.updateStrip;
+      shell.style.removeProperty("--update-strip-height");
+    };
+  });
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";
@@ -96,6 +116,7 @@ export function ToastNotice(props: {
             "app-toast--warning": toast().severity === "warning",
             "app-toast--error": toast().severity === "error",
             "app-toast--progress": toast().severity === "progress",
+            "app-toast--update": toast().updateRun,
             "app-toast--avatar": Boolean(toast().avatar),
             "app-toast--action": Boolean(props.action) || hasAction(),
             "app-toast--single-row": !copy().description && !props.bodyContent && singleRow(),

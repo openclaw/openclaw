@@ -21,6 +21,7 @@ export type ToastOptions = {
   onDismiss?: (reason: ToastDismissReason) => void;
   durationMs?: number | null;
   dismissible?: boolean;
+  updateRun?: boolean;
   signal?: AbortSignal;
 };
 
