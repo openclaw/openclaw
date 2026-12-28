@@ -351,12 +351,12 @@ it("keeps the emptied former folder that is an agent working directory", async (
 
 it("copies across devices before removing the source", async () => {
   await withFormerStore(async ({ stateDir, former }) => {
-    const rename = fs.promises.rename.bind(fs.promises);
-    vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (from === path.dirname(former)) {
         throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
       }
-      await rename(from, to);
+      rename(from, to);
     });
     const flush = fs.fsyncSync.bind(fs);
     const synced: number[] = [];
@@ -365,12 +365,12 @@ it("copies across devices before removing the source", async () => {
       synced.push(fs.fstatSync(file).ino);
       flush(file);
     });
-    const drop = fs.promises.unlink.bind(fs.promises);
-    vi.spyOn(fs.promises, "unlink").mockImplementation(async (target) => {
-      if (String(target).endsWith(path.join("former", "agent", "openclaw-agent.sqlite"))) {
+    const drop = fs.rmSync.bind(fs);
+    vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (target === path.dirname(former)) {
         removedAfter.push(...synced);
       }
-      await drop(target);
+      drop(target, options);
     });
     await archive(config({ scribe: {} }));
     expect(removedAfter).toContain(
@@ -386,16 +386,16 @@ it("copies across devices before removing the source", async () => {
 // Windows cannot flush directory handles, so the move proceeds there by design.
 it.skipIf(process.platform === "win32").each([
   ["the version folder", (version: string) => version],
-  ["the copied tree", (version: string) => path.join(version, "agent")],
+  ["the copied tree", (version: string) => path.join(version, "agent.partial")],
   ["an archive parent", (version: string) => path.dirname(version)],
 ])("keeps the source when %s cannot be flushed", async (_label, pick) => {
   await withFormerStore(async ({ stateDir, former }) => {
-    const rename = fs.promises.rename.bind(fs.promises);
-    vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (from === path.dirname(former)) {
         throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
       }
-      await rename(from, to);
+      rename(from, to);
     });
     unflushable.directory = pick(archiveOf(stateDir, 1));
     try {
@@ -405,6 +405,41 @@ it.skipIf(process.platform === "win32").each([
     } finally {
       unflushable.directory = "";
     }
+  });
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "renames a folder with an unreadable file without opening it",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const locked = path.join(path.dirname(former), "locked");
+      fs.writeFileSync(locked, "secret", { mode: 0o000 });
+      const result = await archive(config({ scribe: {} }));
+      expect(result.warnings).toEqual([]);
+      expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "agent", "locked"))).toBe(true);
+      expect(registeredPaths()).not.toContain(former);
+    });
+  },
+);
+
+it("replaces a partial copy left by a stopped run", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    const partial = path.join(target, "agent.partial");
+    fs.mkdirSync(partial);
+    fs.writeFileSync(path.join(partial, "stale"), "half");
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === path.dirname(former)) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      rename(from, to);
+    });
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(partial)).toBe(false);
+    expect(fs.existsSync(path.join(target, "agent", "stale"))).toBe(false);
+    expect(fs.existsSync(former)).toBe(false);
   });
 });
 

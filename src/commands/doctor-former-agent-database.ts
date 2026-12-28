@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { movePathWithCopyFallback, replaceFileAtomic } from "@openclaw/fs-safe/atomic";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
@@ -427,16 +427,27 @@ async function moveDirectory(source: string, destination: string): Promise<void>
     return;
   }
   if (!fs.existsSync(destination)) {
-    await movePathWithCopyFallback({
-      from: source,
-      to: destination,
-      onDestinationPublished: () => {
-        syncTree(destination);
-        syncDirectoryNow(path.dirname(destination));
-      },
+    try {
+      fs.renameSync(source, destination);
+      settle();
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
+        throw error;
+      }
+    }
+    const partial = `${destination}.partial`;
+    fs.rmSync(partial, { recursive: true, force: true });
+    fs.cpSync(source, partial, {
+      recursive: true,
+      preserveTimestamps: true,
+      verbatimSymlinks: true,
     });
-    settle();
-    return;
+    if (fingerprint(source).join("\n") !== fingerprint(partial).join("\n")) {
+      throw new Error(`the copy of ${source} does not match the original`);
+    }
+    syncTree(partial);
+    fs.renameSync(partial, destination);
   }
   syncTree(destination);
   syncDirectoryNow(path.dirname(destination));
