@@ -1579,6 +1579,136 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.canStartNewChat)
     }
 
+    @Test(
+        arguments: [("draft", "owner"), ("draft", "replacement"), ("bare", "owner"), ("bare", "replacement")],
+        ["same", "renewed", "lost"].flatMap { binding in
+            ["confirmed", "failed before", "failed during"].map { (binding, $0) }
+        })
+    @MainActor func `profile recovery checks the original composer owner`(
+        destination: (focus: String, profile: String),
+        transition: (binding: String, save: String)) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let draft = destination.focus == "draft"
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        _ = fixture.connectionLocalPairing(tokenless: false)
+        let original = try #require(app.sidebarCredentialBinding)
+        try await fixture.connectRoster(includeDefault: draft)
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        if draft {
+            app.setSelectedAgentId("bravo")
+            try #require(app.requestNewChat())
+        } else {
+            app.openChat(sessionKey: "bare", preview: .init(key: "bare", agentId: "bravo"))
+        }
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        await chat.composerDraftSync.load?.value
+        let key = chat.sessionKey
+        chat.input = "Owner's unsent text"
+        let store = try #require(app.makeChatOfflineStore())
+        func checkFocus(blocked: Bool) {
+            app.chatPresentation.sync(appModel: app)
+            #expect(app.chatPresentation.viewModel === chat)
+            #expect(app.chatSessionKey == key)
+            #expect(chat.sessionKey == key)
+            #expect(chat.input == "Owner's unsent text")
+            #expect(app.chatDeliveryAgentId == "bravo")
+            #expect(app.selectedAgentId == (draft ? "bravo" : nil))
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == key)
+            #expect(app.allowsChatSubmission(in: chat) == !blocked)
+            #expect((app.chatRetryAuthorization(in: chat) == nil) == blocked)
+            if draft {
+                #expect(chat.allowsDraftSend(isSelectableDraft: app.isSelectableChatDraft) == !blocked)
+            }
+        }
+        func failSave() async throws {
+            try await store.databases.stateQueue.write { db in
+                try db.execute(sql: """
+                CREATE TEMP TRIGGER reject_route BEFORE UPDATE OF scope ON gateway_routing_identity
+                BEGIN SELECT RAISE(ABORT, 'route unavailable'); END
+                """)
+            }
+            await app.refreshGatewayOverviewIfConnected()
+            #expect(app.failedToSaveAgentRoster)
+            #expect(try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID).roster == .retired)
+            checkFocus(blocked: true)
+            try await store.databases.stateQueue.write { db in
+                try db.execute(sql: "DROP TRIGGER temp.reject_route")
+            }
+        }
+        checkFocus(blocked: false)
+        if transition.save == "failed before" { try await failSave() }
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        if transition.binding == "renewed" {
+            _ = fixture.connectionLocalPairing(tokenless: false)
+            let renewed = try #require(app.sidebarCredentialBinding)
+            try #require(renewed != original)
+        } else if transition.binding == "lost" {
+            DeviceAuthStore.clearToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId, role: "operator", gatewayID: gatewayID)
+            try #require(app.sidebarCredentialBinding == nil)
+        }
+        app.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
+        if transition.binding != "same" { checkFocus(blocked: true) }
+        fixture.profileAvailable = false
+        try await fixture.connectRoster(recoveredProfile: destination.profile, includeDefault: draft)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        checkFocus(blocked: true)
+        if transition.save == "failed during" { try await failSave() }
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(!app.failedToSaveAgentRoster)
+        #expect(app.sidebarProfileID == nil)
+        #expect(!app.canStartNewChat)
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID).roster == .connectionLocal(
+            profileID: "owner", credentialBinding: original, homeAgentID: nil))
+        checkFocus(blocked: true)
+        app.cachedSidebarOwner = .init(gatewayOwner: app.chatViewModelOwnerID, agentID: "bravo", profileID: "owner")
+        checkFocus(blocked: true)
+        #expect(await store.loadCommands().isEmpty)
+        fixture.profileAvailable = true
+        await app.retryGatewayAgentRoster()
+        try #require(app.sidebarProfileID == destination.profile)
+        #expect(app.newChatAgents?.contains { $0.id == "bravo" } == true)
+        #expect(await store.loadCommands().isEmpty)
+        if destination.profile == "owner" {
+            checkFocus(blocked: false)
+            app.apply(.dropped, to: .operator, route: nil)
+            await app.operatorSession.disconnect()
+            await chat.send()?.value
+            let commands = await store.loadCommands()
+            #expect(commands.map(\.sessionKey) == [key])
+            #expect(commands.map(\.agentID) == ["bravo"])
+            #expect(commands.map(\.status) == [.queued])
+            if !draft { #expect(commands.first?.deliverySessionKey == "agent:bravo:bare") }
+        } else {
+            app.chatPresentation.sync(appModel: app)
+            let replacement = try #require(app.chatPresentation.viewModel)
+            await replacement.pendingCachedSelection?.task.value
+            await replacement.composerDraftSync.load?.value
+            #expect(replacement !== chat)
+            #expect(replacement.input.isEmpty)
+            #expect(app.chatSessionKey != key)
+            #expect(app.selectedAgentId == nil)
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == nil)
+            #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID) == nil)
+            #expect(!app.allowsChatSubmission(in: chat))
+            #expect(app.chatRetryAuthorization(in: chat) == nil)
+            #expect(await store.loadCommands().isEmpty)
+            await app.operatorSession.disconnect()
+        }
+    }
+
     enum TokenRenewal: CaseIterable {
         case none, beforeFailure, afterFailure
     }
@@ -1621,7 +1751,8 @@ struct ChatSessionRoutingRestoreTests {
         let column = renewal == .beforeFailure ? "selectable_agent_roster_json" : "scope"
         let ignore = renewal == .beforeFailure && focus == "bare"
         let rejection = ignore ? "IGNORE" : "ABORT, 'route unavailable'"
-        let condition = renewal == .beforeFailure && !ignore ? "WHEN NEW.selectable_agent_roster_json NOT LIKE '%retired%'" : ""
+        let condition = renewal == .beforeFailure && !ignore ?
+            "WHEN NEW.selectable_agent_roster_json NOT LIKE '%retired%'" : ""
         try await store.databases.stateQueue.write { db in
             try db.execute(sql: """
             CREATE TEMP TRIGGER reject_refresh BEFORE UPDATE OF \(column) ON gateway_routing_identity
@@ -2393,6 +2524,8 @@ private final class RoutingRestoreFixture {
         self.close()
     }
 
+    var profileAvailable = true
+
     func connectRoster(
         model: NodeAppModel? = nil,
         recoveredProfile: String? = nil,
@@ -2405,12 +2538,12 @@ private final class RoutingRestoreFixture {
         self.seededGatewayIDs.insert(self.gatewayID)
         let requests = Mutex(0)
         let scopes = ["operator.sessions.read", "operator.sessions.write"]
-        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+        let socket = GatewayTestWebSocketTask(sendHook: { [weak self] socket, message, _ in
             let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
             guard method != "connect" else { return }
             let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
             var response: [String: Any] = ["type": "res", "id": id, "ok": true, "payload": [:]]
-            if method == "users.self", let recoveredProfile {
+            if method == "users.self", let recoveredProfile, await self?.profileAvailable == true {
                 response["payload"] = ["profile": ["id": recoveredProfile]]
             }
             if method == "agents.list" {
