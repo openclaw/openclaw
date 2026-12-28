@@ -42,7 +42,10 @@ type ModelCallObservationState = {
   pendingSnapshotAtMs?: number;
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
-  pendingTools?: Map<{ confirmed?: boolean }, { elapsed: number; buffered: boolean }>;
+  pendingTools?: Map<
+    { confirmed?: boolean },
+    { elapsed: number; buffered: boolean; snapshotsSeen?: number }
+  >;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -335,7 +338,11 @@ function observeModelResponse(
         if (typeof timing.pendingOutput === "object") {
           const tools = (state.pendingTools ??= new Map());
           if (!tools.has(timing.pendingOutput)) {
-            tools.set(timing.pendingOutput, { elapsed, buffered: value.buffered === true });
+            tools.set(timing.pendingOutput, {
+              elapsed,
+              buffered: value.buffered === true,
+              snapshotsSeen: timing.snapshotsSeen,
+            });
           }
         } else {
           state.pendingOutputBoundMs ??= elapsed;
@@ -535,7 +542,7 @@ export function createModelObserver(params: {
     },
     terminalFields(startedAt: number, completed: boolean) {
       const settled = completed && state.terminalSucceeded;
-      let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs } = state;
+      let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
       let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
         if (acceptance.confirmed === false) {
@@ -544,6 +551,7 @@ export function createModelObserver(params: {
         if (!settled) {
           interruptedOutput ??= candidate.elapsed;
         } else if (acceptance.confirmed) {
+          snapshotsAtFirstLive = candidate.snapshotsSeen;
           timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
           timeToFirstTokenUpperBoundMs = candidate.buffered ? candidate.elapsed : undefined;
         }
@@ -556,8 +564,8 @@ export function createModelObserver(params: {
             ? request.snapshot
             : undefined;
       const snapshotBeforeLive =
-        request.snapshotOrdinal !== undefined && state.snapshotsAtFirstLive !== undefined
-          ? request.snapshotOrdinal <= state.snapshotsAtFirstLive
+        request.snapshotOrdinal !== undefined && snapshotsAtFirstLive !== undefined
+          ? request.snapshotOrdinal <= snapshotsAtFirstLive
           : snapshot?.kind !== "subsequent" ||
             timeToFirstTokenMs === undefined ||
             ((snapshot.projected || request.snapshotOrdinal !== undefined) &&

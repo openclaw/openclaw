@@ -982,7 +982,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
 );
 
 it.each(
-  ["return", "error"].flatMap((ending) =>
+  ["return", "error", "live return", "live incomplete", "live rejected"].flatMap((ending) =>
     ["before preview", "preview only", "preview then live", "live then preview"].map((order) => ({
       ending,
       order,
@@ -1015,7 +1015,10 @@ it.each(
     },
   );
   const stream = await invoke(model, { messages: [] });
-  const preview = '{"q":"draft"}';
+  const argumentDelta = ending.startsWith("live ");
+  const readerReturn = ending.endsWith("return");
+  const rejected = argumentDelta && !readerReturn;
+  const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
   const tool = {
     type: "function_call",
     id: "seed",
@@ -1036,11 +1039,11 @@ it.each(
     for await (const event of stream) {
       if (event.type === "toolcall_delta" || event.type === "text_delta") {
         if (event.type === "toolcall_delta") {
-          expect(event.buffered).toBe(true);
+          expect(Boolean(event.buffered)).toBe(!argumentDelta);
         }
         delivered.push(event.delta);
       }
-      if (ending === "return" && delivered.length === expected.length) {
+      if (readerReturn && delivered.length === expected.length) {
         break;
       }
     }
@@ -1052,10 +1055,12 @@ it.each(
       now = start + 40 + index * 20;
       if (value === preview) {
         yield {
-          type: "response.function_call_arguments.done",
+          type: argumentDelta
+            ? "response.function_call_arguments.delta"
+            : "response.function_call_arguments.done",
           output_index: 0,
           item_id: "seed",
-          arguments: preview,
+          ...(argumentDelta ? { delta: preview } : { arguments: preview }),
         };
       } else {
         yield {
@@ -1072,28 +1077,51 @@ it.each(
         };
       }
     }
-    if (ending === "return") {
+    if (readerReturn) {
       await read();
     }
     now = start + 100;
+    if (rejected) {
+      if (ending === "live rejected") {
+        yield {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { ...tool, status: "incomplete", arguments: preview },
+        };
+      }
+      yield {
+        type: "response.incomplete",
+        response: {
+          id: "resp",
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          output: [],
+        },
+      };
+      return;
+    }
     yield { type: "error", message: "interrupted" };
   }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const message = makeAssistantMessageFixture({
+    content: [],
+    stopReason: "stop",
+    errorMessage: undefined,
+  });
   await expect(
     processResponsesStream(wire(), message, source, model, {
       requestObservation: providerRequestObservation.get(options),
     }),
-  ).rejects.toThrow("interrupted");
+  ).rejects.toThrow(rejected ? /tool call/i : "interrupted");
   const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
   source.push({ type: "error", reason: "error", error });
   source.end(error);
-  if (ending === "error") {
+  if (!readerReturn) {
     await read();
   }
   expect(delivered).toEqual(expected);
   expect(await exportedTiming()).toEqual({
-    bound: expected[0] === preview ? 40 : undefined,
-    first: expected[0] === "ready" ? 40 : undefined,
+    bound: !rejected && expected[0] === preview ? 40 : undefined,
+    first: expected[0] === "ready" ? 40 : rejected && expected.includes("ready") ? 60 : undefined,
     generation: undefined,
   });
 });
@@ -1269,6 +1297,8 @@ it.each([
   { finish: "tool_calls", stop: "error", invalid: true },
   { finish: "model_length", stop: "length", text: true, first: 80 },
   { finish: "tool_calls", stop: "toolUse", text: true, first: 60 },
+  { finish: "tool_calls", stop: "toolUse", early: true, bound: 60 },
+  { finish: "tool_calls", stop: "toolUse", early: true, buffered: true, bound: 60 },
 ] as const)("Mistral settles arguments: $finish / $stop / $buffered / $text", async (row) => {
   const start = 1_800_000_000_000;
   let now = start;
@@ -1321,7 +1351,10 @@ it.each([
     const accepted = [];
     const finish = async () => {
       now = start + 100;
-      await send({}, row.finish);
+      await send(row.early ? { content: "terminal" } : {}, row.finish);
+      if (row.early) {
+        return;
+      }
       await writer.write(encoder.encode("data: [DONE]\n\n"));
       await writer.close();
     };
@@ -1348,10 +1381,22 @@ it.each([
         }
       } else if (event.type === "text_delta") {
         delivered.push(event.delta);
+        if (row.early) {
+          break;
+        }
         await finish();
       } else if (event.type === "toolcall_end") {
         accepted.push(event.toolCall.arguments);
       }
+    }
+    if (row.early) {
+      expect(delivered).toEqual([JSON.stringify(args), "terminal"]);
+      const timing = await exportedTiming();
+      await writer.write(encoder.encode("data: [DONE]\n\n"));
+      await writer.close();
+      expect((await stream.result()).stopReason).toBe("toolUse");
+      expect(timing).toEqual({ bound: 60, first: undefined, generation: undefined });
+      return;
     }
     const result = await stream.result();
     expect(result.stopReason, result.errorMessage).toBe(row.stop);
@@ -1373,6 +1418,66 @@ it.each([
     configureAiTransportHost(host);
   }
 });
+
+it.each(["immediate", "queued"] as const)(
+  "managed Completions retains the first surviving live append for a %s reader",
+  async (schedule) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const source = createAssistantMessageEventStream();
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({ streamFn: () => source, output: [{ from: "DRAFT", to: "" }] }),
+      {
+        runId: "append",
+        provider: openRouterModel.provider,
+        model: openRouterModel.id,
+        api: openRouterModel.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(openRouterModel, { messages: [] });
+    const reader = stream[Symbol.asyncIterator]();
+    const delivered: string[] = [];
+    async function readDelta() {
+      for (;;) {
+        const next = await reader.next();
+        if (next.done) {
+          return false;
+        }
+        if (next.value.type === "text_delta") {
+          delivered.push(next.value.delta);
+          return true;
+        }
+      }
+    }
+    async function* wire() {
+      for (const [at, content] of [
+        [60, "DRAFT"],
+        [70, "Ready"],
+        [80, "!"],
+      ] as const) {
+        now = start + at;
+        yield makeCompletionsChunk({ content });
+        if (schedule === "immediate") {
+          expect(await readDelta()).toBe(true);
+        }
+      }
+      now = start + 100;
+      yield makeCompletionsChunk({}, "stop");
+    }
+    const message = createAssistantOutput(openRouterModel);
+    const terminalAt = await processCompletionsStream(wire(), message, openRouterModel, source, {
+      mode: "managed",
+    });
+    finalizeTransportStream({ stream: source, output: message, terminalAt });
+    while (await readDelta()) {}
+    expect(delivered).toEqual(schedule === "queued" ? ["Ready!"] : ["", "Ready", "!"]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "Ready!" }]);
+    expect(await exportedTiming()).toEqual({ first: 70, generation: 30, bound: undefined });
+  },
+);
 
 const liveRewrites = [
   {

@@ -556,7 +556,11 @@ export function createResponsesOutputTracker(
     },
     trackStream(sink: ResponsesEventSink) {
       return {
-        push(event: Parameters<ResponsesEventSink["push"]>[0], item?: ResponsesOutputIdentityItem) {
+        push(
+          event: Parameters<ResponsesEventSink["push"]>[0],
+          item?: ResponsesOutputIdentityItem,
+          argumentTiming?: { confirmed?: boolean },
+        ) {
           const projectedEnd =
             event.type === "text_end" && observeProjectedEnd(event.contentIndex, event.content);
           const projectedReplay =
@@ -568,7 +572,7 @@ export function createResponsesOutputTracker(
               ? "text"
               : event.type === "toolcall_delta" && event.buffered && options?.requestObservation
                 ? "tool"
-                : undefined;
+                : argumentTiming;
           observedLiveOutput ||=
             (event.type === "text_delta" && !event.buffered && event.delta.length > 0) ||
             (event.type === "thinking_delta" && event.delta.trim().length > 0) ||

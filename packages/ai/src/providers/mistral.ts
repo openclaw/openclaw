@@ -428,7 +428,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             choice.finishReason === "model_length" ? "length" : choice.finishReason,
           );
           output.stopReason = stopReason;
-          toolAcceptance.confirmed = false;
+          if (stopReason !== "toolUse") {
+            toolAcceptance.confirmed = false;
+          }
           if (errorMessage) {
             output.errorMessage = errorMessage;
           }
@@ -540,6 +542,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           throw new Error("Mistral stream ended without a terminal finish reason");
         }
       } else {
+        toolAcceptance.confirmed = false;
         finalizeTerminalToolCallArguments(
           toolBlocks.map(({ block }) => block),
           (block) => block.partialJson ?? "",

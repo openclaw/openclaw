@@ -174,6 +174,7 @@ export async function processCompletionsStream(
     signal?: AbortSignal;
     emitReasoning?: boolean;
     bufferedChunkCount?: number;
+    trackTextAppends?: boolean;
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     getDoneAt?: () => number | undefined;
@@ -268,6 +269,13 @@ export async function processCompletionsStream(
       );
     } else if (recoveredAt !== undefined) {
       recordAssistantEventSnapshot(outgoing, recoveredAt);
+    } else if (
+      outgoing.type === "text_delta" &&
+      !outgoing.buffered &&
+      !directMode &&
+      options?.trackTextAppends !== false
+    ) {
+      recordAssistantEventSnapshot(outgoing, undefined, false, undefined, undefined, true);
     }
     stream.push(outgoing);
   };

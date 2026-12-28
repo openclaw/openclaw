@@ -121,6 +121,7 @@ export async function processResponsesStream<TApi extends Api>(
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
+    argumentTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
     previewSchedule: ToolArgumentPreviewSchedule;
@@ -132,6 +133,15 @@ export async function processResponsesStream<TApi extends Api>(
   type ThinkingOutputSlot = Extract<ResponsesOutputSlot, { type: "thinking" }>;
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
+  const rejectActiveArguments = () => {
+    if (options?.requestObservation && streamingToolCalls.hasActive()) {
+      for (const tool of streamingToolCalls.values()) {
+        if (tool.argumentTiming) {
+          tool.argumentTiming.confirmed = false;
+        }
+      }
+    }
+  };
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
   const outputs = createResponsesOutputTracker(output, options);
   const stream = outputs.trackStream(sink);
@@ -274,6 +284,9 @@ export async function processResponsesStream<TApi extends Api>(
       return;
     }
     if (streamingToolCall) {
+      if (streamingToolCall.argumentTiming) {
+        streamingToolCall.argumentTiming.confirmed = true;
+      }
       if (streamingToolCall.timingSource) {
         outputs.completeSnapshot(streamingToolCall.timingSource, identity, validated);
       }
@@ -380,6 +393,7 @@ export async function processResponsesStream<TApi extends Api>(
           resolveCompletedResponsesToolCall(event.item);
         } catch (error) {
           terminal.recordIncompleteToolCall(event, event.item);
+          rejectActiveArguments();
           rejectedToolCall = { error };
         }
       }
@@ -596,13 +610,24 @@ export async function processResponsesStream<TApi extends Api>(
           }
         }
         if (delta !== undefined) {
-          stream.push({
-            type: "toolcall_delta",
-            contentIndex: toolCall.contentIndex,
-            delta,
-            ...(event.type === "response.function_call_arguments.done" ? { buffered: true } : {}),
-            partial: output,
-          });
+          if (
+            options?.requestObservation &&
+            event.type === "response.function_call_arguments.delta" &&
+            delta
+          ) {
+            toolCall.argumentTiming ??= {};
+          }
+          stream.push(
+            {
+              type: "toolcall_delta",
+              contentIndex: toolCall.contentIndex,
+              delta,
+              ...(event.type === "response.function_call_arguments.done" ? { buffered: true } : {}),
+              partial: output,
+            },
+            undefined,
+            toolCall.argumentTiming,
+          );
         }
       } else if (event.type === "response.output_item.done") {
         const item = event.item;
@@ -769,6 +794,7 @@ export async function processResponsesStream<TApi extends Api>(
               rawArguments: parsedStreamedArguments ? streamedArguments : undefined,
             });
           } catch (error) {
+            rejectActiveArguments();
             rejectedToolCall = { error };
             continue;
           }
@@ -777,6 +803,7 @@ export async function processResponsesStream<TApi extends Api>(
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         const terminalAt = Date.now();
+        rejectActiveArguments();
         if (refused || (event.response.output ?? []).some(isRefusalMessageItem)) {
           appendAssistantMessageDiagnostic(output, {
             type: "provider_refusal",
@@ -813,6 +840,7 @@ export async function processResponsesStream<TApi extends Api>(
           { code: details.code, error: details },
         );
       } else if (event.type === "response.failed") {
+        rejectActiveArguments();
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
         throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
@@ -825,6 +853,7 @@ export async function processResponsesStream<TApi extends Api>(
       throw rejectedToolCall.error;
     }
     if (streamingToolCalls.hasActive()) {
+      rejectActiveArguments();
       throw new Error("Responses stream ended with unresolved tool calls");
     }
     if (!terminalResult) {

@@ -14,6 +14,7 @@ import { getAiTransportHost } from "../host.js";
 import {
   codeModeToolSurfaceObserver,
   providerRequestObservation,
+  providerSnapshotText,
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
@@ -707,6 +708,7 @@ export function streamOpenAICompletionsRequest(
               ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             bufferedChunkCount: buffered?.bufferedChunkCount,
+            trackTextAppends: Boolean(requestObservation && providerSnapshotText.get(options)),
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             getDoneAt,
