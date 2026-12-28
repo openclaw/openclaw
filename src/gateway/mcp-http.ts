@@ -9,7 +9,7 @@ import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability
 import { validateToolExecutionParams } from "../agents/agent-tools.execution-validation.js";
 import {
   hasMixedCliInput,
-  hasMixedImageRequesters,
+  captureCliImageRequesterCheck,
 } from "../agents/cli-runner/input-attribution.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
@@ -622,13 +622,16 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               const imageGrant =
                 calledTool?.trim() === "image_generate" &&
                 boundClientGrant &&
-                !boundClientGrant.sessionEventSteerNarrowed &&
-                boundClientGrant.imageRequesterMatches?.() !== false &&
-                !hasMixedImageRequesters(boundClientGrant.admittedRunContext.operationalRunInstance)
+                !boundClientGrant.sessionEventSteerNarrowed
                   ? boundClientGrant
                   : undefined;
+              const replyMatches = imageGrant?.captureImageRequesterCheck?.();
+              const cliMatches =
+                imageGrant &&
+                captureCliImageRequesterCheck(imageGrant.admittedRunContext.operationalRunInstance);
+              const matches = () => replyMatches?.() !== false && cliMatches?.() === true;
               if (callerIdentity) {
-                if (imageGrant?.sessionEventSteerEligible) {
+                if (imageGrant?.sessionEventSteerEligible && matches()) {
                   callerIdentity.sessionEventSteerEligible = true;
                 }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
@@ -656,7 +659,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                           : undefined,
                         () =>
                           withImageSteering
-                            ? withImageSteering(() => handleRequest(signal))
+                            ? withImageSteering(() => handleRequest(signal), {
+                                matches,
+                                eligible: imageGrant?.sessionEventSteerEligible,
+                              })
                             : handleRequest(signal),
                       ),
                   ),

@@ -20,7 +20,7 @@ import {
   readCurrentUserInputProvenance,
 } from "../harness/host-requester.js";
 import {
-  hasSingleImageRequester,
+  captureImageRequesterCheck,
   imageCompletionSteeringOrigin,
 } from "../image-completion-steering.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
@@ -81,8 +81,8 @@ export function finalizeCliMcpGrant(
     ...(personalToolParticipants ? { personalToolParticipants } : {}),
     ...(replyOperation
       ? {
-          imageRequesterMatches: () =>
-            hasSingleImageRequester(imageOrigin ?? context.requesterOrigin, replyOperation),
+          captureImageRequesterCheck: () =>
+            captureImageRequesterCheck(imageOrigin ?? context.requesterOrigin, replyOperation),
         }
       : {}),
   };

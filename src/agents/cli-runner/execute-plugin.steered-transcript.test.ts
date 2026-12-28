@@ -4,7 +4,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 import {
-  hasMixedImageRequesters,
+  captureCliImageRequesterCheck,
   recordCliSubmittedInput,
   hasMixedCliInput,
 } from "./input-attribution.js";
@@ -14,10 +14,11 @@ it("retires only definitively refused image contributors without restoring tool 
   const submit = () => recordCliSubmittedInput(run, "opener", undefined, true, undefined);
   const first = submit();
   const second = submit();
+  const eligible = captureCliImageRequesterCheck(run);
   first?.();
-  expect(hasMixedImageRequesters(run)).toBe(true);
+  expect(eligible()).toBe(false);
   second?.();
-  expect(hasMixedImageRequesters(run)).toBe(false);
+  expect(eligible()).toBe(true);
   expect(hasMixedCliInput(run)).toBe(true);
 });
 

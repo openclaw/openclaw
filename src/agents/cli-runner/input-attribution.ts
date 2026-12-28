@@ -37,8 +37,10 @@ export function recordCliSubmittedInput(
   return retire;
 }
 
-export function hasMixedImageRequesters(run: OperationalRunInstanceRef): boolean {
-  return Boolean(mixedImageRequesters.get(run)?.size);
+export function captureCliImageRequesterCheck(run: OperationalRunInstanceRef) {
+  const inputs = mixedImageRequesters.get(run);
+  const pending = Array.from(inputs ?? []);
+  return () => !pending.some((input) => inputs?.has(input));
 }
 
 export function hasMixedCliInput(run: OperationalRunInstanceRef | undefined): boolean {

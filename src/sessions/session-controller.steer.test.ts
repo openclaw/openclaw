@@ -1086,12 +1086,14 @@ describe("steerSessionControllerOperation", () => {
 it("returns a proven withdrawn accepted steer to runnable followup custody", async () => {
   using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
   let matchedWhilePending: boolean | undefined;
+  let eligible: (() => boolean) | undefined;
   const toolAuthorityFingerprint = "human-reply-contract-tools";
   const { operation, input } = startTurn({
     replyContract: { toolAuthorityFingerprint, terminalReplyExpectation: "required" },
     queueMessage: async ({ onQueueAccepted }) => {
       onQueueAccepted?.(true);
-      matchedWhilePending = grant?.imageRequesterMatches?.();
+      eligible = grant?.captureImageRequesterCheck?.();
+      matchedWhilePending = eligible?.();
       throw new MessageInjectionWithdrawnError("exact queued input removed at delivery deadline");
     },
   });
@@ -1127,7 +1129,7 @@ it("returns a proven withdrawn accepted steer to runnable followup custody", asy
     reason: "injection_unavailable",
     error: "exact queued input removed at delivery deadline",
   });
-  const singleAfterReturn = grant?.imageRequesterMatches?.();
+  const singleAfterReturn = eligible?.();
   operation.complete();
   const claim = expectDefined(tryClaimSessionControllerTask(input), "withdrawn followup claim");
   releaseSessionControllerClaim(claim);

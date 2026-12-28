@@ -44,6 +44,7 @@ import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   captureImageRequesterCheck,
+  currentImageToolCheck,
   imageCompletionSteeringOrigin,
 } from "../image-completion-steering.js";
 import {
@@ -330,13 +331,15 @@ async function createMediaGenerationTaskRun(
         }
       }
     }
+    const tool = currentImageToolCheck();
     const imageRequester =
       params.toolName === "image_generate" &&
       input?.kind === "external_user" &&
       caller?.sessionKey === canonicalKey &&
       caller.agentId === agentId &&
       caller.requesterOrigin?.sessionKey === canonicalKey &&
-      resolveGatewayToolCallerSteerEligible(caller)
+      (resolveGatewayToolCallerSteerEligible(caller) ||
+        (tool?.eligible && !resolveGatewayToolCallerSteerNarrowed(caller)))
         ? caller.requesterOrigin
         : inheritedSteering;
     const task = createMediaGenerationOperation({
@@ -364,7 +367,7 @@ async function createMediaGenerationTaskRun(
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
       get steeringOrigin() {
-        return requesterMatches?.() ? imageRequester : undefined;
+        return requesterMatches?.() && tool?.matches() !== false ? imageRequester : undefined;
       },
       requestedThreadOrigin,
       detach,

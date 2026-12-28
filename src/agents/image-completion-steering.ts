@@ -9,18 +9,23 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js"
 import { type RequesterOrigin, resolveRequesterPrincipalKey } from "./requester-origin.js";
 
 type ImageSteering = { origin: RequesterOrigin; sourceSessionKey: string; sessionId: string };
+type ImageToolCheck = { matches: () => boolean; eligible?: boolean };
 const storage = resolveGlobalSingleton(
   Symbol.for("openclaw.imageCompletionSteering"),
-  () => new AsyncLocalStorage<ImageSteering>(),
+  () => new AsyncLocalStorage<{ completion?: ImageSteering; tool?: ImageToolCheck }>(),
 );
 
 export function withImageCompletionSteering<T>(scope: ImageSteering, run: () => T): T {
-  return storage.run(scope, run);
+  return storage.run({ completion: scope }, run);
 }
 
 export function bindImageCompletionSteering() {
-  const scope = storage.getStore();
-  return scope ? <T>(run: () => T) => storage.run(scope, run) : undefined;
+  const completion = storage.getStore()?.completion;
+  return <T>(run: () => T, tool: ImageToolCheck) => storage.run({ completion, tool }, run);
+}
+
+export function currentImageToolCheck() {
+  return storage.getStore()?.tool;
 }
 
 export function imageCompletionSteeringOrigin(run: {
@@ -32,7 +37,7 @@ export function imageCompletionSteeringOrigin(run: {
   if (input?.kind !== "inter_session" || input.sourceTool !== "image_generate") {
     return undefined;
   }
-  const scope = storage.getStore();
+  const scope = storage.getStore()?.completion;
   return scope &&
     scope.sourceSessionKey === input.sourceSessionKey &&
     matchesSessionGeneration(
@@ -56,13 +61,6 @@ export function matchesImageSender(
         (normalizeAccountId(origin.accountId) === normalizeAccountId(incoming?.accountId) &&
           Boolean(origin.senderId?.trim() && origin.senderId === incoming?.senderId))))
   );
-}
-
-export function hasSingleImageRequester(
-  origin: RequesterOrigin | undefined,
-  operation: object | undefined,
-) {
-  return captureImageRequesterCheck(origin, operation)();
 }
 
 export function captureImageRequesterCheck(
