@@ -67,6 +67,16 @@ export function readDispatchedCommand(name: string, result: unknown) {
   return { id, name: command, result: details?.result };
 }
 
+export function isFailedCommandExit(details: Record<string, unknown> | undefined): boolean {
+  return (
+    details?.status === "completed" &&
+    details.exitReason !== "manual-cancel" &&
+    typeof details.exitCode === "number" &&
+    Number.isFinite(details.exitCode) &&
+    details.exitCode !== 0
+  );
+}
+
 export function isProcessPollResultDetails(details: Record<string, unknown> | undefined): boolean {
   return Boolean(
     details &&

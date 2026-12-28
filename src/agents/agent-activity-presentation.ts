@@ -12,7 +12,7 @@ import {
   type ToolCallIdentity,
 } from "../chat/tool-call-grouping.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
-import { isToolCallDispatcherName } from "./tool-display-call.js";
+import { isFailedCommandExit, isToolCallDispatcherName } from "./tool-display-call.js";
 
 export function formatSubagentProgressReference(id: string | undefined): string | undefined {
   const uuid = id?.match(/(?:^|:)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
@@ -68,16 +68,6 @@ export function readActivityDispatch(
     ? readCatalogDispatchCall(prepared, targets)
     : readDispatchCall(prepared, (selector) => [selector]);
   return "id" in call ? { id: call.id, args: call.input } : undefined;
-}
-
-export function isFailedCommandExit(details: Record<string, unknown> | undefined): boolean {
-  return (
-    details?.status === "completed" &&
-    details.exitReason !== "manual-cancel" &&
-    typeof details.exitCode === "number" &&
-    Number.isFinite(details.exitCode) &&
-    details.exitCode !== 0
-  );
 }
 
 export function projectAgentActivityItem<

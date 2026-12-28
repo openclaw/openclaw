@@ -5,10 +5,7 @@ import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
-import {
-  isFailedCommandExit,
-  readActivityDispatch,
-} from "../agents/agent-activity-presentation.js";
+import { readActivityDispatch } from "../agents/agent-activity-presentation.js";
 import {
   mergeAgentRunAttemptTerminal,
   normalizeAgentRunAttemptTerminal,
@@ -22,6 +19,7 @@ import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import {
   compactCommandResultDetails,
+  isFailedCommandExit,
   isProcessPollResultDetails,
   isToolCallDispatcherName,
   readDispatchedCommand,

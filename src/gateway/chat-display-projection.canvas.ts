@@ -3,9 +3,12 @@ import {
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isFailedCommandExit } from "../agents/agent-activity-presentation.js";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
-import { isToolCallDispatcherName, readDispatchedCommand } from "../agents/tool-display-call.js";
+import {
+  isFailedCommandExit,
+  isToolCallDispatcherName,
+  readDispatchedCommand,
+} from "../agents/tool-display-call.js";
 import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
