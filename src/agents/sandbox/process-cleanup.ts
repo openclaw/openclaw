@@ -33,7 +33,7 @@ export function prepareSandboxProcessCleanup(
 ): ReturnType<NonNullable<SandboxBackendHandle["prepareProcessCleanup"]>> {
   return (
     backend.prepareProcessCleanup?.(env) ??
-    createSandboxProcessCleanup(backend.runShellCommand.bind(backend), env)
+    createShellCleanup(backend.runShellCommand.bind(backend), env)
   );
 }
 
@@ -49,7 +49,7 @@ export function createSandboxProcessCleanup(
 } {
   const marker = randomUUID();
   return {
-    env: { ...env, [SANDBOX_EXEC_MARKER]: marker },
+    ...createShellCleanup(runShellCommand, env, { marker, runTermination }),
     [sandboxSurvivors]: {
       probe: async () => {
         const result = await runTermination({
@@ -70,14 +70,30 @@ export function createSandboxProcessCleanup(
         return verdict === "running";
       },
     },
-    interrupt: async (timeoutMs) => {
+  };
+}
+
+function createShellCleanup(
+  runShellCommand: SandboxBackendHandle["runShellCommand"],
+  env: Record<string, string>,
+  container?: { marker: string; runTermination: SandboxBackendHandle["runShellCommand"] },
+) {
+  const marker = container?.marker ?? randomUUID();
+  const runTermination = container?.runTermination ?? runShellCommand;
+  const scan = container ? SANDBOX_REMOTE_SCAN : SHELL_SCAN;
+  const terminationScript = container ? SANDBOX_REMOTE_TERMINATE_SCRIPT : SHELL_TERMINATE_SCRIPT;
+  return {
+    env: { ...env, [SANDBOX_EXEC_MARKER]: marker },
+    interrupt: async (timeoutMs: number) => {
       const result = await runShellCommand({
-        script: `${SANDBOX_REMOTE_SCAN}\n[ -n "$owned" ] || exit ${SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE}\nkill -INT $owned 2>/dev/null || true`,
+        script: `${scan}\n[ -n "$owned" ] || exit ${SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE}\nkill -INT $owned 2>/dev/null || true`,
         args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
         allowFailure: true,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      checkScanCapability(result);
+      if (container) {
+        checkScanCapability(result);
+      }
       if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
         return false;
       }
@@ -91,17 +107,21 @@ export function createSandboxProcessCleanup(
       let result;
       try {
         result = await runTermination({
-          script: SANDBOX_REMOTE_TERMINATE_SCRIPT,
+          script: terminationScript,
           args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
           allowFailure: true,
           signal,
         });
       } catch (error) {
         // Transports may replace the deadline's TimeoutError with a generic AbortError.
-        signal.throwIfAborted();
+        if (container) {
+          signal.throwIfAborted();
+        }
         throw error;
       }
-      checkScanCapability(result);
+      if (container) {
+        checkScanCapability(result);
+      }
       if (result.code !== 0) {
         const detail =
           result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();
@@ -150,5 +170,28 @@ owned="$(find_owned_pids "$1")" || exit 1
 [ -z "$owned" ] || kill -KILL $owned 2>/dev/null || true
 sleep 1
 owned="$(find_owned_pids "$1")" || exit 1
+[ -z "$owned" ] || { echo "Sandbox process IDs survived SIGKILL: $owned" >&2; exit 1; }
+`.trim();
+
+// SDK shell backends may lack procfs. Preserve their best-effort launcher cleanup.
+const SHELL_SCAN = String.raw`
+find_owned_pids() {
+  for env_file in /proc/[0-9]*/environ; do
+    if [ -r "$env_file" ] && tr '\0' '\n' < "$env_file" 2>/dev/null | grep -Fqx "$1"; then
+      basename "$(dirname "$env_file")"
+    fi
+  done
+}
+owned="$(find_owned_pids "$1")"
+`.trim();
+
+const SHELL_TERMINATE_SCRIPT = String.raw`
+${SHELL_SCAN}
+[ -z "$owned" ] || kill -TERM $owned 2>/dev/null || true
+sleep 1
+owned="$(find_owned_pids "$1")"
+[ -z "$owned" ] || kill -KILL $owned 2>/dev/null || true
+sleep 1
+owned="$(find_owned_pids "$1")"
 [ -z "$owned" ] || { echo "Sandbox process IDs survived SIGKILL: $owned" >&2; exit 1; }
 `.trim();

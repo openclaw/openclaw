@@ -38,6 +38,7 @@ export async function settleSandboxDescendants(
   handOff: () => (() => void) | undefined,
   onSettled: (result: "stopped" | (() => Promise<StopOutcome>)) => void,
   processToolAvailable: boolean,
+  onScanUnavailable: () => void,
 ): Promise<ExecProcessOutcome> {
   let uncertain = earlyStopFailed;
   try {
@@ -50,6 +51,7 @@ export async function settleSandboxDescendants(
     if (error instanceof SandboxScanUnavailableError) {
       // A permanent capability gap cannot be resolved by polling the same backend.
       // Do not acknowledge any failed Stop: its result remains with the launcher.
+      onScanUnavailable();
       return withNote(
         session,
         outcome,

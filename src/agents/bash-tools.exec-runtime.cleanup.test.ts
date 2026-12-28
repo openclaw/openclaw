@@ -13,7 +13,11 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { captureExecRequestCancellation } from "./bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  drainAgentExecProcesses,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -486,6 +490,8 @@ it.each(["stopped", "retry", "empty after failure"])(
 it.each([
   "empty",
   "no scanner",
+  "archive without scanner",
+  "agent deletion without scanner",
   "empty during shutdown",
   "no process",
   "stop",
@@ -501,6 +507,9 @@ it.each([
 ])("sandbox launcher exit: %s", async (mode) => {
   const release = vi.fn();
   const retainSurvivors = vi.fn(() => release);
+  const lifecycleDrain =
+    mode === "archive without scanner" || mode === "agent deletion without scanner";
+  const noScanner = mode === "no scanner" || lifecycleDrain;
   const requestRetry = mode === "request retry" || mode === "request retry fails";
   const retry = requestRetry || mode === "retry" || mode === "early retry";
   const survives = retry || ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
@@ -520,6 +529,7 @@ it.each([
       if (mode === "cancel during probe") {
         stop.cancel();
       } else if (
+        lifecycleDrain ||
         requestRetry ||
         mode === "shutdown during probe" ||
         mode === "empty during shutdown" ||
@@ -527,7 +537,7 @@ it.each([
       ) {
         await probeGate.wait();
       }
-      if (mode === "no scanner") {
+      if (noScanner) {
         throw new SandboxScanUnavailableError();
       }
       return mode !== "empty" && mode !== "empty during shutdown";
@@ -554,6 +564,7 @@ it.each([
     const warnings: string[] = [];
     const run = await runTestExecProcess({
       scopeKey: "sandbox-handoff",
+      agentId: "main",
       processContinuationAvailable: mode !== "no process",
       requestOwners: captureExecRequestOwners(identity),
       warnings,
@@ -574,6 +585,16 @@ it.each([
         }),
       },
     });
+    if (lifecycleDrain) {
+      await probeGate.waitForEntry(run.promise, "launcher did not probe");
+      const drain =
+        mode === "archive without scanner"
+          ? stopSessionExecProcesses(["sandbox-handoff"], vi.fn())
+          : drainAgentExecProcesses("main", vi.fn());
+      probeGate.release();
+      await expect(drain).rejects.toThrow(/command cleanup is still draining/);
+      expect(run.session.cleanupUncertain).toBe(true);
+    }
     if (requestRetry) {
       await probeGate.waitForEntry(run.promise, "launcher did not probe");
       const cancelled = stop.cancel();
@@ -612,12 +633,12 @@ it.each([
       await shutdown;
     }
     const result = await run.promise;
-    if (mode === "no scanner" || mode === "empty during shutdown") {
+    if (noScanner || mode === "empty during shutdown") {
       expect(result).toMatchObject({ status: "completed", exitCode: 0 });
       expect(run.session.finalizationFailed).not.toBe(true);
       expect(warnings.join(" ")).not.toContain("as session");
-      expect(terminate).toHaveBeenCalledTimes(mode === "no scanner" ? 0 : 1);
-      if (mode === "no scanner") {
+      expect(terminate).toHaveBeenCalledTimes(noScanner ? 0 : 1);
+      if (noScanner) {
         expect(warnings.join(" ")).toContain("tracking unavailable");
       }
       expect(retainSurvivors).not.toHaveBeenCalled();

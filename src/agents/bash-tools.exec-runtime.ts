@@ -549,6 +549,13 @@ export async function runExecProcess({
             releasePendingStop = undefined;
           },
           opts.processContinuationAvailable !== false,
+          () => {
+            // Lifecycle drains flag a finalizing launcher without starting a Stop.
+            // If a Stop did start, its own result determines cleanup instead.
+            if (session.requestCancelled && !sandboxTermination) {
+              session.cleanupUncertain = true;
+            }
+          },
         );
       }
       await sandboxTermination;

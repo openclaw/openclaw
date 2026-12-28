@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   createSandboxProcessCleanup,
-  type prepareSandboxProcessCleanup,
+  prepareSandboxProcessCleanup,
   SandboxScanUnavailableError,
 } from "./process-cleanup.js";
 import { sandboxSurvivors } from "./process-survivors.js";
@@ -17,6 +17,32 @@ it("keeps internal survivor metadata out of SDK cleanup key maps", () => {
 });
 
 describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
+  it("preserves best-effort SDK shell cleanup without procfs or a survivor handle", async () => {
+    const cleanup = prepareSandboxProcessCleanup(
+      {
+        id: "ssh",
+        runtimeId: "shell",
+        runtimeLabel: "shell",
+        workdir: "/",
+        buildExecSpec: async () => {
+          throw new Error("unexpected launch");
+        },
+        runShellCommand: async ({ script, args = [] }) => {
+          const command = "sleep() { :; }\n" + script.replaceAll("/proc/", "/dev/null/proc/");
+          const result = spawnSync("/bin/sh", ["-c", command, "cleanup", ...args]);
+          if (result.status === null) {
+            throw result.error ?? new Error("Shell did not exit");
+          }
+          return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+        },
+      },
+      {},
+    );
+    expect(Reflect.ownKeys(cleanup)).not.toContain(sandboxSurvivors);
+    await expect(cleanup.interrupt(1000)).resolves.toBe(false);
+    await expect(cleanup.terminate()).resolves.toBeUndefined();
+  });
+
   function fixture(preamble = "") {
     const signals: string[] = [];
     const cleanup = createSandboxProcessCleanup(async ({ script, args = [] }) => {
