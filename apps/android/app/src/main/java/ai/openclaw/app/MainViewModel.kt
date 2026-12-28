@@ -53,6 +53,7 @@ import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
+import ai.openclaw.app.ui.chat.chatComposerOwnerFromCheckpointValues
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
@@ -157,6 +158,7 @@ data class ChatShareDraft(
 )
 
 internal const val MAX_PENDING_CHAT_SHARES = 16
+private const val INITIAL_SHARE_CHECKPOINT = "chat-initial-share-checkpoint"
 private const val CHAT_COMPOSER_DRAFTS_STATE_KEY = "chat-composer-text-drafts"
 
 /** Bounded process-local queue whose stable head survives Activity recreation with the ViewModel. */
@@ -289,7 +291,7 @@ internal class CronEditorDraftMemory {
 class MainViewModel internal constructor(
   app: Application,
   private val prefs: SecurePrefs,
-  savedStateHandle: SavedStateHandle,
+  private val savedStateHandle: SavedStateHandle,
   private val resolveShareMimeType: (Uri) -> String? = app.contentResolver::getType,
   shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
 ) : AndroidViewModel(app) {
@@ -325,6 +327,8 @@ class MainViewModel internal constructor(
 
   @Volatile private var runtimeStartupQueued = false
   private val initialIntentGate = MainActivityInitialIntentGate()
+  private val restoredInitialShare = savedStateHandle.get<ArrayList<String>>(INITIAL_SHARE_CHECKPOINT)
+  private var initialShareDraftId: Long? = null
 
   private val _requestedHomeDestination = MutableStateFlow<HomeDestination?>(null)
   val requestedHomeDestination: StateFlow<HomeDestination?> = _requestedHomeDestination
@@ -378,6 +382,7 @@ class MainViewModel internal constructor(
   private val assistantAutoSendLock = Any()
 
   init {
+    restoredInitialShare?.let(::chatComposerOwnerFromCheckpointValues)?.let(::trackInitialShareText)
     viewModelScope.launch {
       runtimeRef.flatMapLatest { it?.voiceWakeChatPending ?: flowOf(false) }.collect { pending ->
         if (pending) openPendingVoiceWakeChat()
@@ -1129,7 +1134,10 @@ class MainViewModel internal constructor(
   /**
    * Owns share admission through queue insertion so Activity recreation cannot cancel accepted work.
    */
-  internal fun handleShareLaunchIntent(intent: Intent): Boolean {
+  internal fun handleShareLaunchIntent(
+    intent: Intent,
+    initial: Boolean = false,
+  ): Boolean {
     if (!shareLaunchSlots.tryAcquire()) {
       reportShareLaunchOverflow()
       return false
@@ -1143,7 +1151,7 @@ class MainViewModel internal constructor(
             withContext(Dispatchers.IO) {
               parseShareLaunchIntent(retainedIntent, resolveShareMimeType) { uri -> sharedAttachmentDisplayName(nodeApp.contentResolver, uri) }
             } ?: return@withLock
-          if (!enqueueShareLaunch(request, owner)) reportShareLaunchOverflow()
+          if (!enqueueShareLaunch(request, owner, initial)) reportShareLaunchOverflow()
         }
       } finally {
         shareLaunchSlots.release()
@@ -1171,12 +1179,16 @@ class MainViewModel internal constructor(
   private fun enqueueShareLaunch(
     request: ShareLaunchRequest,
     owner: ChatComposerOwner,
+    initial: Boolean,
   ): Boolean {
+    val text = request.text.takeUnless { initial && restoredInitialShare != null }
+    if (text == null && request.attachments.isEmpty() && request.droppedAttachmentCount == 0) return true
+    val id = chatShareDraftSeq.incrementAndGet()
     val accepted =
       chatShareDraftQueue.enqueue(
         ChatShareDraft(
-          id = chatShareDraftSeq.incrementAndGet(),
-          text = request.text,
+          id = id,
+          text = text,
           attachments = request.attachments,
           droppedAttachmentCount = request.droppedAttachmentCount,
           unsupportedAttachmentCount = request.unsupportedAttachmentCount,
@@ -1185,6 +1197,7 @@ class MainViewModel internal constructor(
         owner,
       )
     if (!accepted) return false
+    if (initial && text != null) initialShareDraftId = id
     _requestedHomeDestination.value = HomeDestination.Chat
     pendingAssistantAutoSendMutable.value = null
     setChatDraft(null)
@@ -1244,7 +1257,17 @@ class MainViewModel internal constructor(
   internal fun acknowledgeChatShareDraft(
     id: Long,
     owner: ChatComposerOwner,
-  ): Boolean = chatShareDraftQueue.acknowledgeHead(id, owner)
+  ): Boolean {
+    if (!chatShareDraftQueue.acknowledgeHead(id, owner)) return false
+    if (id == initialShareDraftId) trackInitialShareText(owner)
+    return true
+  }
+
+  private fun trackInitialShareText(owner: ChatComposerOwner) {
+    chatComposerState.textDrafts.trackInitialShareText(owner) { checkpoint ->
+      savedStateHandle[INITIAL_SHARE_CHECKPOINT] = checkpoint
+    }
+  }
 
   internal suspend fun withChatShareDraftLease(
     id: Long,
