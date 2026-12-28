@@ -1,8 +1,11 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 
 export function deferResumedChatQueueItem(
   host: ChatHost,
@@ -17,15 +20,24 @@ export function deferResumedChatQueueItem(
     return true;
   }
   const delivery = captureOfflineDelivery(host, scope, item.routingSessionKey);
-  predecessor.wake = () => {
-    void import("./chat-send-delivery.runtime.ts").then(
-      ({ scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies }) => {
-        const next = delivery.resolve() ?? (delivery.isCurrent() ? host : undefined);
-        if (next) {
-          void scheduleStoredChatOutboxDrain(next, scope, chatOutboxDrainDependencies);
-        }
-      },
-    );
+  const resolve = () => delivery.resolve() ?? (delivery.isCurrent() ? host : undefined);
+  const wake = async () => {
+    try {
+      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
+        await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
+      const next = resolve();
+      if (next) {
+        await scheduleStoredChatOutboxDrain(next, scope, chatOutboxDrainDependencies);
+      }
+    } catch (error) {
+      const next = resolve();
+      if (next) {
+        surfaceChatDeliveryFailure(next, scope.sessionKey, scope.agentId, formatUiError(error), {
+          routingSessionKey: item.routingSessionKey,
+        });
+      }
+    }
   };
+  predecessor.wake = () => void wake();
   return true;
 }
