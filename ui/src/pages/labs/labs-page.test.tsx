@@ -308,10 +308,12 @@ describe("LabsPage", () => {
   });
 
   it.each(["Labs", "another session"])("keeps Apply after a stop from %s", async (source) => {
+    const previous = deferred<{ state: string }>();
     const request = vi
       .fn()
       .mockResolvedValueOnce({ state: "off" })
       .mockResolvedValueOnce({ state: "off" })
+      .mockReturnValueOnce(previous.promise)
       .mockResolvedValue({ state: "ready" });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -329,10 +331,12 @@ describe("LabsPage", () => {
       runtimeConfig.notify();
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
-      await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
       runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
       runtimeConfig.notify();
       flush();
+      previous.resolve({ state: "failed" });
+      await vi.advanceTimersByTimeAsync(3000);
+      await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
       request.mockRejectedValue(statusTimeout());
       if (source === "Labs") {
         changeToggle(labToggle(page, "Local embeddings"), false);

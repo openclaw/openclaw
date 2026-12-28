@@ -307,6 +307,9 @@ export function LabsPage() {
       const revision = context.runtimeConfig.state.configSnapshot?.appliedConfigHash;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
+      if (revision && revision !== context.runtimeConfig.state.configSnapshot?.appliedConfigHash) {
+        return;
+      }
       if (page.isCurrent(scope) && response !== undefined) {
         if (response && response.state !== "off" && revision) {
           embeddingState.set(scope.client, { revision, active: true });
