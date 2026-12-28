@@ -171,7 +171,7 @@ function runPreparedPrepack(omitSkillCli = false) {
       "build:package": "node rebuild.mjs",
       "update:compat:check": "node check-update-compat.mjs",
       prepack: "node lifecycle.mjs prepack",
-      prepare: rootPackageManifest.scripts.prepare,
+      prepare: `${rootPackageManifest.scripts.prepare} && node prepare-receipt.mjs`,
       postpack: "node lifecycle.mjs postpack",
     },
   });
@@ -188,6 +188,8 @@ function runPreparedPrepack(omitSkillCli = false) {
     "check-update-compat.mjs":
       'import { writeFileSync } from "node:fs";\n' +
       'writeFileSync("compat-check-invoked", "update:compat:check\\n");\n',
+    "prepare-receipt.mjs":
+      'import { writeFileSync } from "node:fs"; writeFileSync("prepare-completed", "prepare\\n");\n',
     "scripts/skill-creator.mjs": "// Source entry present in a prepared source checkout.\n",
     "scripts/prepare-skill-creator.mjs":
       'import { writeFileSync } from "node:fs";\n' +
@@ -348,6 +350,7 @@ it("packs prepared packages without rebuilding or consulting live npm updater co
   const { rootDir, packDir, result, lifecycle } = runPreparedPrepack();
   expect([result.signal, result.status], result.stdout + result.stderr).toEqual([null, 0]);
   expect(lifecycle).toMatchObject({ status: 0, signal: null });
+  expect(read(rootDir, "prepare-completed")).toBe("prepare\n");
   const archives = readdirSync(packDir).filter((name) => name.endsWith(".tgz"));
   expect(archives).toHaveLength(1);
   const extractDir = path.join(rootDir, "extracted");
@@ -371,6 +374,7 @@ it("rejects a prepared package missing its detached skill CLI without rebuilding
     "compat-check-invoked",
     "build-invoked",
     "creator-build-invoked",
+    "prepare-completed",
     ".openclaw-lifecycle-pending",
   );
 });
