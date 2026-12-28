@@ -14,6 +14,7 @@ import type { SessionListOptions } from "../../../lib/sessions/session-types.ts"
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
+const CLOSED_CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
 const RESULT_LIMIT = 12;
 const SEARCH_DELAY_MS = 150;
 
@@ -42,19 +43,17 @@ export function findSessionTarget(value: string, caret: number) {
   }
   const query = match[1] ?? "";
   if (!query && /\d/u.test(value[caret] ?? "")) {
-    return null; // "#" typed in front of a number, as in "#123"
+    return null;
   }
   const start = caret - query.length - 1;
-  const unfinishedCodeEnd = /`+(?=[^`]*$)/u.exec(before)?.[0] ?? "";
-  return findMarkdownCodeRegions(before + unfinishedCodeEnd).some(
-    (code) => start >= code.start && start < code.end,
-  )
-    ? null
-    : { start, end: caret, query, session: true };
+  const inCode =
+    before.replace(CLOSED_CODE_SPAN, "").includes("`") ||
+    findMarkdownCodeRegions(before).some((code) => start >= code.start && start < code.end);
+  return inCode ? null : { start, end: caret, query, session: true };
 }
 
 export function sessionPickEnd(value: string, end: number, query: string, title: string) {
-  const restOfWord = /^[\p{L}\p{N}_-]+/u.exec(value.slice(end))?.[0] ?? "";
+  const restOfWord = /^(?:['’]?[\p{L}\p{N}_-])+/u.exec(value.slice(end))?.[0] ?? "";
   const continuesTitle = normalizeSessionSearchText(title).includes(
     normalizeSessionSearchText(query + restOfWord),
   );
@@ -74,10 +73,14 @@ export function createSessionReferences(
     revision += 1;
   }
 
-  function present({ application, currentKey }: SessionReferenceSource, search: string) {
+  function present(
+    { application, currentKey }: SessionReferenceSource,
+    search: string,
+    fresh: GatewaySessionRow[] = [],
+  ) {
     const current = currentKey?.();
     const loaded = application.sessions.state.result?.sessions ?? [];
-    const rows = new Map([...found, ...loaded].map((row) => [row.key, row]));
+    const rows = new Map([...found, ...loaded, ...fresh].map((row) => [row.key, row]));
     return filterVisibleSessionRows([...rows.values()], { agentId: "", defaultAgentId: "" })
       .filter(
         (row) =>
@@ -117,7 +120,7 @@ export function createSessionReferences(
           });
           if (result && revision === requested) {
             found = result.sessions;
-            publish(present(active, search));
+            publish(present(active, search, found));
           }
         };
         timer = setTimeout(() => void load().catch(() => undefined), SEARCH_DELAY_MS);

@@ -40,6 +40,7 @@ describe("findSessionTarget", () => {
     ["#", ""],
     ["see #rel", "rel"],
     ["(#release check", "release check"],
+    ["Use ``a ` b`` and `c` #rel", "rel"],
   ])("opens for %j", (value, query) => {
     expect(findSessionTarget(value, value.length)).toMatchObject({
       start: value.indexOf("#"),
@@ -63,6 +64,8 @@ describe("findSessionTarget", () => {
     "```\n#rel",
     "Use `text #rel",
     "Use ``a ` b #rel",
+    "Use ``a `b` #rel",
+    "~~~\n#rel",
     "[#rel](/chat?session=a)",
   ])("stays closed for %j", (value) => {
     expect(findSessionTarget(value, value.length)).toBeNull();
@@ -91,12 +94,16 @@ describe("sessionPickEnd", () => {
     ["see #release|-checklist", ""],
     ["compare #rel|and why", "and why"],
     ["compare #|release", "release"],
-  ])("replaces only what continues the title in %j", (marked, rest) => {
-    const end = marked.indexOf("|");
-    const value = marked.replace("|", "");
-    const query = value.slice(value.indexOf("#") + 1, end);
-    expect(value.slice(sessionPickEnd(value, end, query, "Release checklist"))).toBe(rest);
-  });
+    ["see #O|’Brien now", " now", "O’Brien notes"],
+  ])(
+    "replaces only what continues the title in %j",
+    (marked, rest, title = "Release checklist") => {
+      const end = marked.indexOf("|");
+      const value = marked.replace("|", "");
+      const query = value.slice(value.indexOf("#") + 1, end);
+      expect(value.slice(sessionPickEnd(value, end, query, title))).toBe(rest);
+    },
+  );
 });
 
 describe("createSessionReferences", () => {
@@ -131,7 +138,12 @@ describe("createSessionReferences", () => {
     await vi.runAllTimersAsync();
     expect(list).toHaveBeenCalledOnce();
     expect(list).toHaveBeenCalledWith(
-      expect.objectContaining({ search: "rel", searchTitlesOnly: true, excludeCron: true }),
+      expect.objectContaining({
+        search: "rel",
+        searchTitlesOnly: true,
+        excludeCron: true,
+        limit: 200,
+      }),
     );
     expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release 2024" }]);
     expect(references.suggest("rele")).toMatchObject([{ name: "Release 2024" }]);
@@ -155,7 +167,7 @@ describe("createSessionReferences", () => {
       .fn<SessionList>()
       .mockResolvedValueOnce({ sessions: [row("a", "Release old"), row("b", "Release gone")] })
       .mockResolvedValueOnce({ sessions: [row("a", "Release new")] });
-    const { references, publish } = setup([], list);
+    const { references, publish } = setup([row("a", "Release loaded")], list);
     references.suggest("rel");
     await vi.runAllTimersAsync();
     expect(references.suggest("rele")).toHaveLength(2);
