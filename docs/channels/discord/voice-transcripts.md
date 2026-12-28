@@ -42,6 +42,15 @@ Capture records everyone in the room, including people who cannot command the bo
 Being recorded does not grant access to conversation, agent tools, or run controls.
 Discord identifies speakers by account, so two people on one microphone share a name.
 
+### Assistant replies
+
+When a realtime voice model talks in the recorded room, its final replies are saved under
+the speaker name **Assistant**.
+
+- A reply that is interrupted while it plays is saved in full, so the text can include words nobody heard.
+- A reply that is dropped before it starts to play is not saved.
+- Replies from GPT-Live models are not saved.
+
 ### Transcription
 
 Recording the full room requires a configured [speech-to-text provider](/nodes/audio).
