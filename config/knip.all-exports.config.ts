@@ -317,6 +317,8 @@ const config = {
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {
+    // Match the production treatment of the unchanged upstream XML APIs.
+    "apps/android/scripts/vendor/snooze-xml/{saxes,xml10,xml11,xmlns10}.cjs": ["exports"],
     // Generated subprocess fixtures also consume these shared test helpers;
     // their imports are not all statically visible to Knip.
     "src/test-utils/**": ["exports", "nsExports"],

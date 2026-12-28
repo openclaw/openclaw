@@ -181,6 +181,8 @@ const repositoryScriptEntries = [
   ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs!",
   ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
+  "apps/android/scripts/capture-session-snooze.mjs!",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.
   "scripts/bench-control-ui-interactions.ts!",
   // Its companion guide invokes the isolated RPC payload census by path.
@@ -1246,6 +1248,8 @@ const config = {
   // Script exports are checked with every script as an entry and entry-export
   // reporting enabled. Suppress them only in this application-production scan.
   ignoreIssues: {
+    // Keep upstream XML APIs intact; the vendored files still have to be reachable.
+    "apps/android/scripts/vendor/snooze-xml/{saxes,xml10,xml11,xmlns10}.cjs": ["exports"],
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
