@@ -180,7 +180,13 @@ it.each([
               },
             ],
     });
+    if (registryEdge !== 1) {
+      expect(result.stdout).toContain("first \\ud83e\\udd8a");
+    }
     if (status !== 0) {
+      expect(result.stderr).toContain(
+        registryEdge === 1 ? "without the expected registry strong path" : "Marker count differs",
+      );
       expect(result.stderr).toContain("[dispatcher-retention-snapshot] FAILED (exit 1)");
     }
   },

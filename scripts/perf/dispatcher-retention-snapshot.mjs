@@ -4,20 +4,38 @@
 import { basename } from "node:path";
 import { readHeapSnapshot } from "../lib/v8-heap-snapshot.mjs";
 
-function registryPath(graph, registryNodes, markers) {
-  if (markers.size === 0) {
-    return [];
+function registryPath(graph, markers) {
+  const size = markers ? graph.count : 0;
+  const parents = new Uint32Array(size).fill(graph.count);
+  const parentEdges = new Uint32Array(size);
+  const queue = new Uint32Array(size);
+  let write = 0;
+  for (let edge = 0; edge < graph.edgeCount; edge++) {
+    if (
+      graph.edgeKind(edge) !== "property" ||
+      !graph.label(edge, "property").includes("openclaw.activeReplyDispatchers")
+    ) {
+      continue;
+    }
+    if (!markers) {
+      return [];
+    }
+    const root = graph.target(edge);
+    if (parents[root] === graph.count) {
+      parents[root] = root;
+      queue[write++] = root;
+    }
   }
-  // Queue all registry roots first. Their order, then V8's edge order, selects
-  // the same shortest path when several registry entries retain a marker.
-  const queue = [...registryNodes];
-  const parent = new Map(queue.map((node) => [node, null]));
-  for (let read = 0; read < queue.length; read++) {
+  if (!write) {
+    throw new Error("No production dispatcher registry found in snapshot");
+  }
+  for (let read = 0; read < write; read++) {
     let node = queue[read];
-    if (markers.has(node)) {
+    if (markers[node]) {
       const path = [];
-      for (let link = parent.get(node); link; link = parent.get(node)) {
-        const { from, edge } = link;
+      while (parents[node] !== node) {
+        const from = parents[node];
+        const edge = parentEdges[node];
         const type = graph.edgeKind(edge);
         path.push({
           from_type: graph.kind(from),
@@ -36,27 +54,26 @@ function registryPath(graph, registryNodes, markers) {
         continue;
       }
       const child = graph.target(edge);
-      if (!parent.has(child)) {
-        parent.set(child, { from: node, edge });
-        queue.push(child);
+      if (parents[child] === graph.count) {
+        parents[child] = node;
+        parentEdges[child] = edge;
+        queue[write++] = child;
       }
     }
   }
   return [];
 }
 
-function backingBytes(graph, markers) {
+function backingBytes(graph, marker) {
   let bytes = 0;
-  for (const marker of markers) {
-    for (let edge = graph.starts[marker]; edge < graph.starts[marker + 1]; edge++) {
-      if (graph.edgeKind(edge) !== "property" || graph.label(edge, "property") !== "payload") {
-        continue;
-      }
-      const payload = graph.target(edge);
-      for (let item = graph.starts[payload]; item < graph.starts[payload + 1]; item++) {
-        if (graph.edgeKind(item) === "internal" && graph.label(item, "internal") === "elements") {
-          bytes += graph.selfSize(graph.target(item));
-        }
+  for (let edge = graph.starts[marker]; edge < graph.starts[marker + 1]; edge++) {
+    if (graph.edgeKind(edge) !== "property" || graph.label(edge, "property") !== "payload") {
+      continue;
+    }
+    const payload = graph.target(edge);
+    for (let item = graph.starts[payload]; item < graph.starts[payload + 1]; item++) {
+      if (graph.edgeKind(item) === "internal" && graph.label(item, "internal") === "elements") {
+        bytes += graph.selfSize(graph.target(item));
       }
     }
   }
@@ -73,29 +90,22 @@ async function report(file, expected) {
       "Could not read the V8 heap snapshot. Check the file path and snapshot format.",
     );
   }
-  const markers = new Set();
-  const registries = new Set();
+  let markerCount = 0;
+  let payloadBytes = 0;
+  let markers;
   for (let node = 0; node < graph.count; node++) {
     if (graph.kind(node) === "object" && graph.name(node) === "DispatcherRetentionProbeContext") {
-      markers.add(node);
+      markers ??= new Uint8Array(graph.count);
+      markers[node] = 1;
+      markerCount++;
+      payloadBytes += backingBytes(graph, node);
     }
   }
-  for (let edge = 0; edge < graph.edgeCount; edge++) {
-    if (
-      graph.edgeKind(edge) === "property" &&
-      graph.label(edge, "property").includes("openclaw.activeReplyDispatchers")
-    ) {
-      registries.add(graph.target(edge));
-    }
-  }
-  if (!registries.size) {
-    throw new Error("No production dispatcher registry found in snapshot");
-  }
-  const path = registryPath(graph, registries, markers);
+  const path = registryPath(graph, markers);
   const result = {
     snapshot: basename(file),
-    marker_objects: markers.size,
-    payload_backing_store_bytes: backingBytes(graph, markers),
+    marker_objects: markerCount,
+    payload_backing_store_bytes: payloadBytes,
     registry_to_marker_strong_path: path,
   };
   // Preserve the prior report bytes, including escaped non-ASCII path labels.
@@ -108,11 +118,11 @@ async function report(file, expected) {
   if (
     expected !== undefined &&
     (!/^[+-]?\d(?:_?\d)*$/u.test(expected.trim()) ||
-      BigInt(expected.trim().replaceAll("_", "")) !== BigInt(markers.size))
+      BigInt(expected.trim().replaceAll("_", "")) !== BigInt(markerCount))
   ) {
     throw new Error("Marker count differs from the expected count");
   }
-  if (markers.size && !path.length) {
+  if (markerCount && !path.length) {
     throw new Error("Synthetic markers exist without the expected registry strong path");
   }
 }
