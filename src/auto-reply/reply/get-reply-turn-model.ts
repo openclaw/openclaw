@@ -15,6 +15,7 @@ import { createModelVisibilityPolicy } from "../../agents/model-visibility-polic
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
@@ -24,6 +25,27 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeMediaFacts, resolveMediaFactKind } from "../../media/media-facts.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
+import { resolveSessionResetCommand } from "./session-reset-command.js";
+
+function couldResetSession(cfg: OpenClawConfig, agentId: string, ctx: MsgContext): boolean {
+  const resetTriggers = cfg.session?.resetTriggers;
+  if (!resetTriggers?.length) {
+    return false;
+  }
+  const chatType = normalizeChatType(ctx.ChatType);
+  const commandText = ctx.commandText ?? ctx.CommandBody ?? "";
+  const reset = resolveSessionResetCommand({
+    cfg,
+    agentId,
+    ctx,
+    isGroup: Boolean((chatType && chatType !== "direct") || resolveGroupSessionKey(ctx)),
+    commandText,
+    rawText: ctx.rawText ?? ctx.RawBody ?? commandText,
+    resetTriggers,
+    resetAuthorized: true,
+  });
+  return reset.matchedResetTriggerLower !== undefined;
+}
 
 export function resolveActiveMediaModel(
   provider: string,
@@ -81,6 +103,8 @@ export function resolvePreprocessingReplyModels(params: {
     params.hasInlineImages ||
     normalizeMediaFacts(ctx.media).some((fact) => resolveMediaFactKind(fact) !== "video") ||
     hasGlobalHooks("before_model_resolve") ||
+    hasGlobalHooks("before_model_request") ||
+    couldResetSession(cfg, agentId, ctx) ||
     (cfg.channels?.modelByChannel && !sessionEntry && !sessionKey) ||
     (params.turnModel && sessionEntry?.modelSelectionLocked) ||
     ctx.ModelParentSessionKey ||

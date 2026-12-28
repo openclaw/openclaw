@@ -27,6 +27,8 @@ function resolve(options: {
     ctx: {
       Provider: options.channel,
       CommandBody: options.body ?? "what is this?",
+      commandText: options.body,
+      rawText: options.body,
       media: options.media,
     },
     hasInlineImages: options.images,
@@ -83,6 +85,26 @@ it("keeps configured fallbacks for a model the user selected in chat", () => {
     modelOverrideSource: "user" as const,
   };
   expect(resolve({ cfg, entry })).toContainEqual({ provider: "openai", model: "gpt-4.1" });
+});
+
+it("preserves video descriptions for a configured model-changing reset", () => {
+  const cfg = { session: { resetTriggers: ["fresh"] } };
+  const media = [{ path: "/tmp/clip.mp4", contentType: "video/mp4" }];
+  expect(resolve({ cfg, media, body: "freshly uploaded video" })).toEqual([gemini]);
+  expect(resolve({ cfg, media, body: "fresh openai/gpt-4.1 describe this" })).toBeUndefined();
+});
+
+it("preserves video descriptions when a request hook can replace video slots", () => {
+  const spy = vi
+    .spyOn(hooks, "hasGlobalHooks")
+    .mockImplementation((name) => name === "before_model_request");
+  try {
+    expect(
+      resolve({ media: [{ path: "/tmp/clip.mp4", contentType: "video/mp4" }] }),
+    ).toBeUndefined();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("does not guess when a hook can still change the reply model", () => {
