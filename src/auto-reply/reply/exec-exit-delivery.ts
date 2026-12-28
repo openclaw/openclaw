@@ -5,10 +5,15 @@ import { isSameSessionOccurrence } from "../../config/sessions/session-archive-u
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { type ExecReplyOrigin, outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import { isDashboardSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
+import {
+  isDeliverableMessageChannel,
+  isInternalMessageChannel,
+} from "../../utils/message-channel.js";
 import type {
   ExecExitDelivery,
   SessionEventOptions,
@@ -65,6 +70,14 @@ export function captureExecExitDelivery(
   if (!replyOnExit || readSessionEventTargetScheduledOrigin(target) || target.visibleWorker) {
     return visibility === "automatic" ? undefined : { visibility };
   }
+  const channel = route?.channel ?? target.deliveryContext?.channel;
+  if (
+    visibility === "automatic" &&
+    !internal &&
+    (isInternalMessageChannel(channel) || (!channel && isDashboardSessionKey(target.sessionKey)))
+  ) {
+    return undefined;
+  }
   if (internal || target.execReportDisabled || visibility === "private") {
     return { visibility: "private" };
   }
@@ -72,7 +85,7 @@ export function captureExecExitDelivery(
   const routeKey = outboundRouteBinding(
     getSessionEventRuntimeConfig(),
     original,
-    visibility === "parent",
+    visibility === "parent" ? "private-parent" : undefined,
   );
   const reportRoute =
     original &&
@@ -149,7 +162,6 @@ export async function checkExecReportRoute(
   if (
     !route?.channel ||
     !route.accountId ||
-    outboundRouteBinding(cfg, route) !== key ||
     !(await allowsExecReport(cfg, agentId, sessionKey, entry))
   ) {
     return false;
@@ -165,7 +177,16 @@ export async function checkExecReportRoute(
     plugin,
     channel: route.channel,
     accountId: route.accountId,
-  }).catch(() => undefined);
+  }).catch((error: unknown) => {
+    if (recovery && isTrustedSecretSurfaceUnavailableError(error)) {
+      throw error;
+    }
+    return undefined;
+  });
   assertCurrent();
-  return Boolean(verified && (recovery || cfg === getSessionEventRuntimeConfig()));
+  return Boolean(
+    verified &&
+    (recovery || cfg === getSessionEventRuntimeConfig()) &&
+    outboundRouteBinding(cfg, route, recovery ? "recovery" : undefined) === key,
+  );
 }

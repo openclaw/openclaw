@@ -38,16 +38,16 @@ export const execSchema = Type.Object({
         "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
-  replyOnExit: Type.Optional(
-    Type.Boolean({
-      description:
-        "Set true for each background result the user is waiting for. Omit for internal checks.",
-    }),
-  ),
   background: Type.Optional(
     Type.Boolean({
       description:
         "Start a service that survives this turn, request Stop and one-shot CLI exit. Without pty on a Gateway with systemd user manager or macOS login, it also survives restart but accepts no input. Session reset, new, deletion, archive, subagent exit or process kill stops it. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
+    }),
+  ),
+  replyOnExit: Type.Optional(
+    Type.Boolean({
+      description:
+        "Set true for each background result the user is waiting for. Omit for internal checks.",
     }),
   ),
   timeoutSeconds: Type.Optional(

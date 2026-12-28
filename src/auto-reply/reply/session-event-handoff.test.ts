@@ -1,6 +1,6 @@
-import "../../test-utils/prepare-compiled-subprocesses.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it as baseIt, vi } from "vitest";
 import {
@@ -66,6 +66,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
@@ -73,6 +74,7 @@ import {
 } from "./exec-exit-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
+import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
@@ -856,6 +858,49 @@ describe("session event target custody", () => {
         );
       }
       expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    },
+  );
+
+  it.for(["agent:main:dashboard:local", "agent:main:webchat:local"])(
+    "confirms a marked local transcript in %s",
+    async (localKey, { state: { env }, signal }) => {
+      const scope = { agentId: "main", sessionKey: localKey };
+      const localRoute = { channel: "webchat", to: localKey };
+      await replaceSessionEntry(
+        { ...scope, env },
+        {
+          sessionId: "local",
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({ context: localRoute }),
+        },
+      );
+      const target = await captureTarget("main", localKey, { env, replyOnExit: true });
+      const execDelivery = captureExecExitDelivery(target, localRoute, true, false);
+      const onDelivered = vi.fn();
+      const delivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: { ...scope, source: "exec", execResultStored: true, execDelivery },
+        signal,
+        target: () => target,
+        route: () => localRoute,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+        onDelivered,
+      });
+      await delivery.deliver({ text: "pending" }, "final");
+      expect(onDelivered).not.toHaveBeenCalled();
+      await delivery.deliver(
+        setReplyPayloadMetadata({ text: "done" }, { localTranscriptDeliveryConfirmed: true }),
+        "final",
+      );
+      expect(onDelivered).toHaveBeenCalledOnce();
+      expect(delivery.deliveryAttempted).toBe(false);
+      expect(execDelivery).toBeUndefined();
+      expect(
+        captureExecExitDelivery({ ...target, deliver: false }, localRoute, true, false),
+      ).toEqual({ visibility: "private" });
     },
   );
 

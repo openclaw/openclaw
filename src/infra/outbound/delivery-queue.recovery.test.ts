@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/conversation-delivery-store.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
+import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -569,6 +570,8 @@ describe("delivery-queue recovery", () => {
     "reset",
     "participant",
     "interrupted",
+    "account-outage",
+    "sender-outage",
     "revoked",
     "confirmed-revoked",
     "harness",
@@ -577,9 +580,31 @@ describe("delivery-queue recovery", () => {
     const direct = scenario === "harness";
     const confirmed = scenario.startsWith("confirmed");
     let bot = "original";
+    let outage = scenario.endsWith("-outage");
+    const verify = (step: string) => {
+      if (outage && scenario === step + "-outage") {
+        throw new SecretSurfaceUnavailableError({
+          ownerKind: "account",
+          ownerId: "telegram:work",
+          paths: [],
+          state: "unavailable",
+          refKeys: [],
+          reason: "offline",
+        });
+      }
+    };
     const plugin = createChannelTestPluginBase({
       id: "telegram",
-      config: { listAccountIds: () => ["work"], resolveOutboundSenderId: () => bot },
+      config: {
+        listAccountIds: () => {
+          verify("account");
+          return ["work"];
+        },
+        resolveOutboundSenderId: () => {
+          verify("sender");
+          return bot;
+        },
+      },
     });
     using loaded = vi
       .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
@@ -704,7 +729,8 @@ describe("delivery-queue recovery", () => {
         stateDir: tmpDir(),
       });
     const result = await recoverReport();
-    if (scenario === "interrupted") {
+    if (scenario === "interrupted" || outage) {
+      outage = false;
       expect(deliver).not.toHaveBeenCalled();
       expect(result.deferredBackoff).toBe(1);
       expect(
@@ -712,8 +738,8 @@ describe("delivery-queue recovery", () => {
       ).toEqual([id]);
       expect((await recoverReport()).recovered).toBe(1);
       expect(deliver).toHaveBeenCalledOnce();
-      expect(reauthorize).toHaveBeenCalledTimes(2);
-      expect(release).toHaveBeenCalledOnce();
+      expect(reauthorize).toHaveBeenCalledTimes(participant ? 2 : 0);
+      expect(release).toHaveBeenCalledTimes(participant ? 1 : 0);
       return;
     }
     if (participant) {

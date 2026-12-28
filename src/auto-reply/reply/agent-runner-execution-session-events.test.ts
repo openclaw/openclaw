@@ -219,7 +219,10 @@ describe("ordinary session event execution", () => {
       const turn = runner.mock.calls[0]?.[0];
       expect(turn?.prompt).toContain("The user is waiting for this command");
       expect(turn?.prompt).not.toContain("message(action=send");
-      expect(turn?.prompt).toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("Stay silent for routine output");
+      expect(turn?.prompt).toContain("must end with a visible result");
+      expect(turn?.terminalReplyExpectation).toBe("result-required");
     },
   );
 

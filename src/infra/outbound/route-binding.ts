@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
+import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 
 export type ExecReplyOrigin = Readonly<{
@@ -16,7 +17,7 @@ export type ExecReplyOrigin = Readonly<{
 export function outboundRouteBinding(
   cfg: OpenClawConfig,
   route: DeliveryContext | undefined,
-  requireSender = false,
+  purpose?: "private-parent" | "recovery",
 ): string {
   if (
     !route?.channel ||
@@ -33,7 +34,7 @@ export function outboundRouteBinding(
   );
   const adapter = getLoadedChannelPluginForRead(route.channel)?.config;
   const binding = [channelRouteDedupeKey(route), sender];
-  if (requireSender && !adapter?.resolveOutboundSenderId) {
+  if (purpose === "private-parent" && !adapter?.resolveOutboundSenderId) {
     return "";
   }
   if (adapter?.resolveOutboundSenderId) {
@@ -43,7 +44,10 @@ export function outboundRouteBinding(
         return "";
       }
       binding.push(id);
-    } catch {
+    } catch (error) {
+      if (purpose === "recovery" && isTrustedSecretSurfaceUnavailableError(error)) {
+        throw error;
+      }
       return "";
     }
   }
