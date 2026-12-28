@@ -25,6 +25,7 @@ import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
 export type RunEntryTerminalBehavior =
   | {
       kind: "channel-delivery";
+      settleBlockReplies?: () => Promise<boolean>;
       readDeliveryEvidence: () => {
         hasRetryBlockedDelivery: boolean;
         hasDirectlySentBlockReply: boolean;

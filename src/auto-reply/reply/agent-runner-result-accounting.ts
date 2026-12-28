@@ -281,12 +281,25 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const selectedProvider = configuredFallbackModel.provider;
   const selectedModel = configuredFallbackModel.model;
   const chatType = normalizeChatType(sessionCtx.ChatType);
+  const quietFinal =
+    execution.status === "ok" &&
+    !fallbackExhausted &&
+    !hasDirectlySentBlockReply &&
+    !blockReplyPipeline?.didStream() &&
+    isUndeliveredQuietFinal(runResult, execution.automation?.result?.outcome === "no_change");
+  const liveNotice =
+    quietFinal &&
+    execution.fallback.liveNotice?.selectedModelRef ===
+      buildModelCatalogRef(selectedProvider, selectedModel)
+      ? execution.fallback.liveNotice
+      : undefined;
+  const noticeModel = liveNotice ?? sessionModel;
   const fallbackTransition = resolveFallbackTransition({
     selectedProvider,
     selectedModel,
-    activeProvider: sessionModel.provider,
-    activeModel: sessionModel.model,
-    attempts: fallbackAttempts,
+    activeProvider: noticeModel.provider,
+    activeModel: noticeModel.model,
+    attempts: liveNotice?.attempts ?? fallbackAttempts,
     state: fallbackStateEntry,
     cfg,
     includeErrorDetails: isProviderErrorDetailsEnabled(
@@ -295,17 +308,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     ),
   });
   const deferFallbackNotice =
-    execution.status === "ok" &&
-    !fallbackExhausted &&
+    quietFinal &&
     (fallbackTransition.fallbackActive ||
-      fallbackTransition.previousState.selectedModel === fallbackTransition.selectedModelRef) &&
-    !hasDirectlySentBlockReply &&
-    !blockReplyPipeline?.didStream() &&
-    isUndeliveredQuietFinal(runResult, execution.automation?.result?.outcome === "no_change");
-  if (
-    deferFallbackNotice &&
-    !(fallbackTransition.fallbackActive && execution.fallback.liveNotice)
-  ) {
+      fallbackTransition.previousState.selectedModel === fallbackTransition.selectedModelRef);
+  if (deferFallbackNotice && !liveNotice) {
     fallbackTransition.fallbackCleared = false;
     fallbackTransition.stateChanged = false;
   }
@@ -578,7 +584,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     contextTokensUsed,
     hasDirectlySentBlockReply,
     directBlockDeliveries,
-    fallbackAttempts,
+    fallbackAttempts: liveNotice?.attempts ?? fallbackAttempts,
     fallbackExhausted,
     fallbackTransition,
     modelUsed,
@@ -592,7 +598,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     runResult,
     selectedModel,
     selectedProvider,
-    sessionModel,
+    sessionModel: noticeModel,
     terminalFailurePayload,
     usage,
     verboseEnabled,

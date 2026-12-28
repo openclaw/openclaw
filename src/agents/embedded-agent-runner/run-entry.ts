@@ -314,7 +314,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
-  const hasDeliveredOutput = () => {
+  const hasRetryBlockingOutput = () => {
     const evidence = readChannelDeliveryEvidence?.();
     return (
       evidence !== undefined &&
@@ -341,7 +341,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           if (runContext?.transcriptContinuation) {
             return true;
           }
-          return !hasDeliveredOutput();
+          return !hasRetryBlockingOutput();
         }
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
@@ -714,7 +714,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               runContext?.transcriptContinuation &&
               result.meta.providerRefusalHandoff &&
               isReplaySafeEmbeddedProviderRefusal(result) &&
-              !hasDeliveredOutput()
+              !hasRetryBlockingOutput()
             ) {
               runContext.transcriptContinuation = undefined;
             }
@@ -912,7 +912,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     }
     const outcome = fallbackResult.outcome;
     const finalResult = fallbackResult.result.result;
-    const quietFinal =
+    let quietFinal =
       outcome === "completed" &&
       !params.abortSignal?.aborted &&
       isUndeliveredQuietFinal(
@@ -921,8 +921,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       ) &&
       resolveRunEntryTerminalOutcome({ result: finalResult, fallbackExhausted: false }).status ===
         "ok" &&
-      !hasDeliveredOutput() &&
       !committedSideEffect?.();
+    if (quietFinal && pendingNotices.length && params.behavior.kind === "channel-delivery") {
+      const delivery = params.behavior.readDeliveryEvidence();
+      quietFinal =
+        !delivery.hasDirectlySentBlockReply &&
+        !((await params.behavior.settleBlockReplies?.()) ?? delivery.hasBlockReplyPipelineOutput);
+    }
     let recordedFallbackTarget =
       !quietFinal && pendingNotices.length ? await persistFallbackNotices() : undefined;
     if (policyEscalated && recordedFallbackTarget) {
@@ -1069,13 +1074,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       sessionOverrideSettled = true;
       if (
         !policyEscalated &&
-        !quietFinal &&
         outcome === "completed" &&
         params.sessionOverride.kind === "reconcile-completed"
       ) {
         await params.sessionOverride.reconcile({
           provider: fallbackResult.provider,
           model: fallbackResult.model,
+          ...(quietFinal ? { quietFinal: true } : {}),
         });
       }
     };

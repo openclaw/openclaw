@@ -21,6 +21,7 @@ import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
+  clearAutoFallbackPrimaryProbeOverrides,
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
   markAutoFallbackPrimaryProbe,
@@ -517,7 +518,7 @@ async function runCommandAttempts(
         },
         sessionOverride: {
           kind: "reconcile-completed",
-          reconcile: async ({ provider: winnerProvider, model: winnerModel }) => {
+          reconcile: async ({ provider: winnerProvider, model: winnerModel, quietFinal }) => {
             if (
               !autoFallbackPrimaryProbe ||
               autoFallbackPrimaryProbeInterruptedByLiveSwitch ||
@@ -534,7 +535,11 @@ async function runCommandAttempts(
               return;
             }
             const nextSessionEntry = { ...sessionEntry };
-            clearAutoFallbackPrimaryProbeSelection(nextSessionEntry);
+            if (quietFinal) {
+              clearAutoFallbackPrimaryProbeOverrides(nextSessionEntry);
+            } else {
+              clearAutoFallbackPrimaryProbeSelection(nextSessionEntry);
+            }
             sessionEntry = await persistAgentSession({
               agentId: sessionAgentId,
               sessionStore,

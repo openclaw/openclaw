@@ -3390,28 +3390,58 @@ describe("runReplyAgent typing", () => {
     },
   );
 
-  it.each(["delivered", "failed-before-deliver"] as const)(
-    "tracks only a delivered live notice when the backup is silent: %s",
-    async (outcome) => {
+  it.each([
+    { outcomes: ["delivered"], expected: "fixture/backup" },
+    { outcomes: ["failed-before-deliver"], expected: undefined },
+    { outcomes: ["delivered", "failed-before-deliver"], expected: "fixture/backup" },
+  ] as const)(
+    "tracks the accepted notice on a silent fallback: $outcomes",
+    async ({ outcomes, expected }) => {
       const session = await makeSessionFixture({ modelProvider: "fixture", model: "primary" });
-      const onBlockReply = vi.fn(() => setBlockReplyDelivery(Promise.resolve({ outcome })));
+      const onBlockReply = vi.fn();
+      for (const outcome of outcomes) {
+        onBlockReply.mockImplementationOnce(() =>
+          setBlockReplyDelivery(Promise.resolve({ outcome })),
+        );
+      }
+      const retry = outcomes.length === 2;
+      const winner = retry ? "last" : "backup";
+      const error = new FailoverError("busy", { reason: "overloaded" });
       const fallbackSpy = vi
         .spyOn(modelFallbackModule, "runWithModelFallback")
-        .mockImplementationOnce(
-          makeCompletedFallbackRunner({
+        .mockImplementationOnce(async (params) => {
+          const primary = {
+            provider: "fixture",
+            model: "primary",
+            reason: "rate_limit" as const,
+            error: "quota",
+          };
+          const backup = {
             provider: "fixture",
             model: "backup",
-            attempts: [
-              { provider: "fixture", model: "primary", reason: "rate_limit", error: "quota" },
-            ],
-          }),
-        );
+            reason: "overloaded" as const,
+            error: "busy",
+          };
+          if (retry) {
+            await expect(
+              makeCompletedFallbackRunner({ ...backup, attempts: [primary] })(params),
+            ).rejects.toBe(error);
+          }
+          return makeCompletedFallbackRunner({
+            provider: "fixture",
+            model: winner,
+            attempts: retry ? [primary, backup] : [primary],
+          })(params);
+        });
       try {
+        if (retry) {
+          state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+        }
         state.runEmbeddedAgentMock.mockResolvedValueOnce({
           payloads: [],
           meta: {
             terminalReply: { disposition: "silent" },
-            agentMeta: { provider: "fixture", model: "backup" },
+            agentMeta: { provider: "fixture", model: winner },
           },
         });
         const { run } = createMinimalRun({
@@ -3420,15 +3450,19 @@ describe("runReplyAgent typing", () => {
           runOverrides: { provider: "fixture", model: "primary" },
           opts: { onBlockReply, providerNoticeDeliveryChannel: "whatsapp" },
         });
-        const result = await run();
-        expect(result ?? []).toEqual([]);
-        expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ isFallbackNotice: true }),
-        );
+        expect((await run()) ?? []).toEqual([]);
+        expect(onBlockReply).toHaveBeenCalledTimes(outcomes.length);
+        for (const [i, model] of ["backup", "last"].slice(0, outcomes.length).entries()) {
+          expect(onBlockReply).toHaveBeenNthCalledWith(
+            i + 1,
+            expect.objectContaining({
+              isFallbackNotice: true,
+              text: expect.stringContaining(`fixture/${model}`),
+            }),
+          );
+        }
         const stored = requireStoredSessionEntry(session.storePath);
-        expect(stored.fallbackNotice?.activeModel).toBe(
-          outcome === "delivered" ? "fixture/backup" : undefined,
-        );
+        expect(stored.fallbackNotice?.activeModel).toBe(expected);
         expect(stored.model).toBe("primary");
       } finally {
         fallbackSpy.mockRestore();

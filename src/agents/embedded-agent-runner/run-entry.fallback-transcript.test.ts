@@ -1,5 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setBlockReplyDelivery } from "../../auto-reply/reply/block-reply-delivery.js";
+import {
+  createBlockReplyPipeline,
+  settleBlockReplyPipeline,
+  type BlockReplyPipeline,
+} from "../../auto-reply/reply/block-reply-pipeline.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -59,7 +65,8 @@ describe("run entry durable fallback notices", () => {
       accessFallback?: boolean;
       cyberReturn?: boolean;
       thirdCandidate?: boolean;
-      final?: "silent" | "message" | "pending" | "no_change" | "block" | "pipeline";
+      final?: "silent" | "message" | "pending" | "no_change" | "block";
+      pipeline?: BlockReplyPipeline;
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
@@ -122,14 +129,16 @@ describe("run entry durable fallback notices", () => {
         },
         behavior: options.maintenance
           ? { kind: "maintenance" as const }
-          : options.final === "block" || options.final === "pipeline"
+          : options.final === "block" || options.pipeline
             ? {
                 kind: "channel-delivery",
+                settleBlockReplies: () => settleBlockReplyPipeline(options.pipeline),
                 readDeliveryEvidence: () => ({
                   hasDirectlySentBlockReply: options.final === "block" && candidates.length > 1,
-                  hasBlockReplyPipelineOutput:
-                    options.final === "pipeline" && candidates.length > 1,
-                  hasRetryBlockedDelivery: false,
+                  hasBlockReplyPipelineOutput: Boolean(
+                    options.pipeline?.hasBuffered() || options.pipeline?.didStream(),
+                  ),
+                  hasRetryBlockedDelivery: options.pipeline?.hasRetryBlockedDelivery() === true,
                 }),
               }
             : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
@@ -383,7 +392,38 @@ describe("run entry durable fallback notices", () => {
     ]);
   });
 
-  it.each(["message", "pending", "block", "pipeline"] as const)(
+  it.each(["delivered", "failed-before-deliver"] as const)(
+    "settles buffered fallback history after a %s send",
+    async (outcome) => {
+      const onBlockReply = vi.fn(() => setBlockReplyDelivery(Promise.resolve({ outcome })));
+      const pipeline = createBlockReplyPipeline({
+        onBlockReply,
+        timeoutMs: 5000,
+        coalescing: { minChars: 100, maxChars: 200, idleMs: 0, joiner: " " },
+      });
+      using f = await fixture({
+        final: "silent",
+        pipeline,
+        onCandidate: (provider) => {
+          if (provider === "anthropic") {
+            pipeline.enqueue({ text: "buffered answer" });
+            expect(pipeline.hasBuffered()).toBe(true);
+          }
+        },
+      });
+      const result = await f.run();
+      pipeline.stop();
+      expect(onBlockReply).toHaveBeenCalledOnce();
+      expect(result.result.meta.modelFallbackTranscriptToModel).toBe(
+        outcome === "delivered" ? backup : undefined,
+      );
+      expect(await fallbackNotices(f.scope)).toMatchObject(
+        outcome === "delivered" ? [{ fromModel: primary, toModel: backup }] : [],
+      );
+    },
+  );
+
+  it.each(["message", "pending", "block"] as const)(
     "keeps the switch for a silent final with %s",
     async (final) => {
       using f = await fixture({ final });

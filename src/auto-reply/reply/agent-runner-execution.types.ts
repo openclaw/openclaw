@@ -39,6 +39,14 @@ export type RuntimeFallbackAttempt = Pick<
   reason: FailoverReason;
 };
 
+export type LiveFallbackNotice = {
+  text: string;
+  selectedModelRef: string;
+  provider: string;
+  model: string;
+  attempts: RuntimeFallbackAttempt[];
+};
+
 export type AgentTurnCompaction = {
   count: number;
   durable: Array<Extract<CompactionAccountingFact, { kind: "durable" }>>;
@@ -71,7 +79,11 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
-  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
+  fallback: {
+    exhausted: boolean;
+    attempts: RuntimeFallbackAttempt[];
+    liveNotice?: LiveFallbackNotice;
+  };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
   hasDirectlySentBlockReply?: true;

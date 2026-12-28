@@ -126,7 +126,11 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     | { kind: "preserve" }
     | {
         kind: "reconcile-completed";
-        reconcile: (candidate: { provider: string; model: string }) => Promise<void>;
+        reconcile: (candidate: {
+          provider: string;
+          model: string;
+          quietFinal?: true;
+        }) => Promise<void>;
       };
   abortSignal?: AbortSignal;
   /** Private completion exchanges stay in the model transcript but out of user-facing history. */
