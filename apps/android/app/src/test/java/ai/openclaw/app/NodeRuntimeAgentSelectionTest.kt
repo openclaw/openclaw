@@ -590,9 +590,13 @@ class NodeRuntimeAgentSelectionTest {
     }
 
   @Test
+  fun policyResetRetiresPickerRowsButKeepsProviderInventoryAndReadiness() {
+    checkCatalogChange("""{"modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
+  }
+
+  @Test
   fun catalogNotificationsReplaceOnlyTheAffectedAgentsRows() {
     checkCatalogChange("""{"agentId":" BETA ","modelSelectionChanged":true,"modelCatalogChanged":true,"commandsChanged":false}""", emptyList())
-    checkCatalogChange("""{"modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
     checkCatalogChange("""{"agentId":"beta","modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
     checkCatalogChange("""{"agentId":"beta","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""", emptyList())
     checkCatalogChange("""{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""", listOf("previous"))
@@ -612,18 +616,37 @@ class NodeRuntimeAgentSelectionTest {
     val runtime = gateway.runtime
     val late = CompletableDeferred<String>()
 
-    fun checkRows(expected: List<String>) {
+    fun checkRows(
+      expected: List<String>,
+      inventory: String = "previous",
+    ) {
       assertEquals(payload, expected, runtime.modelCatalog.value.map { it.id })
-      assertEquals(payload, expected, runtime.providerModelCatalog.value.map { it.id })
+      assertEquals(payload, listOf(inventory), runtime.providerModelCatalog.value.map { it.id })
+      assertEquals(payload, listOf(inventory), runtime.modelAuthProviders.value.map { it.id })
     }
 
-    fun respond(catalog: suspend () -> String) {
+    fun respond(
+      credential: String? = "previous",
+      catalog: suspend () -> String,
+    ) {
       gateway.respond = { request ->
         when {
-          request.method == "models.list" && modelReadOwner(request) != "chat" -> catalog()
-          request.method == "agents.list" -> """{"defaultId":"main","agents":[{"id":"beta"}]}"""
-          request.method == "models.authStatus" -> """{"providers":[]}"""
-          else -> null
+          request.method == "models.list" && modelReadOwner(request) != "chat" -> {
+            catalog()
+          }
+
+          request.method == "agents.list" -> {
+            """{"defaultId":"main","agents":[{"id":"beta"}]}"""
+          }
+
+          request.method == "models.authStatus" -> {
+            if (credential == null) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "readiness unavailable", retryable = true))
+            """{"providers":[{"provider":"$credential","status":"ok","profiles":[]}]}"""
+          }
+
+          else -> {
+            null
+          }
         }
       }
     }
@@ -641,7 +664,7 @@ class NodeRuntimeAgentSelectionTest {
       val general = gateway.captureRefresh { runtime.refreshModelCatalog() }
       val provider = gateway.captureRefresh { runtime.refreshProviderModels() }
       gateway.await { runtimeModelRequests(gateway).size == 4 }
-      respond { throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true)) }
+      respond(credential = null) { throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true)) }
       val queued = StandardTestDispatcher()
       val scope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
       if (discovered) ReflectionHelpers.setField(runtime, "scope", CoroutineScope(scope.coroutineContext + queued))
@@ -660,10 +683,10 @@ class NodeRuntimeAgentSelectionTest {
       checkRows(retained)
       assertEquals(2, gateway.requests.count { it.method == "models.authStatus" })
       assertFalse(runtime.providerModelCatalogErrorText.value.isNullOrBlank())
-      respond { """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}""" }
+      respond("current") { """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}""" }
       publishMetadataChange(runtime, """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"commandsChanged":false}""")
       gateway.await { runtimeModelRequests(gateway).size >= 8 && modelCatalogsSettled(runtime) }
-      checkRows(listOf("current"))
+      checkRows(listOf("current"), "current")
       assertEquals(null, runtime.providerModelCatalogErrorText.value)
       assertFalse(runtime.providerModelCatalogRefreshing.value)
     } finally {
@@ -758,6 +781,8 @@ class NodeRuntimeAgentSelectionTest {
             Triple("chat.metadata.changed", """{"agentId":"beta","modelCatalogChanged":false,"authChanged":true}""", true),
             Triple("chat.metadata.changed", """{"modelCatalogChanged":false,"modelSelectionChanged":true}""", true),
             Triple("chat.metadata.changed", "{}", true),
+            Triple("config.changed", """{"changedPaths":["ui.prefs.chatShowThinking"]}""", false),
+            Triple("config.changed", """{"changedPaths":["auth.profiles"]}""", true),
             Triple("config.changed", "{}", true),
           )
         for ((event, payload, refreshes) in publications) {

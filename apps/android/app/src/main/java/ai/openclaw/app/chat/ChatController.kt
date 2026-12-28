@@ -9,6 +9,7 @@ import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.chatMetadataAffectsAgent
+import ai.openclaw.app.configAffectsModelCatalog
 import ai.openclaw.app.gateway.ChatSendAck
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -4222,8 +4223,11 @@ class ChatController internal constructor(
       }
 
       "config.changed" -> {
-        synchronized(gatewayScopeApplyLock) {
-          if (hasCurrentChatMetadata() || chatMetadataRefresh != null) refreshCommands()
+        val change = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() }
+        if (change.configAffectsModelCatalog()) {
+          synchronized(gatewayScopeApplyLock) {
+            if (hasCurrentChatMetadata() || chatMetadataRefresh != null) refreshCommands()
+          }
         }
         refreshHistoryForRecovery(invalidateDefaultModel = true)
       }

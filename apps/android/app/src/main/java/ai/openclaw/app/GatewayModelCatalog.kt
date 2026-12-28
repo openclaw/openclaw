@@ -50,6 +50,13 @@ enum class GatewayModelUnavailableReason {
   Cooldown,
 }
 
+private val modelConfigRoots = setOf("agents", "auth", "channels", "cloudWorkers", "env", "models", "plugins", "secrets")
+
+internal fun JsonObject?.configAffectsModelCatalog(): Boolean {
+  val paths = this?.get("changedPaths") as? JsonArray ?: return true
+  return paths.any { it.asStringOrNull()?.substringBefore('.') in modelConfigRoots }
+}
+
 internal fun JsonObject?.targetsCatalogAgent(agentId: String?): Boolean = nonBlankString("agentId")?.equals(agentId, ignoreCase = true) != false
 
 internal fun JsonObject?.chatMetadataAffectsAgent(agentId: String?): Boolean {

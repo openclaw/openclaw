@@ -220,6 +220,42 @@ class ChatControllerCatalogTest {
     }
 
   @Test
+  fun unrelatedConfigRefreshesHistoryWithoutDiscardingExplicitDiscovery() =
+    runTest {
+      val discovery = CompletableDeferred<String>()
+      var reads = 0
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("models.list") {
+            when (++reads) {
+              1 -> """{"models":[{"id":"previous","name":"Previous","provider":"fixture"}]}"""
+              2 -> discovery.await()
+              else -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog unavailable", retryable = true))
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.refresh()
+      advanceUntilIdle()
+      val historyReads = requests.count { it.first == "chat.history" }
+      assertEquals(listOf(null, JsonPrimitive(true)), catalogRefreshFlags(requests))
+      controller.handleGatewayEvent("config.changed", """{"changedPaths":["ui.prefs.chatShowThinking"]}""")
+      runCurrent()
+      discovery.complete("""{"models":[{"id":"current","name":"Current","provider":"fixture"}]}""")
+      advanceUntilIdle()
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      assertEquals(historyReads + 1, requests.count { it.first == "chat.history" })
+      assertEquals(2, reads)
+      assertFalse(controller.modelDiscoveryRetrying.value)
+      assertNull(controller.errorText.value)
+      controller.handleGatewayEvent("config.changed", """{"changedPaths":["ui.prefs.chatShowThinking","models.providers"]}""")
+      advanceUntilIdle()
+      assertEquals(3, reads)
+      assertTrue(controller.errorOffersRefresh.value)
+    }
+
+  @Test
   fun configChangeRefreshesTheWarmCatalogOnceAndRejectsStaleRows() =
     runTest {
       val late = CompletableDeferred<String>()
@@ -665,7 +701,15 @@ class ChatControllerCatalogTest {
     }
 
   @Test
-  fun invalidationAfterDiscoveryDispatchReadsFreshStateWithoutForcingTwice() =
+  fun invalidationAfterDiscoveryDispatchReadsFreshStateWithoutForcingTwice() {
+    checkDiscoveryInvalidation("chat.metadata.changed", """{"modelCatalogChanged":true}""")
+    checkDiscoveryInvalidation("config.changed", """{"changedPaths":["auth.profiles"]}""")
+  }
+
+  private fun checkDiscoveryInvalidation(
+    event: String,
+    payload: String,
+  ) {
     runTest {
       val discovery = CompletableDeferred<String>()
       val fresh = CompletableDeferred<String>()
@@ -688,7 +732,7 @@ class ChatControllerCatalogTest {
       requests.clear()
       controller.refresh()
       runCurrent()
-      controller.handleGatewayEvent("chat.metadata.changed", """{"modelCatalogChanged":true}""")
+      controller.handleGatewayEvent(event, payload)
       runCurrent()
       controller.refresh()
       runCurrent()
@@ -703,6 +747,7 @@ class ChatControllerCatalogTest {
       assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
       assertFalse(controller.modelDiscoveryRetrying.value)
     }
+  }
 
   @Test
   fun switchingChatsRetiresTheRetryAndDoesNotRejoinItOnReturn() =

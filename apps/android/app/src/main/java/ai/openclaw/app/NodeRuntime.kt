@@ -2431,13 +2431,16 @@ class NodeRuntime internal constructor(
     return resolveAgentIdFromMainSessionKey(_mainSessionKey.value)
   }
 
-  private fun invalidateModelCatalogs(clear: Boolean = true) =
+  private fun retireModelCatalogReads() {
+    modelCatalogRefreshGuard.invalidate()
+    modelCatalogRefresh = null
+    providerModelCatalogRefreshGuard.invalidate()
+    providerModelCatalogRefresh = null
+  }
+
+  private fun invalidateModelCatalogs() =
     synchronized(gatewayDataScopeLock) {
-      modelCatalogRefreshGuard.invalidate()
-      modelCatalogRefresh = null
-      providerModelCatalogRefreshGuard.invalidate()
-      providerModelCatalogRefresh = null
-      if (!clear) return@synchronized
+      retireModelCatalogReads()
       modelCatalogNeedsStatusRefresh = false
       providerModelCatalogNeedsStatusRefresh = true
       _modelCatalog.value = emptyList()
@@ -6174,7 +6177,8 @@ class NodeRuntime internal constructor(
     if (event == GatewayEvent.VoicewakeChanged.rawValue) {
       applyVoiceWakeWords(payloadJson)
     }
-    if (operatorConnected && (event == "config.changed" || event == "chat.metadata.changed")) {
+    val modelConfigChanged = event == "config.changed" && parseJsonParamsObject(payloadJson).configAffectsModelCatalog()
+    if (operatorConnected && (modelConfigChanged || event == "chat.metadata.changed")) {
       val change = if (event == "chat.metadata.changed") parseJsonParamsObject(payloadJson) else null
       val legacyHint =
         event == "chat.metadata.changed" &&
@@ -6192,7 +6196,10 @@ class NodeRuntime internal constructor(
         synchronized(gatewayDataScopeLock) {
           val agentId = resolveActiveAgentId()
           val affects = change.chatMetadataAffectsAgent(agentId)
-          if (affects && refresh) invalidateModelCatalogs(clear = selectionChanged && change.targetsCatalogAgent(agentId))
+          if (affects && refresh) {
+            retireModelCatalogReads()
+            if (selectionChanged && change.targetsCatalogAgent(agentId)) _modelCatalog.value = emptyList()
+          }
           affects
         }
       // Usage publications do not change catalogs; retain auth and selection invalidation.
