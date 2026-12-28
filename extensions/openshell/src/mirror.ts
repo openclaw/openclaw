@@ -782,17 +782,23 @@ async function directoryContainsMirrorHostOnlyPath(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  let names: string[];
+  let names: Buffer[];
   try {
-    names = await fs.readdir(directory);
+    names = await fs.readdir(directory, { encoding: "buffer" });
   } catch (error) {
     if (hasNodeErrorCode(error, "ENOENT")) {
       return false;
     }
     throw error;
   }
-  for (const name of names) {
+  for (const bytes of names) {
     signal?.throwIfAborted();
+    const name = bytes.toString("utf8");
+    if (!Buffer.from(name, "utf8").equals(bytes)) {
+      throw new Error(
+        "OpenShell cannot inspect a directory entry with an invalid UTF-8 name. Rename the entry on the host and retry.",
+      );
+    }
     const candidatePath = path.join(directory, name);
     if (await isMirrorHostOnlyChild(directory, name, depth)) {
       return true;

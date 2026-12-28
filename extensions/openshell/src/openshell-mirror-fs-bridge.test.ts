@@ -537,6 +537,12 @@ it("uses the primary host owner for equal-root mirror copies", async () => {
     containerWorkdir: "/sandbox",
     workspaceAccess: "rw",
   });
+  await seedLocal(".git/config", "host-only");
+  const hidden = "/sandbox/.git/config";
+  await expect(bridge.statCopySource({ filePath: hidden })).resolves.toBeNull();
+  await expect(bridge.readFile({ filePath: hidden, expectedPolicyPath: hidden })).rejects.toThrow(
+    "boundary checks failed",
+  );
   await seedLocal("primary-only.txt", "primary");
   await seedLocal("shared.txt", "primary-shared");
   await fs.writeFile(path.join(agentDir(), "agent-only.txt"), "agent");
@@ -1766,3 +1772,21 @@ it("keeps ordinary and admitted copy reads aligned on mirror exclusions", async 
     "changed after authorization",
   );
 });
+
+it.skipIf(process.platform === "win32").each(["rename", "remove"])(
+  "refuses recursive %s before mutation on an undecodable entry",
+  async (operation) => {
+    await seedLocal("tree/nested/ordinary.txt", "ok");
+    const raw = Buffer.concat([Buffer.from(local("tree/nested") + "/"), Buffer.from([0xff])]);
+    await fs.mkdir(raw);
+    const request =
+      operation === "rename"
+        ? bridge.rename({ from: "tree", to: "moved" })
+        : bridge.remove({ filePath: "tree", recursive: true });
+    await expect(request).rejects.toThrow("invalid UTF-8 name");
+    expect(backend.renameRemotePath).not.toHaveBeenCalled();
+    expect(backend.removeRemotePath).not.toHaveBeenCalled();
+    expect((await fs.lstat(raw)).isDirectory()).toBe(true);
+    await expectPathMissing(local("moved"));
+  },
+);

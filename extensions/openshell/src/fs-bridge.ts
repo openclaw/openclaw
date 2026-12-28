@@ -888,9 +888,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const containerMounts = this.containerMounts();
     const currentRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
     const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-    const applyPublicationExclusions = Boolean(
-      publishedRoot && publishedRoot.remote !== this.mirrorCopyPlan().tiedRoot,
-    );
+    const applyPublicationExclusions = Boolean(publishedRoot);
     let listingRemote: string;
     let listingHostRoot: string;
     if (publishedRoot) {
@@ -1034,11 +1032,14 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         !(await isMirrorPublishedPath({
           hostRoot: readTarget.mountHostRoot,
           hostPath: readTarget.hostPath,
-          applyPublicationExclusions: this.usesPublishedDirectory(readTarget.containerPath),
+          applyPublicationExclusions: true,
           shadowPaths: this.mirrorShadowPathsForRoot(readTarget.mountHostRoot),
         }))
       ) {
         throw new Error(`Sandbox copy source is not published: ${readTarget.containerPath}`);
+      }
+      if (params.expectedPolicyPath !== undefined) {
+        await this.assertNotMirrorExcluded(readTarget, "copy files");
       }
       const root = await fsRoot(readTarget.mountHostRoot);
       return (
@@ -1298,7 +1299,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         published = await isMirrorPublishedPath({
           hostRoot: target.mountHostRoot,
           hostPath: target.hostPath,
-          applyPublicationExclusions: this.usesPublishedDirectory(target.containerPath),
+          applyPublicationExclusions: true,
           shadowPaths: this.mirrorShadowPathsForRoot(target.mountHostRoot),
         });
       } catch (error) {
