@@ -360,6 +360,7 @@ export function prepareEmbeddedRunTerminal(input: {
             toolAudioAsVoice: attempt.toolAudioAsVoice,
             toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
             sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
+            finalAnswerOnly: runParams.finalAnswerOnly,
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );

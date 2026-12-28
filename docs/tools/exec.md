@@ -79,6 +79,10 @@ GitHub token is not refreshed while it runs. Everywhere else, including sandboxe
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
 
+<ParamField path="replyOnExit" type="boolean" default="false">
+After a private worker handoff, deliver the final answer about this command to the original messaging channel. Other commands and WebChat-only sessions stay private. A changed or removed route leaves the answer unsent. Ordinary chats, commands awaiting approval and node commands ignore this setting.
+</ParamField>
+
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
 Time limit in seconds. `0` turns it off for this call.
 
@@ -180,14 +184,10 @@ Every mode, including `full`, rejects commands that `exec` cannot check:
 
 ### Long-running work and output
 
-- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, duration, and last 2,000
-  characters of output, plus `Full output: <path>` if there is more. That turn waits up to 10 minutes if all Claude CLI sessions are busy.
-- Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
-  [30 days without activity](/tools#large-tool-results). Files of running commands stay. Sandboxes and nodes have no output file.
-- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect results with `process poll`. To skip only
-  successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
-- Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
-  report the end of a command.
+- Start long-running work once. A background command’s exit wakes the agent with the exit code, duration, last 2,000 output characters and `Full output: <path>` for longer output. Busy Claude CLI sessions can delay this turn up to 10 minutes.
+- Gateway temporary output files (64 MiB maximum) expire with the conversation or after [30 inactive days](/tools#large-tool-results). Running commands keep their files. Sandboxes and nodes have none.
+- Set `tools.exec.notifyOnExit=false` to collect results with `process poll` instead. Set `tools.exec.notifyOnExitEmptySuccess=false` to skip only empty successes.
+- Hidden sub-agents and isolated cron runs wait with `sessions_yield`. Cron delivery `none` keeps completions private.
 - For reminders and recurring work, use [automations](/automation/cron-jobs), not sleep or polling loops.
 
 ## Config

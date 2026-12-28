@@ -192,6 +192,8 @@ async function executeAgentTurnInternalLoop(
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      privateParentCompletion:
+        params.followupRun.run.internalEventExecution?.privateParentCompletion,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
       sessionEventRequesterSteerEligible:

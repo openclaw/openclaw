@@ -45,6 +45,7 @@ import {
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
   proveBackgroundReuseCheck,
+  proveMissingSkillFolderWaitsForReuseCheck,
   proveSetupInputsAreCheckedFirst,
   proveHostAdmittedBuildInputs,
   proveIncrementalWorkspaceEdits,
@@ -191,6 +192,9 @@ it("opens a reused workspace before its check and shows host edits to the first 
 
 it("checks a reused workspace first when a file that setup or the prompt reads differs", () =>
   proveSetupInputsAreCheckedFirst(owner));
+
+it("waits for the check when a reused workspace has no skill folder yet", () =>
+  proveMissingSkillFolderWaitsForReuseCheck(owner));
 
 it("runs a new turn's own workspace check when the turn it joined has ended", () =>
   proveReuseCheckSurvivesEndedTurn(owner));
