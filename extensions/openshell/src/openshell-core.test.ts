@@ -765,6 +765,44 @@ describe("openshell backend manager", () => {
     cliMocks.createOpenShellSshSession.mockRejectedValueOnce(error);
     await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
   });
+  it.each(["probe", "publication"])("preserves local SSH failure across %s", async (phase) => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    for (const managed of [true, false]) {
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "remote",
+      });
+      if (phase === "publication") {
+        cliMocks.runOpenShellCli.mockResolvedValueOnce({
+          code: 1,
+          stdout: "",
+          stderr: "sandbox not found",
+        });
+      }
+      const cause = Object.assign(new Error("spawn /private/ssh ENOENT"), { code: "ENOENT" });
+      sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause);
+      const result = backend.runShellCommand({
+        script: "true",
+        allowFailure: true,
+        diagnoseTransport: managed,
+      });
+      if (!managed) {
+        await expect(result).rejects.toBe(cause);
+        continue;
+      }
+      await expect(result).rejects.toMatchObject({
+        code: "SANDBOX_SSH_LAUNCH",
+        message:
+          "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
+        cause,
+      });
+    }
+  });
   it("preserves a local SSH launch rejection unless the directory probe opts in", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

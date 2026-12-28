@@ -240,6 +240,7 @@ export async function withOpenShellCreationSource<T>(params: {
     return await run(undefined, "gateway-default");
   }
   const policy = await admitFile(configuredPolicy, "policy");
+  let staging = true;
   try {
     const bytes = await policy.handle.readFile();
     const tempRoot = await assertOutsideWorkspaces(resolvePreferredOpenClawTmpDir());
@@ -253,9 +254,21 @@ export async function withOpenShellCreationSource<T>(params: {
             : "policy.yaml",
         );
         await fs.writeFile(snapshot, bytes, { mode: 0o600, flag: "wx" });
+        staging = false;
         return await run(snapshot, `sha256:${createHash("sha256").update(bytes).digest("hex")}`);
       },
     );
+  } catch (cause) {
+    if (staging && cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
+      throw Object.assign(
+        new Error(
+          "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+          { cause },
+        ),
+        { code: "SANDBOX_POLICY_STORAGE" },
+      );
+    }
+    throw cause;
   } finally {
     await policy.handle.close();
   }

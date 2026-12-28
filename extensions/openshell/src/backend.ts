@@ -103,6 +103,8 @@ function originalStartupFailure(error: unknown): unknown {
     }
     switch (error.code) {
       case "SANDBOX_BACKEND_SETUP":
+      case "SANDBOX_SSH_LAUNCH":
+      case "SANDBOX_POLICY_STORAGE":
       case "SANDBOX_SETUP_STORAGE":
       case "SANDBOX_SSH_CONFIG":
       case "SANDBOX_WORKSPACE_PREPARATION":
@@ -133,6 +135,7 @@ function isSshFailure(error: unknown): boolean {
       error.code === "SANDBOX_OPENSHELL_LAUNCH" ||
       error.code === "SANDBOX_SSH_CONFIG_PROVIDER" ||
       error.code === "SANDBOX_BACKEND_SETUP" ||
+      error.code === "SANDBOX_SSH_LAUNCH" ||
       error.code === "SANDBOX_SETUP_STORAGE" ||
       error.code === "SANDBOX_SSH_CONFIG" ||
       error.code === "SANDBOX_SSH_HOST_KEY" ||
@@ -575,19 +578,6 @@ class OpenShellSandboxBackendImpl {
       return await this.runRemoteShellScriptInternal(params);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (
-        cause instanceof Error &&
-        "code" in cause &&
-        (cause.code === "ENOENT" || cause.code === "EACCES" || cause.code === "EPERM")
-      ) {
-        throw Object.assign(
-          new Error(
-            "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
-            { cause },
-          ),
-          { code: "SANDBOX_SSH_LAUNCH" },
-        );
-      }
       if (isSshFailure(cause) || !params.allowFailure) {
         throw cause;
       }
@@ -710,6 +700,23 @@ class OpenShellSandboxBackendImpl {
         allowFailure: params.allowFailure,
         signal: params.signal,
       });
+    } catch (cause) {
+      if (
+        params.diagnoseTransport &&
+        !params.signal?.aborted &&
+        cause instanceof Error &&
+        "code" in cause &&
+        (cause.code === "ENOENT" || cause.code === "EACCES" || cause.code === "EPERM")
+      ) {
+        throw Object.assign(
+          new Error(
+            "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
+            { cause },
+          ),
+          { code: "SANDBOX_SSH_LAUNCH" },
+        );
+      }
+      throw cause;
     } finally {
       await disposeSshSandboxSession(session);
     }

@@ -19,6 +19,55 @@ describe("OpenShell creation-source admission", () => {
   afterAll(uninstallOpenShellBackendMocks);
   beforeEach(resetOpenShellBackendMocks);
   afterEach(() => vi.unstubAllEnvs());
+  it("preserves policy staging ENOSPC without launching create or revealing the snapshot path", async () => {
+    await using temp = await createOpenShellTestWorkspace("workspace");
+    const workspace = path.join(temp.dir, "workspace");
+    await fs.mkdir(workspace);
+    const policy = path.join(temp.dir, "policy.yaml");
+    await fs.writeFile(policy, "operator policy", { mode: 0o600 });
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+      args.includes("--help")
+        ? { code: 0, stdout: "  --detach", stderr: "" }
+        : { code: 1, stdout: "", stderr: "sandbox not found" },
+    );
+    const factory = createOpenShellSandboxBackendFactory({
+      config: {},
+      pluginConfig: resolveOpenShellPluginConfig({ policy, mode: "remote" }),
+    });
+    const backend = await factory({
+      sessionKey: "agent:main:test",
+      scopeKey: "agent:main",
+      workspaceDir: workspace,
+      agentWorkspaceDir: workspace,
+      cfg: createOpenShellBackendSandboxConfig(),
+    });
+    const cause = Object.assign(new Error("ENOSPC /private/snapshot"), { code: "ENOSPC" });
+    const write = fs.writeFile;
+    const spy = vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
+      if (String(file).includes("openclaw-openshell-policy-")) {
+        throw cause;
+      }
+      return await write(file, data, options);
+    });
+    try {
+      await expect(
+        backend.runShellCommand!({ script: "true", diagnoseTransport: true }),
+      ).rejects.toMatchObject({
+        code: "SANDBOX_POLICY_STORAGE",
+        message:
+          "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+        cause,
+      });
+      await expect(backend.runShellCommand!({ script: "true" })).rejects.toBe(cause);
+      expect(
+        cliMocks.runOpenShellCli.mock.calls.some(
+          ([call]) => call.args[1] === "create" && !call.args.includes("--help"),
+        ),
+      ).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it.each([
     ["policy.yaml", ".yaml"],

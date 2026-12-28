@@ -379,6 +379,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
     ],
     [
+      "SANDBOX_POLICY_STORAGE",
+      "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+    ],
+    [
       "SANDBOX_OPENSHELL_CLI_MISSING",
       "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
     ],
