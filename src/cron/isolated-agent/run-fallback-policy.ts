@@ -330,11 +330,9 @@ export function resolveCronFallbackPolicy(
         (job.inferenceBinding?.source === "auto" &&
           usingRecorded &&
           (!original || original.type === "api_key" || expired));
-      if (
-        replacing &&
-        candidate.configuredFallbackProfileId &&
-        (!credential || (credential.type === "api_key" && (original || retryableRefresh)))
-      ) {
+      const blockedKey =
+        credential?.type === "api_key" && (selected === recorded || expired || retryableRefresh);
+      if (replacing && candidate.configuredFallbackProfileId && (!credential || blockedKey)) {
         if (!nextCandidate) {
           throw retryableRefresh ?? unavailable(recorded);
         }

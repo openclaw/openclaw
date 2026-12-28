@@ -459,13 +459,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
-  it.each(["incompatible", "deleted", "replaced"])(
-    "respects backup account selection when the subscription is %s",
-    async (kind) => {
+  it.each([
+    ["incompatible", subscriptionId, "chat-latest"],
+    ["deleted", platformId, "gpt-4o"],
+    ["replaced", platformId, "gpt-4o"],
+    ["replaced", subscriptionId, undefined],
+  ] as const)(
+    "respects backup account selection when the subscription is %s (backup %s)",
+    async (kind, account, expectedModel) => {
       const cfg = config();
       const model = "gpt-5.3-codex-spark";
       const sharing = kind === "incompatible";
-      const account = kind === "deleted" ? platformId : subscriptionId;
       await saveProfiles({
         [platformId]: apiKey(),
         [claudeProfile]: { ...apiKey(), provider: "anthropic" },
@@ -486,9 +490,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       };
       h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
       const result = await runSubscriptionJob(cfg);
-      expect(result.status, result.error).toBe(kind === "replaced" ? "error" : "ok");
+      expect(result.status, result.error).toBe(expectedModel ? "ok" : "error");
       expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual(
-        kind === "replaced" ? [] : [[sharing ? "chat-latest" : "gpt-4o", account]],
+        expectedModel ? [[expectedModel, account]] : [],
       );
     },
   );
