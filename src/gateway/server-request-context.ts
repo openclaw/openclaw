@@ -164,7 +164,7 @@ type GatewayRequestContextRuntime = Pick<
     readinessEventLoopHealth: Pick<GatewayCoreRuntime["readinessEventLoopHealth"], "snapshot">;
     kernel: Pick<
       GatewayCoreRuntime["kernel"],
-      "applyPluginLifecycleChange" | "getConfigReloaderHotReloadStatus" | "startupMethodsReady"
+      "applyPluginLifecycleChange" | "getConfigReloaderHotReloadStatus"
     > & {
       pluginRuntimeGeneration: Pick<
         GatewayCoreRuntime["kernel"]["pluginRuntimeGeneration"],
@@ -623,7 +623,6 @@ export function createGatewayRequestContext(
     broadcastVoiceWakeChanged: runtime.broadcastVoiceWakeChanged,
     broadcastVoiceWakeRoutingChanged: runtime.broadcastVoiceWakeRoutingChanged,
     unavailableGatewayMethods: runtime.unavailableGatewayMethods,
-    startupMethodsReady: runtime.kernel.startupMethodsReady,
   };
   return bindSessionRowProjection(context, runtime.getSessionRowProjection);
 }

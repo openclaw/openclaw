@@ -310,7 +310,6 @@ type GatewayKernelContext = {
   wizardRunner: import("./wizard.js").SetupWizardRunner;
   channelWizardRunner: import("./wizard.js").ChannelSetupWizardRunner;
   unavailableGatewayMethods?: ReadonlySet<string>;
-  startupMethodsReady?: Promise<void>;
 };
 
 type GatewayTransportContext = {
