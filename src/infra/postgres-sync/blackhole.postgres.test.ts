@@ -123,6 +123,46 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
     150_000,
   );
 
+  it("keeps waiting at the cutoff for a commit the server is still completing", async () => {
+    const schema = `${harness.prefix}_slow_commit`;
+    await harness.client.query(`CREATE SCHEMA "${schema}";
+      CREATE TABLE "${schema}".entries (id integer);
+      CREATE FUNCTION "${schema}".slow_commit() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN PERFORM pg_sleep(3); RETURN NULL; END $$;
+      CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON "${schema}".entries
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "${schema}".slow_commit()`);
+    const anchor = new DatabaseSync(":memory:");
+    const db = withEngineStoreAdmission(
+      () => new PostgresSyncConnection(harness.connection!, schema, anchor, schema),
+    );
+    // oxlint-disable-next-line typescript/unbound-method
+    const post = MessagePort.prototype.postMessage;
+    vi.spyOn(MessagePort.prototype, "postMessage").mockImplementation(function (
+      this: MessagePort,
+      ...args
+    ) {
+      const request = args[0] as Partial<BridgeRequest> | undefined;
+      if (request?.operation === "query" && request.sql === "COMMIT") {
+        args[0] = { ...request, deadlineMs: 21_000, busyServerGraceMs: 30_000 };
+      }
+      return Reflect.apply(post, this, args);
+    });
+    try {
+      withEngineStoreAdmission(() => {
+        db.exec("BEGIN; INSERT INTO entries VALUES (7)");
+        db.exec("COMMIT");
+      });
+      expect(db.isOpen).toBe(true);
+      expect((await harness.client.query(`SELECT id FROM "${schema}".entries`)).rows).toEqual([
+        { id: 7 },
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      withEngineStoreAdmission(() => db.close());
+      anchor.close();
+    }
+  }, 60_000);
+
   it("keeps a statement running until shortly before a longer request deadline", async () => {
     const schema = `${harness.prefix}_deadline`;
     await harness.client.query(`CREATE SCHEMA "${schema}"`);

@@ -488,6 +488,8 @@ These limits are fixed and override role, database and DSN settings:
 
 After timeouts, check load, locks, network and storage before retrying.
 
+If the server is still working on a statement after 100 seconds, for example a commit on a slow disk, OpenClaw waits up to 5 more minutes before it drops the connection.
+
 Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `remote_apply`, otherwise uses `on`. If confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
 ## Search on PostgreSQL
