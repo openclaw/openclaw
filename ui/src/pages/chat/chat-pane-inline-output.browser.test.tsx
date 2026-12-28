@@ -519,7 +519,9 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect.poll(() => scrolling).toBe(false);
   await settleViewport();
   const readerTop = thread.scrollTop;
+  expect(pane.querySelector(".chat-command-trail__preview pre")).toBe(readerPreview);
   const outputHeight = readerPreview.getBoundingClientRect().height;
+  expect(outputHeight).toBeGreaterThan(0);
   output("Later stdout line.");
   await expect.poll(() => readerPreview.textContent).toBe("Later stdout line.");
   expect(pane.querySelector(".chat-command-trail__preview pre")).toBe(readerPreview);
