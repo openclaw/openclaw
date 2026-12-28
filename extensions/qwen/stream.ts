@@ -378,6 +378,10 @@ function setThinkingEnabled(
   }
 }
 
+function hasNativeThinkingBudget(payload: Record<string, unknown>, format: QwenThinkingFormat) {
+  return (format ?? "qwen") === "qwen" && payload.thinking_budget !== undefined;
+}
+
 function patchQwenThinkingPayload(
   payloadObj: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
@@ -397,7 +401,10 @@ function patchQwenThinkingPayload(
     patchTokenPlanEffortPayload(payloadObj, tokenPlanContract, level, enabled, selection);
   } else if (tokenPlanContract?.family === "kimi") {
     patchTokenPlanKimiPayload(payloadObj, false);
-  } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
+  } else if (
+    hasNativeThinkingBudget(payloadObj, format) ||
+    !selection.clearsEffort?.(payloadObj.reasoning_effort)
+  ) {
     delete payloadObj.reasoning_effort;
   }
   delete payloadObj.reasoningEffort;
@@ -436,9 +443,10 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore, source) => {
-        const nativeBudget =
-          (selection.format ?? "qwen") === "qwen" && payload.thinking_budget !== undefined;
-        if (nativeBudget && payload.reasoning_effort === null) {
+        if (
+          payload.reasoning_effort === null &&
+          hasNativeThinkingBudget(payload, selection.format)
+        ) {
           delete payload.reasoning_effort;
         }
         if (source === "copy") {

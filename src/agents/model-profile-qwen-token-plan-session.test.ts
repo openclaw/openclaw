@@ -148,7 +148,19 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
     expect(annotated).toEqual({ ...copy, note: "added" });
     return copy;
   }
-  return { host, send, sendCopies };
+  async function checkBudgetAfterMessageEdit(stream: StreamFn, original: unknown) {
+    assert(original && typeof original === "object" && "messages" in original);
+    assert(Array.isArray(original.messages));
+    const added = { role: "user", content: "added" };
+    const edited = await send(stream, (body) => {
+      assert(
+        body && typeof body === "object" && "messages" in body && Array.isArray(body.messages),
+      );
+      return { ...body, messages: [...body.messages, added] };
+    });
+    expect(edited).toEqual({ ...original, messages: [...original.messages, added] });
+  }
+  return { host, send, sendCopies, checkBudgetAfterMessageEdit };
 }
 
 it.each([
@@ -820,6 +832,7 @@ it.each([
   ],
   ["qwen", "qwen3.7-plus", "high", {}, budgetWithClear, budget, undefined],
   ["qwen", "qwen3.7-plus", "high", nativeSwitch, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.8-flash", "high", nativeSwitch, budgetWithClear, budget, undefined],
   ["qwen", "qwen3.8-flash", "high", {}, budgetWithClear, budget, undefined],
   ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budgetWithClear, null],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
@@ -1032,6 +1045,9 @@ it.each([
     }
     if ("reasoning_effort" in extraBody && extraBody.reasoning_effort === null) {
       const copy = await completion.sendCopies(stream);
+      if ("thinking_budget" in extraBody && compat === nativeSwitch) {
+        await completion.checkBudgetAfterMessageEdit(stream, body);
+      }
       if (
         providerId === "qwen" &&
         compat === binaryTemplate &&
@@ -1201,6 +1217,7 @@ it.each([
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
   ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
   ["qwen", "qwen3.7-plus", "high", "extra_body", nativeSwitch, budgetWithClear, undefined, budget],
+  ["qwen", "qwen3.8-flash", "high", "extra_body", nativeSwitch, budgetWithClear, undefined, budget],
   ["qwen-token-plan", "qwen4-max", "high", "extraBody", binaryTemplate, budgetWithClear],
   ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
   [
@@ -1286,6 +1303,7 @@ it.each([
           expect(payload).toHaveProperty("reasoning_effort", null);
         } else {
           expect(payload).not.toHaveProperty("reasoning_effort");
+          await completion.checkBudgetAfterMessageEdit(stream, payload);
         }
       }
       if ((providerId === "deepseek" || providerId === "opencode-go") && reasoning === "high") {
