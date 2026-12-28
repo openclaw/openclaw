@@ -44,6 +44,8 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -826,6 +828,105 @@ it("preserves attachment and text submission order while payload storage is pend
   expect(rawQueue()).toEqual([]);
   expect(host.chatMessage).toBe("Not submitted");
 });
+
+it.each(["preceding upload", "unrelated run", "unrelated message"] as const)(
+  "checks the first queued follow-up in an empty conversation (%s)",
+  async (change) => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    initial.sessionInfo.activeLeafEntryId = null;
+    const history = vi.fn().mockResolvedValue(initial);
+    const send = vi.fn((params: unknown) => {
+      if (change === "unrelated run") {
+        handleChatGatewayEvent(host, {
+          state: "delta",
+          sessionKey: host.sessionKey,
+          runId: "other-run",
+          message: { role: "assistant", content: "Other reply" },
+        });
+      } else if (change === "unrelated message") {
+        handleChatGatewayEvent(host, {
+          state: "final",
+          sessionKey: host.sessionKey,
+          runId: "inject-other-message",
+          seq: 0,
+          message: { role: "assistant", content: "Unrelated message" },
+        });
+      }
+      return {
+        runId: requireRecord(params, "send").idempotencyKey,
+        status: "started",
+        messageSeq: 1,
+      };
+    });
+    const { host } = admissionFixture("Read the files", {
+      connected: true,
+      chatFollowUpMode: "queue",
+      requestHandlers: { "chat.send": send, "chat.history": history },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    await duringAdmission(host, false, () => {
+      host.chatAttachments = [];
+      handleChatDraftChange(host, "Then summarize");
+      second = handleSendChat(host);
+      expect(host.chatMessage).toBe("");
+      handleChatDraftChange(host, "Not submitted");
+      expect(send).not.toHaveBeenCalled();
+    });
+    await second;
+    expect(send).toHaveBeenCalledOnce();
+    const first = requireRecord(send.mock.calls[0]?.[0], "first send");
+    expect(first).toMatchObject({ message: "Read the files", expectedLeafEntryId: null });
+    const queued = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "queued follow-up");
+    expect(queued).toMatchObject({
+      text: "Then summarize",
+      sendAttempts: 0,
+      sessionId: "conversation",
+      sendRunId: expect.any(String),
+      sendState: change === "preceding upload" ? "waiting-idle" : "failed",
+    });
+    expect(host.chatMessage).toBe("Not submitted");
+    if (change !== "preceding upload") {
+      expect(host.chatRunId).toBe(change === "unrelated run" ? "other-run" : first.idempotencyKey);
+      expect(queued.sendError).toContain("conversation changed");
+      return;
+    }
+    const runId = expectDefined(host.chatRunId, "first run");
+    expect(runId).toBe(first.idempotencyKey);
+    expect(host.chatMessages).toMatchObject([
+      { role: "user", __openclaw: { idempotencyKey: runId + ":user" } },
+    ]);
+    expect(queued.sendRunId).not.toBe(runId);
+    const prompt = {
+      role: "user",
+      content: "Read the files",
+      __openclaw: { id: "prompt", seq: 1, idempotencyKey: runId + ":user" },
+    };
+    const reply = { role: "assistant", content: "Read", __openclaw: { id: "reply", seq: 2 } };
+    handleChatGatewayEvent(host, {
+      state: "final",
+      runId,
+      sessionKey: host.sessionKey,
+      message: reply,
+    });
+    history.mockResolvedValue({
+      messages: [prompt, reply],
+      sessionInfo: { ...initial.sessionInfo, lastRunId: runId, activeLeafEntryId: "reply" },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toMatchObject({
+      message: "Then summarize",
+      sessionId: "conversation",
+      idempotencyKey: queued.sendRunId,
+      expectedLeafEntryId: "reply",
+    });
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    expect(host.chatMessage).toBe("Not submitted");
+  },
+);
 
 it("delivers two attachments in submission order when the second payload finishes first", async () => {
   const send = vi.fn((params: unknown) => ({

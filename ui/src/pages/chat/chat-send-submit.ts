@@ -865,9 +865,7 @@ async function submitChat(
       }
       return false;
     };
-    if (earlier) {
-      await earlier;
-    }
+    const precedingRunIds = earlier && (await earlier);
     if (payload || earlier) {
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey, submittedAgentId);
       let settingsFailed = false;
@@ -1085,6 +1083,7 @@ async function submitChat(
             ...recovery,
             userInitiated: true,
             refreshTarget,
+            precedingRunIds,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
             ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),

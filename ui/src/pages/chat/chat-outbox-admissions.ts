@@ -19,7 +19,7 @@ type Reservation = {
   runId: string;
   ordered: boolean;
   parkable: boolean;
-  settled: Deferred;
+  settled: Deferred<string>;
   cancelled?: "discarded" | "interrupted";
   isParked?: () => boolean | undefined;
   displaced?: () => boolean;
@@ -131,7 +131,7 @@ export class ChatOutboxAdmissions {
       runId,
       ordered: earlier.length > 0,
       parkable: earlier.length > 0,
-      settled: createDeferredCore(),
+      settled: createDeferredCore<string>(),
     };
     this.reservations.add(entry);
     return Object.assign(entry, {
@@ -140,7 +140,7 @@ export class ChatOutboxAdmissions {
         : undefined,
       release: () => {
         if (this.reservations.delete(entry)) {
-          entry.settled.resolve();
+          entry.settled.resolve(entry.runId);
           entry.resumed?.wake?.();
           this.onRequestReleased();
         }
@@ -189,7 +189,7 @@ export class ChatOutboxAdmissions {
         if (!entry.cancelled || !parked) {
           entry.cancelled = parked && entry.displaced?.() ? "interrupted" : "discarded";
         }
-        entry.settled.resolve();
+        entry.settled.resolve(entry.runId);
         const resumed = entry.resumed;
         entry.resumed = undefined;
         resumed?.wake?.();
