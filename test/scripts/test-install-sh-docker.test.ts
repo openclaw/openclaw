@@ -593,13 +593,12 @@ describe("test-install-sh-docker", () => {
     "serves distinct candidate and baseline bytes when npm packs the same version",
     () => {
       const { root, bin } = fixturePaths("install-same-version");
-      const ready = join(root, "server-ready");
+      mkdirSync(join(root, "scratch"));
       const receipts = join(root, "served.jsonl");
       const containerReceipts = join(root, "containers.jsonl");
       const versionMarker = join(root, "npm-view");
       const timeoutReceipts = join(root, "timeouts.txt");
       symlinkSync(testNodeExecPath, join(bin, "node"));
-      expect(spawnSync("mkfifo", [ready]).status).toBe(0);
       writeCommands(bin, {
         timeout: '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TIMEOUT_RECEIPTS"\nshift 2\nexec "$@"\n',
         npm: `#!/usr/bin/env node
@@ -620,21 +619,6 @@ if (pack >= 0) {
   throw new Error("Unexpected npm invocation: " + args.join(" "));
 }
 `,
-        python3: `#!/usr/bin/env node
-import fs from "node:fs";
-import http from "node:http";
-import path from "node:path";
-http.createServer((request, response) => {
-  const file = path.join(process.cwd(), new URL(request.url, "http://localhost").pathname.slice(1));
-  fs.createReadStream(file).on("error", () => {
-    response.statusCode = 404;
-    response.end("missing package");
-  }).pipe(response);
-}).listen(Number(process.argv[4]), "127.0.0.1", () => {
-  fs.writeFileSync(process.env.SERVER_READY, "ready\\n");
-});
-`,
-        sleep: '#!/bin/bash\nIFS= read -r ready < "$SERVER_READY"\n[[ "$ready" == ready ]]\n',
         docker: `#!/usr/bin/env node
 import fs from "node:fs";
 const args = process.argv.slice(2);
@@ -659,19 +643,22 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
     const response = await fetch(url);
     if (!response.ok) throw new Error("Package HTTP status " + response.status);
     const bytes = await response.text();
+    const head = await fetch(url, { method: "HEAD" });
+    if (head.status !== 200 || head.headers.get("content-length") !== String(Buffer.byteLength(bytes)) || (await head.text()) !== "") throw new Error("Invalid tarball HEAD response");
+    if ((await fetch(new URL("/missing.tgz", url))).status !== 404) throw new Error("Missing tarball status");
     fs.appendFileSync(process.env.SERVED_RECEIPTS, JSON.stringify({ kind, url, bytes }) + "\\n");
   }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 `,
       });
 
-      const result = runCommand("bash", [SCRIPT_PATH], {
+      const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
+        cwd: root,
         timeout: 30_000,
         env: {
           HOME: root,
           PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-          TMPDIR: root,
-          SERVER_READY: ready,
+          TMPDIR: "./scratch",
           SERVED_RECEIPTS: receipts,
           CONTAINER_RECEIPTS: containerReceipts,
           VERSION_MARKER: versionMarker,
