@@ -60,7 +60,8 @@ export function formatAgentHarnessUserInputPrompt(
   const lines = [options.intro ?? "Agent needs input:"];
   const labelWord = questionLabelWord(questions);
   questions.forEach((question, index) => {
-    const prefix = questions.length > 1 ? `${labelWord} ${index + 1}: ` : "";
+    const label = labelWord ? `${labelWord} ${index + 1}:` : `${index + 1}.`;
+    const prefix = questions.length > 1 ? `${label} ` : "";
     lines.push(
       "",
       `${prefix}${formatText(question.header)}`,
@@ -71,7 +72,7 @@ export function formatAgentHarnessUserInputPrompt(
         options.secretWarning ?? "This channel may show your reply to other participants.",
       );
     }
-    if (question.options?.length && hasNumberedList(question)) {
+    if (labelWord && question.options?.length && hasNumberedList(question)) {
       lines.push("", "Options:");
     }
     question.options?.forEach((option, optionIndex) => {
@@ -320,7 +321,10 @@ function readUserInputAnswers(
 function questionLabelWord(
   questions: readonly AgentHarnessUserInputQuestion[],
   word = "Question",
-): string {
+): string | undefined {
+  if (questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty)) {
+    return undefined;
+  }
   const taken = new RegExp(`^\\s*${word}\\s+\\d`, "i");
   return authoredTexts(questions).some((text) => taken.test(text))
     ? questionLabelWord(questions, `Numbered ${word.toLowerCase()}`)
@@ -341,7 +345,8 @@ function readNumberedReply(
   inputText: string,
   readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
 ): string[][] | undefined {
-  if (questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty)) {
+  const labelWord = questionLabelWord(questions);
+  if (!labelWord) {
     return undefined;
   }
   const dotsAuthored =
@@ -349,14 +354,15 @@ function readNumberedReply(
     questions.some(({ id, header, question }) =>
       [id, header, question].some((name) => /^\s*\d+\s*$/.test(name)),
     );
-  const labelWord = questionLabelWord(questions);
   const linePattern = new RegExp(`^(?:${labelWord} (\\d+)[:.]\\s*|(\\d+)\\.\\s+)(.+)$`, "i");
   const read = (text: string, question: AgentHarnessUserInputQuestion) => {
+    const values = readAnswer(text, question);
+    const exact = authoredTexts([question]).some((name) => values.includes(name));
     const copied = question.options?.find(
       ({ label, description }) =>
         description && `${label} - ${description}`.toLowerCase() === text.toLowerCase(),
     );
-    return copied ? [copied.value ?? copied.label] : readAnswer(text, question);
+    return copied && !exact ? [copied.value ?? copied.label] : values;
   };
 
   const byNumber: string[][] = questions.map(() => []);
@@ -371,12 +377,10 @@ function readNumberedReply(
     }
     byNumber[target] = read(match[3], question);
     const asked = questions[position];
-    const option = match[2] ? asked?.options?.[target] : undefined;
-    if (asked && option) {
-      const values = read(match[3], asked);
-      if (values.length === 1 && values[0] === (option.value ?? option.label)) {
-        byOption[position] = values;
-      }
+    const option = asked?.options?.[target];
+    const values = asked && match[2] ? read(match[3], asked) : [];
+    if (option && values.length === 1 && values[0] === (option.value ?? option.label)) {
+      byOption[position] = values;
     }
   }
 

@@ -141,6 +141,18 @@ describe.each([
       expected: { deploy: ["Staging"], checks: ["Lint"] },
     },
     {
+      name: "prefers an exact option to a copied description",
+      questions: [
+        {
+          ...question("deploy", "Deploy"),
+          options: [{ label: "Staging", description: "Safe" }, { label: "Staging - Safe" }],
+        },
+        question("checks", "Checks", ["Unit", "E2E"]),
+      ],
+      reply: "Question 1: Staging - Safe\nQuestion 2: E2E",
+      expected: { deploy: ["Staging - Safe"], checks: ["E2E"] },
+    },
+    {
       name: "reads copied recommended options",
       questions: [
         question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
@@ -362,6 +374,32 @@ describe.each([
       second: { answers: ["No"] },
     });
   });
+});
+
+it.each([
+  { name: "forms", flags: { presentation: "form" as const } },
+  { name: "optional questions", flags: { allowEmpty: true } },
+])("keeps numbered headings for $name", ({ flags }) => {
+  const questions = [
+    { ...question("ruling", "Ruling", ["Deny"]), question: "After:\n1. Review", ...flags },
+    { ...question("note", "Note"), ...flags },
+  ];
+
+  expect(formatAgentHarnessUserInputPrompt(questions)).toBe(
+    [
+      "Agent needs input:",
+      "",
+      "1. Ruling",
+      "After:",
+      "1. Review",
+      "1. Deny",
+      "Other: reply with your own answer.",
+      "",
+      "2. Note",
+      "Note?",
+      "Other: reply with your own answer.",
+    ].join("\n"),
+  );
 });
 
 it("reads option names without (Recommended) after ask_user question numbers", () => {
