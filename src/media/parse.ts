@@ -59,6 +59,7 @@ export function splitMediaFromOutput(
     markdownImageAllowlist?: readonly string[];
     keepFileLink?: (destination: string) => boolean;
     knownMediaUrls?: ReadonlySet<string>;
+    preserveRelativeMediaBoundaries?: boolean;
     onAudioDirective?: () => void;
   } = {},
 ): ReturnType<typeof splitMediaOutput> & { relativeMediaSplits?: ReadonlyMap<string, string[]> } {

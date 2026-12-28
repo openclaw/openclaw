@@ -144,10 +144,12 @@ export async function runSessionsSendA2AFlow(params: {
           );
           return;
         }
-        const split = splitMediaFromOutput(reply.trim());
+        const requesterOrigin = params.requester?.requesterOrigin;
+        const split = splitMediaFromOutput(reply.trim(), {
+          preserveRelativeMediaBoundaries: !requesterOrigin,
+        });
         const { audioAsVoice } = split;
         let { text: message, mediaUrls } = split;
-        const requesterOrigin = params.requester?.requesterOrigin;
         if (mediaUrls?.length && requesterOrigin) {
           // The Gateway `send` sees no requester, so read the reply's files under the turn's access here.
           const { createReplyMediaPathNormalizer } =

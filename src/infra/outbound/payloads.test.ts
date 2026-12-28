@@ -34,6 +34,26 @@ describe("outbound payloads", () => {
     expect(toMirror(plan)).toEqual({ text: "Ready", mediaUrls });
   });
 
+  it.each([
+    ["my folder/file.png", "my folder/file.png"],
+    ["reports/Sample Folder/Sample Report.pdf", "reports/Sample Folder/Sample Report.pdf"],
+    ['"art/cover other/detail.png"', "art/cover other/detail.png"],
+  ])("keeps a single file for MEDIA:%s", (source, mediaUrl) => {
+    expect(mirror({ text: `Ready\nMEDIA:${source}` })).toEqual({
+      text: "Ready",
+      mediaUrls: [mediaUrl],
+    });
+  });
+
+  it("keeps an explicit grouped source even with split candidates from a prior parse", () => {
+    const mediaUrl = "art/cover other/detail.png";
+    const payload = setReplyPayloadMetadata(
+      { text: `Ready\nMEDIA:${mediaUrl}`, mediaUrl },
+      { relativeMediaSplits: new Map([[mediaUrl, ["art/cover", "other/detail.png"]]]) },
+    );
+    expect(mirror(payload)).toEqual({ text: "Ready", mediaUrls: [mediaUrl] });
+  });
+
   it("deduplicates a file URL directive with its explicit local path: café 100% image.png", () => {
     const fileName = "café 100% image.png";
 

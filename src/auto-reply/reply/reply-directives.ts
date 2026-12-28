@@ -22,6 +22,7 @@ export function parseReplyDirectives(
   options: {
     currentMessageId?: string;
     knownMedia?: { mediaUrls?: readonly string[]; mediaUrl?: string };
+    preserveRelativeMediaBoundaries?: boolean;
     extractMarkdownImages?: boolean;
     preserveTrailingWhitespace?: boolean;
     onAudioDirective?: () => void;
@@ -29,6 +30,7 @@ export function parseReplyDirectives(
 ): ReplyDirectiveParseResult {
   const known = options.knownMedia;
   const split = splitMediaFromOutput(raw, {
+    preserveRelativeMediaBoundaries: options.preserveRelativeMediaBoundaries,
     knownMediaUrls:
       known?.mediaUrls?.length || known?.mediaUrl
         ? new Set([...(known.mediaUrls ?? []), ...(known.mediaUrl ? [known.mediaUrl] : [])])

@@ -231,6 +231,12 @@ describe("sendMessage", () => {
     const matrix: [Params, string, string | null, string[]][] = [
       [{ content: directives }, "Here", null, extracted],
       [
+        { content: "Here\nMEDIA:art/cover other/detail.png" },
+        "Here",
+        null,
+        ["art/cover", "other/detail.png"],
+      ],
+      [
         { content: directives, mediaUrl: primary, mediaUrls: [explicit, a] },
         "Here",
         null,

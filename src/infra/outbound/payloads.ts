@@ -139,6 +139,7 @@ function normalizeRawOutboundPayload(
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
     knownMedia: payload,
+    preserveRelativeMediaBoundaries: true,
     extractMarkdownImages: context.extractMarkdownImages,
   });
   const explicitMediaUrls = payload.mediaUrls ?? parsed.mediaUrls;

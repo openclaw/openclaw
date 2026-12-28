@@ -54,7 +54,7 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
       payloads,
       forceDocument: true,
       ...(skipQueue ? { skipQueue: true } : { queuePolicy: "required" }),
-      mediaAccess: { localRoots: [sourceDir] },
+      mediaAccess: { localRoots: [sourceDir], workspaceDir: sourceDir },
     });
   async function expectNoSpool() {
     expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
@@ -77,6 +77,26 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
   afterEach(() => {
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(createEmptyPluginRegistry());
+  });
+
+  it("stages both workspace files from one unquoted MEDIA directive", async () => {
+    for (const relative of ["art/cover", "other/detail.png"]) {
+      const file = path.join(sourceDir, relative);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, bytes);
+    }
+    const delivered: [string, string][] = [];
+    installMediaAdapter(async ({ mediaUrl, text }) => {
+      delivered.push([mediaUrl ?? "", text]);
+      return { channel: "matrix", messageId: String(delivered.length) };
+    });
+
+    await send([{ text: "Ready\nMEDIA:art/cover other/detail.png" }]);
+    expect(delivered).toEqual([
+      ["art/cover", "Ready"],
+      ["other/detail.png", ""],
+    ]);
+    expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
   });
 
   it("replays the original MEDIA image as a document after the source is deleted", async () => {

@@ -195,6 +195,15 @@ describe("mergeAttemptToolMediaPayloads", () => {
     );
   });
 
+  it("keeps the final answer's separate tool files without selecting unrelated output", () => {
+    const selected = ["art/cover", "other/detail.png"];
+    const text = "Done.\nMEDIA:art/cover other/detail.png";
+    const urls = [...selected, "private/diagnostic.png"];
+    expect(merge(urls, [{ text }], { finalAnswerOnly: true })).toEqual([media(selected, { text })]);
+    const quoted = { text: 'Done.\nMEDIA:"art/cover other/detail.png"' };
+    expect(merge(urls, [quoted], { finalAnswerOnly: true })).toEqual([quoted]);
+  });
+
   it.each([{ generated: [] }, { generated: [imageUrl] }])(
     "keeps a separate explicit file outside tool trust ($generated)",
     ({ generated }) => {

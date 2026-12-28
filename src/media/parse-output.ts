@@ -407,6 +407,7 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
 
 type RelativeMediaOptions = {
   knownMediaUrls?: ReadonlySet<string>;
+  preserveRelativeMediaBoundaries?: boolean;
   onRelativeMediaGroup?: (source: string, parts: string[]) => void;
 };
 
@@ -423,10 +424,12 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
     const source = payload.slice(start, end);
     const fragments = parts.slice(index, limit).filter((part) => isValidMedia(part));
     const known = options?.knownMediaUrls;
+    const preserveList =
+      options?.preserveRelativeMediaBoundaries && fragments.length === limit - index;
     if (
       fragments.length < 2 ||
       !isValidMedia(source, { allowSpaces: true }) ||
-      (!known?.has(source) && fragments.some((part) => known?.has(part)))
+      (!known?.has(source) && (preserveList || fragments.some((part) => known?.has(part))))
     ) {
       return;
     }

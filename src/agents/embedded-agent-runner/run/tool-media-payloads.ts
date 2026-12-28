@@ -35,6 +35,7 @@ type ToolMediaMergeParams = ToolMediaBatch & {
 };
 
 function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUrls: string[]) {
+  const knownMediaUrls = new Set(toolMediaUrls);
   let index = -1;
   let selected: string[] = [];
   for (const [candidate, payload] of payloads.entries()) {
@@ -51,8 +52,10 @@ function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUr
       normalizeUniqueTrimmedStringList([
         ...(payload.mediaUrls ?? []),
         ...(payload.mediaUrl ? [payload.mediaUrl] : []),
-        ...(splitMediaFromOutput(payload.text ?? "", { markdownImageAllowlist: toolMediaUrls })
-          .mediaUrls ?? []),
+        ...(splitMediaFromOutput(payload.text ?? "", {
+          markdownImageAllowlist: toolMediaUrls,
+          knownMediaUrls,
+        }).mediaUrls ?? []),
       ]),
     );
     selected = toolMediaUrls.filter((url) => referenced.has(url));
