@@ -341,10 +341,18 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
 
   it("reaches an older CJK refinement behind the recent window", async () => {
     const travel = scope("travel");
+    const filename = "경비정산.pdf".normalize("NFD");
     await upsertSessionEntryCore(travel, { sessionId: travel.sessionId, updatedAt: 1 });
     await appendSessionTranscriptMessagesByIdentity({
       ...travel,
       messages: [
+        {
+          eventId: "meeting-hit",
+          message: {
+            role: "user",
+            content: `明天开会议讨论 ${"경비정산 ".normalize("NFD").repeat(300)}ok ${filename}`,
+          },
+        },
         {
           eventId: "travel-hit",
           message: { role: "user", content: "京都駅 明日の切符を予約しました" },
@@ -363,6 +371,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
 
     expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
+    expect(await hitIds(`会议 ${filename}`, options)).toEqual(["meeting-hit"]);
 
     const stations = Array.from({ length: 129 }, (_, i) => `駅${i}`);
     const query = [...stations, "京都駅から出発", "乗車予定時刻", "新幹線の座席指定"].join(" ");

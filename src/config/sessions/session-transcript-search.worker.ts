@@ -733,7 +733,7 @@ function* readSessionTranscriptSearch(
             const indexed = fullText.match(
               textIndex,
               i === lookups - 1
-                ? { kind: "any", clauses: clauses.slice(i).map(matchEitherSpelling) }
+                ? { kind: "any", clauses: clauses.slice(i).flatMap(phraseSpellings) }
                 : matchEitherSpelling(clauses[i]!),
             );
             windowIds.push(...newestIds([...indexedMatch, indexed, older], perLookup));
