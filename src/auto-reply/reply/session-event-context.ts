@@ -455,15 +455,9 @@ export function buildSessionEventContext(params: {
         ctx.SenderE164 = requester.senderE164;
       }
     }
-    // A completion continues its requester's own work, owner or not. Restore the requester
-    // and the conversation they spoke in so the turn resolves their current sender, DM and
-    // group policy; this grants nothing itself, and owner-checked effects (for example
-    // Gateway maintenance) still recheck the sender at use. Restore them only on the
-    // requester's own channel account, where the raw ID names them, only on a route to the
-    // conversation they spoke in (a shared session's stored route can name another chat), and
-    // only on a turn of their conversation's type, since a DM restriction applies only to a
-    // direct turn. Otherwise a requester who is not a command owner stays senderless and gets the
-    // unknown-sender policy.
+    // Restore the requester only on their own account, where the raw ID names them, and only in the
+    // conversation they spoke in: a shared session's stored route can name another chat. Elsewhere
+    // the turn has no sender, except a command owner's, and gets the unknown-sender policy.
     const requester = readSessionEventTargetRetainedRequester(target);
     if (
       requester &&
@@ -471,9 +465,7 @@ export function buildSessionEventContext(params: {
       normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
       channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
     ) {
-      // The route reaches the requester's conversation even where it is not the session's
-      // stored route (a Slack DM stores no thread when replyToMode is "off", and a shared
-      // session stores whichever chat spoke last), so the turn takes that conversation's type.
+      // The type is unset when the session's stored route differs, for example by a Slack thread.
       if (ctx.ChatType === undefined) {
         ctx.ChatType = requester.chatType;
       }

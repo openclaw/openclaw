@@ -153,7 +153,6 @@ const targetScopes = resolveGlobalSingleton(
         };
         interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
-        /** The requester and conversation a completion continues; see `retainRequesterOwner`. */
         retainedRequester?: RetainedSessionEventRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
@@ -206,11 +205,7 @@ export async function captureSessionEventTargetForHost(
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
     interaction?: SessionEventInteraction;
-    /**
-     * Continue the producing turn's requester: their identity and conversation for current
-     * sender and conversation policy, and command-owner authority while they remain an owner.
-     * The identity comes from the host-owned caller, never from the producer.
-     */
+    /** Continue as the host-owned caller's requester, under their current policy and owner status. */
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -987,14 +982,7 @@ export type CommandOwnerRequester = Readonly<{
   senderE164?: string;
 }>;
 
-/**
- * The host-captured requester of a completion and the conversation they spoke in. Keep every
- * fact that sender and conversation policy match on: the sender's known alternate ids (a
- * Signal UUID, a WhatsApp LID), the mutable name and username keys, and the group space, thread
- * parent and channel name a channel's group policy selects its entry by (a Discord guild, the
- * parent channel of a thread, and the channel). The group id itself comes from the completion's
- * own route, which must reach the conversation of `route`, the route of the requester's turn.
- */
+/** Keep every fact that sender and conversation policy match on, or a completion can miss a rule. */
 export type RetainedSessionEventRequester = CommandOwnerRequester &
   Readonly<{
     senderAliases?: readonly string[];
