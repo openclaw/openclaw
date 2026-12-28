@@ -178,18 +178,7 @@ export function prepareTalkConnectionClose(
       kind: TalkConnectionCleanupKind;
       cleanup: TalkConnectionCleanup;
     }>,
-  ): Promise<void> => {
-    const pending: Promise<void>[] = [];
-    for (const { connId, kind, cleanup } of selected) {
-      try {
-        pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
-      } catch (error) {
-        pending.push(Promise.reject(error instanceof Error ? error : new Error(String(error))));
-      }
-    }
-    const results = await Promise.allSettled(pending);
-    throwSettledAggregate(results, "Talk provider cleanup did not complete");
-  };
+  ): Promise<void> => runSelectedTalkCleanups(selected);
   const startProviderClose = () => {
     const connIds = Array.from(clients, (client) => client.connId);
     // Select unstarted callbacks BEFORE entering voice-session settlement: an empty
@@ -241,27 +230,37 @@ export function prepareTalkConnectionClose(
   };
 }
 
-async function closeTalkConnections(
-  connIds: Iterable<string>,
-  started?: WeakSet<TalkConnectionCleanup>,
+async function runSelectedTalkCleanups(
+  selected: Array<{
+    connId: string;
+    kind: TalkConnectionCleanupKind;
+    cleanup: TalkConnectionCleanup;
+  }>,
 ): Promise<void> {
   const pending: Promise<void>[] = [];
-  for (const connId of connIds) {
-    const cleanups = [...(talkConnectionCleanups.get(connId) ?? [])];
-    for (const [kind, cleanup] of cleanups) {
-      if (started?.has(cleanup)) {
-        continue;
-      }
-      started?.add(cleanup);
-      try {
-        pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
-      } catch (error) {
-        pending.push(Promise.reject(error instanceof Error ? error : new Error(String(error))));
-      }
+  for (const { connId, kind, cleanup } of selected) {
+    try {
+      pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
+    } catch (error) {
+      pending.push(Promise.reject(error instanceof Error ? error : new Error(String(error))));
     }
   }
   const results = await Promise.allSettled(pending);
   throwSettledAggregate(results, "Talk provider cleanup did not complete");
+}
+
+async function closeTalkConnections(connIds: Iterable<string>): Promise<void> {
+  const selected: Array<{
+    connId: string;
+    kind: TalkConnectionCleanupKind;
+    cleanup: TalkConnectionCleanup;
+  }> = [];
+  for (const connId of connIds) {
+    for (const [kind, cleanup] of talkConnectionCleanups.get(connId) ?? []) {
+      selected.push({ connId, kind, cleanup });
+    }
+  }
+  return runSelectedTalkCleanups(selected);
 }
 
 export function rememberUnifiedTalkSession(

@@ -172,8 +172,8 @@ it("does not enter voice-session settlement for an empty final scan", () =>
     register("empty-final", "realtime-relay", early);
     close.beginProviderClose();
     await early.mock.results[0]?.value;
-    // Seal admissions the way the shutdown prelude does after the early provider
-    // close: an empty final scan must skip the settlement entry entirely.
+    // Seal state-read admissions; the empty final scan must skip the settlement
+    // entry entirely.
     const accepted = captureClientVoiceSessionSettlement();
     const beginClose = accepted.run(() => AsyncLocalStorage.bind(close.beginClose));
     accepted.release();
