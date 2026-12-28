@@ -51,8 +51,6 @@ const HELP =
 class InputError extends Error {}
 
 function parseJson(text) {
-  // The v1 artifacts preserve Python integers, including metadata and nanosecond stats.
-  // Recover unsafe integer tokens before a rounded Number can reach the output.
   return JSON.parse(text, (_key, value, context) =>
     typeof value === "number" && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
       ? BigInt(context.source)
@@ -73,6 +71,10 @@ function json(value, indent) {
   );
 }
 
+/**
+ * @param {bigint} numerator
+ * @param {bigint} denominator
+ */
 function roundedQuotient(numerator, denominator) {
   const quotient = numerator / denominator;
   const remainder = numerator % denominator;
@@ -139,6 +141,7 @@ function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** @param {Uint8Array} data */
 function decodeRuler(data, conf, width, maxOffset = null) {
   let low = -Infinity,
     high = Infinity,
@@ -387,7 +390,7 @@ function assess(sample, capturedOffset, crop) {
   const evidence = {
     physicalRows: physical,
     hiddenPreparedSlots: intended,
-    glyphRows: [...new Set(glyphs.map(([key]) => key))].sort(compare),
+    glyphRows: [...new Set(glyphs.map(([key]) => key))].toSorted(compare),
     rawModelRows: rawModels,
     rangeModel,
     rangeModelCoverage: rangeCoverage,
@@ -398,7 +401,11 @@ function assess(sample, capturedOffset, crop) {
     wholeTextRectArea,
   };
   if (uncertain.length) {
-    return { ...evidence, cause: "d", reason: [...new Set(uncertain)].sort(compare).join("; ") };
+    return {
+      ...evidence,
+      cause: "d",
+      reason: [...new Set(uncertain)].toSorted(compare).join("; "),
+    };
   }
   if (glyphs.length && wholeTextRectArea < MIN_C_TEXT_RECT_AREA) {
     return {
@@ -412,7 +419,7 @@ function assess(sample, capturedOffset, crop) {
       ...evidence,
       cause: "c",
       reason: "unmasked clipped text rectangles cover the decoded offset interval",
-      evidence: glyphs.sort(compare),
+      evidence: glyphs.toSorted(compare),
     };
   }
   if (intended.length) {
@@ -420,7 +427,7 @@ function assess(sample, capturedOffset, crop) {
       ...evidence,
       cause: "b",
       reason: "hidden row or prepared intended slot covers the decoded offset interval",
-      evidence: intended.sort(compare),
+      evidence: intended.toSorted(compare),
     };
   }
   if (!physical.length) {
@@ -851,10 +858,10 @@ async function classify(source, metadata, classifierHash) {
   ];
   if (
     !(
-      0 <= crop[0] &&
+      crop[0] >= 0 &&
       crop[0] < crop[2] &&
       crop[2] <= width &&
-      0 <= crop[1] &&
+      crop[1] >= 0 &&
       crop[1] < crop[3] &&
       crop[3] <= height
     )
@@ -973,7 +980,7 @@ function aggregate(records) {
     }
   }
   const fractions = records.map((record) => record.active.blankFraction);
-  const sorted = [...fractions].sort(compare),
+  const sorted = fractions.toSorted(compare),
     middle = Math.floor(sorted.length / 2);
   const median = !sorted.length
     ? null
@@ -997,12 +1004,34 @@ function integer(value, ErrorType = Error) {
   return Number.isSafeInteger(Number(big)) ? Number(big) : big;
 }
 
-function realPath(target) {
+function realPath(target, seen = new Set()) {
   if (fs.existsSync(target)) {
-    return fs.realpathSync(target);
+    return fs.realpathSync.native(target);
   }
   const parent = path.dirname(target);
-  return path.join(parent === target ? parent : realPath(parent), path.basename(target));
+  const resolved = path.join(
+    parent === target ? parent : realPath(parent, seen),
+    path.basename(target),
+  );
+  if (fs.existsSync(resolved)) {
+    return fs.realpathSync.native(resolved);
+  }
+  if (seen.has(resolved)) {
+    return resolved;
+  }
+  let link;
+  try {
+    link = fs.readlinkSync(resolved);
+  } catch {
+    return resolved;
+  }
+  seen.add(resolved);
+  const result = realPath(
+    path.isAbsolute(link) ? link : path.dirname(resolved) + path.sep + link,
+    seen,
+  );
+  seen.delete(resolved);
+  return result;
 }
 
 async function main() {
@@ -1036,18 +1065,19 @@ async function main() {
     values["expected-bundles"]
       .split(",")
       .map((value) => integer(value))
-      .sort(compare),
+      .toSorted(compare),
   );
   const baseline = integer(values.baseline, InputError);
   if (!expected.has(baseline)) {
     throw new InputError("--baseline must be included in --expected-bundles");
   }
   const absolute = (value) => (path.isAbsolute(value) ? value : process.cwd() + path.sep + value);
-  const source = realPath(absolute(positionals[0])),
-    output = realPath(absolute(positionals[1]));
-  if (source === output) {
+  const sourceArgument = absolute(positionals[0]),
+    outputArgument = absolute(positionals[1]);
+  if (realPath(sourceArgument) === realPath(outputArgument)) {
     throw new InputError("output must differ from source to preserve benchmark JSON");
   }
+  const source = fs.realpathSync.native(sourceArgument);
   const classifierHash = createHash("sha256")
     .update(fs.readFileSync(fileURLToPath(import.meta.url)))
     .digest("hex");
@@ -1055,7 +1085,7 @@ async function main() {
   for (const line of fs
     .readFileSync(path.join(source, "observations.jsonl"), "utf8")
     .split(/\r?\n/)
-    .filter((line, i, lines) => i !== lines.length - 1 || line !== "")) {
+    .filter((entry, i, lines) => i !== lines.length - 1 || entry !== "")) {
     const item = parseJson(line);
     if (item && (typeof item !== "object" || Object.keys(item).length)) {
       if (!Object.hasOwn(item, "artifactPrefix")) {
@@ -1064,7 +1094,8 @@ async function main() {
       metadata.set(item.artifactPrefix, item);
     }
   }
-  fs.mkdirSync(output, { recursive: true });
+  fs.mkdirSync(outputArgument, { recursive: true });
+  const output = fs.realpathSync.native(outputArgument);
   const observations = [],
     failures = [];
   for (const stem of metadata.keys()) {
@@ -1074,8 +1105,8 @@ async function main() {
   }
   for (const name of fs
     .readdirSync(source)
-    .filter((name) => name.endsWith(".transcript-layout.json"))
-    .sort(compare)) {
+    .filter((entry) => entry.endsWith(".transcript-layout.json"))
+    .toSorted(compare)) {
     const stem = name.replace(/\.transcript-layout\.json$/, "");
     try {
       const record = await classify(
@@ -1134,7 +1165,7 @@ async function main() {
   const arms = (groups) =>
     [...groups].map(([groupKey, records]) => {
       const [key, bundle] = parseJson(groupKey);
-      return { cell: parseJson(key), bundle, ...aggregate(records) };
+      return Object.assign({ cell: parseJson(key), bundle }, aggregate(records));
     });
   const pairs = [],
     matchedGroups = new Map();
@@ -1153,7 +1184,7 @@ async function main() {
         matchedGroups.get(armKey).push(...members.get(bundle));
       }
       const base = members.get(baseline)[0].active.blankFraction;
-      for (const bundle of [...expected].filter((item) => item !== baseline).sort(compare)) {
+      for (const bundle of [...expected].filter((item) => item !== baseline).toSorted(compare)) {
         const fraction = members.get(bundle)[0].active.blankFraction;
         comparisons.push({
           bundle,
@@ -1181,7 +1212,7 @@ async function main() {
     classifierHash,
     notes: [...NOTES, ...CAVEATS],
     labels: LABELS,
-    expectedBundles: [...expected].sort(compare),
+    expectedBundles: [...expected].toSorted(compare),
     observations: observations.map(({ frames: _frames, ...record }) => record),
     arms: arms(armGroups),
     matchedArms: arms(matchedGroups),

@@ -28,10 +28,26 @@ the summary matched the Node port through both real decoders. Only the script
 hash differs in that comparison. The portable golden omits the script hash,
 source path, and file stat signature; the regression checks those against the
 actual script and input files separately, including exact nanosecond integers.
+The paired-summary assertion reads each `summary.pairs[].pair` from its original
+JSON token, so rounded identifiers cannot hide behind the observation metadata.
+
+The v1 artifacts preserve Python integers, including metadata and nanosecond
+stats. The port recovers unsafe JSON integer tokens before a rounded Number can
+reach the output.
+
+The filesystem controls use isolated synthetic metadata without JPEGs. They
+cover existing and missing output directories, a missing suffix followed by
+`..`, aliased input/output refusal (including dangling symlinks), and missing input components. Directory
+selection follows native filesystem traversal: POSIX resolves symlinks before
+parent components, while Windows normalizes parent components before junction
+traversal. The old Python command resolves paths only for the alias guard; reads
+and recursive directory creation use the original paths. Canonicalizing a
+missing suffix before I/O would incorrectly accept missing input components or
+skip creating an intermediate output directory on POSIX.
 
 Run `node scripts/run-vitest.mjs test/scripts/control-ui-transcript-paint-classify.test.ts`.
 The native image cases require `magick` and `ffmpeg` on PATH and skip when either
-is unavailable. The CLI validation case always runs. Keep both native grayscale
+is unavailable. CLI and filesystem controls always run. Keep both native grayscale
 pipelines when updating the classifier: calibration uses ImageMagick Gray;
 the image sequence uses FFmpeg gray. Regenerate expected results only after
 reviewing a deliberate contract change.
