@@ -403,41 +403,27 @@ export async function retireLegacySharedSandboxes(
   };
   const dockerInventories = new Map<Engine, Awaited<ReturnType<typeof listShared>>>();
   if (unpinned.length) {
-    const selectDocker = () =>
-      currentDocker().catch((error: unknown) => inventoryFailure("docker", unpinned, error));
-    const dockerEngines = [...engines.values()].filter(({ engine }) => engine.id === "docker");
-    const fallback = (docker ? await selectDocker() : dockerEngines[0]) ?? (await selectDocker());
+    const active = await currentDocker().catch((error: unknown) =>
+      inventoryFailure("docker", unpinned, error),
+    );
     for (const runtime of unpinned) {
-      fallback.owners.set(runtime.entry.containerName, runtime);
+      active.owners.set(runtime.entry.containerName, runtime);
     }
-    if (dockerEngines.length > 1 || !docker) {
-      for (const selected of dockerEngines) {
-        assertCurrent();
-        dockerInventories.set(selected, await readInventory(selected));
+    for (const selected of engines.values()) {
+      if (selected === active || selected.engine.id !== "docker") {
+        continue;
       }
-      const matching = ({ entry }: Runtime) =>
-        [...dockerInventories].filter(([, rows]) =>
-          rows.some(
-            (row) => row.name === entry.containerName && row.configHash === entry.configHash,
-          ),
+      assertCurrent();
+      const rows = await readInventory(selected);
+      dockerInventories.set(selected, rows);
+      const match = unpinned.find(({ entry }) =>
+        rows.some((row) => row.name === entry.containerName && row.configHash === entry.configHash),
+      );
+      if (match) {
+        throw recovery(
+          match,
+          new Error("The registered runtime matches a different Docker daemon."),
         );
-      if (!docker && unpinned.some((runtime) => !matching(runtime).length)) {
-        const selected = await selectDocker();
-        if (!dockerInventories.has(selected)) {
-          dockerInventories.set(selected, await readInventory(selected));
-        }
-      }
-      const active = docker ? await selectDocker() : fallback;
-      for (const runtime of unpinned) {
-        const matches = matching(runtime);
-        if (matches.length > 1) {
-          throw recovery(
-            runtime,
-            new Error("The registered runtime matches multiple Docker daemons."),
-          );
-        }
-        fallback.owners.delete(runtime.entry.containerName);
-        (matches[0]?.[0] ?? active).owners.set(runtime.entry.containerName, runtime);
       }
     }
   }

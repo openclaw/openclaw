@@ -35,8 +35,8 @@ stop working. With `workspaceAccess: "none"`, open restored files from **Files**
 
 Docker and Podman normally derive the container user from the workspace owner and group.
 If the new directory would change that account, shared sandbox turns wait. With `none`,
-**Files** also waits. With `ro`, **Files** can still open the agent workspace. Give the new
-directory the same owner and group as the sandbox root, or set
+**Files** also waits. With `ro`, **Files** can open the agent workspace after the Gateway checks
+the previous sandboxes. Give the new directory the same owner and group as the sandbox root, or set
 `agents.defaults.sandbox.docker.user` and give that account the required access. You can
 prepare the directory before upgrading, including any custom permissions needed for shared files.
 
@@ -56,8 +56,10 @@ Gateway log or in **Files** or **Changes** when the view needs the affected work
 sandboxes remain eligible for ordinary pruning. If several Gateways share an engine, give each
 one distinct Docker and browser container prefixes and nonoverlapping workspace roots. Before
 changing engines or prefixes, retire any unregistered shared sandboxes through the original
-engine. Stop the Gateway before restoring old containers or changing the selected engine
-connection. If a registered Podman sandbox is missing, restore the original Podman
+engine. A previous shared Docker runtime with no recorded daemon also requires its original Docker
+connection. Retire it before switching daemons, including when it has already stopped. Stop
+the Gateway before restoring old containers or changing the selected engine connection.
+If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access

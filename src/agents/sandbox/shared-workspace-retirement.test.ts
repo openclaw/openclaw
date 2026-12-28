@@ -480,7 +480,7 @@ it.each([
   ["browser", "podman", "previous"],
   ["browser", "podman", "ambient"],
 ] as const)(
-  "finds an unpinned registered %s with %s configured on the %s Docker daemon",
+  "requires the selected Docker daemon for an unpinned %s with %s configured on the %s daemon",
   async (kind, backend, placement) => {
     config.agents!.defaults!.sandbox!.backend = backend;
     const previous = {
@@ -499,7 +499,6 @@ it.each([
     } else {
       await updateRegistry(unpinned);
     }
-    running = false;
     restart = "no";
     let duplicate = false;
     const original = vi.mocked(execContainer).getMockImplementation()!;
@@ -536,9 +535,22 @@ it.each([
           );
         }
       }
+      if (args[0] === "stop" && onPrevious) {
+        expect(args).toEqual(["stop", "--time", "10", id]);
+        running = false;
+        return result();
+      }
       return original(engine, args, options);
     });
+    if (placement === "previous") {
+      await expect(prepare()).rejects.toThrow(
+        new RegExp(`${runtimeName}.*(?:original Docker daemon|different Docker daemon)`, "u"),
+      );
+      expect(running).toBe(true);
+      vi.stubEnv("DOCKER_HOST", previous.globalArgs[1]);
+    }
     await expect(prepare()).resolves.toBeDefined();
+    expect(running).toBe(false);
     expect(
       vi
         .mocked(execContainer)
@@ -546,16 +558,16 @@ it.each([
           ([engine, args]) =>
             engine.globalArgs?.[1] ===
               (placement === "previous" ? previous : target).globalArgs[1] &&
-            args[0] === "inspect" &&
+            args[0] === "stop" &&
             args.at(-1) === id,
         ),
     ).toBe(true);
     duplicate = true;
-    if (backend === "podman") {
-      await updateRegistry({ ...legacy(), containerName: "ambient-parent" });
-    }
+    running = true;
+    await updateRegistry({ ...legacy(), containerName: "ambient-parent" });
     config.agents!.defaults!.sandbox!.docker!.containerPrefix = "new-";
-    await expect(prepare()).rejects.toThrow(/multiple Docker daemons/u);
+    await expect(prepare()).rejects.toThrow(/different Docker daemon/u);
+    expect(running).toBe(true);
   },
 );
 
