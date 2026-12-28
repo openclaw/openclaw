@@ -5470,12 +5470,21 @@ jobs:
       - name: Detect Swift toolchain cache key
         id: swift-toolchain
         if: contains(fromJSON('["release","tests"]'), matrix.phase)
+        env:
+          # Historical jobs reuse the target's archives and skip timestamp replay.
+          METADATA_KEY: >-
+            ${{ env.HISTORICAL_TARGET == 'true'
+            && hashFiles('scripts/swift-build-cache-metadata.py', 'scripts/swift-build-cache-metadata.mjs', 'scripts/lib/swift-build-cache-posix.c')
+            || env.HISTORICAL_TARGET != 'true'
+            && hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c')
+            || '' }}
         run: |
           set -euo pipefail
           xcode_version="$(xcodebuild -version | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
           swift_version="$(swift --version | head -n 1)"
           toolchain_key="$(printf '%s\n%s\n' "$xcode_version" "$swift_version" | shasum -a 256 | awk '{print $1}')"
           echo "key=$toolchain_key" >> "$GITHUB_OUTPUT"
+          echo "metadata=$METADATA_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Restore SwiftPM cache
         id: swiftpm-cache
@@ -5493,9 +5502,9 @@ jobs:
         uses: *ci_cache_restore
         with:
           path: apps/macos/.build
-          key: ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c') }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-${{ hashFiles('apps/macos/Sources/**', 'apps/macos/Tests/**', 'apps/shared/**/Sources/**', 'apps/swabble/Sources/**') }}
+          key: ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-${{ hashFiles('apps/macos/Sources/**', 'apps/macos/Tests/**', 'apps/shared/**/Sources/**', 'apps/swabble/Sources/**') }}
           restore-keys: |
-            ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c') }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-
+            ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-
 
       - name: Validate Swift build cache
         id: validate-swift-build-cache

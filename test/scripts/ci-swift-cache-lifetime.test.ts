@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowExpression,
   evaluateWorkflow,
   readCiWorkflow,
   readWorkflowOutputs,
@@ -46,9 +47,12 @@ function runClockStep(
       );
     }
   }
+  const completedRecord = nativeRecorder
+    ? 'from pathlib import Path\nassert Path("apps/macos/.build/ci-input-metadata.json").is_file()\n'
+    : "";
   const code = owner.run!.replace(
     "<<'PYTHON'",
-    `<<'PYTHON'\nimport time\ntime.time = time.monotonic = lambda: ${now}`,
+    `<<'PYTHON'\n${completedRecord}import time\ntime.time = time.monotonic = lambda: ${now}`,
   );
   const env = Object.fromEntries(
     Object.entries(owner.env ?? {}).map(([key, expression]) => [
@@ -179,6 +183,27 @@ it.each(saves)("guards $name cache writes", (owner) => {
     expect(selected(owner, context), JSON.stringify(context)).toBe(false);
   }
   expect(owner.if).not.toMatch(/always\(|failure\(|cancelled\(/);
+});
+
+it.each([true, false])("uses the cache writer's inputs for historical=%s", (historical) => {
+  const targetInput = "scripts/swift-build-cache-metadata.py";
+  const stagedInput = ".ci-harness/scripts/swift-build-cache-metadata.mjs";
+  const key = step("Detect Swift toolchain cache key").env?.METADATA_KEY;
+  expect(key).toContain(
+    "hashFiles('scripts/swift-build-cache-metadata.py', 'scripts/swift-build-cache-metadata.mjs', 'scripts/lib/swift-build-cache-posix.c')",
+  );
+  expect(key).toContain(
+    "hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c')",
+  );
+  for (const digest of ["matched", ""]) {
+    const fileHashes = {
+      [targetInput]: historical ? digest : "other",
+      [stagedInput]: historical ? "other" : digest,
+    };
+    expect(
+      evaluateWorkflowExpression(key, { ...workflowContext({ historical }), fileHashes }),
+    ).toBe(digest);
+  }
 });
 
 it("retains phase ownership and historical metadata compatibility", () => {

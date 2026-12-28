@@ -17,7 +17,6 @@ export function requireSwiftCacheToolchain(context: TestContext, node = "node") 
     return;
   }
   const reason = `Native Swift cache tests require ${missing.join(" and ")}`;
-  // The hosted tooling lane owns these assertions even when a contributor lacks a compiler.
   if (process.env.GITHUB_ACTIONS === "true") {
     throw new Error(reason);
   }
