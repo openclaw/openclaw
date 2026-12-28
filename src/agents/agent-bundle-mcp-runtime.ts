@@ -166,7 +166,8 @@ function createServerMcpRuntime(
           ? `bundle-mcp server "${serverName}" is disconnected: ${session.disconnectReason}`
           : `bundle-mcp server "${serverName}" is not connected`,
       );
-      throw startup.get()?.authorizationLost ? markMcpOAuthAuthorizationLoss(error) : error;
+      const loss = startup.get()?.authorizationLoss;
+      throw loss ? markMcpOAuthAuthorizationLoss(error, loss) : error;
     }
     return session;
   };

@@ -14,7 +14,11 @@ import {
   readErrorCauses,
 } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { isMarkedMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
+import {
+  isMarkedMcpOAuthAuthorizationLoss,
+  readMcpOAuthAuthorizationLossSource,
+} from "./mcp-oauth-authorization-loss.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 export function isMcpRequestTimeoutError(error: unknown): boolean {
   return isRecord(error) && error.code === SdkErrorCode.RequestTimeout;
@@ -27,6 +31,13 @@ export function reportsMcpOAuthAuthorizationLoss(error: unknown): boolean {
       cause instanceof InsufficientScopeError ||
       (cause instanceof SdkHttpError && cause.status === 401),
   );
+}
+
+export function findMcpOAuthScopeLimitError(error: unknown): McpOAuthScopeLimitError | undefined {
+  return collectErrorGraphCandidates(error, (current) => [
+    ...readErrorCauses(current),
+    readMcpOAuthAuthorizationLossSource(current),
+  ]).find((cause): cause is McpOAuthScopeLimitError => cause instanceof McpOAuthScopeLimitError);
 }
 
 export function isMcpMethodNotFoundError(error: unknown): boolean {

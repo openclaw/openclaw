@@ -61,8 +61,8 @@ function mcpOAuthSignInHint(identity: McpOAuthIdentity): string {
 export class McpOAuthDiagnosticError extends Error {
   readonly promptMessage: string;
 
-  constructor(identity: McpOAuthIdentity, reason: string) {
-    super(`MCP server "${identity.serverName}" ${reason} ${mcpOAuthSignInHint(identity)}`);
+  constructor(identity: McpOAuthIdentity, reason: string, options?: ErrorOptions) {
+    super(`MCP server "${identity.serverName}" ${reason} ${mcpOAuthSignInHint(identity)}`, options);
     this.promptMessage = `${reason} ${mcpOAuthPromptSignInHint(identity)}`;
     markMcpOAuthAuthorizationLoss(this);
   }

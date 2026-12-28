@@ -52,7 +52,11 @@ import {
   projectMcpJsonAgentToolResult,
   setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
-import { redactMcpDiagnosticError, reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
+import {
+  findMcpOAuthScopeLimitError,
+  redactMcpDiagnosticError,
+  reportsMcpOAuthAuthorizationLoss,
+} from "./mcp-error.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
 import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
 import { isAppOnlyMcpTool } from "./mcp-metadata.js";
@@ -553,7 +557,7 @@ export async function materializeBundleMcpToolsForRun(params: {
                 },
               ]
             : [];
-          const recoverSignIn = async () => {
+          const recoverSignIn = async (loss: unknown) => {
             const requestSignal = getSessionMcpRequestSignal();
             if (requestSignal?.aborted) {
               return undefined;
@@ -563,6 +567,10 @@ export async function materializeBundleMcpToolsForRun(params: {
               const recovery = await recover?.(toolCallId, {}, requestSignal);
               if (!recovery || requestSignal?.aborted) {
                 return undefined;
+              }
+              const refusal = findMcpOAuthScopeLimitError(loss);
+              if (refusal) {
+                recovery.content = [{ type: "text", text: refusal.message }, ...recovery.content];
               }
               recovery.details = {
                 ...(isRecord(recovery.details) ? recovery.details : {}),
@@ -587,7 +595,7 @@ export async function materializeBundleMcpToolsForRun(params: {
             );
           } catch (error) {
             const recovery = reportsMcpOAuthAuthorizationLoss(error)
-              ? await recoverSignIn()
+              ? await recoverSignIn(error)
               : undefined;
             if (recovery) {
               return recovery;

@@ -7,10 +7,13 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { createSessionMcpCatalogStore } from "./agent-bundle-mcp-manager-catalog.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
+import type { ServerMcpCatalogs } from "./agent-bundle-mcp-runtime-shared.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
+import { peekMcpCodeModeGuestResult } from "./mcp-content.js";
 import { reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
@@ -119,7 +122,7 @@ function seedGrant(
   });
 }
 
-function openSession(oauth: ScopedMcpOAuthConfig) {
+function openSession(oauth: ScopedMcpOAuthConfig, serverCatalogs?: ServerMcpCatalogs) {
   const cfg = {
     plugins: { enabled: false },
     mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } },
@@ -129,6 +132,7 @@ function openSession(oauth: ScopedMcpOAuthConfig) {
     workspaceDir: process.cwd(),
     manifestRegistry: { plugins: [] },
     cfg,
+    serverCatalogs,
   });
   return {
     call: (tool: string) => runtime.callTool("docs", tool, {}),
@@ -722,14 +726,52 @@ const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
 const expireGrant = () => seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
 const loseSignIn = () =>
   seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
+const renewWider = () => {
+  expireGrant();
+  fixture.control.refreshScope = "docs.read docs.write";
+};
+const WIDER_RENEWAL =
+  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.';
+const signInResult = (tool: string, refusal?: string) => {
+  const content = [
+    ...(refusal === undefined ? [] : [{ type: "text", text: refusal }]),
+    { type: "text", text: expect.stringMatching(/^Tell the user that anyone .* sign-in button/) },
+  ];
+  return {
+    result: {
+      content,
+      details: {
+        status: "error",
+        mcpServer: "docs",
+        mcpTool: tool,
+        mcpConnect: {
+          serverName: "docs",
+          authorizationUrl: expect.stringContaining(`${fixture.origin}/authorize?`),
+        },
+      },
+    },
+    guest: { content, isError: true },
+  };
+};
 
-it.each<{ loss: string; oauth?: ScopedMcpOAuthConfig; tool?: string; lose: () => void }>([
+it.each<{
+  loss: string;
+  oauth?: ScopedMcpOAuthConfig;
+  tool?: string;
+  refusal?: string;
+  lose: () => void;
+}>([
   { loss: "a saved refusal", lose: loseSignIn },
   {
     loss: "an uncertain earlier refresh",
     lose: () => seedGrant("docs.read", { refreshClaim: "x" }),
   },
-  { loss: "a saved sign-in outside the limit", lose: () => seedGrant("docs.read docs.write") },
+  {
+    loss: "a saved sign-in outside the limit",
+    refusal:
+      'MCP server "docs" requires a new sign-in because its saved sign-in is not confirmed to be within `oauth.scope`, which `oauth.strictScope` requires.',
+    lose: () => seedGrant("docs.read docs.write"),
+  },
   {
     loss: "expiry without a refresh token",
     lose: () =>
@@ -753,6 +795,8 @@ it.each<{ loss: string; oauth?: ScopedMcpOAuthConfig; tool?: string; lose: () =>
   },
   {
     loss: "invalid_scope",
+    refusal:
+      'The sign-in service for MCP server "docs" refused to renew the sign-in with OAuth scope "docs.read". Sign in again. If this happens again, remove the scopes that the service does not grant from `oauth.scope`.',
     lose: () => {
       expireGrant();
       fixture.control.rejectsRefreshScope = true;
@@ -765,11 +809,14 @@ it.each<{ loss: string; oauth?: ScopedMcpOAuthConfig; tool?: string; lose: () =>
       fixture.control.expiresIn = 0;
     },
   },
+  { loss: "a renewed grant outside the limit", refusal: WIDER_RENEWAL, lose: renewWider },
   {
-    loss: "a renewed grant outside the limit",
+    loss: "a renewed grant without a confirmed scope",
+    refusal:
+      'The scope granted for MCP server "docs" could not be confirmed, which `oauth.strictScope` requires. The new token was not saved. Sign in again.',
     lose: () => {
       expireGrant();
-      fixture.control.refreshScope = "docs.read docs.write";
+      fixture.control.refreshScope = " ";
     },
   },
   {
@@ -791,21 +838,33 @@ it.each<{ loss: string; oauth?: ScopedMcpOAuthConfig; tool?: string; lose: () =>
   },
 ])(
   "offers the owner a sign-in when a call fails because of $loss",
-  async ({ oauth = READ_ONLY, tool = "read_page", lose }) => {
+  async ({ oauth = READ_ONLY, tool = "read_page", refusal, lose }) => {
     seedGrant("docs.read");
     await using session = openSession(oauth);
     const call = await session.ownerChat();
     lose();
     const result = await call(tool);
-    expect(result.details).toMatchObject({
-      status: "error",
-      mcpTool: tool,
-      mcpConnect: { serverName: "docs" },
-    });
+    expect({ result, guest: peekMcpCodeModeGuestResult(result) }).toEqual(
+      signInResult(tool, refusal),
+    );
     expect(await statusOf(oauth)).toBe("requires-authorization");
     expect(fixture.registrations).toEqual([]);
   },
 );
+
+it("names the refused scope next to the sign-in when a new chat cannot connect", async () => {
+  seedGrant("docs.read");
+  const { serverCatalogs } = createSessionMcpCatalogStore(new Map(), Date.now).store;
+  await using first = openSession(READ_ONLY, serverCatalogs);
+  await first.ownerChat();
+  renewWider();
+  await using second = openSession(READ_ONLY, serverCatalogs);
+  const result = await (await second.ownerChat())("read_page");
+  expect({ result, guest: peekMcpCodeModeGuestResult(result) }).toEqual(
+    signInResult("read_page", WIDER_RENEWAL),
+  );
+  expect((await readStore()).tokens?.access_token).toBe("fixture-saved");
+});
 
 it.each([
   { kind: "error result", tool: "read_page", text: "page is locked" },
