@@ -436,8 +436,24 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       );
     });
   await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
-  await expect.poll(() => scrolling).toBe(false);
-  await settleViewport();
+  // Folding the held margin into scrollTop can start a second scroll cycle
+  // in the frame after idle. Keep the output assertions outside this wait.
+  const readerIsIdle = () =>
+    scrolling === false &&
+    !pane.transcript.isProgrammaticScroll &&
+    thread.querySelector<HTMLElement>(".chat-virtual-sizer")?.style.marginTop === "";
+  const settleReader = () =>
+    expect
+      .poll(async () => {
+        if (!readerIsIdle()) {
+          return false;
+        }
+        const top = thread.scrollTop;
+        await settleViewport();
+        return readerIsIdle() && thread.scrollTop === top;
+      })
+      .toBe(true);
+  await settleReader();
   const historicalRow = expectDefined(visibleHistoryRow(), "visible historical row");
   const historicalText = historicalRow.textContent;
   const historicalKey = expectDefined(historicalRow.dataset.virtualRowKey, "historical row key");
@@ -511,8 +527,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect.soft(renders.mock.calls.length, "output-adjacent reader pane renders").toBe(0);
   // Scrolling can recycle a virtual row. Only the output update below must
   // keep the mounted preview, even when it is in the overscan row.
-  await expect.poll(() => scrolling).toBe(false);
-  await settleViewport();
+  await settleReader();
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("Adjacent reader stdout.");
