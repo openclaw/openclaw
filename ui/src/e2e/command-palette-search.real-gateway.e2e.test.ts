@@ -27,6 +27,7 @@ import type { SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { selectAllSidebarSessions } from "./sidebar-navigation.test-support.ts";
@@ -282,8 +283,11 @@ const suite = createControlUiE2eSuite({
 
 function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
   page.on("websocket", (socket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
+    socket.on("close", () => observedFrames.dispose());
     const pending = new Map<string, RpcObservation>();
     socket.on("framesent", ({ payload }) => {
+      observedFrames.sent(payload);
       const frame = requireRecord(JSON.parse(payload.toString()));
       if (
         frame.type !== "req" ||
@@ -313,7 +317,11 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       pending.set(frame.id, metric);
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = requireRecord(JSON.parse(payload.toString()));
+      const observed = observedFrames.received(payload);
+      if (!observed?.complete) {
+        return;
+      }
+      const frame = requireRecord(JSON.parse(observed.text));
       const metric =
         frame.type === "res" && typeof frame.id === "string" ? pending.get(frame.id) : undefined;
       if (!metric) {
@@ -504,9 +512,17 @@ suite.define(() => {
             const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
             const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
-            queryCount += 1 + extraSearches;
+            queryCount += 2 + extraSearches;
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
-            expect(searches).toHaveLength(1 + extraSearches);
+            expect(searches).toHaveLength(2 + extraSearches);
+            expect(searches[1]).toMatchObject({
+              params: { query, limit: 25, scope: { ...scope, archived: true } },
+              ok: true,
+              resultCount: 0,
+            });
+            for (const retry of searches.slice(2)) {
+              expect(retry.params.scope).toEqual(scope);
+            }
             const response = searches[0]!;
             expect(response.params).toEqual({ query, limit: 25, scope });
             expect(response.ok).toBe(true);
@@ -603,11 +619,13 @@ suite.define(() => {
 
           await input.fill("communicatoin");
           await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
-          queryCount += 2;
+          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
+          queryCount += 3;
           await input.fill("starlmap observatory");
           const split = results.getByRole("option").filter({ hasText: untitledMatch });
           await expect.poll(() => split.getAttribute("href")).toContain("message=");
-          queryCount += 3;
+          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
+          queryCount += 4;
 
           const common = await search(commonQuery, 25, "01-common-limited-search.png");
           expect(common.truncated).toBe(true);

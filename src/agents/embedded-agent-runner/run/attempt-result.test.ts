@@ -37,6 +37,7 @@ type ResultInput = {
   currentAttemptCompletedAssistant?: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   hasSuccessfulModelResponse?: boolean;
   messagesSnapshot?: EmbeddedRunAttemptResult["messagesSnapshot"];
+  answerSegments?: ReturnType<typeof createSubscriptionMock>["answerSegments"];
   latestMcpAppChannelView?: EmbeddedRunAttemptResult["latestMcpAppChannelView"];
   toolMetas?: EmbeddedRunAttemptResult["toolMetas"];
   replyOptional?: boolean;
@@ -74,7 +75,7 @@ function createResultFixture(params: ResultInput = {}) {
   };
   const subscription = {
     ...createSubscriptionMock(),
-    answerSegments: undefined,
+    answerSegments: params.answerSegments,
     assistantTexts: [...(params?.assistantTexts ?? [])],
     didSendViaMessagingTool: () => params?.didSendViaMessagingTool ?? false,
     getLatestMcpAppChannelView: () => params?.latestMcpAppChannelView,
@@ -523,6 +524,34 @@ describe("attempt result projection", () => {
 
   it.each([
     { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    { name: "same-run steer", retries: 0, activeCount: 0, steer: "run-1", outputs: 0 },
+    {
+      name: "same-run steer after a composed answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      outputs: 0,
+    },
+    {
+      name: "a composed answer on the retry before another tool starts",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      noNewTools: true,
+      outputs: 0,
+    },
+    {
+      name: "the latest input has an answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      latestAnswered: true,
+      outputs: 1,
+    },
+    { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
     {
       name: "retry cap exhausted",
       retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
@@ -532,7 +561,13 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, outputs }) => {
+    ({ retries, activeCount, steer, composed, noNewTools, latestAnswered, outputs }) => {
+      const followUp = {
+        role: "user" as const,
+        content: "Include the totals.",
+        timestamp: 3,
+        __openclaw: { steerTargetRunId: steer },
+      };
       const toolAssistant = makeAssistantMessageFixture({
         stopReason: "toolUse",
         content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
@@ -543,9 +578,21 @@ describe("attempt result projection", () => {
         errorCode: new PreparedModelRuntimePublicationSupersededError().code,
         errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
       });
+      const earlier = textAssistant("The note was saved.");
       const fixture = createResultFixture({
         hasSuccessfulModelResponse: true,
         currentAttemptCompletedAssistant: supersededAssistant,
+        answerSegments: composed
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 2,
+                finalMessageStart: 2,
+                lastAssistant: earlier,
+                sourceReplyDeliveryState: "missing",
+              },
+            ]
+          : undefined,
         messagesSnapshot: [
           { role: "user", content: "finish work", timestamp: 1 } as never,
           toolAssistant,
@@ -557,16 +604,21 @@ describe("attempt result projection", () => {
             isError: false,
             timestamp: 2,
           } as never,
+          ...(composed ? [earlier] : []),
+          ...(steer ? [followUp] : []),
           supersededAssistant,
         ],
-        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+        toolMetas: noNewTools
+          ? []
+          : [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
       });
-      vi.spyOn(
-        fixture.input.preparedStreamRuntime.stream.subscription,
-        "getItemLifecycle",
-      ).mockReturnValue({
-        startedCount: 1,
-        completedCount: 1 - activeCount,
+      const subscription = fixture.input.preparedStreamRuntime.stream.subscription;
+      if (latestAnswered) {
+        vi.spyOn(subscription, "getSourceReplyDeliveryState").mockReturnValue("delivered");
+      }
+      vi.spyOn(subscription, "getItemLifecycle").mockReturnValue({
+        startedCount: noNewTools ? 0 : 1,
+        completedCount: noNewTools ? 0 : 1 - activeCount,
         activeCount,
       });
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);

@@ -1,12 +1,15 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonExtractText,
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
+import {
+  beginOwnedReadSnapshot,
+  runOwnedReadSnapshotSync,
+} from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -24,7 +27,6 @@ import {
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
 import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import {
@@ -531,7 +533,7 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () => {
+        const page = runOwnedReadSnapshotSync(database.db, () => {
           assertCanonicalSqliteSessionKeysCurrent(database);
           return readSessionEntryPage(database, scope, snapshots);
         });
@@ -581,7 +583,8 @@ export function readSessionStoreProjection(
       const writeToken =
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
-      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      const snapshot = beginOwnedReadSnapshot(database.db);
+      let success = false;
       try {
         control.throwIfCancelled();
         assertCanonicalSqliteSessionKeysCurrent(database);
@@ -604,8 +607,9 @@ export function readSessionStoreProjection(
           scope.afterSessionKey = page.nextSessionKey;
         } while (scope.afterSessionKey !== undefined);
         claim.assertCurrent();
+        success = true;
       } finally {
-        snapshot.close();
+        snapshot.close(success);
       }
       return {
         kind: "session-store-projection",

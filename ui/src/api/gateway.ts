@@ -1,6 +1,7 @@
 import {
   ConnectErrorDetailCodes,
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  GATEWAY_CLIENT_NAMES,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
   isGatewayProtocolResponseError,
@@ -22,19 +23,27 @@ import {
   isLongOperationRequest,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
 import {
+  CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_ROLE_REFRESH_CAP,
+  SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { resolveBootRecordAuth } from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
+import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { createBrowserGatewaySocket, startGatewayProbe } from "./gateway-browser-socket.ts";
+import {
+  createBrowserGatewaySocket,
+  SessionReplyParts,
+  startGatewayProbe,
+} from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
   GatewayRequestError,
@@ -45,6 +54,7 @@ import {
   toGatewayErrorInfo,
 } from "./gateway-connect-errors.ts";
 import {
+  browserGatewayClientName,
   buildBrowserGatewayConnectPlan,
   deriveLegacyV4RecoveryScope,
   CONTROL_UI_OPERATOR_ROLE,
@@ -110,6 +120,7 @@ const REPEATABLE_REQUESTS = new Set([
   "sessions.messages.unsubscribe",
   "sessions.processes.list",
   "sessions.subscribe",
+  "sessions.viewers.set",
   "system.info",
   "talk.catalog",
   "talk.config",
@@ -166,6 +177,7 @@ type SilenceProbe = {
 
 export class GatewayBrowserClient {
   readonly #client: GatewayProtocolClient<ConnectPlan>;
+  readonly #controlUiHandshake: boolean;
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
@@ -174,6 +186,7 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
+  #replyParts?: SessionReplyParts;
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
@@ -213,6 +226,11 @@ export class GatewayBrowserClient {
         scopes: [],
       });
     }
+    this.#controlUiHandshake =
+      !opts.nativeConnectAuth && opts.clientName === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+    const timeoutMs = this.#controlUiHandshake
+      ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+      : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
@@ -221,7 +239,25 @@ export class GatewayBrowserClient {
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
         this.#reachabilityProbe = null;
-        return createBrowserGatewaySocket(this.#opts.url, handlers);
+        const webchat = (this.#opts.mode ?? "webchat") === "webchat";
+        if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
+          return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
+        }
+        const parts = new SessionReplyParts();
+        this.#replyParts = parts;
+        const message = (raw: string) => {
+          if (parts !== this.#replyParts) {
+            return;
+          }
+          const frame = parts.receive(raw);
+          if (frame === false) {
+            this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
+            this.#clearInboundSilenceProbe();
+          } else if (frame !== undefined) {
+            handlers.message(frame);
+          }
+        };
+        return createBrowserGatewaySocket(this.#opts.url, { ...handlers, message }, timeoutMs);
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
@@ -243,6 +279,9 @@ export class GatewayBrowserClient {
           remoteIngress: this.#remoteIngress,
           pendingDeviceTokenRetry: this.#deviceTokenRetry === "pending",
         });
+        if (this.#replyParts && plan.params.client.mode === "webchat") {
+          (plan.params.caps ??= []).push(SESSION_REPLY_PARTS);
+        }
         if (this.#helloFeatureCatalog) {
           plan.params.caps = this.#helloFeatureCatalog.offer(plan.params.caps);
         } else if (this.#helloFeatureCatalog !== false) {
@@ -263,7 +302,15 @@ export class GatewayBrowserClient {
         }
         return plan;
       },
-      buildConnectParams: (plan) => plan.params,
+      buildConnectParams: ({ params }) => {
+        const { authMethod: method, credential } = this.#opts.offlineRecoveryAuth ?? {};
+        const { token, deviceToken } = params.auth ?? {};
+        this.#credentialMatches =
+          Boolean(credential) &&
+          !(token && deviceToken) &&
+          credential === resolveBootRecordAuth({ method, deviceToken }, token)?.credential;
+        return params;
+      },
       onConnectPlanError: (error) => {
         if (this.#opts.nativeConnectAuth) {
           this.#localConnectError =
@@ -367,7 +414,10 @@ export class GatewayBrowserClient {
           }
         }
       },
-      onRequestTiming: (timing) => this.#opts.onRequestTiming?.(timing),
+      onRequestTiming: (timing) => {
+        this.#replyParts?.retire(timing.id);
+        this.#opts.onRequestTiming?.(timing);
+      },
       traceRequest: traceGatewayRequest,
       onTiming: ({ phase }) => {
         if (phase === "request-sent") {
@@ -375,14 +425,15 @@ export class GatewayBrowserClient {
         }
       },
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
-      handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
+      handshake: { mode: "require-challenge", timeoutMs },
+      connectTimeoutMs: timeoutMs,
       reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
 
   static preconnect(url: string) {
-    const client = new GatewayBrowserClient({ url });
+    const client = new GatewayBrowserClient({ url, clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI });
     if (client.#remoteIngress) {
       return undefined;
     }
@@ -395,7 +446,7 @@ export class GatewayBrowserClient {
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
         if (
           client.#pendingOwner !== pending ||
-          options.url !== url ||
+          !client.matchesTransport(options) ||
           globalThis.location?.href !== href
         ) {
           client.stop();
@@ -407,6 +458,14 @@ export class GatewayBrowserClient {
         return client;
       },
     };
+  }
+
+  matchesTransport(options: GatewayBrowserClientOptions): boolean {
+    return (
+      options.url === this.#opts.url &&
+      options.nativeConnectAuth === this.#opts.nativeConnectAuth &&
+      browserGatewayClientName(options) === browserGatewayClientName(this.#opts)
+    );
   }
 
   get instanceId(): string | undefined {
@@ -463,6 +522,10 @@ export class GatewayBrowserClient {
     return this.#connectionHello;
   }
 
+  get awaitingControlUiUpgrade() {
+    return this.#controlUiHandshake && !this.#retrying && this.#client.opening;
+  }
+
   get needsWakeReconnect() {
     if (
       this.#pendingPairing ||
@@ -507,8 +570,17 @@ export class GatewayBrowserClient {
     return this.#offlineStorageRetired;
   }
 
-  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+  inheritReconnectState(previous: GatewayBrowserClient) {
     this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
+    if (this.offlineRecoveryScope) {
+      this.#opts.offlineRecoveryAuth = previous.#opts.offlineRecoveryAuth;
+    }
+  }
+
+  #credentialMatches = false;
+
+  get canPipelineHistory() {
+    return !this.offlineRecoveryScope || this.#credentialMatches;
   }
 
   get offlineRecoveryScope(): string | undefined {
@@ -547,8 +619,13 @@ export class GatewayBrowserClient {
       this.#pendingFeatures = features?.catalogRevision ? structuredClone(features) : undefined;
     }
     this.#connectionHello = hello;
+    if (this.#replyParts) {
+      this.#replyParts.confirmed =
+        hello.features?.capabilities?.includes(SESSION_REPLY_PARTS) === true;
+    }
     this.#recovery.value = hello.auth?.recoveryScope ?? "";
     this.#opts.offlineRecoveryScope = hello.auth?.recoveryScope;
+    this.#opts.offlineRecoveryAuth = resolveBootRecordAuth(hello.auth, plan.explicitGatewayToken);
     this.#offlineStorageRetired = false;
     this.#initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.#deviceTokenRetry = undefined;
@@ -793,6 +870,8 @@ export class GatewayBrowserClient {
     this.#catalogRetryAbort?.abort();
     this.#catalogRetryAbort = undefined;
     this.#pendingPairing = null;
+    this.#replyParts?.dispose();
+    this.#replyParts = undefined;
     this.#connectionHello = null;
     this.#chatEvents.clear();
     this.#recovery = { ...this.#recovery, generation, resolved: false };
@@ -962,6 +1041,9 @@ export class GatewayBrowserClient {
         }
         const now = watchTime();
         this.#silentSendAt ??= now;
+        if (method === "sessions.messages.subscribe") {
+          this.#replyParts?.track(requestId);
+        }
         if (
           !options?.background &&
           ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)

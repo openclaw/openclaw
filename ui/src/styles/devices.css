@@ -26,7 +26,8 @@
   display: contents;
 }
 
-.device-entry__alerts .settings-status {
+.device-entry__alerts .settings-status,
+.device-policy__action .settings-status {
   align-items: baseline;
   white-space: normal;
 }
@@ -58,9 +59,13 @@
   display: block;
 }
 
-.device-entry__body {
+.device-entry__body,
+.ssh-machine-form {
   display: grid;
   gap: var(--space-4);
+}
+
+.device-entry__body {
   padding: var(--space-1) var(--space-4) var(--space-5);
 }
 
@@ -82,23 +87,25 @@
   display: contents;
 }
 
-.device-fact > dt {
-  color: var(--muted);
+.device-fact > :is(dt, dd) {
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.device-fact > dt {
+  color: var(--muted);
 }
 
 .device-fact > dd {
   min-width: 0;
   margin: 0;
   color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
 }
 
-.device-fact--mono > dd {
+.device-fact--mono > dd,
+.device-fact__id > span:first-child,
+.device-allowlist__entry .device-entry__part:nth-child(n + 2) {
   font-family: var(--mono);
   font-size: var(--control-ui-text-xs);
 }
@@ -130,8 +137,6 @@
 .device-fact__id > span:first-child {
   min-width: 0;
   overflow: hidden;
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -152,7 +157,8 @@
   background: var(--surface-hover);
 }
 
-.device-tokens {
+.device-tokens,
+.device-allowlist {
   display: grid;
   gap: var(--space-3);
 }
@@ -220,20 +226,11 @@
   font-weight: 400;
 }
 
-.device-allowlist {
-  display: grid;
-  gap: var(--space-3);
-}
-
 .device-allowlist--inactive .device-allowlist__entry {
   opacity: 0.55;
 }
 
-.device-allowlist--inactive .device-allowlist__entry:focus-within {
-  opacity: 1;
-}
-
-.device-allowlist--inactive .device-allowlist__entry:hover {
+.device-allowlist--inactive .device-allowlist__entry:is(:focus-within, :hover) {
   opacity: 1;
 }
 
@@ -256,15 +253,9 @@
 textarea.device-allowlist__input.settings-input {
   flex: 1 1 auto;
   min-height: 36px;
-  font-family: var(--mono);
   overflow-wrap: anywhere;
   resize: none;
   field-sizing: content;
-}
-
-.device-allowlist__entry .device-entry__part:nth-child(n + 2) {
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-xs);
 }
 
 .settings-group:has(> .device-policy__save) {
@@ -278,29 +269,24 @@ textarea.device-allowlist__input.settings-input {
   background-color: oklch(from var(--card) l c h / 1);
 }
 
-.device-policy__save::after {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 100%;
-  height: 5rem;
-  background-color: inherit;
-  content: "";
-  pointer-events: none;
-}
-
+.device-policy__save::after,
 .device-policy__save::before {
   position: absolute;
   inset-inline: 0;
-  inset-block-end: 100%;
-  height: var(--space-4);
-  background: linear-gradient(to top, oklch(from var(--card) l c h / 1), transparent);
   content: "";
   pointer-events: none;
 }
 
-.device-policy__action .settings-status {
-  align-items: baseline;
-  white-space: normal;
+.device-policy__save::after {
+  inset-block-start: 100%;
+  height: 5rem;
+  background-color: inherit;
+}
+
+.device-policy__save::before {
+  inset-block-end: 100%;
+  height: var(--space-4);
+  background: linear-gradient(to top, oklch(from var(--card) l c h / 1), transparent);
 }
 
 @media (max-width: 640px) {
@@ -371,18 +357,16 @@ textarea.device-allowlist__input.settings-input {
 }
 
 .ssh-machine-form {
-  display: grid;
-  gap: var(--space-4);
   width: 100%;
 }
 
-.ssh-machine-form .field,
-.ssh-machine-form .settings-input {
+.ssh-machine-form .field {
   width: 100%;
   min-width: 0;
 }
 
 .ssh-machine-form small {
+  display: block;
   font-size: var(--control-ui-text-sm);
   color: var(--muted);
 }
@@ -391,6 +375,16 @@ textarea.device-allowlist__input.settings-input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 88px;
   gap: var(--space-3);
+}
+
+.ssh-machine-credentials > :not(summary) {
+  margin-top: var(--space-3);
+}
+
+.ssh-machine-credential {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
 }
 
 .ssh-machine-note {

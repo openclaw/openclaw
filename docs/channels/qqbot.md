@@ -83,10 +83,9 @@ These examples keep direct messages open with `dmPolicy: "open"` while the
 `openclaw:approval-disabled` marker leaves native approval actions disabled.
 To enable those actions, replace the marker with specific approver QQ OpenIDs.
 
-Default-account env vars (top-level account only):
-
-- `QQBOT_APP_ID`
-- `QQBOT_CLIENT_SECRET`
+For the top-level account, the AppSecret can come from the
+`QQBOT_CLIENT_SECRET` environment variable. Set `appId` in the config:
+with only `QQBOT_APP_ID` set, the account may not start.
 
 Use a [SecretRef](/gateway/secrets/secretref-contract) to keep the AppSecret out
 of the channel config. For an environment-backed secret:
@@ -137,7 +136,7 @@ For a file-backed AppSecret, configure a `singleValue` file provider:
 Notes:
 
 - `openclaw channels add --channel qqbot --token-file ...` sets the AppSecret
-  only; `appId` must already be set in config or `QQBOT_APP_ID`. Run
+  only; set `appId` in the config too. Run
   `openclaw doctor --fix` afterward.
 - `clientSecret` accepts plaintext or an environment-, file-, exec-, or
   store-backed SecretRef. `openclaw doctor --fix` converts an old
@@ -229,15 +228,13 @@ group, then mention it or configure the group to run without a mention.
       groups: {
         "*": {
           requireMention: true,
-          commandLevel: "all",
           historyLimit: 50,
-          tools: { deny: ["exec", "read", "write"] },
+          toolPolicy: "none",
         },
         GROUP_OPENID: {
           name: "Release room",
           requireMention: false,
           ignoreOtherMentions: true,
-          commandLevel: "safety",
           historyLimit: 20,
           prompt: "Keep replies short and operational.",
         },
@@ -250,26 +247,39 @@ group, then mention it or configure the group to run without a mention.
 `groups["*"]` sets defaults for every group; a concrete `groups.GROUP_OPENID`
 entry overrides those defaults for one group. Group settings:
 
-| Field                 | Default          | Description                                                                                           |
-| --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                        |
-| `commandLevel`        | `all`            | Which built-in slash commands can run in the group (see below).                                       |
-| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                              |
-| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history.        |
-| `tools`               | —                | Allow/deny tools for the whole group.                                                                 |
-| `toolsBySender`       | —                | Per-sender tool overrides; see [Groups](/channels/groups#group%2Fchannel-tool-restrictions-optional). |
-| `name`                | openid prefix    | Friendly label used in logs and group context.                                                        |
-| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                              |
+| Field                 | Default          | Description                                                                                    |
+| --------------------- | ---------------- | ---------------------------------------------------------------------------------------------- |
+| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                 |
+| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                       |
+| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history. |
+| `toolPolicy`          | `restricted`     | Tools for the whole group: `full` (all tools) or `none`. See the note on `restricted` below.   |
+| `name`                | openid prefix    | Friendly label used in logs and group context.                                                 |
+| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                       |
 
-`commandLevel` accepts:
+Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off tools for messages in that group. Automations created in that group then fail, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set `toolPolicy: "full"` under its own ID, and under the lowercase ID too if it has uppercase letters. Under `"*"`, `full` would apply to every group without its own policy.
 
-| Level    | Behavior                                                                                                                                      |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `all`    | Existing built-in commands stay available. Some stay hidden from menus but authorized users can still run them in the group.                  |
-| `safety` | `/help`, `/btw`, `/stop` stay visible in the group; sensitive commands (`/config`, `/tools`, `/bash`, etc.) must be run in private chat.      |
-| `strict` | Only group-session controls needed for strict operation are allowed. `/stop` still works so an authorized sender can interrupt an active run. |
+`toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.1 to 2.0.5. Set `none` for groups that shouldn't use tools.
 
-Old QQBot `toolPolicy` entries are retired. Run `openclaw doctor --fix` to migrate them to `tools`.
+Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase ID. If the ID has uppercase letters, put the policy under the lowercase ID too, and keep the group's other settings under the original ID:
+
+```json5
+{
+  channels: {
+    qqbot: {
+      groups: {
+        "0123ABCD": { requireMention: false, toolPolicy: "none" },
+        "0123abcd": { toolPolicy: "none" },
+      },
+    },
+  },
+}
+```
+
+You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates an older `tools` limit to `none`, it adds the policy under the lowercase ID too. If it turns tools off under `"*"`, it does the same with `full` for groups that were allowed all tools. If that entry already has its own policy or can't be read, Doctor leaves it alone and names it.
+
+`commandLevel` is no longer supported, and Doctor removes it. If a group used
+`safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
+Check your group settings before you turn groups back on.
 
 When several people post in a group at once, the agent can receive those messages
 as one turn. Slash commands run one by one.
@@ -377,7 +387,7 @@ when set). `/bot-clear-storage` deletes cached downloads.
   A missing credential surfaces as "QQBot not configured (missing appId or
   clientSecret)".
 - **Setup with `--token-file` still shows unconfigured:** `--token-file` only
-  sets the AppSecret. `appId` must still be set in config or `QQBOT_APP_ID`.
+  sets the AppSecret. Set `appId` in the config too.
 - **Proactive messages not arriving:** QQ may block bot-initiated messages if
   the user has not interacted recently.
 - **Bot replies "gone to Mars":** correct `appId` and `clientSecret`, then

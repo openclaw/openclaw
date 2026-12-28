@@ -18,6 +18,7 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
 type AttachmentAdmission = {
+  key: string;
   signatures: ReadonlySet<string>;
   isCurrent(): boolean;
 };
@@ -120,12 +121,18 @@ export async function withChatSubmitGuard<T>(
     guardKey = `${key}\0${actionId}`;
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
-  if (guards.has(guardKey)) {
+  let pending = pendingAttachmentAdmissions.get(host);
+  if (
+    guards.has(guardKey) ||
+    (options.attachments?.length &&
+      [...(pending ?? [])].some((claim) => claim.key === key && claim.isCurrent()))
+  ) {
     return undefined;
   }
   guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
   const attachments: AttachmentAdmission = {
+    key,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
     ),
@@ -133,7 +140,6 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  let pending = pendingAttachmentAdmissions.get(host);
   if (attachments.signatures.size) {
     pending ??= new Set();
     pending.add(attachments);

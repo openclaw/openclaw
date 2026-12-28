@@ -7,6 +7,7 @@ import {
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -249,7 +250,14 @@ function migrateStreamingTransport(params: QQBotConfigMigrationParams): void {
   );
 }
 
-function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
+function isUnusableToolPolicy(value: unknown): boolean {
+  return value !== null && !ToolPolicySchema.safeParse(value).success;
+}
+
+function mapTencentToolPolicy(value: unknown): "full" | "none" {
+  if (isUnusableToolPolicy(value)) {
+    return "none";
+  }
   const policy = getRecord(value);
   const allow = Array.isArray(policy?.allow) ? policy.allow.map(String) : undefined;
   const deny = Array.isArray(policy?.deny) ? policy.deny.map(String) : undefined;
@@ -257,22 +265,12 @@ function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
   if (allowsAll && (!deny || deny.length === 0)) {
     return "full";
   }
-  if (deny?.length === 1 && deny[0] === "*") {
-    return "none";
-  }
-  if (
-    allowsAll &&
-    deny?.length === 3 &&
-    ["exec", "read", "write"].every((tool) => deny.includes(tool))
-  ) {
-    return "restricted";
-  }
   return "none";
 }
 
 function mostRestrictiveTencentToolPolicy(
   first: unknown,
-  second: "full" | "restricted" | "none",
+  second: "full" | "none",
 ): "full" | "restricted" | "none" {
   const rank = { none: 0, restricted: 1, full: 2 } as const;
   const normalizedFirst =
@@ -280,11 +278,42 @@ function mostRestrictiveTencentToolPolicy(
   return rank[normalizedFirst] <= rank[second] ? normalizedFirst : second;
 }
 
+function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
+  let hasRules = false;
+  const groups = Object.entries(rootGroups).map(([groupId, value]) => {
+    const group = getRecord(value) ?? {};
+    const rules = Object.entries(group).filter(
+      ([key, rule]) =>
+        key === "tools" ||
+        (key === "toolsBySender" &&
+          Object.values(getRecord(rule) ?? [rule]).some((p) => mapTencentToolPolicy(p) === "none")),
+    );
+    hasRules ||= rules.length > 0 || Object.hasOwn(group, "toolsBySender");
+    const off = group.toolPolicy === "none";
+    return [groupId, off ? { tools: { deny: ["*"] } } : Object.fromEntries(rules)] as const;
+  });
+  if (hasRules) {
+    const usable = params.entry.groups == null || getRecord(params.entry.groups) !== null;
+    params.entry.groups = usable ? Object.fromEntries(groups) : params.entry.groups;
+    params.changes.push(
+      usable
+        ? `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`
+        : `${params.path}.groups isn't a list of groups, so the tool rules from channels.qqbot.groups weren't copied. To limit tools for this account, set toolPolicy for each group there.`,
+    );
+  }
+}
+
 function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   const groups = getRecord(params.entry.groups);
   if (!groups) {
     return;
   }
+  const defaults = getRecord(groups["*"]);
+  const turnsDefaultOff =
+    defaults !== null &&
+    defaults.toolPolicy !== "none" &&
+    (Object.hasOwn(defaults, "toolsBySender") || mapTencentToolPolicy(defaults.tools) === "none");
+  const migratedGroups: Array<{ groupId: string; notice?: string }> = [];
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
@@ -294,6 +323,18 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
     const migratedPolicy = Object.hasOwn(group, "toolsBySender")
       ? "none"
       : mapTencentToolPolicy(group.tools);
+    const deny = getRecord(group.tools)?.deny;
+    let notice: string | undefined;
+    if (
+      migratedPolicy === "none" &&
+      group.toolPolicy !== "none" &&
+      !(Array.isArray(deny) && deny.includes("*"))
+    ) {
+      const reason = isUnusableToolPolicy(group.tools)
+        ? `${groupPath}.tools isn't a usable tool policy`
+        : "Tencent QQBot 2.0 can't block single tools or senders";
+      notice = `Tools are now off for messages in ${groupPath}, because ${reason}. toolPolicy "full" allows all tools.`;
+    }
     group.toolPolicy =
       group.toolPolicy === undefined
         ? migratedPolicy
@@ -306,6 +347,36 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       delete group.toolsBySender;
       params.changes.push(
         `Removed ${groupPath}.toolsBySender; Tencent QQBot 2.0 cannot represent sender-specific tool policy, so the group policy was not broadened.`,
+      );
+    }
+    if (group.toolPolicy === "none" || (turnsDefaultOff && group.toolPolicy === "full")) {
+      migratedGroups.push({ groupId, notice });
+    }
+  }
+  for (const { groupId, notice } of migratedGroups) {
+    const policy = getRecord(groups[groupId])?.toolPolicy;
+    const state = policy === "full" ? "on" : "off";
+    const lowercaseId = groupId.toLowerCase();
+    const lowercasePath = `${params.path}.groups.${lowercaseId}`;
+    const lowercaseGroup = getRecord(groups[lowercaseId]);
+    if (
+      !Object.hasOwn(groups, lowercaseId) ||
+      (policy === "none" && lowercaseGroup && lowercaseGroup.toolPolicy == null)
+    ) {
+      groups[lowercaseId] = { ...lowercaseGroup, toolPolicy: policy };
+      params.changes.push(
+        `Added ${lowercasePath}.toolPolicy=${String(policy)} to keep all tools ${state} for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
+      );
+    } else if (lowercaseGroup?.toolPolicy !== policy) {
+      params.changes.push(
+        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. To turn them ${state}, change that entry to include toolPolicy "${String(policy)}".`,
+      );
+      continue;
+    }
+    if (policy === "none") {
+      params.changes.push(
+        ...(notice ? [notice] : []),
+        `Automations created in a group that uses ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set toolPolicy "full" under its own ID, and under the lowercase ID too if it has uppercase letters.`,
       );
     }
   }
@@ -478,6 +549,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       if (!qqbot) {
         return;
       }
+      const rootGroups = structuredClone(getRecord(qqbot.groups)) ?? {};
+      const singleAccount = Object.keys(getRecord(qqbot.accounts) ?? {}).length === 1;
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
@@ -485,8 +558,12 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateExecApprovals({ changes, commandsAllowFrom, ...item });
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupTools({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
+        const own = getRecord(item.entry.groups);
+        if (item.aliasSuffix && (!own || (singleAccount && Object.keys(own).length === 0))) {
+          copyRootGroupTools({ changes, ...item }, rootGroups);
+        }
+        migrateGroupTools({ changes, ...item });
       }
     },
   },

@@ -744,6 +744,24 @@ it("returns durable receipt handles across queued edits and records disabled req
   ]);
 });
 
+it("retires queued chat learning on a prompt-only opt-out", async () => {
+  const { current, queue, request } = await scheduledQueue("opt-out", {
+    declarationKey: "knowledge:scribe:conversations",
+    schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC" },
+    payload: {
+      kind: "agentTurn",
+      message:
+        "Settings:\n- Conversations: active only, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    },
+  });
+  expect((await queue.request([request])).accepted).toHaveLength(1);
+  await queue.update(current.id, { payload: { kind: "agentTurn", message: "Fixed range" } });
+  expect((await queue.history()).entries).toMatchObject([
+    { status: "skipped", error: CRON_QUEUED_JOB_RESCHEDULED },
+  ]);
+  expect((await queue.drain()).launches).toEqual([]);
+});
+
 it("keeps the replacement schedule while retiring its queued occurrence", async () => {
   const { current, queue, request } = await scheduledQueue("rescheduled");
   await queue.request([request]);

@@ -14,6 +14,26 @@ const agentsList: AgentsListResult = {
 };
 
 describe("workboard agent options", () => {
+  it("identifies same-name assignees without counting the default shortcut twice", () => {
+    const roster = {
+      defaultId: "main",
+      agents: [
+        { id: "main", name: "Morgan" },
+        { id: "editor", name: "Riley" },
+        { id: "reviewer", identity: { name: "Riley" } },
+        { id: "producer", name: "Riley (editor)" },
+      ],
+    };
+    const options = buildAssignableAgentPickerOptions(roster, "reviewer");
+    expect(options.map(({ value, label }) => [value, label])).toEqual([
+      ["", "Morgan"],
+      ["main", "Morgan"],
+      ["editor", "Riley (editor)"],
+      ["reviewer", "Riley (reviewer)"],
+      ["producer", "Riley (editor) (producer)"],
+    ]);
+  });
+
   it("resolves normalized choices against the first exact raw row, including system rows", () => {
     const first = { id: "writer", kind: "system", name: "First" } as const;
     const roster = {
