@@ -38,12 +38,15 @@ function* actionFiles(directory) {
 }
 
 function* scanFile(path) {
-  const text = decoder.decode(readFileSync(path)).replace(/\r\n?/gu, "\n");
+  let text = decoder.decode(readFileSync(path)).replace(/\r\n?/gu, "\n");
   if (!composite.test(text)) {
     return;
   }
-  // oxlint-disable-next-line no-control-regex -- Preserve the original splitlines() boundaries.
-  const lines = text.split(/[\n\v\f\x1c-\x1e\u0085\u2028\u2029]/u);
+  // These splitlines() boundaries count toward diagnostic line numbers only.
+  for (const boundary of "\v\f\x1c\x1d\x1e\u0085\u2028\u2029") {
+    text = text.replaceAll(boundary, "\n");
+  }
+  const lines = text.split("\n");
   let blockPrefix;
   for (const [index, line] of lines.entries()) {
     const stripped = line.replace(trimSpace, "");
