@@ -24,6 +24,8 @@ import {
   withGatewayStartupSignalOwner,
 } from "./signal-exit-barrier.js";
 
+export type JoinCliCommandResources = (confirm?: () => Promise<void>) => Promise<void>;
+
 export type CliHarnessCleanup = {
   scheduler: GatewayScheduler;
   harnesses: Map<AgentHarnessImplementation, () => Promise<void>>;
@@ -34,6 +36,9 @@ export type CliHarnessCleanup = {
   closePreparedModelRuntime?: () => Promise<void>;
   pluginResources?: CliPluginInvocationResources;
   releaseManagedProxy?: () => Promise<void>;
+  finishCommand?: (join: JoinCliCommandResources) => Promise<void>;
+  closeInvocation?: () => Promise<void>;
+  retirementFailure?: Error;
 };
 
 const scope = resolveGlobalSingleton<AsyncLocalStorage<"process" | CliHarnessCleanup | undefined>>(
@@ -52,6 +57,31 @@ export function hasCliProcessScope(): boolean {
 export function getCliPluginInvocationResources(): CliPluginInvocationResources | undefined {
   const current = scope.getStore();
   return current && current !== "process" ? current.pluginResources : undefined;
+}
+
+// The command is itself admitted work. It must return before the CLI can join
+// the plugin and broker owners that may still hold its temporary files.
+export function deferCliCommandCompletion(
+  finish: NonNullable<CliHarnessCleanup["finishCommand"]>,
+): boolean {
+  const cleanup = scope.getStore();
+  if (!cleanup || cleanup === "process") {
+    return false;
+  }
+  if (cleanup.finishCommand) {
+    throw new Error("CLI command completion already registered");
+  }
+  cleanup.finishCommand = finish;
+  return true;
+}
+
+function recordCliDisposerFailure(name: string, error: unknown): void {
+  const cleanup = scope.getStore();
+  if (cleanup && cleanup !== "process" && cleanup.finishCommand) {
+    cleanup.retirementFailure ??= new Error(`CLI resource failed to retire: ${name}`, {
+      cause: error,
+    });
+  }
 }
 
 export function retainCliRootPluginRegistry(close: () => Promise<void>): void {
@@ -82,7 +112,7 @@ export async function withCliCommandCleanup<T>(
     return run();
   }
   const { GatewayScheduler } = await import("../infra/gateway-scheduler.js");
-  const { prepareCliResourceCleanup, runCliDisposerAfterPending } =
+  const { prepareCliResourceCleanup, runCliDisposerAfterPending, withCliDisposerFailures } =
     await import("./runtime-cleanup.js");
   await Promise.all([prepareCliResourceCleanup(), isMainThread && prepareFileLogWriter()]);
   const pluginResources = new CliPluginInvocationResources();
@@ -115,26 +145,68 @@ export async function withCliCommandCleanup<T>(
     );
     void scheduler.stop();
   });
+  let retirement: Promise<void> | undefined;
   try {
-    return await sdkResourceHost.run(() =>
-      scope.run(cleanup, async () => {
-        try {
-          return await run(cleanup);
-        } finally {
-          if (!preparedModelCloseStarted) {
-            await runCliDisposerAfterPending("prepared-model-runtime", closePreparedModelRuntime);
+    return await withCliDisposerFailures(recordCliDisposerFailure, () =>
+      sdkResourceHost.run(() =>
+        scope.run(cleanup, async () => {
+          try {
+            return await run(cleanup);
+          } catch (error) {
+            recordCliDisposerFailure("command", error);
+            throw error;
+          } finally {
+            const retire = async (confirm?: () => Promise<void>) => {
+              try {
+                await cleanup.closeInvocation?.();
+              } finally {
+                if (!preparedModelCloseStarted) {
+                  await runCliDisposerAfterPending(
+                    "prepared-model-runtime",
+                    closePreparedModelRuntime,
+                  );
+                }
+                await runCliDisposerAfterPending("shared-state", async () => {
+                  await resetGlobalSingletonLifecycleState(STATE_DATABASE_LIFECYCLE_KEY);
+                  await resetGlobalSingletonLifecycleState(NATIVE_WORKER_LIFETIMES_KEY);
+                  await closePostgresPool();
+                });
+              }
+              if (cleanup.finishCommand) {
+                const { waitForPendingCliDisposers } = await import("./runtime-cleanup.js");
+                await waitForPendingCliDisposers();
+                if (cleanup.retirementFailure) {
+                  throw cleanup.retirementFailure;
+                }
+                await confirm?.();
+              }
+            };
+            if (cleanup.finishCommand) {
+              try {
+                await cleanup.finishCommand((confirm) => (retirement ??= retire(confirm)));
+              } finally {
+                if (!retirement) {
+                  await (retirement = retire());
+                }
+              }
+            } else {
+              await (retirement = retire());
+            }
           }
-          await runCliDisposerAfterPending("shared-state", async () => {
-            await resetGlobalSingletonLifecycleState(STATE_DATABASE_LIFECYCLE_KEY);
-            await resetGlobalSingletonLifecycleState(NATIVE_WORKER_LIFETIMES_KEY);
-            await closePostgresPool();
-          });
-        }
-      }),
+        }),
+      ),
     );
   } finally {
-    releaseExitGate();
-    finished.resolve();
+    const release = () => {
+      releaseExitGate();
+      finished.resolve();
+    };
+    // A command can report its cleanup deadline while the actual owner is still closing.
+    if (retirement) {
+      void retirement.then(release, release);
+    } else {
+      release();
+    }
   }
 }
 
