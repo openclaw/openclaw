@@ -13,14 +13,19 @@ export function ToastView(props: {
   function UpdateStrip() {
     onSettled(() => {
       const shell = lanes.closest<HTMLElement>(".shell");
-      if (!shell) {
+      const arrivals = props.owner.arrivalLane;
+      if (!shell || !arrivals) {
         return undefined;
       }
       shell.dataset.updateStrip = "";
       const observer = new ResizeObserver(() => {
-        shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight}px`);
+        shell.style.setProperty(
+          "--update-strip-height",
+          `${lanes.offsetHeight || arrivals.offsetHeight}px`,
+        );
       });
       observer.observe(lanes);
+      observer.observe(arrivals);
       return () => {
         observer.disconnect();
         delete shell.dataset.updateStrip;

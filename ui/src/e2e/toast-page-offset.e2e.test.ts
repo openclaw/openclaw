@@ -84,6 +84,8 @@ suite.define(() => {
         await evaluateControlUiContext(page, (context) => context.navigate("new-session"));
         await expectBrowser(page.locator(".new-session-page")).toBeVisible();
         await page.getByRole("button", { name: "Expand sidebar" }).click({ trial: true });
+        await page.setViewportSize({ width: 820, height: 1000 });
+        await page.getByRole("button", { name: "Search", exact: true }).click({ trial: true });
         await expectBrowser(toast).toContainText("Staging");
       },
     );
