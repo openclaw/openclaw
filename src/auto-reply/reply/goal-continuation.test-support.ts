@@ -36,13 +36,21 @@ export function entry(): SessionEntry {
     },
   };
 }
-export function fixture() {
+export function fixture(storePath?: string) {
   const controller = new AbortController();
   const operation = createReplyOperation({
     sessionKey: "agent:main:goal",
     sessionId: identity.sessionId,
     resetTriggered: false,
     upstreamAbortSignal: controller.signal,
+    target: storePath
+      ? captureSessionTarget({
+          storeScope: storePath,
+          sessionKey: "agent:main:goal",
+          agentId: "main",
+          incarnation: identity.sessionId,
+        })
+      : undefined,
   });
   operations.add(operation);
   const base: FollowupRun = {
@@ -69,7 +77,7 @@ export function fixture() {
     result: normal,
     expectedSession: identity,
     sessionKey: "agent:main:goal",
-    storePath: "/fixture/sessions.json",
+    storePath: storePath ?? "/fixture/sessions.json",
     queueKey: "agent:main:goal",
     settings: { mode: "followup", debounceMs: 0 },
     sourceRunId: "run-1",
