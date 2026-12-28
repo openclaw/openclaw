@@ -27,7 +27,11 @@ function loader(ok: boolean | "never answers", logoutUrl?: string) {
     );
   });
   vi.stubGlobal("MessageChannel", Channel);
-  vi.stubGlobal("navigator", { serviceWorker: { controller: { postMessage } } });
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      controller: { postMessage, scriptURL: "https://claw.example.test/_loader/sw.js" },
+    },
+  });
   vi.stubGlobal("window", { setTimeout, clearTimeout, location: { assign } });
   return { assign, close };
 }
@@ -52,6 +56,15 @@ describe("remote account sign-out", () => {
   });
   it("refuses when no loader owns this page", async () => {
     vi.stubGlobal("navigator", {});
+    await expect(signOutOfRemoteOpenClawId()).rejects.toThrow("remote session is unavailable");
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        controller: {
+          postMessage: vi.fn(),
+          scriptURL: "https://claw.example.test/sw.js",
+        },
+      },
+    });
     await expect(signOutOfRemoteOpenClawId()).rejects.toThrow("remote session is unavailable");
   });
   it("still ends the issuer session after an unconfirmed Gateway revocation", async () => {

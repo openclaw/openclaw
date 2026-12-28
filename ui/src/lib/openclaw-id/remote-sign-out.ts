@@ -1,7 +1,22 @@
 import { listen } from "../reactive/listener.ts";
 
+// Remote sign-out talks to the OpenClaw ID loader service worker, not the
+// Gateway, so availability follows the page's controlling loader (the same
+// identification signed-membership.ts uses) rather than Gateway status.
+export function openClawIdLoaderController(): ServiceWorker | null {
+  const controller = globalThis.navigator?.serviceWorker?.controller;
+  if (!controller) {
+    return null;
+  }
+  try {
+    return new URL(controller.scriptURL).pathname === "/_loader/sw.js" ? controller : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutOfRemoteOpenClawId(): Promise<void> {
-  const controller = navigator.serviceWorker?.controller;
+  const controller = openClawIdLoaderController();
   if (!controller) {
     throw new Error("The remote session is unavailable. Reload this page and try again.");
   }

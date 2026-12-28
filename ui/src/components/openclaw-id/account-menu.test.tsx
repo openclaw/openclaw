@@ -935,12 +935,47 @@ describe("approved OpenClaw ID account menu", () => {
   });
 
   it("offers remote sign-out only with the loader's real service worker", () => {
-    vi.stubGlobal("navigator", { serviceWorker: { controller: { postMessage: vi.fn() } } });
+    const postMessage = vi.fn();
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        controller: { postMessage, scriptURL: "https://claw.example.test/_loader/sw.js" },
+      },
+    });
     expect(menu(status({ channel: "tunnel", link: linked })).labels).toContain(
       "Sign out of OpenClaw ID",
+    );
+    // Reconnecting: no live Gateway status, but the loader still controls the
+    // page, so sign-out alone stays available and selectable.
+    expect(menu(null).labels).toEqual(["Sign out of OpenClaw ID"]);
+    expect(
+      selectOpenClawIdMenuValue("openclaw-id:sign-out", {
+        status: null,
+        client: null,
+        basePath: "",
+      }),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: "ocl-signout", endIssuer: true },
+      expect.anything(),
     );
     expect(
       selectOpenClawIdMenuValue("command:settings", { status: null, client: null, basePath: "" }),
     ).toBe(false);
+    // A non-loader controller (or none) gets no entry without a status.
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        controller: { postMessage: vi.fn(), scriptURL: "https://claw.example.test/sw.js" },
+      },
+    });
+    expect(menu(null).labels).toEqual([]);
+    expect(
+      selectOpenClawIdMenuValue("openclaw-id:sign-out", {
+        status: null,
+        client: null,
+        basePath: "",
+      }),
+    ).toBe(false);
+    vi.stubGlobal("navigator", {});
+    expect(menu(null).labels).toEqual([]);
   });
 });
