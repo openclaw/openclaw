@@ -585,8 +585,8 @@ async function executeAgentTurnInternalLoop(
   }
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
-  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null, code?: string) =>
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, code, groupChat) : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
@@ -596,7 +596,7 @@ async function executeAgentTurnInternalLoop(
       const failure = metadata?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
-        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason, failure?.code);
       }
     }
   }
