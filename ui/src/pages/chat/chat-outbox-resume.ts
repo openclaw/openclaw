@@ -12,11 +12,11 @@ export function deferResumedChatQueueItem(
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
 ): boolean {
-  const predecessor = chatOutboxOwner(host).admissions.resumedPredecessor(item.id);
+  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(item.id);
   if (!predecessor) {
     return false;
   }
-  if (chatOutboxPaneBinding(host) === null) {
+  if (predecessor === "unverified" || chatOutboxPaneBinding(host) === null) {
     return true;
   }
   const delivery = captureOfflineDelivery(host, scope, item.routingSessionKey);

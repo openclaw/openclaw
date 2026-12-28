@@ -42,6 +42,7 @@ import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-s
 import {
   createDeliveryAttachmentBatch,
   createStagedAttachment,
+  interruptQueueReadback,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
@@ -131,37 +132,6 @@ function holdPayloadWrite(fail = false) {
     }
   });
   return { entered, release, finished };
-}
-
-function interruptQueueReadback(
-  host: Parameters<typeof storageTargetForComposer>[0],
-  text: string,
-  missing = false,
-) {
-  const key = storageTargetForComposer(host).key;
-  const read = sessionStorage.getItem.bind(sessionStorage);
-  const write = sessionStorage.setItem.bind(sessionStorage);
-  let attempted = false;
-  const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
-    if (target === key && value.includes('"text":' + JSON.stringify(text))) {
-      attempted = true;
-      if (missing) {
-        return;
-      }
-    }
-    write(target, value);
-  });
-  const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-    if (attempted && target === key) {
-      throw new Error("Queue readback unavailable");
-    }
-    return read(target);
-  });
-  return () => {
-    reader.mockRestore();
-    writer.mockRestore();
-    expect(attempted).toBe(true);
-  };
 }
 
 async function duringAdmission(
@@ -1738,6 +1708,9 @@ it("verifies a failed text edit on repeat Send without admitting another correct
   const submit = () => handleSendChat(host, correction, { resumeQueuedMessageEditId: failed.id });
   const recover = interruptQueueReadback(host, correction);
   expect(await submit()).toBe(false);
+  expect(host.chatError).toBe(
+    "Couldn’t confirm whether your edit was saved. Keep this tab open. Choose Send message in the editor to check again.",
+  );
   expect(activeQueuedMessageEdit(host)?.draftText).toBe(correction);
   expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
   expect(host.chatQueue.some((row) => row.text === correction)).toBe(false);
@@ -1757,8 +1730,133 @@ it("verifies a failed text edit on repeat Send without admitting another correct
   expect(host.chatMessage).toBe("Newer draft");
 });
 
+it.each(["committed", "missing"] as const)(
+  "recovers an unverified ordered follow-up after a newer draft: %s",
+  async (outcome) => {
+    const { host, wire, attachments, dataUrls } = stopFileFixture("Read the file");
+    host.chatAttachments = [attachments[0]!];
+    let waiting = true;
+    host.hasPendingInitialTurn = () => waiting;
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const missing = outcome === "missing";
+    const recover = interruptQueueReadback(host, "Then summarize", missing);
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    await duringAdmission(host, false, () => {
+      host.chatAttachments = [];
+      handleChatDraftChange(host, "Then summarize");
+      second = handleSendChat(host);
+      expect(host.chatMessage).toBe("");
+      handleChatDraftChange(host, "Newer draft");
+    });
+    expect(await second).toBe(false);
+    expect(host.chatError).toContain("Keep this tab open");
+    const followUp = expectDefined(
+      host.chatQueue.find((item) => item.text === "Then summarize"),
+      "pending follow-up",
+    );
+    const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    host.chatRunId = null;
+    waiting = false;
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(owner.hasVolatile(host, followUp.id)).toBe(false);
+    waiting = missing;
+    recover();
+    owner.syncHost(host);
+    owner.syncHost(host);
+    const messages = ["Read the file", "Then summarize"];
+    expect(host.chatQueue.map((item) => item.text)).toEqual(messages);
+    if (missing) {
+      expect(owner.failedDraft(followUp.id)?.draftText).toBe("Then summarize");
+      expect(beginQueuedMessageEdit(host, followUp.id)).toBe("started");
+      const correction = "Summarize the changes";
+      expect(updateQueuedMessageEdit(host, correction)).toBe(true);
+      expect(
+        await handleSendChat(host, correction, { resumeQueuedMessageEditId: followUp.id }),
+      ).toBe(true);
+      messages[1] = correction;
+    }
+    const saved = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(saved.map((row) => row.text)).toEqual(messages);
+    if (!missing) {
+      expect(saved[1]).toMatchObject({ id: followUp.id, sendRunId: followUp.sendRunId });
+    }
+    expect(wire()).toEqual([]);
+    waiting = false;
+    await drain();
+    await drain();
+    expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(
+      saved.map(({ text, sendRunId }) => [text, sendRunId]),
+    );
+    expect(wire()[0]?.attachments).toMatchObject([{ content: dataUrls[0]!.split(",")[1] }]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(owner.allItems(host)).toEqual([]);
+  },
+);
+
+it.each(["Retry", "Discard"] as const)(
+  "retains a missing paused PDF after the draft changes: %s",
+  async (action) => {
+    const { host, attachments, dataUrls, wire } = stopFileFixture("Review the PDF");
+    host.chatAttachments = [attachments[1]!];
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const gate = holdPayloadWrite();
+    const sending = handleSendChat(host);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await sending;
+    });
+    await enteredBeforeSettling(gate.entered.promise, sending);
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    host.chatRunId = null;
+    const recover = interruptQueueReadback(host, "Review the PDF", true);
+    gate.release.resolve();
+    expect(await sending).toBe(false);
+    host.chatAttachments = [];
+    handleChatDraftChange(host, "Newer draft");
+    resumeChatQueue(host);
+    expect(host.chatError).toContain("Keep this tab open");
+    expect(wire()).toEqual([]);
+    const removals = vi.spyOn(outboxPayloadStore, "removeOutboxPayloads");
+    recover();
+    owner.syncHost(host);
+    owner.syncHost(host);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    expect(host.chatQueue).toMatchObject([{ text: "Review the PDF", sendState: "failed" }]);
+    const failed = host.chatQueue[0]!;
+    expect(failed.attachmentPayload).toBeDefined();
+    expect(owner.failedDraft(failed.id)?.attachments.map(getChatAttachmentDataUrl)).toEqual([
+      dataUrls[1],
+    ]);
+    expect(removals).not.toHaveBeenCalled();
+    await expectPayload(host, failed, [dataUrls[1]!]);
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    expect(wire()).toEqual([]);
+    if (action === "Retry") {
+      await retryQueuedChatMessage(host, failed.id, { source: "user" });
+      expect(wire()).toMatchObject([
+        {
+          message: "Review the PDF",
+          attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+        },
+      ]);
+    } else {
+      expect(removeQueuedMessage(host, failed.id, { discard: true })).toBe("removed");
+      expect(removals).toHaveBeenCalledExactlyOnceWith([failed.attachmentPayload]);
+      expect(wire()).toEqual([]);
+    }
+    await Promise.all(removals.mock.results.map(({ value }) => value));
+    expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledOnce();
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(host.chatAttachments).toEqual([]);
+    expect(owner.allItems(host)).toEqual([]);
+  },
+);
+
 it("does not retry a waiting input from memory after an unverified write", async () => {
-  const { host } = admissionFixture("With files", { connected: true });
+  const { host, wire } = stopFileFixture("With files", false);
   const recover = interruptQueueReadback(host, "Unconfirmed follow-up");
   let second: ReturnType<typeof handleSendChat> | undefined;
   await duringAdmission(host, true, () => {
@@ -1775,6 +1873,11 @@ it("does not retry a waiting input from memory after an unverified write", async
   const saved = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
   expect(saved.map(({ text }) => text)).toEqual(["Unconfirmed follow-up"]);
   expect(chatOutboxOwner(host).hasVolatile(host, saved[0]!.id)).toBe(false);
+  await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  expect(wire()).toMatchObject([
+    { message: "Unconfirmed follow-up", idempotencyKey: saved[0]!.sendRunId },
+  ]);
+  expect(host.chatMessage).toBe("A newer draft");
 });
 
 it.each([

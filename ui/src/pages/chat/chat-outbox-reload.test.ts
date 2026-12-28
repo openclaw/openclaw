@@ -16,7 +16,10 @@ import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createStagedAttachment,
+  interruptQueueReadback,
+} from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -258,7 +261,13 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   expect(host.chatQueue).toBe(otherQueue);
 });
 
-it.each(["durable", "failed", "explicit cancellation"] as const)(
+it.each([
+  "durable",
+  "failed",
+  "explicit cancellation",
+  "unverified then missing",
+  "unverified then committed",
+] as const)(
   "blocks stale-asset and update reload while a follow-up is waiting, then releases on %s",
   async (outcome) => {
     expect(canReloadControlUiDocument()).toBe(true);
@@ -281,6 +290,7 @@ it.each(["durable", "failed", "explicit cancellation"] as const)(
     });
     const first = handleSendChat(host);
     let second: ReturnType<typeof handleSendChat> | undefined;
+    let recover: (() => void) | undefined;
     const replacement = makeChatHost({
       connected: false,
       client: host.client,
@@ -335,6 +345,13 @@ it.each(["durable", "failed", "explicit cancellation"] as const)(
       if (outcome === "explicit cancellation") {
         owner.admissions.cancelRequests(replacement, { sessionKey: host.sessionKey });
         expect(canReloadControlUiDocument()).toBe(true);
+      } else if (outcome.startsWith("unverified")) {
+        replacement.chatMessage = "Newer draft";
+        recover = interruptQueueReadback(
+          host,
+          "Waiting follow-up",
+          outcome === "unverified then missing",
+        );
       } else if (outcome === "failed") {
         const save = sessionStorage.setItem.bind(sessionStorage);
         vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
@@ -349,7 +366,13 @@ it.each(["durable", "failed", "explicit cancellation"] as const)(
       await Promise.all([first, second]);
     }
     expect(await second).toBe(outcome === "durable");
-    if (outcome === "failed") {
+    if (recover) {
+      expect(canReloadControlUiDocument()).toBe(false);
+      recover();
+      owner.syncHost(replacement);
+      expect(replacement.chatMessage).toBe("Newer draft");
+    }
+    if (outcome === "failed" || outcome === "unverified then missing") {
       expect(canReloadControlUiDocument()).toBe(false);
       const row = replacement.chatQueue.find((item) => item.text === "Waiting follow-up");
       expect(row?.sendState).toBe("failed");

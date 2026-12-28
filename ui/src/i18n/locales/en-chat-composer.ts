@@ -209,6 +209,10 @@ const catalog = {
       reviewEdit: "Review edit",
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
       waitingReloadBlocked: "Keep this tab open while your messages are being saved.",
+      saveUnverified:
+        "Couldn’t confirm whether your message was saved. Keep this tab open and check the queue before sending again.",
+      editUnverified:
+        "Couldn’t confirm whether your edit was saved. Keep this tab open. Choose Send message in the editor to check again.",
       memoryOnlyReloadBlocked:
         "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
       memoryOnlySwitchBack:

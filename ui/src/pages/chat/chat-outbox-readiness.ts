@@ -276,7 +276,12 @@ export async function retryChatDelivery(
         });
         return;
       }
-      setChatError(host, formatChatQueueAdmissionError(result, false));
+      setChatError(
+        host,
+        wasVolatile && result === "unverified"
+          ? t("chat.queue.saveUnverified")
+          : formatChatQueueAdmissionError(result, false),
+      );
       return;
     }
   }

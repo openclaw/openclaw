@@ -36,10 +36,7 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
-import {
-  chatOfflineQueueStorageError,
-  formatChatQueueAdmissionError,
-} from "./chat-send-support.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
@@ -135,8 +132,8 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
 
 export function resumeChatQueue(host: ChatHost): void {
-  if (!chatOutboxOwner(host).admissions.verifyPaused(host)) {
-    setChatError(host, formatChatQueueAdmissionError("unverified", false));
+  if (!chatOutboxOwner(host).admissions.verifyPending(host)) {
+    setChatError(host, t("chat.queue.saveUnverified"));
     return;
   }
   setChatQueuePaused(host, false);

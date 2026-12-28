@@ -325,7 +325,7 @@ class ChatOutboxGatewayOwner {
     }
     readOfflineStorageScope(host);
     host.chatQueuedEdit?.verify?.();
-    this.admissions.verifyPaused(host);
+    this.admissions.verifyPending(host);
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
@@ -542,7 +542,9 @@ class ChatOutboxGatewayOwner {
     const stage =
       this.staged.get(item) ??
       this.staged.get(retained.find((entry) => entry.id === item.id) ?? item);
-    if (stage) {
+    if (draft && item.attachmentPayload && !stage?.active) {
+      this.staged.set(positioned, { active: true });
+    } else if (stage) {
       this.staged.set(positioned, stage);
     }
     if (!outboxPayloadMatchesOwner(host, positioned)) {

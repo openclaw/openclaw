@@ -77,8 +77,11 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  resumedPredecessor(id: string) {
-    for (const { resumed } of this.reservations) {
+  deliveryBarrier(id: string) {
+    for (const { resumed, row, verify } of this.reservations) {
+      if (verify && row?.id === id && verify() !== "admitted") {
+        return "unverified" as const;
+      }
       if (resumed && (resumed.order.get(id) ?? -1) > resumed.index) {
         return resumed;
       }
@@ -86,7 +89,7 @@ export class ChatOutboxAdmissions {
     return undefined;
   }
 
-  verifyPaused(host: Composer & { sessionKey: string }): boolean {
+  verifyPending(host: Composer & { sessionKey: string }): boolean {
     for (const entry of this.reservations) {
       if (
         entry.verify &&
@@ -106,16 +109,14 @@ export class ChatOutboxAdmissions {
         continue;
       }
       const repeat = composer && entry.ownsDraft?.(composer);
-      if (entry.verify) {
-        if (entry.verify() !== "missing" && repeat) {
-          return false;
-        }
+      const result = entry.verify?.();
+      if (result === "missing") {
         continue;
       }
       if (repeat) {
         return false;
       }
-      if (!entry.isParked?.()) {
+      if (result !== "admitted" && !entry.isParked?.()) {
         earlier.push(entry);
       }
     }
