@@ -432,6 +432,7 @@ export function createGatewayChatMetadataRuntime(params: {
       if (!isCurrent() || links.length > 0) {
         return undefined;
       }
+      request.bindAccountLinks?.(isCurrent);
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
     return retainPublishedModelsList(published.result, published.source, {

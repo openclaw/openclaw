@@ -41,6 +41,7 @@ export type BuildModelsListResultParams = {
     "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
   >;
   preparationAuthority?: CurrentReadAuthority;
+  bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
   waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
@@ -61,6 +62,7 @@ export type PreparedModelsListRequest = {
   includeManualSelection?: boolean;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
+  bindAccountLinks?: (isCurrent: () => boolean) => void;
 };
 
 export const preparedRecordingCatalog = new WeakMap<

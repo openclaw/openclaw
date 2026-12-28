@@ -509,34 +509,37 @@ export function listUserProfileAuthLinksInDatabase(
   return raw === undefined ? [] : accountLinks(parseRecord(raw, linksSchema));
 }
 
-type AuthLinkRead = { links: UserProfileAuthLink[]; isCurrent: () => boolean };
+type AuthLinkRead = {
+  links: UserProfileAuthLink[];
+  authority: ReturnType<typeof captureUserProfileModelAccountLinksAuthority>;
+};
 type AuthLinkReadOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
   context?: OpenClawStateWorkerContext;
 };
 const userProfileAuthLinks = new Map<string, AuthLinkRead>();
 
-function copyAuthLinkRead({ links, isCurrent }: AuthLinkRead): AuthLinkRead {
-  return { links: links.map((link) => ({ ...link })), isCurrent };
+function copyAuthLinkRead({ links, authority }: AuthLinkRead) {
+  return { links: links.map((link) => ({ ...link })), isCurrent: authority.selectionCurrent };
 }
 
 export async function readUserProfileAuthLinksAsync(
   profileId: string,
   options: AuthLinkReadOptions = {},
-): Promise<AuthLinkRead> {
+): Promise<{ links: UserProfileAuthLink[]; isCurrent: () => boolean }> {
   const context = options.context ?? captureOpenClawStateReadWorkerContext(options);
   const key = JSON.stringify([context.admission.databasePath, profileId]);
   const cached = userProfileAuthLinks.get(key);
-  if (cached?.isCurrent()) {
+  if (cached?.authority()) {
     return copyAuthLinkRead(cached);
   }
-  const isCurrent = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
+  const authority = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.links", profileId },
     { context, current: true, preferIndependentWarmRead: true },
   );
   context.admission.assertCurrent();
-  const entry = { links: reply?.links ?? [], isCurrent };
+  const entry = { links: reply?.links ?? [], authority };
   userProfileAuthLinks.set(key, entry);
   pruneMapToMaxSize(userProfileAuthLinks, 512);
   return copyAuthLinkRead(entry);

@@ -68,6 +68,7 @@ export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
   authority?: CurrentReadAuthority,
+  bindAccountLinks?: (isCurrent: () => boolean) => void,
 ) {
   const selection: PersonalCatalogSelection | undefined =
     params.preferredProfileId && isUserModelAuthProfileId(params.preferredProfileId)
@@ -86,6 +87,9 @@ export async function prepareModelCatalogDecisions(
           selection.requesterProfileId,
         )
       : undefined;
+  if (linksAreCurrent) {
+    bindAccountLinks?.(linksAreCurrent.selectionCurrent);
+  }
   const isCurrent = () => {
     try {
       context.admission.assertCurrent();

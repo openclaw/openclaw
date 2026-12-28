@@ -46,9 +46,11 @@ import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   connectChatMetadataAccount,
+  createChatMetadataHarness,
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
+import * as sessionModels from "./models-list-session.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -138,6 +140,7 @@ function fixture(state: OpenClawTestState) {
     config,
     client,
     clients,
+    owner,
     snapshot,
     context,
     invalidateSnapshot: () => {
@@ -251,6 +254,65 @@ function expectPersonal(respond: Reply, authProfileId: string) {
     accountSelection: personalSelection(authProfileId),
   });
 }
+
+it.each([
+  ["retained session", true, false, "connect"],
+  ["prepared default", false, false, "connect"],
+  ["explicit refresh", false, true, "connect"],
+  ["admitted role", false, false, "role"],
+  ["explicit refresh after a role change", false, true, "role"],
+] as const)(
+  "guards the %s catalog until the reply is published",
+  async ([, retained, refresh, change], f) => {
+    clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    const sessionKey = "agent:main:link-during-reply";
+    if (retained) {
+      await f.saveSession(sessionKey);
+    }
+    const params = {
+      view: "configured",
+      ...(retained ? { sessionKey } : { agentId: "main" }),
+      ...(refresh ? { refresh } : {}),
+    };
+    const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
+    let current = true;
+    harness.setOwner({ ...f.owner, isCurrent: () => current });
+    f.context.readPreparedModelsList = harness.runtime.readModelsList;
+    try {
+      await harness.runtime.refresh();
+      const shared = {
+        models: [expect.objectContaining({ provider: "openai", available: false })],
+      };
+      expectReply(await f.request(params), shared);
+      if (retained) {
+        current = false;
+        expectReply(await f.request(params), shared);
+      }
+      const prepare = sessionModels.prepareSessionModelsList;
+      using preparation = vi
+        .spyOn(sessionModels, "prepareSessionModelsList")
+        .mockImplementationOnce(async (input) => {
+          const read = await prepare(input);
+          expect(Boolean(input.retained)).toBe(retained);
+          if (change === "role") {
+            await setCanonicalUserProfileRole(f.person.id, "reader");
+          } else {
+            connectChatMetadataAccount(f.person.id);
+          }
+          return read;
+        });
+      const response = await f.request(params);
+      expect(preparation).toHaveBeenCalledOnce();
+      if (change === "role") {
+        expectReply(response, shared);
+      } else {
+        expectError(response, { code: "UNAVAILABLE", retryable: true });
+      }
+    } finally {
+      await harness.runtime.stop();
+    }
+  },
+);
 
 it("shares selection revisions with events, ignoring activity", async (f) => {
   const scope = await f.saveSession("agent:main:catalog-revision", "pinned");

@@ -284,7 +284,7 @@ export async function prepareModelsListResult({
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
-      : await prepareModelCatalogDecisions(projectorParams, authority);
+      : await prepareModelCatalogDecisions(projectorParams, authority, params.bindAccountLinks);
     if (view !== "provider-config") {
       await projector.prepareSelectedAccountCatalog(
         () => {
