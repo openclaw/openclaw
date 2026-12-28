@@ -337,7 +337,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
-    segment?: { from?: string; next?: string; through?: number },
+    segment?: { from?: string; next?: string; through?: number; retire?: true },
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, request) ||
@@ -366,7 +366,7 @@ export class StorageConversations extends StorageIngestion {
       access.agentId,
       input.sessionKey,
       input.through,
-      ...(segment?.next ? [segment.next] : []),
+      ...(segment?.retire ? ["retire", segment.from] : segment?.next ? [segment.next] : []),
     ]);
     const hex = digest(source);
     const requestId = [
@@ -460,6 +460,12 @@ export class StorageConversations extends StorageIngestion {
     if (cursor && !cursor.forward && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
+    if (
+      segment?.retire &&
+      (!cursor?.forward || cursor.through !== input.through || segment.next || input.lessons.length)
+    ) {
+      throw new Error("Empty replacement does not match the unfinished segment. Replan.");
+    }
     const row = segment?.next
       ? [
           segmentKey(input.sessionKey),
@@ -473,7 +479,11 @@ export class StorageConversations extends StorageIngestion {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);
       }
-      lines[cursor.rows[0]!] = row;
+      if (segment?.retire) {
+        lines.splice(cursor.rows[0]!, 1);
+      } else {
+        lines[cursor.rows[0]!] = row;
+      }
     }
     let body = cursor
       ? lines.join("\n")

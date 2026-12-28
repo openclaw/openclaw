@@ -825,11 +825,22 @@ export function createSessionsHistoryTool(opts?: {
             if (segment) {
               delete segment.next;
               delete segment.through;
+              delete segment.retire;
             }
             let page = await readPage(segment?.from ? 1 : pageLimit, cursor);
             if (
+              segment?.from &&
+              page.totalMessages === 0 &&
+              !page.windowReset &&
+              page.hasMore === false &&
+              !page.messages.length &&
+              !page.newerCursor &&
+              !page.olderCursor
+            ) {
+              segment.through = segment.previous;
+              segment.retire = true;
+            } else if (
               segment &&
-              (page.totalMessages !== 0 || page.windowReset) &&
               (segment.from || (opts?.adaptiveRead && (page.totalMessages ?? 0) >= 2000))
             ) {
               const total = page.totalMessages;
@@ -847,9 +858,19 @@ export function createSessionsHistoryTool(opts?: {
                 pos > 0 &&
                 pos <= total
               ) {
-                const next = await currentSlice(total, pos - 1, size + 1);
-                if (next.totalMessages !== total || next.windowReset) {
-                  throw new Error("Current window moved; replan");
+                const slice = async (width: number) => {
+                  const result = await currentSlice(total, pos - 1, width);
+                  if (result.totalMessages !== total || result.windowReset) {
+                    throw new Error("Current window moved; replan");
+                  }
+                  return result;
+                };
+                let next = await slice(size + 1);
+                const displaced =
+                  next.messages.length > 0 &&
+                  next.messages.every((message) => (readChatHistoryMessageSeq(message) ?? 0) > pos);
+                if (displaced) {
+                  next = await slice(1);
                 }
                 const boundary = decodeChatHistoryPageCursor(next.olderCursor ?? next.newerCursor);
                 const matched = next.messages.some(
@@ -857,16 +878,10 @@ export function createSessionsHistoryTool(opts?: {
                     readChatHistoryMessageSeq(message) === pos &&
                     readChatHistoryMessageId(message) === saved.messageId,
                 );
-                if (
-                  !matched &&
-                  size > 1 &&
-                  next.messages.length > 0 &&
-                  next.messages.every((message) => (readChatHistoryMessageSeq(message) ?? 0) > pos)
-                ) {
-                  pageLimit = Math.floor(size / 2);
-                  continue;
-                }
                 if (boundary?.source === saved.source && matched) {
+                  if (displaced && next.newerCursor !== token) {
+                    throw new Error("Cannot verify the continuation after the saved message");
+                  }
                   const messages = next.messages.filter((message) => {
                     const sequence = readChatHistoryMessageSeq(message);
                     if (!sequence) {

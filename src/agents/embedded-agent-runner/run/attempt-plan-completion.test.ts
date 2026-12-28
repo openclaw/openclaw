@@ -512,6 +512,25 @@ it("keeps a replayed segment pending without advancing the catch-up job", () => 
   const progress = {};
   learningProgress.run(progress, () => work.formatReport("Scribe status: on"));
   expect(progress).toMatchObject({ advanced: false, remaining: 1 });
+  observe("sessions_list", { sessions: [{ key, updatedAt: 3000 }], hasMore: false });
+  work.inventory();
+  observe("knowledge_plan_conversations", {
+    pending: [key],
+    covered: [],
+    remaining: 0,
+    coveredCount: 0,
+  });
+  const tail = { ...page, messages: [{ timestamp: 3000 }] };
+  work.historyAfter(key, tail);
+  observe("sessions_history", tail);
+  observe("knowledge_finish_conversation", {
+    sessionKey: key,
+    through: 3000,
+    state: "published",
+    items: [{ key: "checkpoint" }],
+  });
+  learningProgress.run(progress, () => work.formatReport("Scribe status: on"));
+  expect(progress).toMatchObject({ advanced: true, remaining: 0 });
 });
 
 it("asks for the unread page on an early failure but preserves a real read error", () => {

@@ -168,7 +168,7 @@ afterAll(async () => {
   }
 });
 
-it.each(["reset", "projected", "filtered", "empty"])(
+it.each(["reset", "projected", "filtered", "empty", "grouped"])(
   "resumes only a verified current boundary: %s",
   async (mode) => {
     const cursor = (id: string) =>
@@ -203,6 +203,16 @@ it.each(["reset", "projected", "filtered", "empty"])(
                 __openclaw: { id: "tail", seq: 5 },
               },
             ],
+          };
+        }
+        if (mode === "grouped") {
+          const anchor = offset === 1 && limit === 1;
+          return {
+            sessionId: "same",
+            ...(requested ? {} : { totalMessages: 4 }),
+            hasMore: offset === 0 || anchor,
+            ...(anchor ? { newerCursor: cursor("anchor") } : { olderCursor: cursor("prior") }),
+            messages: anchor ? [messages[2]] : offset ? [messages[0]] : [messages[3], messages[3]],
           };
         }
         expect(requested).toBeUndefined();
@@ -242,8 +252,9 @@ it.each(["reset", "projected", "filtered", "empty"])(
       limit: 3,
     });
     if (mode === "empty") {
-      expect(page.messages).toEqual([]);
-      expect(page.finishThrough).toBeUndefined();
+      expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
+    } else if (mode === "grouped") {
+      expect(page.messages).toMatchObject([{ content: "new" }, { content: "new" }]);
     } else if (mode === "filtered") {
       expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
       expect(Value.Check(tool.outputSchema!, page)).toBe(true);

@@ -22,7 +22,7 @@ export const conversationReadActivity = new WeakMap<
   {
     scan: object;
     activity: number | null;
-    segment?: { from?: string; next?: string; previous?: number; through?: number };
+    segment?: { from?: string; next?: string; previous?: number; through?: number; retire?: true };
   }
 >();
 

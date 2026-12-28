@@ -208,7 +208,7 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
+    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} For empty history, call only with the returned finishThrough as through and lessons: []. Never call for missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
     input: FinishConversationInput,
     output: Type.Object(
       {

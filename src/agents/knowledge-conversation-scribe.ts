@@ -37,7 +37,6 @@ export class ConversationScribeWork {
   private learned = 0;
   private readonly forward = new Map<string, { from: string; previous: number }>();
   private advancedPartial = false;
-  private partial = 0;
   private toolFailed = false;
   private refreshed = 0;
   private planned = false;
@@ -382,7 +381,6 @@ export class ConversationScribeWork {
         }
         this.published++;
         if (window.segment?.next) {
-          this.partial++;
           this.advancedPartial ||= !data.alreadyPublished;
         } else if (!data.alreadyPublished && !window.hasMessages) {
           this.refreshed++;
@@ -587,6 +585,7 @@ export class ConversationScribeWork {
     }
     let released = 0;
     let unfinished = 0;
+    let partial = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
     for (const [key, window] of this.windows) {
@@ -597,7 +596,13 @@ export class ConversationScribeWork {
         released++;
         continue;
       }
-      if (window.state === "empty" || window.state === "missing") {
+      if (
+        window.state === "published" &&
+        window.segment?.next &&
+        window.updatedAt === this.listed.get(key)
+      ) {
+        partial++;
+      } else if (window.state === "empty" || window.state === "missing") {
         skipped++;
       } else if (window.state === "incomplete") {
         incomplete++;
@@ -615,14 +620,14 @@ export class ConversationScribeWork {
     const remaining =
       this.remaining === undefined
         ? undefined
-        : this.remaining + unfinished + this.deferred.size + released + this.partial;
+        : this.remaining + unfinished + this.deferred.size + released + partial;
     const deferred = this.uncertain
       ? ", remaining unknown — the list changed during paging; retry next run"
       : remaining === undefined
         ? ""
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
-    const segments = this.partial ? `, ${this.partial} partial` : "";
+    const segments = partial ? `, ${partial} partial` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
     const report = `Scribe status: ${state} — ${this.learned} learned${segments}, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
     const progress = learningProgress.getStore();

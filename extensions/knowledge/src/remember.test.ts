@@ -160,6 +160,38 @@ it("resumes a tied segment without telling the worker to skip its first message"
   ]);
 });
 
+it("releases the reserved slot without covering an empty replacement", async () => {
+  const { service, owner } = await fixture();
+  const sessionKey = "agent:main:reset",
+    through = 1_800_000_000_000;
+  const input = { sessionKey, through, lessons: [] };
+  owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({ listedAt: through, segment: { next: "A" } }),
+  };
+  await service.finish_conversation(input, owner);
+  const sources = [
+    { sessionKey: "agent:main:other", updatedAt: through - 1 },
+    { sessionKey, updatedAt: through },
+  ];
+  owner.tool.toolBindings = {
+    knowledge_adaptive_read: true,
+    knowledge_conversation_inventory: () => ({ sources: [...sources], batchLimit: 1 }),
+    knowledge_conversation_forward: () => true,
+    knowledge_finish_conversation: () => ({
+      listedAt: through,
+      segment: { from: "A", retire: true },
+    }),
+  };
+  const plan = () => service.plan_conversations({ sources: [] }, owner);
+  expect((await plan()).pending).toEqual([sessionKey]);
+  await service.finish_conversation(input, owner);
+  expect(await plan()).toMatchObject({
+    pending: ["agent:main:other"],
+    coveredCount: 0,
+    remaining: 1,
+  });
+});
+
 it("allows a verified full read to replace an unfinished segment with a later transcript position but earlier timestamp", async () => {
   const { service, owner } = await fixture();
   const sessionKey = "agent:main:backdated",
