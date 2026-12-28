@@ -87,7 +87,7 @@ type ListModelsParams = {
   view?: "all" | "configured" | "provider-config" | "default";
 };
 
-const chatMetadata = {
+const chatMetadata: Parameters<typeof createPluginMetadataSnapshotFixture>[0] = {
   plugins: [
     {
       id: "openai",
@@ -110,7 +110,7 @@ const chatMetadata = {
       },
     },
   ],
-} satisfies Parameters<typeof createPluginMetadataSnapshotFixture>[0];
+};
 
 export function createModelsListTestContext(params: ListModelsParams) {
   const agentId = params.agentId ?? "main";
