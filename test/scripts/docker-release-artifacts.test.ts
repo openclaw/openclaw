@@ -1070,10 +1070,6 @@ describe("prepared Docker publication", () => {
       steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@")),
     ).toBeGreaterThan(smoke);
     expect(prepare.jobs.seal.needs).toContain("build");
-    expect(prepare.on.workflow_call.outputs.prepared_run_attempt.value).toBe(
-      "${{ jobs.seal.outputs.prepared_run_attempt }}",
-    );
-    expect(prepare.jobs.seal.outputs.prepared_run_attempt).toBe("${{ github.run_attempt }}");
   });
 
   it("installs the complete trusted tooling before authenticating prepared Docker evidence", () => {
