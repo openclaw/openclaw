@@ -1,6 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { automationChannelGuidance } from "../../../../src/shared/automation-channel-recovery.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
@@ -88,6 +89,8 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       line.includes("needs a new login")
     ) {
       guidance.add(t("chat.systemNotice.modelSignIn"));
+    } else if (line === automationChannelGuidance) {
+      guidance.add(automationChannelGuidance);
     } else if (line.startsWith("OpenClaw couldn't confirm whether a message")) {
       guidance.add(t("chat.systemNotice.checkDelivery"));
     } else if (line.startsWith("This run sent a message")) {

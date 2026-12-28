@@ -300,6 +300,17 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       description: expect.stringContaining("confirm delivery"),
     },
   ]);
+  const renewal = render(
+    [
+      {
+        ...alert,
+        content: `Automation "Inventory check" failed\nThis run may have made changes. Check Automation history.\nThis automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".\nGateway diagnostic: private`,
+      },
+    ],
+    [],
+  );
+  expect(renewal).toMatchObject([{ description: expect.stringContaining("pause the original") }]);
+  expect(JSON.stringify(renewal)).not.toContain("Gateway diagnostic");
   const billing = {
     ...alert,
     content:

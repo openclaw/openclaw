@@ -620,6 +620,7 @@ function buildFailureAlertPayload(params: {
   errorReason?: FailoverReason;
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
+  privateRenewalAfterWrite?: boolean;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
@@ -697,6 +698,9 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
+    ...(params.privateRenewalAfterWrite
+      ? ["This run may have made changes. Check Automation history before taking further action."]
+      : []),
     ...detailLines,
     ...(params.endedOneTime && signInFailure && !refusal && params.route.mode !== "webhook"
       ? [ONE_TIME_RUN_ENDED]
@@ -1088,7 +1092,7 @@ function maybeEmitFailureAlert(
   const ownerConversation =
     params.status === "error" &&
     !transportOnly &&
-    !params.hadPotentialSideEffects &&
+    (!params.hadPotentialSideEffects || missingCreatorChannel) &&
     // A terminal job can ask for repair despite an inherited webhook.
     // For renewal, the resolved failure destination takes precedence.
     (!missingCreatorChannel || (alertConfig.mode === "announce" && !alertConfig.alternateRoute)) &&
@@ -1146,6 +1150,8 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
+      privateRenewalAfterWrite:
+        route === AGENT_SESSION_NOTICE && missingCreatorChannel && params.hadPotentialSideEffects,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route,

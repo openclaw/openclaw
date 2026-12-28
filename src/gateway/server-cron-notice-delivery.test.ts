@@ -574,6 +574,43 @@ function blockedRenewalRun() {
   } as const;
 }
 
+it.each(["inherited report", "rejected webhook"])(
+  "keeps renewal private after a trigger write: %s",
+  async (route) => {
+    const url = "https://example.invalid/alert";
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockResolvedValue({
+      response: new Response(null, { status: 400 }),
+      finalUrl: url,
+      release: async () => {},
+    });
+    const { context, job, enqueue, send } = await createRenewalAlertFixture(undefined, {
+      evaluateCronTrigger: async ({ onPotentialSideEffects }) => {
+        onPotentialSideEffects?.();
+        return { kind: "evaluated", fire: true };
+      },
+    });
+    const rejected = route === "rejected webhook";
+    if (!rejected) {
+      send.mockResolvedValue(undefined);
+    }
+    await context.cron.update(job.id, {
+      trigger: { script: "return {fire:true};" },
+      delivery: { mode: "announce", channel: "telegram", to: "report" },
+      failureAlert: rejected ? { after: 1, mode: "webhook", to: url } : { after: 1 },
+    });
+    await context.cron.run(job.id, "force");
+    await waitForGatewayRootWorkIdle({});
+    expect(send).toHaveBeenCalledTimes(rejected ? 1 : 0);
+    expect(webhook).toHaveBeenCalledTimes(rejected ? 1 : 0);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /may have made changes.*Check Automation history.*\nThe creator's channel is missing/u,
+      ),
+      expect.objectContaining({ sessionKey: SESSION, noticeMode: "owner-post" }),
+    );
+  },
+);
+
 async function createRenewalAlertFixture(
   cronConfig?: CronServiceDeps["cronConfig"],
   overrides?: Pick<
