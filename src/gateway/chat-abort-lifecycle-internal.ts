@@ -117,8 +117,13 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     await dispatch.settled;
   }
   const persistence = preparedPersistence ?? entry.adapter.projectSessionTerminalPersistence;
+  let projectionFailure: { error: unknown } | undefined;
   if (persistence) {
-    await persistence;
+    try {
+      await persistence;
+    } catch (error) {
+      projectionFailure = { error };
+    }
   }
   if (entry.adapter.pendingInputCancellation) {
     try {
@@ -126,6 +131,9 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     } catch (cause) {
       throw new UnconfirmedQueuedStopError(cause);
     }
+  }
+  if (projectionFailure) {
+    throw projectionFailure.error;
   }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {
     throw terminalPersistenceErrorByEntry.get(entry);
