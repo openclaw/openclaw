@@ -355,6 +355,7 @@ export function createModelLifecycle(params: {
     onResponse,
   };
   let serverAddress: string | undefined;
+  let dispatchedAddress: string | undefined;
   const diagnostics = ctx.config?.diagnostics;
   const otel = diagnostics?.otel;
   if (
@@ -364,14 +365,19 @@ export function createModelLifecycle(params: {
     otel.captureModelServerAddress === true &&
     getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true
   ) {
-    transportContext.onEndpoint = observer.request.onEndpoint = (endpoint) => {
+    const hostname = (endpoint: string) => {
       const url = URL.parse(endpoint);
-      serverAddress =
-        url &&
+      return url &&
         ["http:", "https:", "ws:", "wss:"].includes(url.protocol) &&
         url.hostname.length <= 253
-          ? url.hostname
-          : undefined;
+        ? url.hostname
+        : undefined;
+    };
+    observer.request.onEndpoint = (endpoint) => {
+      serverAddress = hostname(endpoint);
+    };
+    transportContext.onEndpoint = observer.request.onDispatch = (endpoint) => {
+      dispatchedAddress = hostname(endpoint);
     };
   }
   transportContext.onBufferedResponse = () => {
@@ -538,7 +544,13 @@ export function createModelLifecycle(params: {
         ...observer.terminalFields(startedAt, failure === undefined),
       },
       ownerGeneration,
-      modelContentPrivateData(observer.completedContent(), serverAddress),
+      modelContentPrivateData(
+        observer.completedContent(),
+        dispatchedAddress ??
+          (!failure || observer.state.responseStatus !== undefined || providerAcceptanceKind
+            ? serverAddress
+            : undefined),
+      ),
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {
@@ -558,6 +570,7 @@ export function createModelLifecycle(params: {
       transportContext.onEndpoint = undefined;
       transportContext.onBufferedResponse = undefined;
       observer.request.onEndpoint = undefined;
+      observer.request.onDispatch = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);

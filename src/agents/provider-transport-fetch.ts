@@ -329,7 +329,6 @@ export function buildGuardedModelFetch(
       headers: rawHeaders,
     });
     const url = swappedEgress.url;
-    getModelTransportContext()?.onEndpoint?.(url);
     const policy = resolveProviderTransportSsrFPolicy({
       baseUrl: model.baseUrl,
       url,
@@ -373,6 +372,7 @@ export function buildGuardedModelFetch(
       timeoutMs: requestTimeoutMs,
       ...(baseSignal ? { signal: baseSignal } : {}),
       allowCrossOriginUnsafeRedirectReplay: false,
+      onDispatch: getModelTransportContext()?.onEndpoint,
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -423,9 +423,6 @@ export function buildGuardedModelFetch(
       );
       localServiceLease?.release();
       throw remediatedError;
-    }
-    if (result.finalUrl && result.finalUrl !== url) {
-      getModelTransportContext()?.onEndpoint?.(result.finalUrl);
     }
     let response = result.response;
     if (localServiceLease && !response.ok) {

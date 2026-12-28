@@ -31,6 +31,8 @@ import { createOpenAICompletionsTransportStreamFn } from "../packages/ai/src/tra
 import {
   createAssistantOutput,
   makeCompletionsChunk,
+  makeCompletionsModel,
+  createDeepSeekCompletionsModel,
   makeCompletionsToolDelta,
   openRouterModel,
 } from "../packages/ai/src/transports/openai-completions.test-support.js";
@@ -43,6 +45,7 @@ import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activ
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
+import { buildGuardedModelFetch } from "../src/agents/provider-transport-fetch.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
 import { makeAssistantMessageFixture } from "../src/agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../src/agents/test-helpers/provider-model-fixture.js";
@@ -58,7 +61,7 @@ let enabled: boolean;
 beforeEach(async () => {
   enabled = areDiagnosticsEnabledForProcess();
   setDiagnosticsEnabledForProcess(true);
-  await startOtelService({ traces: true });
+  await startOtelService({ traces: true, captureModelServerAddress: true });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -2469,6 +2472,241 @@ it.each(
     }
   },
 );
+
+it.each(
+  [
+    { parser: "reasoning", prefix: "<", suffix: "this>", model: makeCompletionsModel() },
+    { parser: "reasoning long", prefix: "<thi", suffix: "s>", model: makeCompletionsModel() },
+    {
+      parser: "gemma",
+      prefix: "<|tool_",
+      suffix: "box>",
+      model: makeCompletionsModel({ id: "gemma-4" }),
+    },
+    {
+      parser: "deepseek",
+      prefix: "<|DS",
+      suffix: "MLsentence>",
+      model: createDeepSeekCompletionsModel(),
+    },
+  ].flatMap(({ parser, prefix, suffix, model }) =>
+    ["immediate", "queued"].flatMap((schedule) =>
+      ["keep", "delete", "delete both", "replay", "previous", "two splits"].map((mode) => ({
+        parser,
+        prefix,
+        suffix,
+        model,
+        schedule,
+        mode,
+      })),
+    ),
+  ),
+)(
+  "parser-held prefix: $parser / $schedule / $mode",
+  async ({ model, prefix, suffix, schedule, mode }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => source,
+        output: [
+          { from: mode === "keep" ? "absent" : prefix, to: "" },
+          ...(mode === "two splits"
+            ? [
+                { from: "<", to: "" },
+                { from: "draft>", to: "" },
+              ]
+            : []),
+          ...(mode === "delete both" ? [{ from: suffix, to: "" }] : []),
+          ...(mode === "previous" ? [{ from: "DRAFT", to: "" }] : []),
+        ],
+      }),
+      {
+        runId: "held",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "held",
+      },
+    )(model, { messages: [] });
+    const reader = stream[Symbol.asyncIterator]();
+    const received: string[] = [];
+    async function readDelta() {
+      for (;;) {
+        const result = await reader.next();
+        if (result.done) {
+          return false;
+        }
+        if (result.value.type === "text_delta") {
+          received.push(result.value.delta);
+          return true;
+        }
+      }
+    }
+    async function* wire() {
+      if (mode === "two splits") {
+        clock.mockReturnValue(start + 20);
+        yield makeCompletionsChunk({ content: "<" });
+        clock.mockReturnValue(start + 30);
+        yield makeCompletionsChunk({ content: "draft>" });
+        if (schedule === "immediate") {
+          expect(await readDelta()).toBe(true);
+        }
+      }
+      if (mode === "previous") {
+        clock.mockReturnValue(start + 20);
+        yield makeCompletionsChunk({ content: "DRAFT" });
+        if (schedule === "immediate") {
+          expect(await readDelta()).toBe(true);
+        }
+      }
+      clock.mockReturnValue(start + 40);
+      yield makeCompletionsChunk({ content: prefix });
+      clock.mockReturnValue(start + 70);
+      yield makeCompletionsChunk({ content: suffix });
+      if (schedule === "immediate") {
+        expect(await readDelta()).toBe(true);
+      }
+      clock.mockReturnValue(start + 90);
+      yield makeCompletionsChunk({ content: "!" });
+      clock.mockReturnValue(start + 100);
+      yield makeCompletionsChunk({}, "stop");
+    }
+    const message = createAssistantOutput(model);
+    const terminalAt = await processCompletionsStream(wire(), message, model, source, {
+      mode: "managed",
+      bufferedChunkCount: mode === "replay" ? 2 : 0,
+    });
+    finalizeTransportStream({ stream: source, output: message, terminalAt });
+    while (await readDelta()) {}
+    const part = mode === "keep" ? prefix + suffix : mode === "delete both" ? "" : suffix;
+    expect(received).toEqual(
+      schedule === "queued"
+        ? [part + "!"]
+        : [...(mode === "previous" || mode === "two splits" ? [""] : []), part, "!"],
+    );
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: part + "!" }]);
+    const first =
+      mode === "keep" || mode === "replay" ? undefined : mode === "delete both" ? 90 : 70;
+    expect(await exportedTiming()).toEqual({
+      first,
+      bound: first === undefined ? 70 : undefined,
+      generation: first === undefined ? undefined : 100 - first,
+    });
+  },
+);
+
+it.each([
+  "success",
+  "redirect failure",
+  "first failure",
+  "blocked redirect",
+  "not sent",
+  "opt out",
+])("guarded HTTP span uses dispatched host: %s", async (mode) => {
+  const host = getAiTransportHost();
+  const model = makeCompletionsModel({ baseUrl: "https://router.example.test/v1" });
+  const sent: string[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    sent.push(url.hostname);
+    if (mode === "first failure") {
+      throw new Error("connection failed");
+    }
+    if (sent.length === 1) {
+      return new Response(null, {
+        status: 303,
+        headers: { location: "https://inference.example.test:8443/v1/result?synthetic=1" },
+      });
+    }
+    if (mode !== "success") {
+      throw new Error("connection failed");
+    }
+    return new Response(
+      "data: " +
+        JSON.stringify(makeCompletionsChunk({ content: "visible" }, "stop")) +
+        "\n\ndata: [DONE]\n\n",
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+  ]) {
+    vi.stubEnv(key, undefined);
+  }
+  const catalog =
+    mode === "blocked redirect" ? model : { ...model, baseUrl: "https://catalog.example.test/v1" };
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: (_target, timeout, options) =>
+      buildGuardedModelFetch(catalog, timeout, options),
+  });
+  try {
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      createOpenAICompletionsTransportStreamFn(),
+      {
+        runId: "endpoint",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "endpoint",
+        config: {
+          diagnostics: {
+            enabled: true,
+            otel: { enabled: true, captureModelServerAddress: mode !== "opt out" },
+          },
+        },
+      },
+    );
+    const stream = await invoke(
+      model,
+      { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+      {
+        apiKey: "synthetic",
+        ...(mode === "not sent"
+          ? {
+              onPayload: () => {
+                throw new Error("cancelled before dispatch");
+              },
+            }
+          : {}),
+      },
+    );
+    for await (const _ of stream) {
+    }
+    const reply = await stream.result();
+    expect(reply.stopReason, reply.errorMessage).toBe(mode === "success" ? "stop" : "error");
+    expect(sent).toEqual(
+      mode === "not sent"
+        ? []
+        : mode === "first failure" || mode === "blocked redirect"
+          ? ["router.example.test"]
+          : ["router.example.test", "inference.example.test"],
+    );
+    await waitForDiagnosticEventsDrained();
+    await sdk.provider.forceFlush();
+    const spans = sdk.exporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "openclaw.model.call");
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.attributes["server.address"]).toBe(
+      mode === "not sent" || mode === "opt out" ? undefined : sent.at(-1),
+    );
+  } finally {
+    configureAiTransportHost(host);
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
 
 const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] as const).flatMap(
   (provider) =>

@@ -82,7 +82,7 @@ export function recordAssistantEventSnapshot(
   provisional = false,
   pendingOutput?: AssistantEventTiming["pendingOutput"],
   snapshotsSeen?: number,
-  trackTextAppends = false,
+  trackTextAppends: boolean | { held: number; length: number } = false,
 ): void {
   const now = Date.now();
   assistantEventTimes.set(event, {
@@ -92,7 +92,17 @@ export function recordAssistantEventSnapshot(
     snapshotsSeen,
     provisional: provisional || undefined,
     pendingOutput,
-    trackTextAppends,
+    trackTextAppends: Boolean(trackTextAppends),
+    ...(typeof trackTextAppends === "object"
+      ? {
+          firstTextLength: 0,
+          liveAppend: {
+            first: now,
+            end: trackTextAppends.length,
+            previous: { first: now, end: trackTextAppends.held, buffered: true },
+          },
+        }
+      : {}),
   });
 }
 
@@ -415,31 +425,47 @@ export class AssistantMessageEventStream
         }
         if (start && end) {
           const firstTracked = start.trackTextAppends && previous.delta;
-          const liveAppend =
+          let liveAppend = start.liveAppend;
+          if (
             (start.pendingOutput === "text" ||
-              start.liveAppend ||
+              liveAppend ||
               firstTracked ||
               (previous.buffered && end.trackTextAppends)) &&
             !end.pendingOutput &&
             (!event.buffered || end.trackTextAppends) &&
-            event.delta
+            event.delta &&
+            previous.delta
+          ) {
+            liveAppend ??= firstTracked
               ? {
-                  first: end.first,
-                  buffered: event.buffered,
-                  end: combined.delta.length,
-                  snapshotsSeen: end.snapshotsSeen,
-                  previous:
-                    start.liveAppend ??
-                    (firstTracked
-                      ? {
-                          first: start.first,
-                          buffered: previous.buffered,
-                          end: previous.delta.length,
-                          snapshotsSeen: start.snapshotsSeen,
-                        }
-                      : undefined),
+                  first: start.first,
+                  buffered: previous.buffered,
+                  end: previous.delta.length,
+                  snapshotsSeen: start.snapshotsSeen,
                 }
-              : start.liveAppend;
+              : undefined;
+            if (end.liveAppend) {
+              const additions: LiveAppend[] = [];
+              for (let part: LiveAppend | undefined = end.liveAppend; part; part = part.previous) {
+                additions.push(part);
+              }
+              for (const part of additions.toReversed()) {
+                liveAppend = {
+                  ...part,
+                  end: previous.delta.length + part.end,
+                  previous: liveAppend,
+                };
+              }
+            } else {
+              liveAppend = {
+                first: end.first,
+                buffered: event.buffered,
+                end: combined.delta.length,
+                snapshotsSeen: end.snapshotsSeen,
+                previous: liveAppend,
+              };
+            }
+          }
           assistantEventTimes.set(combined, {
             first: start.first,
             last: end.last,

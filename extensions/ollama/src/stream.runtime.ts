@@ -572,10 +572,10 @@ function createRawOllamaStreamFn(
         wait.start();
         let receivedHeaders = false;
         const requestObservation = providerRequestObservation.get(options);
-        requestObservation?.onEndpoint?.(chatUrl);
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
+            onDispatch: requestObservation?.onDispatch,
             init: { method: "POST", headers },
             capture: {
               sensitiveRequestHeaderNames: Object.keys(headers).filter(

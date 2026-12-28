@@ -240,7 +240,7 @@ export async function processCompletionsStream(
       bufferedOutput = previous;
     }
   };
-  const pushStreamEvent = (event: AssistantMessageEvent, recoveredAt?: number) => {
+  const pushStreamEvent = (event: AssistantMessageEvent, recoveredAt?: number, held = 0) => {
     chunkPushedEvent = true;
     if (bufferedOutput && "delta" in event) {
       event.buffered = true;
@@ -257,10 +257,19 @@ export async function processCompletionsStream(
       recordAssistantEventSnapshot(outgoing, recoveredAt);
     } else if (
       outgoing.type === "text_delta" &&
-      !directMode &&
+      (!directMode || held > 0) &&
       options?.trackTextAppends !== false
     ) {
-      recordAssistantEventSnapshot(outgoing, undefined, false, undefined, undefined, true);
+      recordAssistantEventSnapshot(
+        outgoing,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        !bufferedOutput && held > 0 && held < outgoing.delta.length
+          ? { held, length: outgoing.delta.length }
+          : true,
+      );
     }
     stream.push(outgoing);
   };
@@ -272,7 +281,7 @@ export async function processCompletionsStream(
     return contentIndex;
   };
   const observeOnly = !directMode && observesStreamedReasoning(model);
-  const appendContentDelta = (delta: CompletionsReasoningDelta) => {
+  const appendContentDelta = (delta: CompletionsReasoningDelta & { held?: number }) => {
     if (delta.kind === "thinking" && !emitReasoning) {
       return;
     }
@@ -345,7 +354,16 @@ export async function processCompletionsStream(
       pushStreamEvent({ type: "thinking_delta", ...event, partial: output });
     } else {
       currentBlock.text += delta.text;
-      pushStreamEvent({ type: "text_delta", ...event, ...(directMode ? { partial: output } : {}) });
+      pushStreamEvent(
+        {
+          type: "text_delta",
+          ...event,
+          ...(delta.held ? { buffered: true } : {}),
+          ...(directMode ? { partial: output } : {}),
+        },
+        undefined,
+        delta.held,
+      );
     }
   };
   const finishToolCallContent = () => {
@@ -358,9 +376,9 @@ export async function processCompletionsStream(
     pendingPostToolCallBytes = 0;
     pendingHighSurrogate = false;
   };
-  const appendVisibleTextDelta = (text: string) => {
+  const appendVisibleTextDelta = (text: string, held = 0) => {
     if (text) {
-      appendContentDelta({ kind: "text", text });
+      appendContentDelta({ kind: "text", text, held });
     }
   };
   const recoveredToolCallBlocks = new Map<ToolCall, number>();
@@ -403,13 +421,12 @@ export async function processCompletionsStream(
         recoveredPart.text,
         Math.min(held, recoveredPart.text.length),
       ) ?? [recoveredPart.text];
-      const bufferedParts = deepSeekTextFilter?.bufferedPartCount ?? (held > 0 ? 1 : 0);
       for (const [index, part] of parts.entries()) {
-        if (index < bufferedParts) {
-          replayBufferedOutput(() => appendVisibleTextDelta(part));
-        } else {
-          appendVisibleTextDelta(part);
-        }
+        appendVisibleTextDelta(
+          part,
+          deepSeekTextFilter?.bufferedPrefixLength(index, part.length) ??
+            Math.min(held, part.length),
+        );
       }
       held = Math.max(0, held - recoveredPart.text.length);
     }

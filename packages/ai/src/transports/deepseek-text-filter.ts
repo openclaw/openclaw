@@ -103,10 +103,12 @@ export function createDeepSeekTextFilter() {
   let pending = false;
 
   let bufferedPartCount = 0;
+  let lastBufferedPrefix = 0;
   const consume = (final: boolean, settle = false, bufferedPrefixLength = buffer.length) => {
     const output: string[] = [];
     let held = bufferedPrefixLength;
     bufferedPartCount = 0;
+    lastBufferedPrefix = 0;
     pending = false;
     const take = (length: number, visible: boolean) => {
       const text = buffer.slice(0, length);
@@ -116,6 +118,7 @@ export function createDeepSeekTextFilter() {
         output.push(text);
         if (held > 0) {
           bufferedPartCount++;
+          lastBufferedPrefix = Math.min(held, text.length);
         }
       }
       held = Math.max(0, held - length);
@@ -181,8 +184,12 @@ export function createDeepSeekTextFilter() {
   };
 
   return {
-    get bufferedPartCount() {
-      return bufferedPartCount;
+    bufferedPrefixLength(index: number, length: number) {
+      return index >= bufferedPartCount
+        ? 0
+        : index === bufferedPartCount - 1
+          ? lastBufferedPrefix
+          : length;
     },
     push(chunk: string, bufferedPrefixLength = 0) {
       const held = buffer.length + bufferedPrefixLength;

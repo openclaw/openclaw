@@ -425,7 +425,10 @@ async function expectRequestAddress(
   const enabled = areDiagnosticsEnabledForProcess();
   setDiagnosticsEnabledForProcess(true);
   const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
-    if (event.type === "model.call.completed" && event.runId === "transport-endpoint") {
+    if (
+      (event.type === "model.call.completed" || event.type === "model.call.error") &&
+      event.runId === "transport-endpoint"
+    ) {
       addresses.push(data.modelServerAddress);
     }
   });
@@ -503,6 +506,31 @@ it.each([false, true])(
       createOllamaStreamFn(target.baseUrl),
       retry ? "initial.example.test" : "answer.example.test",
     );
+  },
+);
+
+it.each([false, true])(
+  "reports the last attempted Ollama hop on failure (dispatched=%s)",
+  async (dispatched) => {
+    const target = {
+      ...model("ollama", "ollama", "fixture"),
+      baseUrl: "https://router.example.test",
+    };
+    upstream.guardedFetch.mockImplementation(
+      async (request: { onDispatch?: (origin: string) => void }) => {
+        if (dispatched) {
+          request.onDispatch?.("https://router.example.test");
+          request.onDispatch?.("https://inference.example.test:8443");
+        }
+        throw new Error("connection failed");
+      },
+    );
+    await expectRequestAddress(
+      target,
+      createOllamaStreamFn(target.baseUrl),
+      dispatched ? "inference.example.test" : undefined,
+    );
+    expect(upstream.guardedFetch).toHaveBeenCalledOnce();
   },
 );
 

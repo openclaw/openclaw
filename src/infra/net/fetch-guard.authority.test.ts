@@ -72,6 +72,46 @@ it.each([false, true])("checks inherited dispatch and redirects (%s)", async (de
   expect(events).toEqual([...dispatch, ...dispatch]);
 });
 
+it.each(["success", "failed", "refused"])(
+  "observes only initiated fetches without changing the %s outcome",
+  async (mode) => {
+    const onDispatch = vi.fn(() => {
+      throw new Error("observer failed");
+    });
+    const failure = new Error("connection failed");
+    if (mode === "failed") {
+      fetchImpl.mockImplementationOnce(() => {
+        throw failure;
+      });
+    }
+    const pending = request({
+      url: "https://public.example:8443/result?fixture=1",
+      onDispatch,
+      beforeRequest: () => {
+        if (mode === "refused") {
+          throw new Error("not sent");
+        }
+      },
+    });
+    if (mode === "success") {
+      const result = await pending;
+      try {
+        expect(await result.response.text()).toBe("ok");
+      } finally {
+        await result.release();
+      }
+    } else if (mode === "failed") {
+      await expect(pending).rejects.toBe(failure);
+    } else {
+      await expect(pending).rejects.toThrow("not sent");
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(mode === "refused" ? 0 : 1);
+    expect(onDispatch.mock.calls).toEqual(
+      mode === "refused" ? [] : [["https://public.example:8443"]],
+    );
+  },
+);
+
 it("releases closed callbacks without authorizing late requests", async () => {
   const release = createDeferred();
   const beforeRequest = () => expect.unreachable("closed scope must refuse before dispatch");

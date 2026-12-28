@@ -123,17 +123,22 @@ describe("buildGuardedModelFetch", () => {
 
   it.each([200, 400])("reports the responding endpoint after a redirect (%i)", async (status) => {
     const finalUrl = "https://answer.example.test/v1/responses";
-    fetchWithSsrFGuardMock.mockResolvedValue({
-      response: new Response("ok", { status }),
-      finalUrl,
-      release: async () => {},
-    });
+    fetchWithSsrFGuardMock.mockImplementation(
+      async (params: { onDispatch?: (origin: string) => void }) => {
+        params.onDispatch?.(new URL(model.baseUrl).origin);
+        params.onDispatch?.(new URL(finalUrl).origin);
+        return { response: new Response("ok", { status }), finalUrl, release: async () => {} };
+      },
+    );
     const onEndpoint = vi.fn();
     const response = await withModelTransportContext({ requestId: "redirect", onEndpoint }, () =>
       request(),
     );
     expect(await response.text()).toBe("ok");
-    expect(onEndpoint).toHaveBeenLastCalledWith(finalUrl);
+    expect(onEndpoint.mock.calls).toEqual([
+      [new URL(model.baseUrl).origin],
+      [new URL(finalUrl).origin],
+    ]);
   });
 
   it.each([
