@@ -436,7 +436,9 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
             !normalizeOptionalAccountId(accountId)
           ) {
-            return { cleared: false, unknownAccount: true };
+            throw new Error(
+              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Use an account ID from channels.whatsapp.accounts.`,
+            );
           }
           const cleared = await (
             await loadWhatsAppChannelRuntime()

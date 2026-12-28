@@ -400,34 +400,16 @@ describe("channel-auth", () => {
     );
   });
 
-  it.each([
-    ["gateway", "openclaw channels status --channel whatsapp --json"],
-    ["local", "openclaw channels list --json"],
-  ])("explains a %s logout refused for an unknown account", async (path, accounts) => {
-    const refused = { cleared: false, unknownAccount: true };
-    if (path === "gateway") {
-      mocks.callGateway.mockResolvedValue(refused);
-    } else {
-      unreachableGateway();
-      mocks.logoutAccount.mockResolvedValue(refused);
-    }
+  it("reports a refused local logout without claiming auth will be cleared", async () => {
+    unreachableGateway();
+    mocks.logoutAccount.mockRejectedValue(new Error("No account is configured."));
 
     await expect(
       runChannelLogout({ channel: "whatsapp", account: "客服" }, runtime),
-    ).rejects.toThrow(
-      `No whatsapp account "客服" is configured, so no saved auth was cleared. Run \`${accounts}\` to see account IDs.`,
+    ).rejects.toThrow("No account is configured.");
+    expect(runtime.log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("so trying local logout instead"),
     );
-    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("No saved auth"));
-    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("will clear auth"));
-  });
-
-  it("reports a completed logout whose plugin metadata also names an unknown account", async () => {
-    unreachableGateway();
-    mocks.logoutAccount.mockResolvedValue({ cleared: true, unknownAccount: true });
-
-    await runChannelLogout({ channel: "whatsapp", account: "acct-2" }, runtime);
-
-    expect(runtime.log).toHaveBeenLastCalledWith("Cleared saved auth for whatsapp/acct-2.");
   });
 
   it("does not report completion or clear local auth when remote logout fails", async () => {

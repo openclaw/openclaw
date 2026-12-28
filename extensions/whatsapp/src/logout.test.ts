@@ -138,7 +138,7 @@ describe("whatsapp plugin logout", () => {
       accountId,
       account,
       runtime,
-    });
+    }).catch((error: unknown) => (error as Error).message);
     const remaining = ["default", "work", "gongzuo"].filter((dir) =>
       fs.existsSync(path.join(oauthDir, "whatsapp", dir, "creds.json")),
     );
@@ -154,7 +154,7 @@ describe("whatsapp plugin logout", () => {
     "keeps the default account's credentials for unlisted account %j (default listed: %s)",
     async (accountId, listDefault) => {
       expect(await logout(accountId, listDefault)).toEqual({
-        result: { cleared: false, unknownAccount: true },
+        result: `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Use an account ID from channels.whatsapp.accounts.`,
         remaining: ["default", "work", "gongzuo"],
       });
     },
