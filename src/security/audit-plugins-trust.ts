@@ -382,12 +382,12 @@ export async function collectPluginsTrustFindings(params: {
       ).some(Boolean);
 
       // Keep existing directory-scoped suppressions separate from newly covered roots.
-      const addWarning = (count: number, location: string) => {
+      const addWarning = (checkId: string, count: number, location: string) => {
         if (!count) {
           return;
         }
         findings.push({
-          checkId: "plugins.extensions_no_allowlist",
+          checkId,
           severity: skillCommandsLikelyExposed ? "critical" : "warn",
           title: "Extensions exist but plugins.allow is not set",
           detail:
@@ -399,8 +399,9 @@ export async function collectPluginsTrustFindings(params: {
             "Set plugins.allow to an explicit list of plugin ids you trust. A non-empty plugins.allow also restricts bundled plugins; run 'openclaw plugins list --enabled --verbose' first and include the bundled plugin ids you want to keep enabled.",
         });
       };
-      addWarning(extensionCount, `under ${extensionsDir}`);
+      addWarning("plugins.extensions_no_allowlist", extensionCount, `under ${extensionsDir}`);
       addWarning(
+        "plugins.recorded_no_allowlist",
         roots.size - extensionCount,
         "in recorded install locations outside the extensions directory",
       );

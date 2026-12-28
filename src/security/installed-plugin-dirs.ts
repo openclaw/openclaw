@@ -21,7 +21,7 @@ function shouldIgnoreInstalledPluginDirName(name: string): boolean {
 export async function listInstalledPluginDirs(params: {
   env?: NodeJS.ProcessEnv;
   stateDir: string;
-  onReadError?: (error: unknown, source: "extensions" | "record") => void;
+  onReadError?: (error: unknown, source: "extensions" | "copy" | "record") => void;
 }) {
   const extensionsDir = path.join(params.stateDir, "extensions");
   const inventoryErrors = new Set<string>();
@@ -33,6 +33,7 @@ export async function listInstalledPluginDirs(params: {
     }
     return [];
   });
+  const listingFailed = inventoryErrors.size > 0;
   const pluginInstalls = await loadInstalledPluginIndexInstallRecords({
     stateDir: params.stateDir,
     env: params.env,
@@ -43,16 +44,27 @@ export async function listInstalledPluginDirs(params: {
     if (!location) {
       continue;
     }
+    let installPath: string | undefined;
     try {
-      const root = await fs.realpath(resolveUserPath(location, params.env));
+      installPath = resolveUserPath(location, params.env);
+      const root = await fs.realpath(installPath);
       if ((await fs.stat(root)).isDirectory()) {
         roots.set(root, { id, recorded: true });
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") {
+        const parent = installPath && path.dirname(installPath);
+        const copied =
+          parent &&
+          (path.relative(extensionsDir, parent) === "" ||
+            path.relative(await fs.realpath(extensionsDir).catch(() => extensionsDir), parent) ===
+              "");
+        if (copied && listingFailed) {
+          continue;
+        }
         inventoryErrors.add(`recorded plugin directory (${code ?? "read error"})`);
-        params.onReadError?.(error, "record");
+        params.onReadError?.(error, copied ? "copy" : "record");
       }
     }
   }

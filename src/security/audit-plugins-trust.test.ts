@@ -182,9 +182,12 @@ describe("security audit install metadata findings", () => {
             : { source: "path", sourcePath: root },
       });
       const trust = await runInstallMetadataAudit({}, stateDir);
-      expect(requireInstallFinding(trust, "plugins.extensions_no_allowlist").detail).toContain(
-        "Found 1 extension(s)",
-      );
+      expect(
+        requireInstallFinding(
+          trust,
+          layout === "copied" ? "plugins.extensions_no_allowlist" : "plugins.recorded_no_allowlist",
+        ).detail,
+      ).toContain("Found 1 extension(s)");
       expect(
         requireInstallFinding(
           trust,
@@ -512,6 +515,47 @@ describe("security audit install metadata findings", () => {
     expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain(name);
   });
 
+  it("keeps recorded no-allowlist findings active under copied suppressions", async () => {
+    const stateDir = await makeTmpDir("no-allowlist");
+    await fs.mkdir(path.join(stateDir, "extensions", "copy"), { recursive: true });
+    const linked = await makeTmpDir("external");
+    await writePluginIndexInstallRecords(stateDir, {
+      demo: { source: "path", sourcePath: linked },
+    });
+    const checkId = "plugins.extensions_no_allowlist";
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: { security: { audit: { suppressions: [{ checkId, reason: "accepted copy" }] } } },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(report.suppressedFindings?.filter((item) => item.checkId === checkId)).toHaveLength(1);
+    expect(
+      requireInstallFinding(report.findings, "plugins.recorded_no_allowlist").detail,
+    ).toContain("Found 1 extension(s)");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "coalesces a denied recorded copy with its extensions listing failure",
+    async () => {
+      const stateDir = await makeTmpDir("denied-copy");
+      const extensions = path.join(stateDir, "extensions");
+      const copy = path.join(extensions, "copied");
+      await fs.mkdir(copy, { recursive: true });
+      await writePluginIndexInstallRecords(stateDir, {
+        copied: { source: "path", installPath: copy },
+      });
+      await fs.chmod(extensions, 0);
+      try {
+        const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+        expect(deep.map((item) => item.checkId)).toEqual(["plugins.code_safety.scan_failed"]);
+      } finally {
+        await fs.chmod(extensions, 0o700);
+      }
+    },
+  );
+
   it("separates copied warnings from external roots in the selected home", async () => {
     const stateDir = await makeTmpDir("selected-state");
     const home = await makeTmpDir("selected-home");
@@ -531,7 +575,9 @@ describe("security audit install metadata findings", () => {
     });
     const params = { cfg: {}, stateDir, env, workspaceDir: path.join(home, "workspace") };
     const warnings = (await collectPluginsTrustFindings(params)).filter(
-      (item) => item.checkId === "plugins.extensions_no_allowlist",
+      (item) =>
+        item.checkId === "plugins.extensions_no_allowlist" ||
+        item.checkId === "plugins.recorded_no_allowlist",
     );
     expect(warnings).toHaveLength(2);
     expect(warnings.filter((item) => item.detail.includes(`under ${extensions}`))).toHaveLength(1);
@@ -659,7 +705,7 @@ describe("security audit install metadata findings", () => {
       "broken-link": { source: "path", sourcePath: root },
     });
     const trust = await runInstallMetadataAudit({}, stateDir);
-    expect(requireInstallFinding(trust, "plugins.extensions_no_allowlist").detail).toContain(
+    expect(requireInstallFinding(trust, "plugins.recorded_no_allowlist").detail).toContain(
       "Found 1 extension(s)",
     );
     expect(trust.map((item) => item.checkId)).not.toContain(

@@ -176,7 +176,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
     onReadError: (err, source) => {
       findings.push({
         checkId:
-          source === "extensions"
+          source !== "record"
             ? "plugins.code_safety.scan_failed"
             : "plugins.code_safety.recorded.scan_failed",
         severity: "warn",
