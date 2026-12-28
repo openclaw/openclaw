@@ -89,6 +89,9 @@ function providerFailure(
 }
 
 function isSshFailure(error: unknown): boolean {
+  if (error instanceof Error && "sshFailure" in error && "code" in error && error.code === 255) {
+    return true;
+  }
   return (
     error instanceof Error &&
     "code" in error &&

@@ -168,6 +168,23 @@ describe("remote skills refresh", () => {
     expect(session.runCommand).toHaveBeenCalledOnce();
     expect(session.uploadDirectory).not.toHaveBeenCalled();
   });
+  it("classifies a non-directory skills mount before listing without disclosing its path", async () => {
+    const { backend, session } = await createCommandCancellationFixture();
+    const cause = Object.assign(new Error("unsafe remote directory component: /private/skills"), {
+      code: 1,
+    });
+    session.runCommand.mockRejectedValueOnce(cause);
+    await expect(
+      backend.withDirectoryListing!(() => backend.runRemoteShellScript({ script: "true" })),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_WORKSPACE_COMPONENT",
+      cause,
+      message:
+        "Sandbox workspace preparation failed: unsafe remote directory component. Check the skills mount.",
+    });
+    expect(session.runCommand).toHaveBeenCalledOnce();
+    expect(session.uploadDirectory).not.toHaveBeenCalled();
+  });
   it("shares a refresh between resolution and enumeration but not concurrent listings", async () => {
     const { backend, session } = await createCommandCancellationFixture();
     const list = () =>

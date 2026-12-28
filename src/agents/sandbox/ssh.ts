@@ -183,32 +183,39 @@ function classifySshFailure(
   return "SANDBOX_SSH_CONNECTION";
 }
 
-function sshConnectionGuidance(stderr: Buffer): string {
+function sshConnectionReason(stderr: Buffer): SandboxBackendCommandResult["sshConnectionReason"] {
   const diagnostic = stderr.toString("utf8");
   if (
     /could not resolve hostname|name or service not known|temporary failure in name resolution|getaddrinfo failed/i.test(
       diagnostic,
     )
   ) {
-    return "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.";
+    return "dns";
   }
   if (/connection refused/i.test(diagnostic)) {
-    return "Sandbox SSH connection refused. Check the SSH service and configured port.";
+    return "refused";
   }
   if (
     /connection timed out|operation timed out|connection timeout|timed out during/i.test(diagnostic)
   ) {
-    return "Sandbox SSH connection timed out. Check host availability and firewall rules.";
+    return "timeout";
   }
   if (
     /no route to host|network is unreachable|host is unreachable|network unreachable/i.test(
       diagnostic,
     )
   ) {
-    return "Sandbox SSH destination unreachable. Check network connectivity and routing.";
+    return "routing";
   }
-  return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
+  return undefined;
 }
+
+const connectionGuidance = {
+  dns: "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
+  refused: "Sandbox SSH connection refused. Check the SSH service and configured port.",
+  timeout: "Sandbox SSH connection timed out. Check host availability and firewall rules.",
+  routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
+};
 
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
@@ -224,20 +231,33 @@ export async function runSshSandboxCommand(
         Buffer.isBuffer(cause.stderr)
       ) {
         const code = classifySshFailure(cause.stderr);
+        const reason = sshConnectionReason(cause.stderr);
         const messages = {
           SANDBOX_SSH_HOST_KEY:
             "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
           SANDBOX_SSH_IDENTITY: SSH_IDENTITY_REMEDY,
           SANDBOX_SSH_AUTH:
             "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-          SANDBOX_SSH_CONNECTION: sshConnectionGuidance(cause.stderr),
+          SANDBOX_SSH_CONNECTION: reason
+            ? connectionGuidance[reason]
+            : "Sandbox connection failed. Retry or ask the operator to check connectivity.",
         };
-        throw Object.assign(new Error(messages[code], { cause }), { code });
+        throw Object.assign(new Error(messages[code], { cause }), {
+          code: cause.code,
+          stdout: "stdout" in cause ? cause.stdout : undefined,
+          stderr: cause.stderr,
+          sshFailure: code,
+          sshConnectionReason: reason,
+        });
       }
       throw cause;
     });
   return result.code === 255
-    ? { ...result, sshFailure: classifySshFailure(result.stderr) }
+    ? {
+        ...result,
+        sshFailure: classifySshFailure(result.stderr),
+        sshConnectionReason: sshConnectionReason(result.stderr),
+      }
     : result;
 }
 

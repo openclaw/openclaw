@@ -63,7 +63,10 @@ it.skipIf(process.platform === "win32").each([
     expect(result.stderr.toString()).toBe("private.example: " + diagnostic);
     const bootstrap = runSshSandboxCommand({ session, remoteCommand: "true" });
     await expect(bootstrap).rejects.toMatchObject({
-      code: sshFailure,
+      code: 255,
+      sshFailure,
+      stdout: result.stdout,
+      stderr: result.stderr,
       cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
     });
     await expect(bootstrap).rejects.not.toThrow("private.example");
@@ -120,7 +123,11 @@ it.each([
   const params = { session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
     message,
-    code: "SANDBOX_SSH_CONNECTION",
+    code: 255,
+    sshFailure: "SANDBOX_SSH_CONNECTION",
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.from("private.example: " + reason),
+    sshConnectionReason: reason === "Connection timed out" ? "timeout" : "routing",
   });
   await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toMatchObject({
     code: 255,

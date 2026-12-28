@@ -29,6 +29,7 @@ export type SandboxBackendCommandParams = {
 
 export type SandboxBackendCommandResult = {
   /** SSH transport diagnosis, when available. Do not infer it from a guest exit code. */
+  sshConnectionReason?: "dns" | "refused" | "timeout" | "routing";
   sshFailure?:
     | "SANDBOX_SSH_IDENTITY"
     | "SANDBOX_SSH_AUTH"

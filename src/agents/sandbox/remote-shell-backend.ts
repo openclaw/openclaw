@@ -366,15 +366,21 @@ class RemoteShellSandboxBackendImpl {
       if (
         !signal?.aborted &&
         cause instanceof Error &&
-        cause.message.includes("unsafe remote directory symlink") &&
+        /unsafe remote directory (?:symlink|component):/.test(cause.message) &&
         !("code" in cause && typeof cause.code === "string")
       ) {
         throw Object.assign(
           new Error(
-            "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts.",
+            cause.message.includes("unsafe remote directory symlink:")
+              ? "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts."
+              : "Sandbox workspace preparation failed: unsafe remote directory component. Check the skills mount.",
             { cause },
           ),
-          { code: "SANDBOX_WORKSPACE_SYMLINK" },
+          {
+            code: cause.message.includes("unsafe remote directory symlink:")
+              ? "SANDBOX_WORKSPACE_SYMLINK"
+              : "SANDBOX_WORKSPACE_COMPONENT",
+          },
         );
       }
       throw cause;

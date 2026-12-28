@@ -362,6 +362,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
     ],
     [
+      "SANDBOX_WORKSPACE_COMPONENT",
+      "A non-directory blocks the materialized skills directory. Ask the operator to check the skills mount.",
+    ],
+    [
       "SANDBOX_WORKSPACE_SYMLINK",
       "A symlink blocks the materialized skills directory. Ask the operator to check the workspace mounts.",
     ],
@@ -898,6 +902,39 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["dns", "Sandbox SSH could not resolve the hostname. Check the configured host and DNS."],
+    ["refused", "Sandbox SSH connection refused. Check the SSH service and configured port."],
+    ["timeout", "Sandbox SSH connection timed out. Check host availability and firewall rules."],
+    ["routing", "Sandbox SSH destination unreachable. Check network connectivity and routing."],
+  ] as const)(
+    "redacts SSH %s during bootstrap and enumeration",
+    async (sshConnectionReason, message) => {
+      for (const bootstrap of [true, false]) {
+        const failure = {
+          code: 255,
+          sshFailure: "SANDBOX_SSH_CONNECTION" as const,
+          sshConnectionReason,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("private.example /secret"),
+        };
+        const socket = await connect({
+          resolveDirectoryReadPolicyPath: async () => {
+            if (bootstrap) {
+              throw Object.assign(new Error("private.example /secret"), failure);
+            }
+            return "/workspace/reports";
+          },
+          runShellCommand: async () => failure,
+        });
+        const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+        await expect(
+          fileRpc(socket, "readDirectory", "reports", { sandbox }),
+        ).rejects.toMatchObject({ code: -32603, message });
+        socket.close();
+      }
+    },
+  );
   it.each([
     [
       "Could not resolve hostname private.example: Name or service not known",

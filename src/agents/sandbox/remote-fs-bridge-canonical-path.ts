@@ -129,7 +129,10 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     allowFailure: true,
   });
   if (result.sshFailure) {
-    throw Object.assign(new Error("Sandbox connection failed"), { code: result.sshFailure });
+    throw Object.assign(new Error("Sandbox connection failed"), {
+      code: result.sshFailure,
+      sshConnectionReason: result.sshConnectionReason,
+    });
   }
   if (!isUtf8(result.stdout)) {
     throw new Error("Invalid UTF-8 directory identity");

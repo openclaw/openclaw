@@ -135,7 +135,7 @@ function directoryFailure(message: string, filePath: string): Error {
 
 function directoryCommandFailure(error: unknown, filePath: string): Error {
   if (error instanceof Error && "code" in error) {
-    switch (error.code) {
+    switch ("sshFailure" in error ? error.sshFailure : error.code) {
       case "SANDBOX_CONTAINER_ONLY":
         return directoryFailure("Sandbox path is container-only:", filePath);
       case "SANDBOX_OUTSIDE_ROOT":
@@ -189,6 +189,31 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           { cause: error },
         );
       case "SANDBOX_SSH_CONNECTION":
+        if ("sshConnectionReason" in error) {
+          switch (error.sshConnectionReason) {
+            case "dns":
+              return new Error(
+                "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
+                { cause: error },
+              );
+            case "refused":
+              return new Error(
+                "Sandbox SSH connection refused. Check the SSH service and configured port.",
+                { cause: error },
+              );
+            case "timeout":
+              return new Error(
+                "Sandbox SSH connection timed out. Check host availability and firewall rules.",
+                { cause: error },
+              );
+            case "routing":
+              return new Error(
+                "Sandbox SSH destination unreachable. Check network connectivity and routing.",
+                { cause: error },
+              );
+          }
+        }
+
         return new Error(
           "Sandbox connection failed. Retry or ask the operator to check connectivity.",
           { cause: error },
@@ -221,6 +246,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       case "SANDBOX_UNVERIFIED_RUNTIME":
         return new Error(
           "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
+          { cause: error },
+        );
+      case "SANDBOX_WORKSPACE_COMPONENT":
+        return new Error(
+          "A non-directory blocks the materialized skills directory. Ask the operator to check the skills mount.",
           { cause: error },
         );
       case "SANDBOX_WORKSPACE_SYMLINK":
@@ -771,7 +801,10 @@ export class CodexSandboxExecSession {
       });
     if (result.sshFailure) {
       throw directoryCommandFailure(
-        Object.assign(new Error("Sandbox connection failed"), { code: result.sshFailure }),
+        Object.assign(new Error("Sandbox connection failed"), {
+          code: result.sshFailure,
+          sshConnectionReason: result.sshConnectionReason,
+        }),
         filePath,
       );
     }
