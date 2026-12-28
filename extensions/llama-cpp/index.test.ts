@@ -1056,6 +1056,95 @@ describe("llama.cpp provider plugin", () => {
     expect(await fs.readFile(preset, "utf8")).toBe(original);
   });
 
+  it("accepts startup diagnostics before a single pinned native version record", async () => {
+    const version = `version: 1.1.0-dev (build ${assets.LLAMA_SERVER_BUILD}, commit ${assets.LLAMA_SERVER_COMMIT.slice(0, 9)})`;
+    const notice = "0.00.001.011 I using config file: llama.cpp/config.ini";
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    mocks.queryVersion.mockResolvedValueOnce([notice, version, "built with GNU"].join("\r\n"));
+    const opts = { ...fixture.options, mediaModalities: ["image" as const] };
+    expect((await createEmbedding(opts)).provider).toBeDefined();
+    for (const bad of [
+      version.replace(/commit \w+/u, "commit deadbeef0"),
+      "version: invalid\n" + version,
+      "info: " + version,
+    ]) {
+      mocks.queryVersion.mockResolvedValueOnce(notice + "\n" + bad);
+      await expect(createEmbedding(opts)).rejects.toMatchObject({
+        code: "UNSUPPORTED_EMBEDDING_MEDIA",
+      });
+    }
+  });
+
+  it("retires the live adapter on a native settings change but ignores chat preset edits", async () => {
+    const managed =
+      await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+    const dir = tempDirs.make("llama-generation-");
+    const preset = path.join(dir, "models.ini");
+    const config = path.join(dir, "llama.cpp", "config.ini");
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.args = ["--models-preset", preset];
+    service.env = { XDG_CONFIG_HOME: dir, APPDATA: dir };
+    await fs.mkdir(path.dirname(config), { recursive: true });
+    await fs.writeFile(config, "pooling = mean\n");
+    const chat = expectDefined(fixture.providerConfig.models[0], "chat");
+    await fs.writeFile(preset, `version = 1\n[${chat.id}]\nmodel = /chat.gguf\nctx-size = 2048\n`);
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const create = async () => {
+      mocks.prepareServer.mockImplementationOnce((params) =>
+        managed.prepareManagedLlamaServer({ ...params, embeddingSha256: undefined }),
+      );
+      return expectDefined(
+        (await createEmbedding({ ...fixture.options, mediaModalities: ["image"] })).provider,
+        "adapter",
+      );
+    };
+    const active = await create();
+    const before = await fs.readFile(preset, "utf8");
+    expect(before).toContain("model = /chat.gguf");
+    await fs.writeFile(
+      preset,
+      before.replace(
+        "model = /chat.gguf\nctx-size = 2048",
+        "model = /chat.gguf\n; unrelated edit\nctx-size = 4096",
+      ),
+    );
+    expect((await create()).weightsSha256).toBe(active.weightsSha256);
+    expect(await active.embed("still current")).toEqual([0.6, 0.8]);
+    await fs.writeFile(config, "pooling = last\n");
+    await expect(active.embed("after restart")).rejects.toThrow();
+    expect(active.weightsChanged?.aborted).toBe(true);
+    const next = await create();
+    expect(next.weightsSha256).not.toBe(active.weightsSha256);
+    expect(await next.embed("current")).toEqual([0.6, 0.8]);
+    await fs.writeFile(
+      preset,
+      (await fs.readFile(preset, "utf8")).replace(
+        "version = 1",
+        "version = 1\n[*]\nrope-freq-base = 8000",
+      ),
+    );
+    await expect(next.embedBatch(["after preset change"])).rejects.toThrow();
+    expect(next.weightsChanged?.aborted).toBe(true);
+  });
+
+  it("discards a response if the native config changed during inference", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const dir = tempDirs.make("llama-during-request-");
+    service.env = { XDG_CONFIG_HOME: dir, APPDATA: dir };
+    await fs.mkdir(path.join(dir, "llama.cpp"), { recursive: true });
+    const result = embeddingResult([1, 0], [[1, 0]]);
+    result.provider.embed = async () => {
+      await fs.writeFile(path.join(dir, "llama.cpp", "config.ini"), "pooling = last\n");
+      return [1, 0];
+    };
+    mocks.genericCreate.mockResolvedValueOnce(result);
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const { provider } = await createEmbedding({ ...fixture.options, mediaModalities: ["image"] });
+    const active = expectDefined(provider, "active");
+    await expect(active.embed("concurrent change")).rejects.toThrow("settings changed");
+    expect(active.weightsChanged?.aborted).toBe(true);
+  });
+
   it("separates the verified media bundle from legacy vectors and changed shared settings", async () => {
     const managed =
       await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");

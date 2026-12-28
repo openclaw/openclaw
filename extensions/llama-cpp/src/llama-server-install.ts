@@ -428,7 +428,11 @@ function queryServerVersion(command: string, signal?: AbortSignal): Promise<stri
 }
 
 export function validateServerVersionOutput(command: string, version: string): void {
-  const versionLine = version.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+  const records = version
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("version:"));
+  const versionLine = records.length === 1 ? (records[0] ?? "") : "";
   const match = versionLine.match(/^version: .+ \(build (\d+), commit ([a-f\d]{9})\)$/u);
   const build = match?.[1] ? Number(match[1]) : undefined;
   const commit = match?.[2];

@@ -39,6 +39,7 @@ import {
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
 import { lookupDirectIoDefault } from "./direct-io-default.js";
+import { embeddingPresetDigest } from "./embedding-media-admission.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -571,7 +572,7 @@ async function updatePreset(
     > = {
       embeddingWeightsChanged: digest ? revision.weights?.changed.signal : undefined,
       ...(params.embeddingProjectorPath
-        ? { embeddingPresetSha256: createHash("sha256").update(next).digest("hex") }
+        ? { embeddingPresetSha256: embeddingPresetDigest(next) }
         : {}),
     };
     if (chatModel.mode !== "configure" || !hasManagedLlamaCppDraft(next, chatModel.id)) {
@@ -647,7 +648,7 @@ export async function reconcileManagedLlamaServer(
         ? await fetchLocal({ url, timeoutMs, auditContext, body })
         : await fetchConfiguredLocalOriginWithSsrFGuard({
             url,
-            maxRedirects: 0,
+            maxRedirects: action === "reload" ? undefined : 0,
             capture: false,
             configuredLocalOriginBaseUrl: origin,
             policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
@@ -656,6 +657,7 @@ export async function reconcileManagedLlamaServer(
             auditContext,
             init: {
               method: unload ? "POST" : "GET",
+              mode: "same-origin",
               headers: {
                 ...params.configuredHeaders,
                 ...(params.authorization ? { authorization: params.authorization } : {}),

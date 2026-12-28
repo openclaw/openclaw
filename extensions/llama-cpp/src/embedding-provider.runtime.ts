@@ -83,7 +83,7 @@ async function prepareEmbeddingServer(
         "Local media embeddings require the managed loopback EmbeddingGemma 2 preset.",
       );
     }
-    launchSettings = await assertManagedMediaSettings(service, preset, cacheDir);
+    ({ launchSettings } = await assertManagedMediaSettings(service, preset, cacheDir));
     executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,
@@ -162,10 +162,38 @@ async function prepareEmbeddingServer(
         )
         .digest("hex")
     : undefined;
+  const service = provider.localService;
+  const settings = media ? new AbortController() : undefined;
+  const changed =
+    settings && server.embeddingWeightsChanged
+      ? AbortSignal.any([settings.signal, server.embeddingWeightsChanged])
+      : (settings?.signal ?? server.embeddingWeightsChanged);
+  const assertCurrent = async () => {
+    changed?.throwIfAborted();
+    if (settings && service && preset) {
+      try {
+        const current = await assertManagedMediaSettings(service, preset, cacheDir);
+        if (
+          current.launchSettings !== launchSettings ||
+          (server.embeddingPresetSha256 && current.presetSha256 !== server.embeddingPresetSha256)
+        ) {
+          throw new Error(
+            "Managed embedding settings changed. Refresh the embedding provider before retrying.",
+          );
+        }
+      } catch (error) {
+        settings.abort(error);
+        throw error;
+      }
+      changed?.throwIfAborted();
+    }
+  };
   return {
     media,
     sha256: bundle ?? (sha256 === pin ? undefined : sha256),
-    changed: server.embeddingWeightsChanged,
+    changed,
+    assertCurrent,
+    worker: server.embeddingWeightsChanged,
   };
 }
 
@@ -217,7 +245,7 @@ export async function createLlamaCppEmbeddingProvider(
                         apiKey,
                         configuredHeaders: Object.fromEntries(configuredHeaders),
                       },
-                      weights.changed,
+                      weights.worker,
                     )
                 : reconcileLocalService,
           },
@@ -271,7 +299,7 @@ export async function createLlamaCppEmbeddingProvider(
     operation: () => Promise<T>,
   ): Promise<T> => {
     const modelId = media ? LLAMA_CPP_EMBEDDING_MEDIA_ID : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
-    weights.changed?.throwIfAborted();
+    await weights.assertCurrent();
     try {
       const value = await operation();
       await refreshFacts(modelId);
@@ -281,7 +309,7 @@ export async function createLlamaCppEmbeddingProvider(
       await refreshFacts(modelId, failure.message);
       throw failure;
     } finally {
-      weights.changed?.throwIfAborted();
+      await weights.assertCurrent();
     }
   };
   const wrapped: EmbeddingProvider = {

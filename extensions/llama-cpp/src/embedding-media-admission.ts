@@ -3,12 +3,33 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, LLAMA_CPP_EMBEDDING_MEDIA_ID } from "./defaults.js";
 import { nativeLlamaConfigPaths } from "./direct-io-default.js";
 import {
   assertMediaSource,
   assertMediaSourceSettings,
+  readModelSections,
   mediaSourceError,
 } from "./llama-server-preset.js";
+
+export function embeddingPresetDigest(contents: string, native = false) {
+  const { header, sections } = readModelSections(contents);
+  const scopes = native
+    ? [header, sections.get("default"), sections.get("*")]
+    : [
+        header,
+        sections.get("*"),
+        sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID),
+        sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID),
+      ];
+  const settings = scopes.map((scope) =>
+    (scope ?? "")
+      .split(/\r\n?|\n/u)
+      .map((line) => line.split(/[;#]/u, 1)[0]?.trim())
+      .filter(Boolean),
+  );
+  return createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+}
 
 export async function assertManagedMediaSettings(
   service: NonNullable<ModelProviderConfig["localService"]>,
@@ -80,14 +101,17 @@ export async function assertManagedMediaSettings(
     });
     if (contents) {
       assertMediaSourceSettings(contents, native);
+      const digest = embeddingPresetDigest(contents, native);
       if (native) {
-        settings.update(JSON.stringify([config, contents]));
+        settings.update(JSON.stringify([config, digest]));
       }
+      return digest;
     }
+    return undefined;
   }
   for (const config of nativeLlamaConfigPaths(env, service.cwd)) {
     await checkFile(config, true);
   }
-  await checkFile(path.resolve(service.cwd ?? "", preset), false);
-  return settings.digest("hex");
+  const presetSha256 = await checkFile(path.resolve(service.cwd ?? "", preset), false);
+  return { launchSettings: settings.digest("hex"), presetSha256 };
 }

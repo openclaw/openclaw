@@ -445,6 +445,50 @@ describe("local service credential authority", () => {
     }
   });
 
+  it("keeps authenticated chat on the configured origin across a canonical reload redirect", async () => {
+    const { state, model } = fixture;
+    const calls: string[] = [];
+    state.onProbe = (req, res) => {
+      if (req.headers.authorization !== "Bearer chat-key") {
+        res.writeHead(401).end();
+        return true;
+      }
+      calls.push(req.url ?? "");
+      if (req.url === "/healthy") {
+        res.writeHead(302, { location: "/v1/models" }).end();
+      } else {
+        res.end();
+      }
+      return true;
+    };
+    const target = attachModelProviderRuntimePluginHandle(model, {
+      plugin: {
+        reconcileLocalService: async (ctx: {
+          [LOCAL_SERVICE_RECONCILE_FETCH]: LocalServiceReconcileFetch;
+        }) => {
+          const result = await ctx[LOCAL_SERVICE_RECONCILE_FETCH]({
+            url: new URL("/healthy", model.baseUrl).href,
+            timeoutMs: 2000,
+            auditContext: "canonical-reload",
+          });
+          try {
+            expect(result.response.status).toBe(200);
+          } finally {
+            await result.release();
+          }
+        },
+      },
+    } as never);
+    const response = await buildGuardedModelFetch(target)(model.baseUrl + "/chat/completions", {
+      method: "POST",
+      headers: headers("chat-key"),
+      body: "{}",
+    });
+    expect(await response.text()).toBe("ok");
+    expect(calls).toEqual(["/v1/models", "/healthy", "/v1/models"]);
+    expect(state.modelRequests).toBe(1);
+  });
+
   it("uses only matching configured headers when chat applies a pending reload", async () => {
     const { state, model } = fixture;
     const calls: IncomingMessage["headers"][] = [];

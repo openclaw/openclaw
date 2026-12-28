@@ -386,6 +386,30 @@ it.each(["127.0.0.1", "localhost"])("tracks revisions for %s origins", async (ho
   expect([first.state.reloads, second.state.reloads]).toEqual([1, 1]);
 });
 
+it("follows a canonical reload path on the same origin before acknowledging the preset", async () => {
+  await createPresetFixture("reload-redirect");
+  const { state, port, baseUrl } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  await prepareEmbedding(port);
+  await reconcileManagedLlamaServer({ baseUrl });
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect([state.reloads, state.inspections]).toEqual([1, 1]);
+});
+
+it("rejects foreign reload redirects without forwarding the configured header", async () => {
+  await createPresetFixture("reload-foreign");
+  const foreign = await createReloadServer();
+  const { port, baseUrl } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(302, { location: new URL("/models", foreign.baseUrl).href }).end();
+  });
+  await prepareEmbedding(port);
+  await expect(
+    reconcileManagedLlamaServer({ baseUrl, configuredHeaders: { "X-Access": "configured" } }),
+  ).rejects.toThrow(/redirect/i);
+  expect(foreign.state.inspections).toBe(0);
+});
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();

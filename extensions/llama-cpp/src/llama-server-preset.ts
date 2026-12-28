@@ -58,7 +58,7 @@ function normalizePresetName(name: string): string {
   return name.slice(0, colon + 1) + quantization.replace(/[a-z]/g, (char) => char.toUpperCase());
 }
 
-function readModelSections(contents: string) {
+export function readModelSections(contents: string) {
   const headers = [
     ...contents.matchAll(
       /(?<![^\r\n])\[[ \t]*([^\]]+)\][ \t]*(?:[;#][^\r\n]*)?(?:\r\n|\n|\r|(?![\s\S]))/g,

@@ -238,10 +238,10 @@ async function ensureProviderLocalServiceWithDiagnostics(
       beforeRequest: assertCurrent,
       signal: signal ?? undefined,
       capture: false,
-      maxRedirects: 0,
+      maxRedirects: body === undefined ? undefined : 0,
       timeoutMs,
       auditContext,
-      init: { method: body === undefined ? "GET" : "POST", headers, body },
+      init: { method: body === undefined ? "GET" : "POST", mode: "same-origin", headers, body },
     });
   };
   try {
