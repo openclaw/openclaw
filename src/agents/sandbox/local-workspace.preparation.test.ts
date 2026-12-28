@@ -50,6 +50,7 @@ const fixture = vi.hoisted(() => {
     owner,
     release,
     reuse: vi.fn<Projection["reuse"]>(),
+    settled: vi.fn<() => Promise<string | undefined>>(),
     prepare: vi.fn<Projection["prepare"]>(),
   };
 });
@@ -63,6 +64,7 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
     prepare: (beginCapture: () => void) => Promise<string>,
   ) => prepare(() => {}),
   reuseLocalWorkspaceProjection: () => fixture.reuse(),
+  readSettledLocalWorkspaceProjection: () => fixture.settled(),
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,
@@ -212,3 +214,40 @@ it.for([false, true])(
     }
   },
 );
+
+it("opens a settled projection before its check ends, and holds sandbox work until then", async () => {
+  const check = createDeferred<string>();
+  fixture.reuse.mockReturnValue(check.promise);
+  fixture.settled.mockResolvedValue("/projection/fixture");
+  const workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+    checkReuseInBackground: true,
+  });
+  expect(workspace!.workspaceDir).toBe("/projection/fixture");
+  const run = vi.fn(async () => "ran");
+  const work = workspace!.provision(run);
+  await new Promise(setImmediate);
+  expect(run).not.toHaveBeenCalled();
+  check.resolve("/projection/fixture");
+  await expect(work).resolves.toBe("ran");
+  workspace![Symbol.dispose]();
+});
+
+it("reports a failed background check to sandbox work", async () => {
+  fixture.reuse.mockRejectedValue(new Error("workspace conflict"));
+  fixture.settled.mockResolvedValue("/projection/fixture");
+  using workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+    checkReuseInBackground: true,
+  });
+  const run = vi.fn(async () => "ran");
+  await expect(workspace!.provision(run)).rejects.toThrow("workspace conflict");
+  await expect(workspace!.checkpoint()).rejects.toThrow("workspace conflict");
+  expect(run).not.toHaveBeenCalled();
+});

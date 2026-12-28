@@ -105,6 +105,7 @@ async function prepareSandboxWorkspaceSelection(
   guard?: WorkspaceStateGuard,
   operatorAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext),
   persistentExecution = false,
+  checkReuseInBackground = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
   params.assertCurrent?.();
@@ -123,6 +124,7 @@ async function prepareSandboxWorkspaceSelection(
             : (params.abortSignal ?? operatorAuthority?.signal),
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
+        checkReuseInBackground,
         assertHost: () => {
           if (persistentExecution || params.admittedRunContext) {
             guard?.assertHost?.();
@@ -236,6 +238,7 @@ async function resolveSandboxContextWithAuthority(
           guard,
           operatorAuthority,
           persistentExecution,
+          startInBackground && !ownedParams.skillsSnapshot?.librarySelections?.length,
         );
         const lifetime = new DisposableStack();
         let ownedByTurn = false;

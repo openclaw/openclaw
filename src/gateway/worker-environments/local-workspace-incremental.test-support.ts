@@ -212,6 +212,7 @@ export async function prepareSandboxCheckpointFixture(
   owner: LocalWorkspaceOwner & Partial<Disposable>,
   assertCurrent?: () => void,
   signal?: AbortSignal,
+  checkReuseInBackground?: boolean,
 ) {
   const projectionOwner = await import("./local-workspace-projection.js");
   const { prepareLocalSandboxWorkspace } = await import("../../agents/sandbox/local-workspace.js");
@@ -228,9 +229,36 @@ export async function prepareSandboxCheckpointFixture(
     sandbox: resolveSandboxConfigForAgent({}, owner.agentId),
     assertCurrent,
     signal,
+    checkReuseInBackground,
   });
   assert(projection, "Expected managed projection");
   return projection;
+}
+
+export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    await expectText(first.workspaceDir, "source.txt", "original\n");
+  }
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "host edit\n");
+  const lease = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const holder = workspaceStore.withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id },
+    async () => {
+      held.resolve();
+      await lease.promise;
+    },
+  );
+  await held.promise;
+  using sandbox = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  await expectText(sandbox.workspaceDir, "source.txt", "original\n");
+  const command = sandbox.provision(() =>
+    fs.readFile(path.join(sandbox.workspaceDir, "source.txt"), "utf8"),
+  );
+  lease.resolve();
+  await holder;
+  expect(await command).toBe("host edit\n");
 }
 
 export async function proveSharedSandboxCheckpoints(

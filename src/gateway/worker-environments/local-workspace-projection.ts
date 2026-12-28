@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { LocalWorkspacePausePhase, SandboxConfig } from "../../agents/sandbox/types.js";
@@ -414,6 +415,41 @@ export async function withSettledLocalWorkspacePath<T>(
         operation,
       )
     : await operation();
+}
+
+/** Returns the sandbox copy when only its unchanged check is left, without taking the workspace lease. */
+export async function readSettledLocalWorkspaceProjection(
+  owner: LocalWorkspaceOwner,
+): Promise<string | undefined> {
+  const context = captureWorktreeRunEndContext(owner.env ?? process.env);
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "localWorkspace.get", input: { id: owner.worktree.id } },
+    { context, current: true, live: true },
+  );
+  context.admission.assertCurrent();
+  owner.assertCurrent();
+  if (reply && (!reply.ok || reply.type !== "localWorkspace.get")) {
+    throw new Error("Unexpected local workspace lookup");
+  }
+  const row = reply?.row;
+  if (
+    !row?.baseline_ref ||
+    !row.tree_root_digest ||
+    row.pending_ref ||
+    row.journal_json ||
+    row.paused_runtimes_json ||
+    row.rejectedResult ||
+    row.session_id !== owner.sessionId ||
+    row.lifecycle_revision !== owner.lifecycleRevision
+  ) {
+    return undefined;
+  }
+  const projectionPath = await localWorkspaceProjectionPath(owner);
+  assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
+  const directory = await fs.lstat(projectionPath).catch(() => undefined);
+  owner.assertCurrent();
+  return directory?.isDirectory() ? projectionPath : undefined;
 }
 
 export function reuseLocalWorkspaceProjection(

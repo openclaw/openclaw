@@ -44,6 +44,7 @@ import {
   observeAcknowledgedUpdate,
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
+  proveBackgroundReuseCheck,
   proveHostAdmittedBuildInputs,
   proveIncrementalWorkspaceEdits,
   proveSandboxMutationCheckpoints,
@@ -182,6 +183,9 @@ it.each(["canonical", "projection"] as const)(
   "quarantines rejected checkpoints while allowing new agent work: %s",
   (target) => proveRejectedWorkspaceCheckpoint(owner, target),
 );
+
+it("opens a reused workspace before its check and shows host edits to the first command", () =>
+  proveBackgroundReuseCheck(owner));
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
 
