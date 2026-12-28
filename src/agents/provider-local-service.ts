@@ -508,8 +508,8 @@ async function probeHealth(
     });
     if (probe.origin && (guarded.response.status === 401 || guarded.response.status === 403)) {
       throw new LocalProbeAuthError(
-        separate
-          ? "For media indexing, put an authenticated localService.healthUrl on the same origin as baseUrl. Media credentials are not sent to another origin."
+        separate || URL.parse(guarded.finalUrl)?.origin !== probe.origin
+          ? "For media indexing, keep localService.healthUrl and its redirects on the same origin as baseUrl or use anonymous readiness. Media credentials are not sent to another origin."
           : "Local service readiness denied access. Check the configured provider credentials.",
       );
     }

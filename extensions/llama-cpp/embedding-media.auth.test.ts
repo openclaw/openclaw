@@ -4,6 +4,7 @@ import {
   replaceRuntimeAuthProfileStoreSnapshotsAsync,
 } from "openclaw/plugin-sdk/agent-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { LLAMA_CPP_PROVIDER_ID } from "./src/defaults.js";
@@ -17,6 +18,43 @@ const explicit = "Custom " + randomUUID();
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeAuthProfileStoreSnapshots();
+});
+
+it("opts a private media POST out of debug capture without dropping custom credentials", async () => {
+  const request = vi.spyOn(ssrf, "fetchWithSsrFGuard");
+  try {
+    let authorized = false;
+    await withServer(
+      (req, res) => {
+        req.resume();
+        authorized = req.headers["x-workspace-access"] === literal;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ embedding: [1, 0] }] }));
+      },
+      async (origin) => {
+        const provider: ModelProviderConfig = {
+          api: "openai-completions",
+          baseUrl: origin + "/v1",
+          localService: { command: "/fixture/llama-server" },
+          models: [],
+          headers: { "X-Workspace-Access": literal },
+        };
+        const media = embeddingMedia(["image"], provider, {
+          config: { models: { providers: { [LLAMA_CPP_PROVIDER_ID]: provider } } },
+          model: "local",
+        });
+        await media.embedBatch(
+          [{ text: "", parts: [{ type: "inline-data", mimeType: "image/png", data: "AA==" }] }],
+          undefined,
+          undefined,
+        );
+      },
+    );
+    expect(authorized).toBe(true);
+    expect(request.mock.calls.map(([options]) => options.capture)).toEqual([false]);
+  } finally {
+    request.mockRestore();
+  }
 });
 
 it.each([

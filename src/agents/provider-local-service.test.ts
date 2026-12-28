@@ -408,6 +408,36 @@ describe("provider local service", () => {
     }
   });
 
+  it("explains a denied cross-origin health redirect without blaming the API credential", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const other = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.writeHead(403).end();
+    });
+    const destination = baseUrl(await listen(other));
+    const api = http.createServer((_req, res) => {
+      res.writeHead(302, { location: destination }).end();
+    });
+    try {
+      const port = await listen(api);
+      const url = baseUrl(port);
+      const acquire = configuredAcquirer("local-probe", url, localService(port));
+      await expect(
+        acquire(
+          withOriginBoundLocalServiceHeaders({
+            providerId: "local-probe",
+            baseUrl: url,
+            headers: { "X-Workspace-Access": "private" },
+          }),
+        ),
+      ).rejects.toThrow("same origin");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.["x-workspace-access"]).toBeUndefined();
+    } finally {
+      await Promise.all([closeServer(api), closeServer(other)]);
+    }
+  });
+
   it("does not launch a second worker or disclose a bound credential on a denied separate probe", async () => {
     const seen: http.IncomingHttpHeaders[] = [];
     const server = http.createServer((req, res) => {

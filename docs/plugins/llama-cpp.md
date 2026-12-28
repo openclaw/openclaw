@@ -490,15 +490,15 @@ search, including keyword search, pauses until the index is rebuilt.
 
 ### Upgrading local embeddings
 
-EmbeddingGemma 2 Q8_0 (768 dimensions) defaults to text only.
-[Media indexing](/reference/memory-config#multimodal-memory) requires the current
-managed loopback preset (`openclaw models auth login --provider llama-cpp --method local`).
-Set `memory.search.multimodal.enabled: true` and `allowPartial: false` for a verified
-555 MB CPU projector. Partial mode stays text-only.
+EmbeddingGemma 2 Q8_0 (768 dimensions) defaults to text only, including partial mode.
+For [media](/reference/memory-config#multimodal-memory) (verified 555 MB CPU projector),
+use managed loopback (`openclaw models auth login --provider llama-cpp --method local`),
+`memory.search.multimodal.enabled: true` and `allowPartial: false`.
 
-Media indexing requires verified files. Move router-wide model and projector
-overrides (including `--mmproj-url` and `LLAMA_ARG_MMPROJ_URL`) and GPU options
-(`--device`, `--mmproj-device`) into individual chat presets, then restart the router.
+Move global model, projector (`--mmproj-url`, `LLAMA_ARG_MMPROJ_URL`) and GPU
+(`--device`, `--mmproj-device`) overrides into chat presets. Both embedding sections
+must inherit or explicitly match the original text `pooling`. Restart the router;
+if pooling changed, run `openclaw memory index --force`.
 
 Without `memory.search.local.modelPath`, existing and hand-written routers assume
 EmbeddingGemma 300M. Direct `--model` services require the loaded model's path

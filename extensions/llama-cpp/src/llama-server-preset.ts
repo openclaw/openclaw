@@ -91,6 +91,7 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_UBATCH: "ubatch-size",
   embeddings: "embedding",
   LLAMA_ARG_EMBEDDINGS: "embedding",
+  LLAMA_ARG_POOLING: "pooling",
   LLAMA_ARG_MMPROJ: "mmproj",
   mm: "mmproj",
   mmdev: "mmproj-device",
@@ -627,8 +628,30 @@ export function assertMediaSource(
   }
 }
 
+function assertSharedPooling(sections: Map<string, string>) {
+  const pooling = (id: string) =>
+    new Set(
+      [...(sections.get(id) ?? "").matchAll(PRESET_SETTING_PATTERN)]
+        .filter(([, key = ""]) => (PRESET_KEY_ALIASES[key] ?? key) === "pooling")
+        .map((match) => match[3]?.trim()),
+    );
+  const text = pooling(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
+  const media = pooling(LLAMA_CPP_EMBEDDING_MEDIA_ID);
+  if (text.size !== media.size || new Set([...text, ...media]).size > 1) {
+    throw Object.assign(
+      new Error(
+        "Use the same pooling setting for text and media embeddings. Remove per-model overrides to inherit a common setting or set both to the original text pooling, then restart the router. Rebuild the index if pooling changed.",
+      ),
+      { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+    );
+  }
+}
+
 export function assertMediaSourceSettings(contents: string, native: boolean) {
   const { header, sections } = readModelSections(contents);
+  if (!native) {
+    assertSharedPooling(sections);
+  }
   const scopes = native
     ? [sections.get("*"), sections.get("default") ?? header]
     : [sections.get("*"), sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID)];

@@ -130,6 +130,34 @@ it("adds an on-demand media route without changing the existing text preset", ()
   ).toThrow(/embeddinggemma-2-media.*conflicts.*different ID.*turn off media indexing/u);
 });
 
+it.each([
+  ["pooling = last", "pooling = mean"],
+  ["LLAMA_ARG_POOLING = last", ""],
+  ["", "pooling = mean"],
+  ["pooling = last\nLLAMA_ARG_POOLING = mean", "pooling = last"],
+])("rejects ambiguous or incompatible embedding pooling (%s / %s)", (text, media) => {
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const existing = refreshEmbedding(undefined, options)
+    .replace(EMBEDDING, `${EMBEDDING}\n${text}`)
+    .replace("[embeddinggemma-2-media]", `[embeddinggemma-2-media]\n${media}`);
+  expect(() => refreshEmbedding(existing, options)).toThrow(/pooling.*text.*media/u);
+  expect(refreshEmbedding(existing)).toContain(`${EMBEDDING}\n${text}`);
+});
+
+it("keeps matching and shared pooling while ignoring unrelated chat settings", () => {
+  const options = {
+    embeddingProjectorPath: "/models/media.gguf",
+    chatModel: { mode: "preserve" },
+  } as const;
+  const shared = "version = 1\n[*]\npooling = mean\n\n[chat]\npooling = cls\n";
+  const preset = refreshEmbedding(shared, options);
+  expect(preset).toContain(shared);
+  const matching = preset
+    .replace(EMBEDDING, `${EMBEDDING}\npooling = last # same`)
+    .replace("[embeddinggemma-2-media]", "[embeddinggemma-2-media]\nLLAMA_ARG_POOLING = last");
+  expect(refreshEmbedding(matching, options)).toBe(matching);
+});
+
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",

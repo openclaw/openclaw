@@ -988,6 +988,30 @@ describe("llama.cpp provider plugin", () => {
     }
   });
 
+  it("refuses incompatible pooling before preparing a media worker or promising text reuse", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const preset = path.join(tempDirs.make("llama-media-pooling-"), "models.ini");
+    const original = [
+      "[embeddinggemma-300m-qat-q8_0]",
+      "pooling = last",
+      "[embeddinggemma-2-media]",
+      "; OpenClaw managed media embeddings",
+      "pooling = mean",
+    ].join("\r\n");
+    await fs.writeFile(preset, original);
+    service.args = ["--models-preset", preset];
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_EMBEDDING_MEDIA",
+      message: expect.stringMatching(/pooling.*text.*media/u),
+    });
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+    expect(await fs.readFile(preset, "utf8")).toBe(original);
+  });
+
   it("keeps per-chat sources and text-only router settings out of media admission", async () => {
     const service = expectDefined(fixture.providerConfig.localService, "local service");
     const preset = path.join(tempDirs.make("llama-media-chat-"), "models.ini");

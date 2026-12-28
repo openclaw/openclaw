@@ -180,6 +180,7 @@ export function embeddingMedia(
         signal,
         policy,
         maxRedirects: 0,
+        capture: false,
         auditContext: "embedding-provider:llama-cpp",
       });
       try {
