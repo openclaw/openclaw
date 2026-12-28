@@ -655,8 +655,7 @@ function buildFailureAlertPayload(params: {
         })
       : undefined;
   const detailLines =
-    params.route.mode === "webhook" &&
-    params.failureNotificationDetail?.kind !== "creator-channel-missing"
+    params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
@@ -1087,17 +1086,8 @@ function maybeEmitFailureAlert(
     retry = notification === "retry";
   }
   const job = cronNotificationJob(params.job);
-  const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
-    kind: "failure-alert",
-    ...(plainOnly || retry ? { plainOnly: true as const } : {}),
-    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
-    ...(params.hadPotentialSideEffects
-      ? { plainFallback: "route" as const }
-      : creatorChannelMissing && !retry
-        ? { plainFallback: "owner" as const }
-        : {}),
-    job,
-    payload: buildFailureAlertPayload({
+  const payloadFor = (route: ResolvedFailureAlert) =>
+    buildFailureAlertPayload({
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
@@ -1105,12 +1095,19 @@ function maybeEmitFailureAlert(
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
-      route: alertConfig,
+      route,
       status: params.status,
       oneTimeRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
-    }),
+    });
+  const payload = payloadFor(alertConfig);
+  const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
+    kind: "failure-alert",
+    ...(plainOnly || retry ? { plainOnly: true as const } : {}),
+    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
+    job,
+    payload,
     runAtMs: params.runAtMs,
     route: alertConfig,
   };
@@ -1131,7 +1128,13 @@ function maybeEmitFailureAlert(
     return;
   }
   if (params.hadPotentialSideEffects) {
+    alert.plainFallback = "route";
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+  } else if (creatorChannelMissing && !retry) {
+    alert.plainFallback = {
+      owner:
+        alertConfig.mode === "webhook" ? payloadFor({ ...alertConfig, mode: "announce" }) : payload,
+    };
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !retry) {
     params.deferredNotifications.push({

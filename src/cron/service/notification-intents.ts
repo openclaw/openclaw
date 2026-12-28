@@ -142,7 +142,7 @@ type CronFailureAlertNotification = {
   kind: "failure-alert";
   skipRepairAfterPost?: true;
   plainOnly?: true;
-  plainFallback?: "owner" | "route";
+  plainFallback?: "route" | { owner: ReplyPayload };
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

@@ -1396,6 +1396,32 @@ describe("CronService failure alerts", () => {
       }),
   );
 
+  it("keeps failure webhook diagnostics out of the creator’s fallback notice", () =>
+    withAlerts(async ({ sendCronFailureAlert, enqueueSessionEvent, addJob, runJob }) => {
+      const job = await addJob("webhook report", {
+        agentId: "main",
+        owner: { agentId: "main", sessionKey: "agent:main:owner" },
+        failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: privateError,
+        ...cronScriptFailureMetadata("payload", "creator_channel_missing"),
+      });
+      const alert = alertCallArg(sendCronFailureAlert);
+      expect(alert.text).toContain(privateError);
+      await alert.onDeliverySettled({ status: "not-delivered", delivered: false });
+      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("original chat"),
+        expect.objectContaining({
+          sessionKey: "agent:main:owner",
+          deliver: false,
+          plainOnly: true,
+        }),
+      );
+      expect(enqueueSessionEvent.mock.calls[0]?.[0]).not.toContain(privateError);
+    }));
+
   it("explains how to restart a one-time job after restoring the creator channel", () =>
     withAlerts(async ({ cron, sendCronFailureAlert, addJob, runJob }) => {
       const job = await addJob("one reminder", {
