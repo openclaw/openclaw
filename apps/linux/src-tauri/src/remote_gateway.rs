@@ -26,6 +26,18 @@ impl Drop for SshTunnel {
     }
 }
 
+impl SshTunnel {
+    /// OpenSSH logs every refused forward. An unread pipe eventually blocks it,
+    /// which stalls forwarding while the process still looks alive.
+    fn discard_diagnostics(&mut self) {
+        if let Some(mut pipe) = self.child.stderr.take() {
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TunnelRoute {
     pub id: u64,
@@ -1107,6 +1119,7 @@ pub(crate) fn start_tunnel(
         if TcpStream::connect_timeout(&local_address, Duration::from_millis(150)).is_ok() {
             let url = Url::parse(&format!("ws://127.0.0.1:{local_port}"))
                 .map_err(|_| "Could not construct local SSH tunnel URL.".to_string())?;
+            tunnel.discard_diagnostics();
             return Ok((tunnel, url));
         }
         if Instant::now() >= deadline {
@@ -2181,5 +2194,30 @@ mod tests {
         );
         assert_eq!(restored.remote_port, Some(19789));
         fs::remove_dir_all(path.parent().unwrap()).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tunnel_keeps_running_after_more_diagnostics_than_a_pipe_holds() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "head -c 1000000 /dev/zero >&2; exit 7"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut tunnel = SshTunnel { child };
+        tunnel.discard_diagnostics();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let exit = loop {
+            let exit = tunnel.child.try_wait().unwrap();
+            if exit.is_some() || Instant::now() >= deadline {
+                break exit;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            exit.and_then(|exit| exit.code()),
+            Some(7),
+            "tunnel blocked on unread diagnostics"
+        );
     }
 }
