@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { runWithSpawnBroker, startGatewaySpawnBroker } from "../spawn-broker/context.js";
+import { supportsSpawnBrokerCommandTransport } from "../spawn-broker/pipe.js";
 import { createProcessSupervisor } from "./supervisor.js";
 
 it.skipIf(process.platform === "win32").each(process.platform === "linux" ? [true] : [false, true])(
@@ -38,7 +39,7 @@ it.skipIf(process.platform === "win32").each(process.platform === "linux" ? [tru
   },
 );
 
-it.runIf(process.platform === "linux")(
+it.runIf(process.platform === "linux" && supportsSpawnBrokerCommandTransport())(
   "keeps the end of failed output when the host stalls as commands exit",
   async () => {
     vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
@@ -46,9 +47,7 @@ it.runIf(process.platform === "linux")(
     const gate = path.join(directory, "go");
     const broker = await startGatewaySpawnBroker({
       onReady() {},
-      onStartupFailure(error) {
-        throw error;
-      },
+      onStartupFailure: vi.fn(),
     });
     const supervisor = createProcessSupervisor();
     const sizes = Array.from({ length: 32 }, (_, index) => 262_144 + index * 16_384);

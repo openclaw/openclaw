@@ -5,7 +5,11 @@ import type { SpawnInput, SpawnProcessAdapter } from "./types.js";
 
 type RootExit = Awaited<ReturnType<SpawnProcessAdapter["wait"]>>;
 
-export function createExecRootCompletion(input: SpawnInput, isCancelled: () => boolean) {
+export function createExecRootCompletion(
+  input: SpawnInput,
+  isCancelled: () => boolean,
+  onRootExit: () => void,
+) {
   if (
     input.executionIntent !== "agent-tool" ||
     input.mode !== "child" ||
@@ -29,6 +33,7 @@ export function createExecRootCompletion(input: SpawnInput, isCancelled: () => b
     wait: async (adapter: SpawnProcessAdapter) => {
       adapter.onExit?.((code, signal) => {
         rootExit = { code, signal };
+        onRootExit();
         drain.onExit();
       });
       try {

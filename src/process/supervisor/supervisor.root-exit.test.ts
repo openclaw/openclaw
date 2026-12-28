@@ -25,6 +25,7 @@ it
       argv: ["synthetic-command"],
       executionIntent: scenario === "internal" ? "gateway-internal" : "agent-tool",
       ...(scenario === "external" ? { cleanupOwnership: "external" } : {}),
+      ...(scenario === "complete" ? { noOutputTimeoutMs: 200 } : {}),
     });
     const settled = vi.fn();
     void run.wait().then(settled);
@@ -45,7 +46,11 @@ it
       await vi.advanceTimersByTimeAsync(251);
       if (scenario === "complete") {
         expect(settled).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ exitCode: 7, stdout: "done\none\ntwo\ntail\n" }),
+          expect.objectContaining({
+            exitCode: 7,
+            reason: "exit",
+            stdout: "done\none\ntwo\ntail\n",
+          }),
         );
         const activity = run.activity.lastOutputAtMs;
         adapter.emitStdout("late\n");
@@ -75,6 +80,7 @@ it.skipIf(process.platform === "win32")(
       mode: "child",
       argv: ["synthetic-command"],
       executionIntent: "agent-tool",
+      timeoutMs: 500,
     });
     const settled = vi.fn();
     void run.wait().then(settled);
@@ -84,7 +90,10 @@ it.skipIf(process.platform === "win32")(
         adapter.emitStdout("tick\n");
         await vi.advanceTimersByTimeAsync(50);
       }
-      expect(settled).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ exitCode: 0, reason: "exit", timedOut: false }),
+      );
+      expect(adapter.killMock).not.toHaveBeenCalled();
     } finally {
       adapter.settle(0);
       await run.wait();

@@ -271,6 +271,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const durationMs = resolveOptionalIntegerOption(asPositiveFiniteNumber(value), { min: 1 });
       let deadlineMs: number | null = null;
       let timer: ReturnType<typeof setProcessTimeout> | undefined;
+      let cleared = false;
       const schedule = (remainingMs: number, deadline: number) => {
         const cappedIntervalMs = resolveTimerTimeoutMs(remainingMs, 1);
         timer = setProcessTimeout(() => {
@@ -290,19 +291,30 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return deadlineMs;
         },
         reset: () => {
-          if (!durationMs || resultSettled) {
+          if (!durationMs || cleared) {
             return;
           }
           timer?.clear();
           deadlineMs = performance.now() + durationMs;
           schedule(durationMs, deadlineMs);
         },
-        clear: () => timer?.clear(),
+        clear: () => {
+          cleared = true;
+          timer?.clear();
+        },
       };
     };
     const overallDeadline = createDeadline("overall-timeout", input.timeoutMs);
     const outputDeadline = createDeadline("no-output-timeout", input.noOutputTimeoutMs);
-    const rootCompletion = createExecRootCompletion(input, () => forcedReason !== null);
+    const clearDeadlines = () => {
+      overallDeadline.clear();
+      outputDeadline.clear();
+    };
+    const rootCompletion = createExecRootCompletion(
+      input,
+      () => forcedReason !== null,
+      clearDeadlines,
+    );
     const touchOutput = () => {
       rootCompletion.onOutput();
       lastOutputAtMs = Date.now();
@@ -311,8 +323,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     const settleResult = (adapter?: SpawnProcessAdapter) => {
       resultSettled = true;
       outputCompletion.resolve();
-      overallDeadline.clear();
-      outputDeadline.clear();
+      clearDeadlines();
       detachOutput();
       if (cleanupSettled) {
         adapter?.dispose();
