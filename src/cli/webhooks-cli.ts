@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { parseAccountSelector } from "../commands/channels/account-selector.js";
 import { danger } from "../globals.js";
 import { type GmailRunOptions, runGmailService, runGmailSetup } from "../hooks/gmail-ops.js";
 import {
@@ -120,7 +121,7 @@ export function registerWebhooksCli(program: Command) {
         "after",
         "\nGog v0.48.0 supports child-only token environment sources. Older Gog keeps working with a warning. Interactive setup/run can offer eligible Homebrew upgrades; restart existing watchers after upgrading.",
       )
-      .option("--account <email>", "Gmail account to watch")
+      .option("--account <email>", "Gmail account to watch", parseAccountSelector)
       .option("--topic <topic>", "Pub/Sub topic path (projects/.../topics/..)"),
   ).action(async (opts) => {
     try {

@@ -1,11 +1,15 @@
-import { isDeepStrictEqual } from "node:util";
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { sameSshDestination } from "../config/ssh-machine-credentials.js";
 import { resolveSshNodeCommands } from "../gateway/node-command-policy.js";
 import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import * as execHostShared from "./bash-tools.exec-host-shared.js";
-import type { ExecMachine } from "./bash-tools.exec-ssh.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import {
+  resolveSshMachineCredentials,
+  sshMachineFromConfig,
+  type ExecMachine,
+} from "./ssh-machine-credentials.js";
+import { describeMissingSshAccess, resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 export type NodeGatewayDispatchAuthority =
   | "current-policy"
@@ -19,6 +23,31 @@ export type NodeGatewayPolicyCheckpoint = {
   askFallback: ExecSecurity;
 };
 
+export function resolveCurrentSshMachine(params: {
+  machine: ExecMachine;
+  agentId?: string;
+}): ExecMachine {
+  const { name, settings } = params.machine;
+  const config = readRuntimeConfig();
+  const current = resolveAgentSshNodes(config, params.agentId)?.[name];
+  if (
+    !current ||
+    !sameSshDestination(current, settings) ||
+    !resolveSshNodeCommands(config).includes("system.run")
+  ) {
+    throw execHostShared.execDeniedError(
+      [
+        "exec denied: SSH destination or command access changed",
+        describeMissingSshAccess(config, params.agentId),
+      ]
+        .filter(Boolean)
+        .join(". "),
+      { deniedReason: "ssh-access-changed" },
+    );
+  }
+  return sshMachineFromConfig(config, name, current);
+}
+
 export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
   request: ExecuteNodeHostCommandParams;
   machine?: ExecMachine;
@@ -27,16 +56,9 @@ export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
   fallbackPolicy?: NodeGatewayPolicyCheckpoint;
 }): Promise<void> {
   if (params.machine) {
-    const config = readRuntimeConfig();
-    const current = resolveAgentSshNodes(config, params.request.agentId)?.[params.machine.name];
-    if (
-      !isDeepStrictEqual(current, params.machine.settings) ||
-      !resolveSshNodeCommands(config).includes("system.run")
-    ) {
-      throw execHostShared.execDeniedError(
-        "exec denied: SSH destination or command access changed",
-      );
-    }
+    resolveSshMachineCredentials(
+      resolveCurrentSshMachine({ machine: params.machine, agentId: params.request.agentId }),
+    );
   }
   if (params.request.bypassHostApprovalFloors) {
     return;

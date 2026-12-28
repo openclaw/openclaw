@@ -1,39 +1,30 @@
 import type { messagingApi } from "@line/bot-sdk";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
-  collectErrorGraphCandidates,
-  extractErrorCode,
-  readErrorName,
-} from "openclaw/plugin-sdk/error-runtime";
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
+import { chunkText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
-import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
-import {
-  applyLineQuoteToken,
-  canCarryLineQuoteToken,
-  reportLineQuoteCarrierMissing,
-  resolveLineQuoteToken,
-} from "./quote-tokens.js";
+import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
+import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
-import {
-  explainLineRefusal,
-  findLineHttpError,
-  resolveLineNonDispatchRetryable,
-} from "./send-retry.js";
+import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
   createFlexMessage,
   createLocationMessage,
 } from "./template-messages.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
@@ -42,39 +33,6 @@ type LineAutoReplyDeliveryResult =
 
 function toLineDeliveryError(error: unknown): Error {
   return error instanceof Error ? error : new Error("LINE message send failed", { cause: error });
-}
-
-function canFallbackAfterLineReplyFailure(error: unknown): boolean {
-  const httpError = findLineHttpError(error);
-  if (httpError) {
-    return httpError.status >= 400 && httpError.status < 500 && httpError.status !== 408;
-  }
-
-  const candidates = collectErrorGraphCandidates(error, (candidate) => [
-    candidate.cause,
-    candidate.error,
-  ]);
-  if (
-    candidates.some(
-      (candidate) =>
-        readErrorName(candidate) === "AbortError" ||
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "ambiguous",
-    )
-  ) {
-    return false;
-  }
-  if (
-    candidates.some(
-      (candidate) =>
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "pre-connect",
-    )
-  ) {
-    return true;
-  }
-
-  return !candidates.some(
-    (candidate) => candidate instanceof TypeError && candidate.message === "fetch failed",
-  );
 }
 
 function markLineVisibleDeliveryError(error: unknown): Error {
@@ -92,101 +50,12 @@ export async function deliverLineAutoReply(params: {
   accountId?: string;
   cfg: OpenClawConfig;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  textLimit: number;
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
-  const { payload, lineData, replyToken, accountId, to, textLimit } = params;
+  const { payload, lineData, replyToken, accountId, to } = params;
+  const textLimit = resolveLineTextLimit(params);
   let replyTokenUsed = params.replyTokenUsed;
   let visibleReplySent = false;
-
-  const sendVisible = async <T>(send: () => Promise<T>): Promise<T> => {
-    try {
-      const result = await send();
-      visibleReplySent = true;
-      return result;
-    } catch (error) {
-      if (isChannelPartialDeliveryError(error)) {
-        visibleReplySent = true;
-      }
-      if (visibleReplySent) {
-        throw markLineVisibleDeliveryError(error);
-      }
-      throw error;
-    }
-  };
-  const replyVisible: typeof replyMessageLine = (...args) =>
-    sendVisible(() => replyMessageLine(...args));
-  const failedPushSegments = new WeakMap<
-    object,
-    {
-      allowFailedBatchTextRecovery: boolean;
-      failedBatch: messagingApi.Message[];
-      unattemptedTail: messagingApi.Message[];
-    }
-  >();
-  const pushLineMessages = async (
-    messages: readonly messagingApi.Message[],
-    allowFailedBatchTextRecovery: boolean,
-    externalTail: messagingApi.Message[] = [],
-  ): Promise<void> => {
-    for (let i = 0; i < messages.length; i += 5) {
-      const batch = messages.slice(i, i + 5);
-      try {
-        await sendVisible(() =>
-          pushMessagesLine(to, batch, {
-            cfg: params.cfg,
-            accountId,
-          }),
-        );
-      } catch (error) {
-        if (!isChannelPartialDeliveryError(error) && typeof error === "object" && error !== null) {
-          failedPushSegments.set(error, {
-            allowFailedBatchTextRecovery,
-            failedBatch: batch,
-            unattemptedTail: [...messages.slice(i + batch.length), ...externalTail],
-          });
-        }
-        throw error;
-      }
-    }
-  };
-
-  const sendLineMessages = async (
-    messages: readonly messagingApi.Message[],
-    allowReplyToken: boolean,
-  ): Promise<void> => {
-    if (messages.length === 0) {
-      return;
-    }
-
-    let remaining = messages;
-    if (allowReplyToken && replyToken && !replyTokenUsed) {
-      const replyBatch = remaining.slice(0, 5);
-      try {
-        await replyVisible(replyToken, replyBatch, {
-          cfg: params.cfg,
-          accountId,
-        });
-      } catch (err) {
-        if (isChannelPartialDeliveryError(err) || !canFallbackAfterLineReplyFailure(err)) {
-          throw err;
-        }
-        params.onReplyError?.(err);
-        await pushLineMessages(
-          replyBatch,
-          findLineHttpError(err)?.status === 400,
-          remaining.slice(replyBatch.length),
-        );
-      } finally {
-        replyTokenUsed = true;
-      }
-      remaining = remaining.slice(replyBatch.length);
-    }
-
-    if (remaining.length > 0) {
-      await pushLineMessages(remaining, true);
-    }
-  };
 
   const richMessages: messagingApi.Message[] = [];
   const quickReplyItems: LineQuickReplyItem[] = lineData.quickReplyItems?.length
@@ -195,8 +64,7 @@ export async function deliverLineAutoReply(params: {
         label,
         action: { type: "command", command: label },
       }));
-  const quickReplyLabels = quickReplyItems.map((item) => item.label);
-  const hasQuickReplies = quickReplyItems.length > 0;
+  const quickReply = quickReplyItems.length ? createLineQuickReply(quickReplyItems) : undefined;
 
   if (lineData.flexMessage) {
     richMessages.push(
@@ -214,8 +82,9 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  if (lineData.location) {
-    richMessages.push(createLocationMessage(lineData.location));
+  const location = lineData.location ? createLocationMessage(lineData.location) : undefined;
+  if (location) {
+    richMessages.push(location);
   }
 
   const visibleText = payload.text ? sanitizeAssistantVisibleText(payload.text) : "";
@@ -225,7 +94,7 @@ export async function deliverLineAutoReply(params: {
     (segment) =>
       segment.type === "flex"
         ? [createFlexMessage(segment.message.altText, segment.message.contents)]
-        : chunkLineText(segment, textLimit, chunkMarkdownText).map(({ text }) => ({
+        : chunkLineText(segment, textLimit, chunkText).map(({ text }) => ({
             type: "text" as const,
             text,
           })),
@@ -251,31 +120,24 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  const inlineMarkdown =
-    hasQuickReplies && !markdownMessages.some((message) => message.type === "text");
+  const inlineMarkdown = quickReply && !markdownMessages.some((message) => message.type === "text");
   const textMessages: messagingApi.Message[] = inlineMarkdown ? [] : markdownMessages;
   const richMediaMessages = [
     ...richMessages,
     ...(inlineMarkdown ? markdownMessages : []),
     ...mediaMessages,
   ];
-  if (hasQuickReplies && textMessages.length === 0 && richMediaMessages.length === 0) {
-    textMessages.push({
-      type: "text",
-      text: buildLineQuickReplyFallbackText(quickReplyLabels),
-    });
+  if (quickReply && textMessages.length === 0 && richMediaMessages.length === 0) {
+    textMessages.push(...buildLineQuickReplyFallbackMessages(quickReply, textLimit));
   }
-  if (hasQuickReplies) {
+  if (quickReply) {
     const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
     const lastIndex = targetMessages.length - 1;
     const target = expectDefined(targetMessages[lastIndex], "last LINE auto-reply message");
-    targetMessages[lastIndex] = {
-      ...target,
-      quickReply: createLineQuickReply(quickReplyItems),
-    };
+    target.quickReply = quickReply;
   }
 
-  const ordered = hasQuickReplies
+  const ordered = quickReply
     ? [...richMediaMessages, ...textMessages]
     : [...textMessages, ...richMediaMessages];
   const replyQuoteToken = resolveLineQuoteToken({
@@ -284,52 +146,60 @@ export async function deliverLineAutoReply(params: {
     chatId: to,
     messageId: payload.replyToId,
   });
-  if (replyQuoteToken && !ordered.some(canCarryLineQuoteToken)) {
-    reportLineQuoteCarrierMissing(to);
-  }
-  const messages = applyLineQuoteToken(ordered, replyQuoteToken);
+  let pending = applyLineQuoteToken(ordered, replyQuoteToken, {
+    chatId: to,
+    media: mediaMessages,
+    location,
+  });
+  const options = { cfg: params.cfg, accountId };
   try {
-    await sendLineMessages(messages, true);
-  } catch (err) {
-    deliveryError ??= err;
-    const failedSegment =
-      typeof err === "object" && err !== null ? failedPushSegments.get(err) : undefined;
-    const httpError = findLineHttpError(err);
-    const retryCandidates = failedSegment
-      ? [
-          ...(failedSegment.allowFailedBatchTextRecovery ? failedSegment.failedBatch : []),
-          ...failedSegment.unattemptedTail,
-        ]
-      : [];
-    const retryTextMessages = retryCandidates.filter((message) => message.type === "text");
-    const quickRepliesNeedCarrier =
-      hasQuickReplies && retryCandidates.some((message) => "quickReply" in message);
-    const retryMessages =
-      retryTextMessages.length > 0
-        ? retryTextMessages
-        : quickRepliesNeedCarrier
-          ? [
-              {
-                type: "text" as const,
-                text: buildLineQuickReplyFallbackText(quickReplyLabels),
-                quickReply: createLineQuickReply(quickReplyItems),
-              },
-            ]
-          : [];
-    const canRetryTextOnly =
-      retryMessages.length > 0 &&
-      failedSegment?.failedBatch.some((message) => message.type !== "text") &&
-      httpError?.status === 400 &&
-      resolveLineNonDispatchRetryable(err) !== undefined;
-    if (canRetryTextOnly) {
-      const lastRetryMessage = retryMessages.at(-1);
-      if (quickRepliesNeedCarrier && lastRetryMessage && !lastRetryMessage.quickReply) {
-        lastRetryMessage.quickReply = createLineQuickReply(quickReplyItems);
-      }
+    if (pending.length > 0 && replyToken && !replyTokenUsed) {
+      pending = boundLineTextMessages(pending, textLimit);
+      const replyBatch = pending.slice(0, 5);
+      pending = pending.slice(replyBatch.length);
+      replyTokenUsed = true;
       try {
-        await sendLineMessages(retryMessages, false);
-      } catch {}
+        await replyMessageLine(replyToken, replyBatch, options);
+        visibleReplySent = true;
+      } catch (error) {
+        const action = lineReplyFailureAction(error);
+        if (action === "stop") {
+          throw error;
+        }
+        if (action === "push") {
+          params.onReplyError?.(error);
+          pending = [...replyBatch, ...pending];
+        } else {
+          deliveryError ??= toLineDeliveryError(error);
+          pending = getLineRecoveryText(pending, textLimit);
+        }
+      }
     }
+    if (pending.length > 0) {
+      const pushed = await deliverLinePushBatches({
+        messages: pending,
+        textLimit,
+        push: (batch) => pushMessagesLine(to, batch, options),
+      });
+      visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        const receipt =
+          pushed.receipt ?? createMessageReceiptFromOutboundResults({ results: [pushed] });
+        deliveryError = createChannelPartialDeliveryError(deliveryError, {
+          messageIds: receipt.platformMessageIds,
+          receipt,
+          visibleReplySent: true,
+        });
+      }
+    }
+  } catch (error) {
+    if (isChannelPartialDeliveryError(error)) {
+      visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        deliveryError = createChannelPartialDeliveryError(deliveryError, error.deliveryResult);
+      }
+    }
+    deliveryError ??= toLineDeliveryError(error);
   }
 
   if (deliveryError !== undefined) {

@@ -44,7 +44,8 @@ export interface CompactionEntry<T = unknown> extends Omit<
   CoreSessionEntry<"compaction">,
   "details"
 > {
-  __openclaw?: { runId?: string; itemId?: string };
+  /** `idle`: a summary prepared while the session was idle, applied on return. */
+  __openclaw?: { runId?: string; itemId?: string; idle?: true };
   tokensAfter?: number;
   details?: T;
 }

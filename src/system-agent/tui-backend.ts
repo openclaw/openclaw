@@ -441,12 +441,6 @@ export async function runSystemAgentTui(
     if (!handoff) {
       return;
     }
-    if (handoff.kind === "model-setup") {
-      runtime.error(
-        "OpenClaw cannot replace its active inference route. Run `openclaw onboard` outside this session, then start OpenClaw again.",
-      );
-      return;
-    }
     if (handoff.kind === "open-setup") {
       await runSetupHandoff(handoff, boundOpts, runtime);
       return;

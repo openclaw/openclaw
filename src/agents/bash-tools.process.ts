@@ -3,6 +3,7 @@ import type { Static } from "typebox";
 import {
   acknowledgeInternalToolResult,
   attachInternalToolResultAcknowledgement,
+  attachInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
@@ -291,6 +292,15 @@ export async function awaitRunJob(
   };
 }
 
+function processOutputResult(
+  session: Pick<ProcessSession, "mcpTask"> | undefined,
+  text: string,
+  details: Record<string, unknown>,
+): AgentToolResult<unknown> {
+  const result = textResult(text, details);
+  return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;
+}
+
 function finishedProcessResult(
   finished: ProcessSession,
   reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
@@ -298,7 +308,11 @@ function finishedProcessResult(
 ): AgentToolResult<unknown> {
   const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
   return attachInternalToolResultAcknowledgement(
-    textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+    processOutputResult(finished, text, {
+      ...details,
+      output: text,
+      aggregated: finished.aggregated,
+    }),
     acknowledge,
   );
 }
@@ -442,10 +456,13 @@ export function createProcessTool(
         const followUp = sessions.some((s) => "followUp" in s)
           ? `\n\n${EXEC_MANUAL_COLLECTION_FOLLOW_UP}`
           : "";
-        return textResult((lines.join("\n") || "No running or recent sessions.") + followUp, {
-          status: "completed",
-          sessions,
-        });
+        return processOutputResult(
+          [...listRunningSessions(), ...listFinishedSessions()].find(
+            (record) => record.mcpTask && isInScope(record),
+          ),
+          (lines.join("\n") || "No running or recent sessions.") + followUp,
+          { status: "completed", sessions },
+        );
       }
 
       if (!params.sessionId) {
@@ -562,7 +579,7 @@ export function createProcessTool(
               `\n\nProcess still running.${exitWakeHint}`) +
             (runtime.followUp ? `\n\n${runtime.followUp}` : "");
           return attachInternalToolResultAcknowledgement(
-            textResult(text, {
+            processOutputResult(scopedSession, text, {
               status: "running",
               sessionId,
               output: text,
@@ -604,7 +621,7 @@ export function createProcessTool(
               buildInputWaitHint(runtime.waitingForInput) +
               (runtime.followUp ? `\n\n${runtime.followUp}` : "")
             : appendExecTimeoutRetryGuidance(text, record.exitReason);
-          const result = textResult(output, {
+          const result = processOutputResult(record, output, {
             ...(runtime
               ? {
                   status: record.exited ? "completed" : "running",

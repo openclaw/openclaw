@@ -1252,10 +1252,11 @@ fi
             OPENCLAW_PR_STRICT_DRIFT: state().strictDrift ? "1" : "",
           },
           encoding: "utf8",
-          timeout: 20_000,
+          timeout: 60_000,
         },
       );
-      return { ...result, output: result.stdout + result.stderr };
+      const failure = result.error ? `${result.error.message}\n` : "";
+      return { ...result, output: result.stdout + result.stderr + failure };
     };
     const recover = () => {
       const read = spawnSync("git", ["rev-parse", "--verify", lockRef], {

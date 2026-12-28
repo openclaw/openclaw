@@ -1,8 +1,5 @@
 /** @vitest-environment node */
-import {
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-  PROTOCOL_VERSION,
-} from "@openclaw/gateway-client/browser";
+import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as remoteIngress from "../app/remote-ingress.ts";
 import * as nodes from "../lib/nodes/index.ts";
@@ -79,22 +76,26 @@ it("opens without auth work and adopts the canonical owner once on the same sock
   expect(nodes.signDevicePayload).toHaveBeenCalledOnce();
 });
 
-it.each(["stop", "different URL"])(
+it.each(["stop", "different URL", "different client", "native authorization"])(
   "cannot authenticate after %s retires the preconnection",
   async (retirement) => {
     const socket = challenge();
+    const nativeConnectAuth = vi.fn();
     if (retirement === "stop") {
       preconnect.client.stop();
     }
     expect(
       preconnect.adopt({
-        url: retirement === "stop" ? url : "ws://other.example",
+        url: retirement === "different URL" ? "ws://other.example" : url,
+        clientName: retirement === "different client" ? "openclaw-ios" : undefined,
+        nativeConnectAuth: retirement === "native authorization" ? nativeConnectAuth : undefined,
         token: "canonical-token",
       }),
     ).toBeNull();
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.sent).toEqual([]);
     expect(socket.readyState).toBe(3);
+    expect(nativeConnectAuth).not.toHaveBeenCalled();
     expect(nodes.loadOrCreateDeviceIdentity).not.toHaveBeenCalled();
     expect(nodes.signDevicePayload).not.toHaveBeenCalled();
   },
@@ -103,7 +104,9 @@ it.each(["stop", "different URL"])(
 it("retains protocol retry and signs only the replacement socket's challenge", async () => {
   vi.spyOn(Math, "random").mockReturnValue(0);
   const retired = challenge();
-  await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(retired.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
   expect(retired.lastClose?.reason).toBe("connect timeout");
   await vi.advanceTimersByTimeAsync(800);
   const replacement = challenge("replacement-challenge");

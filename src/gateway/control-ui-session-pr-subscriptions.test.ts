@@ -597,6 +597,57 @@ describe("control UI session PR subscriptions", () => {
     expectPublication("conn-a", "shared");
   });
 
+  const empty: Snapshot = {
+    ...READY,
+    branchRead: false,
+    taskPullRequestCount: 0,
+    taskPullRequests: [],
+  };
+  const saved = { ...empty, taskPullRequestCount: 1 };
+
+  it("keeps a pending badge clear through an unavailable read", async () => {
+    const active = start();
+    const passive = () => active.replace("reader", [], undefined, new Set(["row"]));
+    load
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce({ ...READY, status: "unavailable", taskPullRequestCount: 0 })
+      .mockResolvedValue(empty);
+    await passive();
+    await active.replace("reader", ["row"]);
+    await active.replace("reader", []);
+    await passive();
+    expect(broadcastToConnIds.mock.calls.map((call) => call[1])).toMatchObject([
+      { sessions: { row: { taskPullRequestCount: 1 } } },
+      { sessions: { row: { status: "unavailable" } } },
+      { sessions: { row: { status: "ready", taskPullRequestCount: 0 } } },
+    ]);
+  });
+
+  it("falls back to full delivery only for the reader that exceeded the badge history limit", async () => {
+    const active = start();
+    const watch = (reader: string, keys: string[]) =>
+      active.replace(reader, [], undefined, new Set(keys));
+    const keys = Array.from({ length: 200 }, (_, i) => "row-" + i);
+    load.mockResolvedValue(saved);
+    await watch("reader", keys);
+    expect(broadcastToConnIds).toHaveBeenCalledTimes(keys.length);
+    broadcastToConnIds.mockClear();
+    load.mockResolvedValue(empty);
+    await watch("reader", ["new"]);
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+    load.mockResolvedValue(saved);
+    await watch("reader", ["extra"]);
+    broadcastToConnIds.mockClear();
+    load.mockResolvedValue(empty);
+    await watch("reader", ["row-0", "new"]);
+    expect(broadcastToConnIds).toHaveBeenCalledTimes(2);
+    broadcastToConnIds.mockClear();
+    await watch("peer", ["row-0", "new"]);
+    active.unsubscribe("reader");
+    await watch("reader", ["row-0", "new"]);
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+  });
+
   it("propagates rate-limit and failure states per key", async () => {
     vi.useFakeTimers();
     const repository = { owner: "openclaw", repo: "openclaw" };

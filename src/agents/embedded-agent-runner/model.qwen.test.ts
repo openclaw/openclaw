@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { createApiRegistry, createNodeLlmRuntime } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
-import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "../../plugin-sdk/llm.js";
 import { buildOpenAICompatibleLiveModels } from "../../plugin-sdk/provider-catalog-live-normalize.internal.js";
@@ -20,8 +20,11 @@ const loaded = loadPluginManifest(rootDir);
 if (!loaded.ok) {
   throw new Error(loaded.error);
 }
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [{ ...loaded.manifest, rootDir }],
+let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+beforeEach(() => {
+  metadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ ...loaded.manifest, rootDir }],
+  });
 });
 
 function configuredQwen(modelId: string, baseUrl: string): OpenClawConfig {

@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";
+import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import {
   getPreparedRuntimeAuthProfileStoreSnapshot,
@@ -28,12 +33,14 @@ export function requestModelsList(params: {
     agentId?: string;
     agentDir?: string;
     readOnly?: boolean;
+    refreshFullCatalog?: boolean | "wait";
     workspaceDir?: string;
   }) => Promise<Array<Record<string, unknown>>>;
   includeDefaultModels?: boolean;
   includeProviderCapabilities?: boolean;
   deferredAuth?: Promise<PreparedModelRuntimeAuth>;
   refresh?: boolean;
+  clientCaps?: string[];
   publishedCatalog?: ModelCatalogEntry[];
   catalogComplete?: boolean;
   preparedAuthModes?: PreparedModelRuntimeAuth["authModes"];
@@ -127,7 +134,23 @@ export function requestModelsList(params: {
     },
     params: requestParams,
     respond: respond as RespondFn,
-    client: null,
+    client: params.clientCaps
+      ? {
+          connect: {
+            minProtocol: PROTOCOL_VERSION,
+            maxProtocol: PROTOCOL_VERSION,
+            role: "operator",
+            scopes: ["operator.admin"],
+            client: {
+              id: GATEWAY_CLIENT_NAMES.TEST,
+              version: "test",
+              platform: "test",
+              mode: GATEWAY_CLIENT_MODES.CLI,
+            },
+            caps: params.clientCaps,
+          },
+        }
+      : null,
     isWebchatConnect: () => false,
     context: {
       getRuntimeConfig,

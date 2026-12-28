@@ -5,7 +5,10 @@ import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pair
 import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
-import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
+import {
+  captureGatewayCredentialAuthPolicy,
+  isGatewayAuthPolicyCurrent,
+} from "../../auth-policy.js";
 import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
 import {
@@ -232,8 +235,17 @@ export function createGatewayConnectDeviceTokenPreparation(
                 : scopes),
           }
         : undefined;
+    const keepsPersonalDeviceToken = Boolean(
+      !personal &&
+      !tokenless &&
+      state.authMethod === "token" &&
+      isPersonalCredentialUi(state) &&
+      previousIdentity &&
+      previousToken?.person &&
+      isGatewayAuthPolicyCurrent(previousToken.person.authPolicy),
+    );
     const { deviceToken, bootstrapDeviceTokens } =
-      tokenless || (personal && !person)
+      tokenless || keepsPersonalDeviceToken || (personal && !person)
         ? { deviceToken: null, bootstrapDeviceTokens: [] }
         : await issueGatewayConnectDeviceTokens({
             state: { ...state, scopes, handoffBootstrapProfile },
@@ -267,7 +279,11 @@ export function createGatewayConnectDeviceTokenPreparation(
     }
     context.recordAttachTiming?.("deviceTokensMs", tokensStartedAt);
 
-    return { deviceToken, bootstrapDeviceTokens };
+    return {
+      deviceToken,
+      bootstrapDeviceTokens,
+      ...(keepsPersonalDeviceToken ? { keepsPersonalDeviceToken } : {}),
+    };
   };
 }
 
