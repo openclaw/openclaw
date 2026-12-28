@@ -20,6 +20,9 @@ export function getDirectAgentForCdp(url: string): http.Agent | https.Agent | un
 const LOOPBACK_ENTRIES = "localhost,127.0.0.1,[::1]";
 
 function noProxyValueCoversLocalhost(value: string | undefined): boolean {
+  if (value === "*") {
+    return true;
+  }
   const entries = new Set(
     (value ?? "")
       .split(",")
@@ -34,6 +37,9 @@ function noProxyValueCoversLocalhost(value: string | undefined): boolean {
 }
 
 function appendLoopbackEntries(value: string | undefined): string {
+  if (value === "*") {
+    return "*";
+  }
   return value ? `${value},${LOOPBACK_ENTRIES}` : LOOPBACK_ENTRIES;
 }
 
@@ -54,8 +60,8 @@ export async function withNoProxyForCdpUrl<T>(url: string, fn: () => Promise<T>)
   ) {
     const previous = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
     Object.assign(process.env, {
-      NO_PROXY: appendLoopbackEntries(previous.NO_PROXY || previous.no_proxy),
-      no_proxy: appendLoopbackEntries(previous.no_proxy || previous.NO_PROXY),
+      NO_PROXY: appendLoopbackEntries(previous.NO_PROXY ?? previous.no_proxy),
+      no_proxy: appendLoopbackEntries(previous.no_proxy ?? previous.NO_PROXY),
     });
     noProxySnapshot = previous;
   }

@@ -108,6 +108,8 @@ describe("cdp-proxy-bypass", () => {
     ["extends both casings when one is stale", configured, "myhost.internal", true],
     ["mirrors lowercase-only entries", undefined, "corp.internal", true],
     ["rejects substring matches", lookalikes, lookalikes, true],
+    ["rejects comma-list wildcard entries", "*,myhost.internal", "*,myhost.internal", true],
+    ["rejects whitespace-padded wildcard", " * ", " * ", true],
   ] as const)("%s", async (_name, upper, lower, appended) => {
     if (upper !== undefined) {
       process.env.NO_PROXY = upper;
@@ -121,6 +123,56 @@ describe("cdp-proxy-bypass", () => {
     });
     expectBypass(upper, lower);
   });
+  it("preserves * without snapshotting env when both casings are *", async () => {
+    process.env.NO_PROXY = "*";
+    process.env.no_proxy = "*";
+    await withNoProxyForCdpUrl(cdpUrl, async () => expectBypass("*"));
+    expectBypass("*");
+    await withNoProxyForCdpUrl(cdpUrl, async () => {
+      process.env.NO_PROXY = "external.example";
+    });
+    expect(process.env.NO_PROXY).toBe("external.example");
+  });
+  const stale = `myhost.internal,${loopback}`;
+  it.skipIf(process.platform === "win32").each([
+    ["mirrors uppercase wildcard to lowercase", "*", undefined, "*", "*"],
+    ["mirrors lowercase wildcard to uppercase", undefined, "*", "*", "*"],
+    ["preserves empty lowercase shadowing uppercase wildcard", "*", "", "*", loopback],
+    ["preserves empty uppercase alongside lowercase wildcard", "", "*", loopback, "*"],
+    ["preserves uppercase wildcard with stale lowercase", "*", "myhost.internal", "*", stale],
+    ["preserves lowercase wildcard with stale uppercase", "myhost.internal", "*", stale, "*"],
+  ] as const)("%s", async (_name, upper, lower, activeUpper, activeLower) => {
+    if (upper !== undefined) {
+      process.env.NO_PROXY = upper;
+    }
+    if (lower !== undefined) {
+      process.env.no_proxy = lower;
+    }
+    await withNoProxyForCdpUrl(cdpUrl, async () => expectBypass(activeUpper, activeLower));
+    expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual([upper, lower]);
+  });
+  it.skipIf(process.platform === "win32")(
+    "restores single-casing wildcard after concurrent leases and errors",
+    async () => {
+      process.env.NO_PROXY = "*";
+      const [enter, release] = [createDeferred<void>(), createDeferred<void>()];
+      const held = withNoProxyForCdpUrl(cdpUrl, async () => {
+        enter.resolve();
+        await release.promise;
+      });
+      await enter.promise;
+      await expect(
+        withNoProxyForCdpUrl(cdpUrl, async () => {
+          expectBypass("*");
+          throw new Error("boom");
+        }),
+      ).rejects.toThrow("boom");
+      expectBypass("*");
+      release.resolve();
+      await held;
+      expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual(["*", undefined]);
+    },
+  );
 });
 
 describe("withManagedProxyForCdpUrl", () => {
