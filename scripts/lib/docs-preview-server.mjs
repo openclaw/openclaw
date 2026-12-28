@@ -51,7 +51,9 @@ async function previewEntry(root, candidate) {
     }
     return { file, extension: path.extname(candidate).toLowerCase(), info: await stat(file) };
   } catch (error) {
-    if (["ENOENT", "ENOTDIR", "EACCES"].includes(error.code)) return undefined;
+    if (["ENOENT", "ENOTDIR", "EACCES"].includes(error.code)) {
+      return undefined;
+    }
     throw error;
   }
 }
@@ -72,62 +74,70 @@ async function directoryListing(directory) {
 
 export async function createDocsPreviewServer(directory) {
   const root = await realpath(directory);
-  return createServer(async (request, response) => {
+  async function serve(request, response) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       response.writeHead(405, { Allow: "GET, HEAD" }).end();
       return;
     }
-    try {
-      const url = new URL(request.url.replace(/^\/+/, "/"), "http://127.0.0.1");
-      const pathname = decodeURIComponent(url.pathname);
-      let entry = await previewEntry(root, path.join(root, pathname));
-      if (entry?.info.isDirectory()) {
-        if (!url.pathname.endsWith("/")) {
-          // Relative links resolve against the browser's encoded URL.
-          response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
-          return;
-        }
-        const directory = entry.file;
-        for (const index of ["index.html", "index.htm"]) {
-          entry = await previewEntry(root, path.join(directory, index));
-          if (entry?.info.isFile()) break;
-        }
-        if (!entry?.info.isFile()) {
-          const html = await directoryListing(directory);
-          response
-            .writeHead(200, {
-              "Content-Type": "text/html; charset=utf-8",
-              "Content-Length": Buffer.byteLength(html),
-            })
-            .end(request.method === "HEAD" ? undefined : html);
-          return;
+    const url = new URL(request.url.replace(/^\/+/, "/"), "http://127.0.0.1");
+    const pathname = decodeURIComponent(url.pathname);
+    let entry = await previewEntry(root, path.join(root, pathname));
+    if (entry?.info.isDirectory()) {
+      if (!url.pathname.endsWith("/")) {
+        // Relative links resolve against the browser's encoded URL.
+        response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
+        return;
+      }
+      const indexDirectory = entry.file;
+      for (const index of ["index.html", "index.htm"]) {
+        entry = await previewEntry(root, path.join(indexDirectory, index));
+        if (entry?.info.isFile()) {
+          break;
         }
       }
       if (!entry?.info.isFile()) {
-        response.writeHead(404).end();
+        const html = await directoryListing(indexDirectory);
+        response
+          .writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": Buffer.byteLength(html),
+          })
+          .end(request.method === "HEAD" ? undefined : html);
         return;
       }
-      const { file, extension, info } = entry;
-      // HTTP dates have whole-second precision. If-None-Match takes precedence.
-      const modified = info.mtime.toUTCString();
-      const since = request.headers["if-modified-since"];
-      if (
-        since &&
-        !("if-none-match" in request.headers) &&
-        Date.parse(modified) <= Date.parse(since)
-      ) {
-        response.writeHead(304, { "Last-Modified": modified }).end();
+    }
+    if (!entry?.info.isFile()) {
+      response.writeHead(404).end();
+      return;
+    }
+    const { file, extension, info } = entry;
+    // HTTP dates have whole-second precision. If-None-Match takes precedence.
+    const modified = info.mtime.toUTCString();
+    const since = request.headers["if-modified-since"];
+    if (
+      since &&
+      !("if-none-match" in request.headers) &&
+      Date.parse(modified) <= Date.parse(since)
+    ) {
+      response.writeHead(304, { "Last-Modified": modified }).end();
+      return;
+    }
+    response.writeHead(200, {
+      "Content-Type": contentTypes[extension] ?? "application/octet-stream",
+      "Content-Length": info.size,
+      "Last-Modified": modified,
+    });
+    if (request.method === "HEAD") {
+      response.end();
+    } else {
+      await pipeline(createReadStream(file), response);
+    }
+  }
+  return createServer((request, response) => {
+    serve(request, response).catch((error) => {
+      if (response.destroyed || response.headersSent) {
         return;
       }
-      response.writeHead(200, {
-        "Content-Type": contentTypes[extension] ?? "application/octet-stream",
-        "Content-Length": info.size,
-        "Last-Modified": modified,
-      });
-      if (request.method === "HEAD") response.end();
-      else await pipeline(createReadStream(file), response);
-    } catch (error) {
-      if (response.destroyed || response.headersSent) return;
       const malformed =
         error instanceof URIError ||
         error.code === "ERR_INVALID_URL" ||
@@ -137,6 +147,6 @@ export async function createDocsPreviewServer(directory) {
           malformed ? 400 : ["ENOENT", "ENOTDIR", "EACCES"].includes(error.code) ? 404 : 500,
         )
         .end();
-    }
+    });
   });
 }

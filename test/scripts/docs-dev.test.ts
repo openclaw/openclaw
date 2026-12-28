@@ -62,7 +62,9 @@ it("serves the publisher's routes and assets over loopback", async () => {
   write("assets/site.mjs", "export default 1;");
   write("assets/guide.pdf", "%PDF-1.7");
   const media = { "intro.mp4": "video/mp4", "clip.webm": "video/webm", "diagram.bmp": "image/bmp" };
-  for (const file of Object.keys(media)) write(`assets/${file}`, "asset");
+  for (const file of Object.keys(media)) {
+    write(`assets/${file}`, "asset");
+  }
   write("assets/Guide & Notes.txt", "notes");
   if (process.platform !== "win32") {
     write("linked/content", "<p>Linked page</p>");
@@ -73,7 +75,9 @@ it("serves the publisher's routes and assets over loopback", async () => {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    if (!address || typeof address === "string") throw new Error("expected TCP listener");
+    if (!address || typeof address === "string") {
+      throw new Error("expected TCP listener");
+    }
     const base = `http://127.0.0.1:${address.port}`;
     expect(await (await fetch(`${base}/`)).text()).toBe("<p>Home</p>");
     const route = await fetch(`${base}/a%20page?view=local`, { redirect: "manual" });
