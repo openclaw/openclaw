@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { resolveAssistantTextInput } from "../../gateway/agent-event-assistant-text.js";
@@ -434,6 +435,8 @@ it.each([
   expect(spawnInput.input).toMatch(/(?<!\\)@\S+\.png/);
 });
 
+const forkTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 it.each([
   { savedFile: "available", attached: "1", transport: "file references" },
   { savedFile: "missing", attached: "none", transport: "file references" },
@@ -442,8 +445,7 @@ it.each([
 ])(
   "sends recovered fork screenshots and the new attachment to Gemini as $transport when the saved file is $savedFile",
   async ({ savedFile, attached, transport }) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-fork-"));
-    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const dir = forkTempDirs.make("openclaw gemini-fork-");
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
     const current = createSolidPngBuffer(1, 1, { r: 0, g: 200, b: 0 });
@@ -485,13 +487,13 @@ it.each([
       ...(history?.historyImages?.length && { promptImages: context.params.images }),
     });
     const expectedImages = savedFile === "available" ? [png, current] : [current];
-    if (session) {
+    if (transport === "an input session") {
+      assert(session);
       expect(session.prompt).toContain("[Screenshot 1]");
       expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
       expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
         expectedImages,
       );
-      return;
     }
     const spawnInput = requireSupervisorSpawnInput();
     assert("input" in spawnInput);

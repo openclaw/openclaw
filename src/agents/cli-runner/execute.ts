@@ -354,6 +354,21 @@ export async function executePreparedCliRun(
     !nodePlacement && !manualCompaction && !inputSession
       ? backendResolved.encodeInput?.({ prompt, images: inputImages })
       : undefined;
+  if (
+    localProcess &&
+    backendResolved.openInputSession &&
+    !inputSession &&
+    !encodedInput &&
+    inputImages.length > 0
+  ) {
+    imagePayload = await prepareCliPromptImagePayload({
+      ...imagePayloadInput,
+      prompt,
+      preparedImages: [...inputImages],
+      structuredImages: false,
+    });
+    prompt = imagePayload.prompt;
+  }
   // The node accepts only flags in argv. Even native commands like /compact
   // travel through its stdin field, regardless of the local backend's input mode.
   const { argsPrompt, stdin } = nodePlacement

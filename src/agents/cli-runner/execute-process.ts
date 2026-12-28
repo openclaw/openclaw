@@ -673,6 +673,7 @@ export async function executeCliProcess(params: {
             if (!managedRun.stdin) {
               throw new Error("The CLI process has no stdin for its input session.");
             }
+            await prepareInput?.();
             inputSession.start({
               stdin: managedRun.stdin,
               cwd: context.cwd ?? context.workspaceDir,

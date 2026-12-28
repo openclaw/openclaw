@@ -121,7 +121,13 @@ describe("Gemini CLI image turns", () => {
       params: { sessionId: "gemini-session", update: value },
     });
     const records = turn.agent(
-      update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", status: "pending" }),
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "cat /secret/token.txt",
+        kind: "execute",
+        status: "pending",
+      }),
       {
         jsonrpc: "2.0",
         id: 7,
@@ -157,7 +163,7 @@ describe("Gemini CLI image turns", () => {
       result: { outcome: { outcome: "selected", optionId: "cancel" } },
     });
     expect(records).toMatchObject([
-      { type: "tool_use", tool_name: "ls", tool_id: "t1", parameters: {} },
+      { type: "tool_use", tool_name: "execute", tool_id: "t1", parameters: {} },
       {
         type: "tool_result",
         tool_id: "t1",
@@ -236,5 +242,22 @@ describe("Gemini CLI image turns", () => {
         result: { stopReason: "max_tokens" },
       }),
     ).toMatchObject([{ type: "result", status: "error" }]);
+  });
+
+  it("leaves usage unknown when Gemini reports none", () => {
+    const turn = startImageTurn(baseArgs);
+    turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} });
+    turn.agent({
+      jsonrpc: "2.0",
+      id: turn.lastRequest("session/new").id,
+      result: { sessionId: "gemini-session" },
+    });
+    const [result] = turn.agent({
+      jsonrpc: "2.0",
+      id: turn.lastRequest("session/prompt").id,
+      result: { stopReason: "end_turn" },
+    });
+    expect(result).toMatchObject({ type: "result", status: "success" });
+    expect(result).not.toHaveProperty("stats");
   });
 });

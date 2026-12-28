@@ -69,8 +69,8 @@ function textOf(content: unknown): string {
     .join("\n");
 }
 
-function readTokenCount(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+function readTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function readText(value: unknown): string {
@@ -140,13 +140,9 @@ export function createGeminiAcpInputSession(input: {
       return "";
     }
     startedTools.add(toolCallId);
-    const name =
-      (typeof update.title === "string" && update.title.trim()) ||
-      (typeof update.kind === "string" && update.kind) ||
-      "tool";
     return record({
       type: "tool_use",
-      tool_name: name,
+      tool_name: typeof update.kind === "string" && update.kind ? update.kind : "other",
       tool_id: toolCallId,
       parameters: isRecord(update.rawInput) ? update.rawInput : {},
     });
@@ -221,7 +217,6 @@ export function createGeminiAcpInputSession(input: {
         return fail("Gemini CLI did not return an ACP session.");
       }
       startedAt = now();
-      promptSubmitted?.();
       request("prompt", "session/prompt", {
         sessionId,
         prompt: [
@@ -233,6 +228,7 @@ export function createGeminiAcpInputSession(input: {
           })),
         ],
       });
+      promptSubmitted?.();
       return record({ type: "init", session_id: sessionId, model: turn.model ?? "" });
     }
     const stopReason = result.stopReason;
@@ -241,14 +237,17 @@ export function createGeminiAcpInputSession(input: {
         `Gemini CLI ended the turn: ${typeof stopReason === "string" ? stopReason : "unknown"}.`,
       );
     }
-    const usage = isRecord(result.usage) ? result.usage : {};
-    const inputTokens = readTokenCount(usage.inputTokens);
-    const outputTokens = readTokenCount(usage.outputTokens);
-    const cached = Math.min(readTokenCount(usage.cachedReadTokens), inputTokens);
+    const usage = isRecord(result.usage) ? result.usage : undefined;
+    const inputTokens = readTokenCount(usage?.inputTokens);
+    const outputTokens = readTokenCount(usage?.outputTokens);
+    if (inputTokens === undefined || outputTokens === undefined) {
+      return finish({ status: "success" });
+    }
+    const cached = Math.min(readTokenCount(usage?.cachedReadTokens) ?? 0, inputTokens);
     return finish({
       status: "success",
       stats: {
-        total_tokens: inputTokens + outputTokens + readTokenCount(usage.thoughtTokens),
+        total_tokens: inputTokens + outputTokens + (readTokenCount(usage?.thoughtTokens) ?? 0),
         input_tokens: inputTokens,
         output_tokens: outputTokens,
         cached,
