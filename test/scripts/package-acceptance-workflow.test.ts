@@ -7929,6 +7929,29 @@ NODE
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
+    const incomplete = spawnSync(
+      testNodeExecPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+import { ZipReader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA } from "@zip.js/zip.js";
+const enumerate = ZipReader.prototype.getEntriesGenerator;
+ZipReader.prototype.getEntriesGenerator = async function* (...args) {
+  yield* enumerate.apply(this, args);
+  this.warnings.push(WARNING_TRAILING_CENTRAL_DIRECTORY_DATA);
+};
+process.argv = [process.execPath, "scripts/compare-release-evidence-zip.mjs", ...process.argv.slice(1)];
+await import("./scripts/compare-release-evidence-zip.mjs");
+`,
+        sourceZip,
+        existingZip,
+      ],
+      { encoding: "utf8", env: { ...process.env, PATH: tempDir } },
+    );
+    expect(incomplete.status).toBe(1);
+    expect(incomplete.stdout).toBe("");
+    expect(incomplete.stderr).toContain("incomplete dependency evidence archive enumeration");
     writeFileSync(`${existingDir}/dependency-evidence/npm-package-locks.json`, `${npmLocks} `);
     execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/npm-package-locks.json"], {
       cwd: existingDir,

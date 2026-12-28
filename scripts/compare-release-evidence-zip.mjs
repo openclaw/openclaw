@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
-import { Reader, ZipReader } from "@zip.js/zip.js";
+import { Reader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA, ZipReader } from "@zip.js/zip.js";
 import iconv from "iconv-lite";
 
 const MAX_ENTRIES = 4096;
@@ -98,6 +98,11 @@ async function archiveTree(path) {
           throw new Error("dependency evidence archive exceeds the size limit");
         }
         entries.push({ entry, name });
+      }
+      // Balanced parsing can finish with unenumerated directory data; equality
+      // must cover the whole archive, not just the entries already returned.
+      if (reader.warnings.includes(WARNING_TRAILING_CENTRAL_DIRECTORY_DATA)) {
+        throw new Error("incomplete dependency evidence archive enumeration");
       }
 
       const files = new Map();
