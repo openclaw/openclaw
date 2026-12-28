@@ -1,0 +1,9 @@
+**
+!extensions/
+!extensions/codex/
+!extensions/codex/guest-http/
+!extensions/codex/guest-http/http.mjs
+!extensions/codex/guest-http/response.mjs
+!extensions/codex/guest-http/destination.mjs
+!extensions/codex/guest-http/address-policy.json
+!extensions/codex/guest-http/LICENSE.cpython

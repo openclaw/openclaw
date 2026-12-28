@@ -20,6 +20,7 @@ RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/ap
 # Leave system bin directories to derivatives. Debian login shells rebuild PATH from /etc/profile.
 ENV PATH="${PATH}:/usr/lib/openclaw-sandbox/bin"
 COPY --from=node-runtime /usr/local/bin/node /usr/lib/openclaw-sandbox/bin/node
+COPY extensions/codex/guest-http/ /usr/lib/openclaw-sandbox/codex-http-v1/
 
 RUN printf '%s\n' 'export PATH="$PATH:/usr/lib/openclaw-sandbox/bin"' > /etc/profile.d/openclaw-sandbox-node.sh \
   && useradd --create-home --shell /bin/bash sandbox

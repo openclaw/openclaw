@@ -4,6 +4,13 @@ This file records third-party notices for code or substantial implementation
 portions incorporated into OpenClaw source, beyond normal package-manager
 dependency metadata.
 
+## Codex sandbox HTTP guest
+
+The address classification snapshot in `extensions/codex/guest-http/address-policy.json`
+uses the IPv4 and IPv6 classifications from CPython 3.13.5's `Lib/ipaddress.py`.
+The snapshot records the upstream revision and source digest. The guest image includes
+the copyright notice and Python license in `LICENSE.cpython`.
+
 ## Node tar archive runtime
 
 OpenClaw bundles `tar/raw` and its dependencies for backup and package operations.

@@ -5,6 +5,16 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const sandboxPackageFiles = [
+  "extensions/codex/guest-http/LICENSE.cpython",
+  "extensions/codex/guest-http/address-policy.json",
+  "extensions/codex/guest-http/destination.mjs",
+  "extensions/codex/guest-http/http.mjs",
+  "extensions/codex/guest-http/response.mjs",
+  "scripts/docker/sandbox/Dockerfile",
+  "scripts/docker/sandbox/Dockerfile.dockerignore",
+  "scripts/sandbox-image-build.sh",
+];
 
 it("uses the runtime image's pinned Node release for the standalone sandbox", () => {
   const runtime = readFileSync("Dockerfile", "utf8");
@@ -15,17 +25,20 @@ it("uses the runtime image's pinned Node release for the standalone sandbox", ()
   expect(sandbox).toContain(`FROM ${pinnedNode?.[1]} AS node-runtime`);
 });
 
-it("ships only the standalone sandbox builder and Dockerfile without test infrastructure", () => {
+it("ships the standalone builder and its guest inputs without test infrastructure", () => {
   const { files } = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
   ) as { files: string[] };
   expect(
     files
       .filter(
-        (file) => file.startsWith("scripts/sandbox-") || file.startsWith("scripts/docker/sandbox/"),
+        (file) =>
+          file.startsWith("scripts/sandbox-") ||
+          file.startsWith("scripts/docker/sandbox/") ||
+          file.startsWith("extensions/codex/guest-http/"),
       )
       .toSorted(),
-  ).toEqual(["scripts/docker/sandbox/Dockerfile", "scripts/sandbox-image-build.sh"]);
+  ).toEqual(sandboxPackageFiles);
   for (const file of [
     "scripts/sandbox-setup.sh",
     "scripts/lib/docker-build.sh",
@@ -49,7 +62,7 @@ it.skipIf(process.platform === "win32")(
     const installed = path.join(root, "installed package");
     const bin = path.join(root, "bin");
     mkdirSync(bin);
-    for (const file of ["scripts/sandbox-image-build.sh", "scripts/docker/sandbox/Dockerfile"]) {
+    for (const file of sandboxPackageFiles) {
       const target = path.join(installed, file);
       mkdirSync(path.dirname(target), { recursive: true });
       copyFileSync(new URL(`../../${file}`, import.meta.url), target);
@@ -77,7 +90,7 @@ it.skipIf(process.platform === "win32")(
       "openclaw-sandbox:trixie-slim",
       "-f",
       path.join(installed, "scripts/docker/sandbox/Dockerfile"),
-      path.join(installed, "scripts/docker/sandbox"),
+      installed,
     ]);
   },
 );
