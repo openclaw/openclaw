@@ -17,14 +17,25 @@ function extractReadRequestId(sequence: string): string | undefined {
   return match?.[1];
 }
 
+function setupController(options?: {
+  maxBytes?: number;
+  capturePasteTarget?: () => { id: string };
+}) {
+  const writes: string[] = [];
+  const onPasteImage = vi.fn();
+  const onPasteText = vi.fn();
+  const controller = createOsc5522ClipboardController({
+    write: (data) => writes.push(data),
+    onPasteImage,
+    onPasteText,
+    ...options,
+  });
+  return { controller, writes, onPasteImage, onPasteText };
+}
+
 describe("createOsc5522ClipboardController", () => {
   it("probes mode 5522 support, enables paste events on DECRPM Ps=2, and disables on dispose", () => {
-    const writes: string[] = [];
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage: vi.fn(),
-      onPasteText: vi.fn(),
-    });
+    const { controller, writes } = setupController();
 
     controller.probeSupport();
     expect(writes).toEqual(["\u001b[?5522$p"]);
@@ -38,14 +49,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("handles unsolicited paste events carrying an image MIME type across chunks", async () => {
-    const writes: string[] = [];
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage,
-      onPasteText,
-    });
+    const { controller, writes, onPasteImage, onPasteText } = setupController();
 
     const pw = b64("one-time-secret");
     expect(controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`)).toEqual({
@@ -89,14 +93,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("handles unsolicited text-only paste events by forwarding decoded text", async () => {
-    const writes: string[] = [];
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage,
-      onPasteText,
-    });
+    const { controller, writes, onPasteImage, onPasteText } = setupController();
 
     const pw = b64("text-secret");
     controller.handleInput(`\u001b]5522;type=read:status=OK:loc=primary:pw=${pw}\u001b\\`);
@@ -123,13 +120,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("reads clipboard images actively via OSC 5522 and enforces byte limits and errors", async () => {
-    const writes: string[] = [];
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage: vi.fn(),
-      onPasteText: vi.fn(),
-      maxBytes: 1024,
-    });
+    const { controller, writes } = setupController({ maxBytes: 1024 });
 
     const readPromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
     expect(writes).toHaveLength(1);
@@ -164,15 +155,9 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("captures the originating paste target before awaiting async unsolicited image and text reads", async () => {
-    const writes: string[] = [];
     let currentTarget = { id: "session-a" };
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
+    const { controller, writes, onPasteImage, onPasteText } = setupController({
       capturePasteTarget: () => currentTarget,
-      onPasteImage,
-      onPasteText,
     });
 
     const pwImg = b64("img-secret");
@@ -220,14 +205,7 @@ describe("createOsc5522ClipboardController", () => {
   it("ignores stale timed-out read ids instead of treating them as unsolicited pastes", async () => {
     vi.useFakeTimers();
     try {
-      const writes: string[] = [];
-      const onPasteImage = vi.fn();
-      const onPasteText = vi.fn();
-      const controller = createOsc5522ClipboardController({
-        write: (data) => writes.push(data),
-        onPasteImage,
-        onPasteText,
-      });
+      const { controller, writes, onPasteImage, onPasteText } = setupController();
 
       const timedOutRead = controller.readClipboardImage({ okTimeoutMs: 50, dataTimeoutMs: 50 });
       const staleId = extractReadRequestId(writes[0] ?? "");
@@ -259,14 +237,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("keeps concurrent active reads isolated from unsolicited pastes omitting pw on DATA/DONE", async () => {
-    const writes: string[] = [];
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage,
-      onPasteText,
-    });
+    const { controller, writes, onPasteText } = setupController();
 
     const activePromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
     const listId = extractReadRequestId(writes[0] ?? "");
@@ -304,15 +275,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("clears unsolicited paste state on error status and rejects oversized base64 payloads before decoding", async () => {
-    const writes: string[] = [];
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage,
-      onPasteText,
-      maxBytes: 16,
-    });
+    const { controller, writes } = setupController({ maxBytes: 16 });
 
     const pw = b64("err-pw");
     controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
@@ -363,14 +326,7 @@ describe("createOsc5522ClipboardController", () => {
   });
 
   it("queues unsolicited paste events arriving while another OSC read is active and drains them in order", async () => {
-    const writes: string[] = [];
-    const onPasteImage = vi.fn();
-    const onPasteText = vi.fn();
-    const controller = createOsc5522ClipboardController({
-      write: (data) => writes.push(data),
-      onPasteImage,
-      onPasteText,
-    });
+    const { controller, writes, onPasteImage, onPasteText } = setupController();
 
     const pwImg = b64("img-first-pw");
     controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pwImg}\u001b\\`);
