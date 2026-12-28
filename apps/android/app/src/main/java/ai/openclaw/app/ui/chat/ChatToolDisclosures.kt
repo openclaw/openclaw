@@ -20,13 +20,21 @@ internal fun ChatTimelineItem.ToolActivity.resultKey(entry: ChatTimelineTool): P
     ?: liveTools[entry.identity]?.presentationId?.let { it to id } ?: entry.identity
 }
 
+private fun ChatTimelineItem.ToolActivity.boundaryIndex(boundary: String?): Int {
+  if (boundary == null) return -1
+  val exact = tools.indexOfFirst { it.key == boundary }
+  if (exact >= 0 || !boundary.startsWith(':') || boundary.startsWith(":anonymous:")) return exact
+  val id = boundary.drop(1).takeIf(String::isNotBlank) ?: return -1
+  return tools.indices.singleOrNull { tools[it].activity.toolCallId == id } ?: -1
+}
+
 internal fun ChatTimelineItem.ToolActivity.restoredToolLimit(
   limit: Int,
   boundary: String?,
   growing: Boolean = false,
 ): Int {
   if (limit == Int.MAX_VALUE || boundary == null) return limit
-  val index = tools.indexOfFirst { it.key == boundary }
+  val index = boundaryIndex(boundary)
   if (index < 0) return limit
   return if (growing) maxOf(limit, index + 1) else index + 1
 }
@@ -74,7 +82,7 @@ internal data class ChatToolDisclosure(
     boundary: String,
     savedHeight: Int?,
   ): Int {
-    val index = group.tools.indexOfLast { it.key == boundary }
+    val index = group.boundaryIndex(boundary)
     val button = showAllHeight(group.tools.size)
     val delta = if (button != null && savedHeight != null) button - savedHeight else 0
     if (index < 0) return delta
@@ -157,7 +165,7 @@ internal class ChatToolDisclosures(
       val saved = groups[oldKey] ?: continue
       val version = chatTimelineItemVersion(group)
       val canonical = chatTimelineItemCanonicalVersion(group) ?: saved.canonical.takeIf { version == saved.version }
-      val observed = if (saved.growing && group.tools.any { it.key == saved.boundary }) saved.withVisibleEnd(group) else saved
+      val observed = if (saved.growing && group.boundaryIndex(saved.boundary) >= 0) saved.withVisibleEnd(group) else saved
       if (version == null && canonical == null) {
         if (observed != saved) groups[oldKey] = observed
         continue

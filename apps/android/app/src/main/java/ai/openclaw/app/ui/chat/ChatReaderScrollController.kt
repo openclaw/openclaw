@@ -391,6 +391,7 @@ internal fun rememberChatReaderScrollController(
       if (group != null && disclosure != null) {
         val restored = readerState.restoreResults(group, disclosure, timeline)
         if (restored != readerState) {
+          if (disclosure.openResults.isNotEmpty()) restoring = true
           readerState = restored
           return@LaunchedEffect
         }
@@ -419,12 +420,10 @@ internal fun rememberChatReaderScrollController(
       return@LaunchedEffect
     }
     if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
-    if (readingIndex < 0 && currentItemIndexOffset == 0) {
-      val index = readerState.provisionalMessageIndex(timeline)
-      if (index != null) {
-        navigation.launch(this, automatic = true) { listState.scrollToItem(index, readerState.readingOffset) }.join()
-        return@LaunchedEffect
-      }
+    val provisional = if (readingIndex < 0 && currentItemIndexOffset == 0) readerState.provisionalMessageIndex(timeline) else null
+    if (provisional != null) {
+      navigation.launch(this, automatic = true) { listState.scrollToItem(provisional, readerState.readingOffset) }.join()
+      if (!restoring) return@LaunchedEffect
     }
     if (readingIndex >= 0) {
       val target = readingIndex + currentItemIndexOffset
@@ -476,6 +475,7 @@ internal fun rememberChatReaderScrollController(
         onRestoreOlderHistory()
         return@LaunchedEffect
       }
+      if (provisional != null) return@LaunchedEffect
       if (readingIndex < 0) applyTransition(readerState.onMissingReadingItem(timeline))
       restoring = false
     }

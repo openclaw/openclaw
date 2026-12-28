@@ -564,16 +564,37 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun aProjectedTwentiethCallStaysVisibleWhenOlderCallsJoin() {
-    fun history(first: Int) =
-      prepareChatHistory(
-        (first..24).map { i ->
-          val call = ChatToolActivity("read-$i", "read", "report-$i", "done", false)
-          row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = call)))
-        },
-        "session",
-        "session",
-      )
+  fun aProjectedTwentiethCallStaysVisibleWhenOlderCallsJoin() = checkProjectedPreview(settled = false)
+
+  @Test
+  fun thePreviewKeepsTheSameCallWhenItGainsARunId() = checkProjectedPreview(settled = true)
+
+  @Test
+  fun onlyAnUnambiguousUnscopedCutoffCanFollowASettledCall() {
+    fun tool(
+      run: String,
+      id: String,
+    ) = ChatTimelineTool("$run:$id", ChatToolActivity(id, "read", "report", "done", false))
+    val calls = listOf(tool("one", "first"), tool("one", "shared"), tool("two", "shared"), tool("two", "report:last"))
+    val group = ChatTimelineItem.ToolActivity("reports", calls)
+    assertEquals(2, group.restoredToolLimit(2, ":shared"))
+    assertEquals(3, group.restoredToolLimit(2, "two:shared"))
+    assertEquals(2, group.restoredToolLimit(2, "one:report:last"))
+    assertEquals(4, group.restoredToolLimit(2, ":report:last"))
+  }
+
+  private fun checkProjectedPreview(settled: Boolean) {
+    fun history(
+      first: Int,
+      complete: Boolean = false,
+    ) = prepareChatHistory(
+      (first..if (complete) 25 else 24).map { i ->
+        val call = ChatToolActivity("read-$i", "read", "report-$i", "done", false)
+        row(i).copy(runId = if (i == 25) "run-25" else null, content = listOf(ChatMessageContent(type = "toolCall", toolActivity = call)))
+      },
+      "session",
+      "session",
+    )
     val saved = history(6)
     val live = listOf(ChatPendingToolCall("read-25", "read", startedAtMs = 25L))
     var shown by mutableStateOf(saved.buildTimeline(0, emptyList(), null))
@@ -599,9 +620,15 @@ class ChatHistoryReaderLayoutTest {
     }
     composeRule.runOnIdle {
       assertEquals("read-25", lastVisible())
-      shown = history(1).buildTimeline(0, live, null)
+      val last = group().tools.last()
+      assertEquals(":read-25", last.key)
+      shown = if (settled) history(1, complete = true).buildTimeline(0, emptyList(), null) else history(1).buildTimeline(0, live, null)
     }
-    composeRule.runOnIdle { assertEquals("read-25", lastVisible()) }
+    composeRule.runOnIdle {
+      val last = group().tools.last()
+      assertEquals(if (settled) "run-25:read-25" else ":read-25", last.key)
+      assertEquals("read-25", lastVisible())
+    }
   }
 
   @Test

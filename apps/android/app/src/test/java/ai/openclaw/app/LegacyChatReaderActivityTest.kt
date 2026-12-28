@@ -60,8 +60,11 @@ class LegacyChatReaderActivityTest {
   private val session = "gateway|scout|agent:scout:reading"
   private lateinit var reader: ChatReaderScrollController
 
-  private fun oldToolGroup(vararg open: Boolean): PreviousChatReader {
-    val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", 23)
+  private fun oldToolGroup(
+    vararg open: Boolean,
+    offset: Int = 23,
+  ): PreviousChatReader {
+    val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", offset)
     val flags =
       buildMap {
         put("group", listOf(mutableStateOf(true), mutableStateOf(false)))
@@ -109,14 +112,19 @@ class LegacyChatReaderActivityTest {
   @Test
   fun manualReadingCancelsPendingResultsAfterTheFirstLiveSnapshot() = checkPreviousResults(recreate = false, delayed = true, manual = true)
 
+  @Test
+  fun delayedResultsRestoreTheOffsetInsideTheExpandedGroup() = checkPreviousResults(recreate = false, delayed = true, tall = true)
+
   private fun checkPreviousResults(
     recreate: Boolean,
     replaced: Boolean = false,
     delayed: Boolean = false,
     manual: Boolean = false,
+    tall: Boolean = false,
   ) {
     val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
-    val previous = checkNotNull(oldToolGroup(true, true).forOwner(owner))
+    val offset = if (tall) 173 else 23
+    val previous = checkNotNull(oldToolGroup(true, true, offset = offset).forOwner(owner))
 
     var cached by mutableStateOf(true)
     var waiting by mutableStateOf(delayed)
@@ -137,7 +145,8 @@ class LegacyChatReaderActivityTest {
           )
         LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
           items(timeline.items, key = ::chatTimelineItemKey) { item ->
-            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(450.dp))
+            val closed = item is ChatTimelineItem.ToolActivity && reader.expandedTools[item]?.openResults.isNullOrEmpty()
+            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(if (tall && closed) 60.dp else 450.dp))
           }
         }
       }
@@ -161,7 +170,11 @@ class LegacyChatReaderActivityTest {
       cached = false
       advanceFrames()
       if (delayed) {
-        assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+        if (tall) {
+          assertEquals(1, reader.listState.firstVisibleItemIndex)
+        } else {
+          assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+        }
         assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
         if (manual) reader.navigation.pause()
         waiting = false
@@ -171,7 +184,8 @@ class LegacyChatReaderActivityTest {
       assertEquals(previous.state.readingItemKey, chatTimelineItemKey(both))
       val expected = if (replaced || manual) emptySet() else setOf("first" to "first", "second" to "second")
       assertEquals(expected, checkNotNull(reader.expandedTools[both]).openResults)
-      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+      assertEquals(0, reader.listState.firstVisibleItemIndex)
+      assertEquals(offset, reader.listState.firstVisibleItemScrollOffset)
     } finally {
       activity.pause().stop().destroy()
     }
@@ -379,26 +393,35 @@ class LegacyChatReaderActivityTest {
   @Test
   fun provisionalIndexIsAbandonedForUnrelatedHistory() = checkPreviousMessage(disjoint = true)
 
+  @Test
+  fun provisionalPositionDoesNotStopTheSearchForTheExactOlderMessage() = checkPreviousMessage(exact = true, paged = true)
+
   private fun checkPreviousMessage(
     imageGap: Boolean = false,
     exact: Boolean = false,
     recreate: Boolean = false,
     manual: Boolean = false,
     disjoint: Boolean = false,
+    paged: Boolean = false,
   ) {
     val previous = previousMessage(listOf(10, 23))
     var messages by mutableStateOf(emptyList<ChatMessage>())
     var cached by mutableStateOf(true)
+    var loads by mutableStateOf(0)
 
     fun ComponentActivity.showMessages(initial: PreviousChatReader?) {
       setContent {
-        val timeline = prepareChatHistory(messages, "agent:scout:reading", "main").buildTimeline(0, emptyList(), null)
+        val shortPage = paged && !cached && loads == 0
+        val visible = if (shortPage) messages.drop(20) else messages
+        val timeline = prepareChatHistory(visible, "agent:scout:reading", "main").buildTimeline(0, emptyList(), null)
         reader =
           rememberChatReaderScrollController(
             session,
             timeline,
             historyLoading = messages.isEmpty(),
             historyFromCache = cached,
+            olderPagesLoaded = loads,
+            onRestoreOlderHistory = if (shortPage) ({ loads++ }) else null,
             ownerKey = checkNotNull(previous.state.ownerSessionKey),
             previousReader = initial,
           )
@@ -445,8 +468,13 @@ class LegacyChatReaderActivityTest {
             else -> message.copy(id = "live-" + message.id)
           }
         }
+      if (paged) {
+        val extra = rows(4).map { it.copy(id = "new-" + it.id, timestampMs = 21L) }
+        messages = messages.take(20) + extra + messages.drop(20)
+      }
       cached = false
       advanceFrames()
+      assertEquals(if (paged) 1 else 0, loads)
       val expected =
         when {
           disjoint -> "message:other-row-35"
