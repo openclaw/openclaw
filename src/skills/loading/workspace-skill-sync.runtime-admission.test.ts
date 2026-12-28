@@ -614,7 +614,72 @@ it("retains the exact cold generation matched by a restored manifest", async () 
   await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
   expect(await f.sync()).toEqual([first]);
   expect(await fs.readFile(second!.readPath, "utf8")).toContain("Packaged helper");
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  expect(await fs.readFile(first!.readPath, "utf8")).toContain("Packaged helper");
+  await expect(fs.access(second!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await f.sync()).toEqual([first]);
 });
+
+it.each([false, true])(
+  "commits ready runtime generations after an ordinary copy fails (commit failure=%s)",
+  async (commitFails) => {
+    const f = await createFixture();
+    const ordinary = path.join(f.workspace, "skills", "ordinary");
+    await fs.mkdir(ordinary, { recursive: true });
+    await fs.writeFile(
+      path.join(ordinary, "SKILL.md"),
+      "---\nname: ordinary\ndescription: Ordinary helper\n---\n",
+    );
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const dispatch = refresh.syncSkillsFilesystem;
+    const commitFailure = new Error("Runtime custody commit failed");
+    const failure = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) => {
+        if (request.operation === "copy" && request.source === ordinary) {
+          return Promise.reject(new Error("Ordinary source unreadable"));
+        }
+        if (request.operation === "manifest" && commitFails) {
+          const manifest = request.manifest as { runtime?: { generations: unknown[] } };
+          if (manifest.runtime?.generations.length) {
+            return Promise.reject(commitFailure);
+          }
+        }
+        return dispatch(request, ...args);
+      });
+    if (commitFails) {
+      await expect(f.sync()).rejects.toBe(commitFailure);
+      return;
+    }
+    const [ready] = await f.sync();
+    expect(ready?.skillName).toBe("demo");
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime.generations).toHaveLength(1);
+    expect(manifest.runtime.generations[0].destination).toBe(
+      path.basename(path.dirname(ready!.readPath)),
+    );
+    expect(manifest.destinations['["ordinary","ordinary"]']).toBeUndefined();
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.sourceVersion).toBe(-1);
+    failure.mockRestore();
+    await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    expect(await f.sync([])).toEqual([]);
+    expect(await fs.readFile(ready!.readPath, "utf8")).toContain("Packaged helper");
+    expect((await f.sync()).find((entry) => entry.skillName === "demo")).toEqual(ready);
+  },
+);
 
 it("does not restore a missing packaged slot when the selected bundled root changed", async () => {
   const f = await createFixture();

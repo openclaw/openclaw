@@ -569,9 +569,14 @@ export async function syncWorkspaceSkills(params: {
           runtime,
         };
         selectedRuntime.set(plan.identity, generation);
+      }
+      // Selection, including cold rollback, determines the current generation.
+      // Retirement must not infer it from the newest source ever encountered.
+      for (const generation of selectedRuntime.values()) {
         const previousIndex = generations.findIndex(
           (previous) =>
-            previous.destination === destination && previous.contextKey === generation.contextKey,
+            previous.destination === generation.destination &&
+            previous.contextKey === generation.contextKey,
         );
         if (previousIndex >= 0) {
           generations.splice(previousIndex, 1);
@@ -853,6 +858,7 @@ export async function syncWorkspaceSkills(params: {
             throw error;
           }
           const message = error instanceof Error ? error.message : JSON.stringify(error);
+          failedPlanIndices.add(planIndex);
           await recoverOrdinaryCopyFailure(
             destinationPath,
             entry.skill.name,
@@ -887,18 +893,26 @@ export async function syncWorkspaceSkills(params: {
     if (params.sandboxRuntime && runtimeSelectionChanged) {
       bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
     }
-    if (!copyFailed) {
+    if (!copyFailed || selectedRuntime.size > 0) {
       const nextManifest: SyncedSkillsManifest = {
         ...(params.sandboxRuntime && generations.length > 0 ? { runtime: { generations } } : {}),
         destinations: Object.fromEntries(
-          plans.map((plan) => [
-            plan.identity,
-            plan.destinationPath ? path.basename(plan.destinationPath) : null,
-          ]),
+          plans.flatMap((plan, index) =>
+            failedPlanIndices.has(index)
+              ? []
+              : [
+                  [
+                    plan.identity,
+                    plan.destinationPath ? path.basename(plan.destinationPath) : null,
+                  ],
+                ],
+          ),
         ),
         skillRootsFingerprint,
-        skillsVersion,
-        sourceVersion,
+        // Ready runtime paths need durable custody even when an ordinary copy
+        // fails. Invalid versions preserve the ordinary retry without caching it.
+        skillsVersion: copyFailed ? -1 : skillsVersion,
+        sourceVersion: copyFailed ? -1 : sourceVersion,
       };
       assertCurrent?.();
       phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_write");
@@ -909,16 +923,18 @@ export async function syncWorkspaceSkills(params: {
         durable: Boolean(params.sandboxRuntime),
       });
       assertCurrent?.();
-      syncedSkillsUsageCache.set(targetSkillsDir, {
-        manifest: nextManifest,
-        manifestKey: resolveSyncedSkillsManifestKey(
-          nextManifest,
-          plans.map((plan) => plan.identity).toSorted(),
-        ),
-        skillUsagePaths,
-        runtimeRequired: runtimeSources.size > 0 || Boolean(retainedRuntime),
-      });
-      pruneMapToMaxSize(syncedSkillsUsageCache, 100);
+      if (!copyFailed) {
+        syncedSkillsUsageCache.set(targetSkillsDir, {
+          manifest: nextManifest,
+          manifestKey: resolveSyncedSkillsManifestKey(
+            nextManifest,
+            plans.map((plan) => plan.identity).toSorted(),
+          ),
+          skillUsagePaths,
+          runtimeRequired: runtimeSources.size > 0 || Boolean(retainedRuntime),
+        });
+        pruneMapToMaxSize(syncedSkillsUsageCache, 100);
+      }
     }
     for (const [skillName, reason] of runtimePending) {
       params.sandboxRuntime?.onPending(reason, skillName);
