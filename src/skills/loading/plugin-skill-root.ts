@@ -1,5 +1,4 @@
 import path from "node:path";
-import type { WorkspaceSkillSource } from "./workspace-skill-sources.types.js";
 
 export type PluginSkillPublication = ReadonlyMap<string, { directory: boolean; target?: string }>;
 
@@ -17,7 +16,7 @@ export type ResolvedPluginSkillRoot = PluginSkillRoot & {
 export function resolvePluginSkillSourceRoots(
   roots: readonly ResolvedPluginSkillRoot[],
   offset = 0,
-): WorkspaceSkillSource[] {
+) {
   let order = offset + roots.length;
   let previousContainer: string | undefined;
   return roots.map(({ linkTargets: _linkTargets, ...root }) => {
