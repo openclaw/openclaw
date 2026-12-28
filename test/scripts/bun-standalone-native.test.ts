@@ -16,7 +16,7 @@ import { createStandaloneSourceEntries } from "../../scripts/lib/bun-standalone-
 import { createStandaloneSourceGraph } from "../../scripts/lib/bun-standalone-source-graph.mjs";
 import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-source-parser.mjs";
 import { runStandaloneBootstrap } from "../helpers/standalone-bootstrap.js";
-import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
 
 const parse = createStandaloneSourceParser();
 const temporary: string[] = [];
@@ -30,8 +30,7 @@ function nativeAdapter(runtimeRoot: string, platform?: "darwin" | "linux") {
 }
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-native-"));
-  temporary.push(root);
+  const root = makeTempDir(temporary, "standalone-native-", os.tmpdir());
   function write(filename: string, contents = "fixture", existingParent = root) {
     const parent = path.dirname(filename);
     if (parent !== existingParent) {
@@ -64,6 +63,19 @@ function fixture() {
   return { root, write, pkg, writeManifest };
 }
 
+function runNativeBootstrap(
+  adapter: ReturnType<typeof nativeAdapter>,
+  finalized: ReturnType<typeof adapter.finalize>,
+  context: vm.Context,
+) {
+  vm.runInContext(
+    adapter.bootstrap
+      .replace(/^import[^\n]+\n/, "")
+      .replace(finalized.bootstrapReplacement.search, finalized.bootstrapReplacement.replacement),
+    context,
+  );
+}
+
 function evaluate(
   adapter: ReturnType<typeof createStandaloneNativeAdapter>,
   embeddedPaths: Record<string, string> = {},
@@ -71,12 +83,7 @@ function evaluate(
 ) {
   const finalized = adapter.finalize({ embeddedPaths });
   const context = vm.createContext({ root, path, fileURLToPath });
-  vm.runInContext(
-    adapter.bootstrap
-      .replace(/^import[^\n]+\n/, "")
-      .replace(finalized.bootstrapReplacement.search, finalized.bootstrapReplacement.replacement),
-    context,
-  );
+  runNativeBootstrap(adapter, finalized, context);
   return { finalized, context, root };
 }
 
@@ -292,8 +299,7 @@ export function parse(text) { return require("syntax-library").parse(text); }`;
 
   it.each(["entry.js", "binding.node"])("rejects an escaping file symlink named %s", (name) => {
     const { root, write, pkg, writeManifest } = fixture();
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-native-outside-"));
-    temporary.push(outside);
+    const outside = makeTempDir(temporary, "standalone-native-outside-", os.tmpdir());
     write(path.join(outside, name), "outside payload");
     const owner = pkg("escaping-resource", {}, {});
     const link = path.join(owner, name);
@@ -375,12 +381,7 @@ export function parse(text) { return require("syntax-library").parse(text); }`;
       },
     });
     const context = vm.createContext({ root, path, fileURLToPath });
-    vm.runInContext(
-      adapter.bootstrap
-        .replace(/^import[^\n]+\n/, "")
-        .replace(finalized.bootstrapReplacement.search, finalized.bootstrapReplacement.replacement),
-      context,
-    );
+    runNativeBootstrap(adapter, finalized, context);
     pruneStandaloneRuntime(planStandaloneRuntime(root, finalized.files));
     const destination = path.join(root, "native/@fixture+scoped@1.0.0/@fixture/scoped");
     expect(JSON.parse(fs.readFileSync(path.join(destination, "package.json"), "utf8"))).toEqual({
@@ -440,8 +441,7 @@ export function parse(text) { return require("syntax-library").parse(text); }`;
       },
     );
     writeManifest({ dependencies: { ws: "1.0.0" } });
-    const image = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-image-"));
-    temporary.push(image);
+    const image = makeTempDir(temporary, "standalone-image-", os.tmpdir());
     const runner = path.join(image, "runner.mjs");
     write(
       runner,
@@ -589,12 +589,7 @@ console.log("full-ws loaded without node_modules");
           : embeddedPaths[path.relative(runtime.root, original)];
       },
     });
-    vm.runInContext(
-      adapter.bootstrap
-        .replace(/^import[^\n]+\n/, "")
-        .replace(finalized.bootstrapReplacement.search, finalized.bootstrapReplacement.replacement),
-      context,
-    );
+    runNativeBootstrap(adapter, finalized, context);
     runStandaloneBootstrap(
       createStandaloneRequireAdapter({ runtimeRoot: runtime.root, embeddedPaths }).bootstrap,
       context,
@@ -641,8 +636,7 @@ console.log("full-ws loaded without node_modules");
       dependencies: { "peer-consumer": "1.0.0" },
       devDependencies: { hoisted: "2.0.0", "unused-development": "1.0.0" },
     });
-    const image = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-image-"));
-    temporary.push(image);
+    const image = makeTempDir(temporary, "standalone-image-", os.tmpdir());
     const embeddedPaths: Record<string, string> = {};
     const adapter = nativeAdapter(root);
     for (const [name, directory] of Object.entries({ first, second, consumer })) {
@@ -813,8 +807,7 @@ console.log("full-ws loaded without node_modules");
       { "dist/secure-temp-dir.js": "module.exports = { resolveSecureTempRoot: () => 'safe' };" },
     );
     writeManifest({ dependencies: { "@fixture/fs-safe": "1.0.0" } });
-    const image = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-image-"));
-    temporary.push(image);
+    const image = makeTempDir(temporary, "standalone-image-", os.tmpdir());
     const imageEntry = path.join(image, "secure-temp-dir.cjs");
     fs.copyFileSync(path.join(dependency, "dist/secure-temp-dir.js"), imageEntry);
     const sourceEntry = path.relative(root, path.join(dependency, "dist/secure-temp-dir.js"));
@@ -831,12 +824,7 @@ console.log("full-ws loaded without node_modules");
       embedded: (filename: string) =>
         filename === imageEntry ? imageEntry : embeddedPaths[path.relative(root, filename)],
     });
-    vm.runInContext(
-      adapter.bootstrap
-        .replace(/^import[^\n]+\n/, "")
-        .replace(finalized.bootstrapReplacement.search, finalized.bootstrapReplacement.replacement),
-      context,
-    );
+    runNativeBootstrap(adapter, finalized, context);
     runStandaloneBootstrap(requireAdapter.bootstrap, context);
     pruneStandaloneRuntime(planStandaloneRuntime(root, finalized.files));
     expect(fs.existsSync(path.join(root, "node_modules"))).toBe(false);
@@ -901,8 +889,7 @@ console.log("full-ws loaded without node_modules");
     expect(adapter.additionalModuleEntries).not.toContain(
       path.relative(root, path.join(childCli, "cli.js")),
     );
-    const image = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-image-"));
-    temporary.push(image);
+    const image = makeTempDir(temporary, "standalone-image-", os.tmpdir());
     const imageEntry = path.join(image, "library.cjs");
     const esmImageEntry = path.join(image, "esm-library.mjs");
     fs.copyFileSync(path.join(library, "index.js"), imageEntry);
