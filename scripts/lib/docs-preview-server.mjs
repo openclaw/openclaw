@@ -34,7 +34,7 @@ async function previewEntry(root, candidate) {
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return undefined;
     }
-    return { file, info: await stat(file) };
+    return { file, extension: path.extname(candidate).toLowerCase(), info: await stat(file) };
   } catch (error) {
     if (["ENOENT", "ENOTDIR", "EACCES"].includes(error.code)) return undefined;
     throw error;
@@ -92,11 +92,22 @@ export async function createDocsPreviewServer(directory) {
         response.writeHead(404).end();
         return;
       }
-      const { file, info } = entry;
+      const { file, extension, info } = entry;
+      // HTTP dates have whole-second precision. If-None-Match takes precedence.
+      const modified = info.mtime.toUTCString();
+      const since = request.headers["if-modified-since"];
+      if (
+        since &&
+        !("if-none-match" in request.headers) &&
+        Date.parse(modified) <= Date.parse(since)
+      ) {
+        response.writeHead(304, { "Last-Modified": modified }).end();
+        return;
+      }
       response.writeHead(200, {
-        "Content-Type":
-          contentTypes[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+        "Content-Type": contentTypes[extension] ?? "application/octet-stream",
         "Content-Length": info.size,
+        "Last-Modified": modified,
       });
       if (request.method === "HEAD") response.end();
       else await pipeline(createReadStream(file), response);

@@ -62,6 +62,10 @@ it("serves the publisher's routes and assets over loopback", async () => {
   write("assets/site.mjs", "export default 1;");
   write("assets/guide.pdf", "%PDF-1.7");
   write("assets/Guide & Notes.txt", "notes");
+  if (process.platform !== "win32") {
+    write("linked/content", "<p>Linked page</p>");
+    fs.symlinkSync("content", path.join(site, "linked", "index.html"));
+  }
   const server = await createDocsPreviewServer(site);
   try {
     server.listen(0, "127.0.0.1");
@@ -92,6 +96,24 @@ it("serves the publisher's routes and assets over loopback", async () => {
     expect(asset.headers.get("content-type")).toMatch(/javascript/);
     expect(Number(asset.headers.get("content-length"))).toBe("export default 1;".length);
     expect(await asset.text()).toBe("");
+    const modified = fs.statSync(path.join(site, "assets/site.mjs")).mtime.toUTCString();
+    expect(asset.headers.get("last-modified")).toBe(modified);
+    const headers = { "If-Modified-Since": modified };
+    const cached = await fetch(`${base}/assets/site.mjs`, { headers });
+    expect(cached.status).toBe(304);
+    expect(await cached.text()).toBe("");
+    expect(
+      (
+        await fetch(`${base}/assets/site.mjs`, {
+          headers: { ...headers, "If-None-Match": '"old"' },
+        })
+      ).status,
+    ).toBe(200);
+    if (process.platform !== "win32") {
+      const linked = await fetch(`${base}/linked/`);
+      expect(linked.headers.get("content-type")).toMatch(/^text\/html/);
+      expect(await linked.text()).toBe("<p>Linked page</p>");
+    }
     expect((await fetch(`${base}/missing`)).status).toBe(404);
     expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
   } finally {
