@@ -83,7 +83,9 @@ export function normalizeThemePalette(
     bg: background,
     "bg-accent": "color-mix(in srgb, var(--bg) 88%, var(--card) 12%)",
     "bg-elevated": card,
-    "bg-hover": "color-mix(in srgb, var(--muted) 68%, var(--bg) 32%)",
+    "bg-hover": isLight
+      ? "color-mix(in srgb, var(--text) 5%, var(--bg-content))"
+      : "color-mix(in srgb, var(--muted) 68%, var(--bg) 32%)",
     "bg-muted": muted,
     "bg-content": "color-mix(in srgb, var(--bg) 92%, var(--card) 8%)",
     card,
