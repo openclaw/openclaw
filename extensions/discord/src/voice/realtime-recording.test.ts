@@ -5,6 +5,7 @@ import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 
 function meeting() {
   const saved: string[] = [];
+  const roomDrains = new Set<() => Promise<void> | undefined>();
   let gate = createDeferred<void>();
   const storage = {
     attempts: 0,
@@ -37,6 +38,7 @@ function meeting() {
       entry: { guildId: "g1", channelId: "1001", voiceSessionKey: "voice" },
       isCurrent: () => true,
       warn: vi.fn(),
+      roomDrains,
     });
   const speak = (recording: DiscordRealtimeRecording, finish = true) => {
     const input = new DiscordRealtimeRecordingInput(true);
@@ -57,7 +59,7 @@ function meeting() {
     gate.resolve();
     await drains;
   };
-  return { saved, session, speak, stop, storage };
+  return { saved, session, speak, stop, storage, roomDrains };
 }
 
 it("saves questions and replies accepted before stop in order", async () => {
@@ -165,4 +167,43 @@ it("drops a waiting reply when a provider reset interrupts its speech", async ()
   recording.reply("Also unproven.");
   await stop();
   expect(saved).toEqual([]);
+});
+
+it("saves the replay when the first save fails after it", async () => {
+  const { saved, session, speak, stop, storage } = meeting();
+  const before = session();
+  speak(before);
+  before.reply("Thursday at two.");
+  await vi.waitFor(() => expect(storage.attempts).toBe(1));
+  const after = session();
+  after.carryRepliesFrom(before, ["Thursday at two."]);
+  after.reply("Thursday at two.");
+  after.reply("One moment.");
+  storage.fail();
+  await vi.waitFor(() => expect(storage.failures).toBeGreaterThan(0));
+  await stop();
+  expect(saved.toSorted()).toEqual(["One moment.", "Thursday at two."]);
+});
+
+it("does not let a reply being saved push out waiting questions", async () => {
+  const { saved, session, speak, stop, storage } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.reply("Welcome.");
+  await vi.waitFor(() => expect(storage.attempts).toBe(1));
+  for (let index = 0; index < 1_000; index += 1) {
+    recording.transcript(`Question ${index}?`);
+  }
+  await stop();
+  expect(saved).toHaveLength(1_001);
+});
+
+it("lets the room wait for a save until it settles", async () => {
+  const { session, speak, stop, roomDrains } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.reply("Thursday at two.");
+  expect(roomDrains.size).toBe(1);
+  await stop();
+  expect(roomDrains.size).toBe(0);
 });

@@ -27,6 +27,7 @@ import type { DiscordRealtimePlayer } from "./realtime-player.js";
 import {
   DiscordRealtimeRecording,
   type DiscordRealtimeRecordingInput,
+  type RecordingDrains,
 } from "./realtime-recording.js";
 import { resolveDiscordRealtimeSpeakerConfig } from "./realtime-speaker-config.js";
 import { DiscordRealtimeTurns } from "./realtime-turns.js";
@@ -100,6 +101,7 @@ export class DiscordRealtimeSpeakerSession {
       sessionId: string;
       preparedProvider: ResolvedRealtimeVoiceProvider;
       standby?: boolean;
+      recordingDrains?: RecordingDrains;
       conversationHistory?: readonly RealtimeVoiceTranscriptEntry[];
     },
   ) {
@@ -108,6 +110,7 @@ export class DiscordRealtimeSpeakerSession {
       entry: this.params.entry,
       isCurrent: () => this.lifecycle.status !== "stopped",
       warn: (message) => logger.warn(message),
+      roomDrains: this.params.recordingDrains ?? new Set(),
     });
     this.harness = createRealtimeVoiceSessionHarness<AgentProxyConsultState>({
       talk: {
