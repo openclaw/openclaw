@@ -22,6 +22,8 @@ export function accessSearch(params: AccessParams): string {
   return search.size ? `?${search}` : "";
 }
 
+export const accessPageBack: { go?: () => void } = {};
+
 export function accessPageHref(basePath: string, params: AccessParams = {}): string {
   return `${pathForRoute("access", basePath)}${accessSearch(params)}`;
 }

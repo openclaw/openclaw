@@ -332,7 +332,7 @@ it("prompts for a request only while Remote access isn't showing it", async () =
   const h = setup(async () => tunnelOwner, { invites: [memberRequest("ada", "Ada")] });
   let view: RequestView = "loading";
   const requestView = vi.fn((_search: string) => view);
-  const leave = accessPageView.publish({ back: () => undefined, requestView });
+  const leave = accessPageView.publish({ requestView });
   unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention: store!, navigate });
   await waitForFast(() => expect(store?.entries).toHaveLength(1));
   await Promise.resolve();

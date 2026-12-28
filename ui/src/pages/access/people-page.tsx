@@ -18,7 +18,7 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { sessionTitleFrom } from "./access-format.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import { AddressStatus, WaitingRows, waitingDeviceRow } from "./access-list.tsx";
-import type { AccessParams } from "./access-location.ts";
+import { accessPageBack, type AccessParams } from "./access-location.ts";
 import { accessParent } from "./access-params.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
@@ -182,12 +182,17 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           ));
     return listed ? "shown" : observer?.refreshing ? "loading" : "hidden";
   };
-  onSettled(() =>
-    accessPageView.publish({
-      back: () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true }),
-      requestView,
-    }),
-  );
+  onSettled(() => {
+    const go = () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true });
+    accessPageBack.go = go;
+    const leave = accessPageView.publish({ requestView });
+    return () => {
+      leave();
+      if (accessPageBack.go === go) {
+        accessPageBack.go = undefined;
+      }
+    };
+  });
   createLayoutMeasurement(
     () => [state(), readError(), props.params],
     () => accessPageView.changed(),
