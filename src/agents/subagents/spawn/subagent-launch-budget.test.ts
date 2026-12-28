@@ -474,110 +474,162 @@ it("retains the original budget while a nested descendant is still active", asyn
   }
 });
 
-it.each(["shared", "different task", "peer", "unset", "steered"] as const)(
-  "preserves the active task only for a new same-task sibling follow-up (%s)",
-  async (kind) => {
-    const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
-    const config = {
-      agents: {
-        entries: { main: {} },
-        defaults: { subagents: kind === "unset" ? {} : { maxLaunchesPerTask: 2 } },
-      },
-      tools: { sessions: { visibility: "agent" as const } },
-    };
-    setRuntimeConfigSnapshot(config);
-    await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: Date.now() });
-    const sender = { ...parent, sessionKey: "agent:main:dashboard:sender", sessionId: "sender" };
-    const target = { ...parent, sessionKey: "agent:main:dashboard:target", sessionId: "target" };
-    for (const child of [sender, target]) {
-      const peer = kind === "peer" && child === target;
-      await replaceSessionEntry(child, {
-        sessionId: child.sessionId,
-        updatedAt: Date.now(),
-        ...(peer
-          ? {}
-          : {
-              spawnedBy: parent.sessionKey,
-              parentSessionKey: parent.sessionKey,
-              parentSessionId: parent.sessionId,
-              spawnDepth: 1,
-            }),
-      });
-      if (peer) {
-        continue;
-      }
-      const turnId = child === target && kind === "different task" ? "other" : "root-task";
-      const slot = await reserveTaskLaunch({
-        ...parent,
-        entry: await read(parent),
-        limit: 2,
-        turnId,
-        requestId: child.sessionId,
-      });
-      assert("origin" in slot);
-      await slot.bindTurn({ ...child, runId: child.sessionId });
-      slot.dispatch();
-    }
-    const before = (await read(parent)).subagentTaskLaunches;
-    const followup = "sibling-message";
-    const gateway = vi
-      .fn()
-      .mockResolvedValueOnce({ key: target.sessionKey, agentId: target.agentId })
-      .mockResolvedValue({ status: "accepted", runId: followup });
-    if (kind === "steered") {
-      const delivery = await import("../../tools/sessions-send-tool.delivery.js");
-      const steer = vi.spyOn(delivery, "trySessionsSendActiveRunDelivery").mockResolvedValueOnce({
-        ok: true,
-        runId: followup,
-        targetDisposition: "steered",
-        steeredRunId: "active",
-      });
-      onTestFinished(() => {
-        steer.mockRestore();
-      });
-    }
-    const sent = await createSessionsSendTool({
-      config,
-      agentId: sender.agentId,
-      agentSessionKey: sender.sessionKey,
-      agentSessionId: sender.sessionId,
-      requesterTurnRunId: sender.sessionId,
-      idempotencyKey: followup,
-      callGateway: gateway,
-    }).execute("send", {
-      sessionKey: target.sessionKey,
-      message: "delegate",
-      mode: kind === "steered" ? "steer" : "followup",
-      timeoutSeconds: 0,
+it.each([
+  "siblings",
+  "branches",
+  "cross-agent",
+  "blocked",
+  "resumed",
+  "from root",
+  "to root",
+  "different root",
+  "different task",
+  "peer",
+  "unset",
+  "steered",
+] as const)("shares a launch budget only for a new same-task follow-up (%s)", async (kind) => {
+  const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
+  const crossAgent = kind === "cross-agent" || kind === "blocked";
+  const branches = crossAgent || ["branches", "resumed", "from root", "to root"].includes(kind);
+  const limit = branches ? 3 : 2;
+  const config = {
+    agents: {
+      entries: { main: {}, other: {} },
+      defaults: { subagents: kind === "unset" ? {} : { maxLaunchesPerTask: limit } },
+    },
+    tools: {
+      sessions: { visibility: crossAgent ? ("all" as const) : ("agent" as const) },
+      ...(crossAgent ? { agentToAgent: { enabled: kind !== "blocked" } } : {}),
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  const session = (id: string, agentId = "main") => ({
+    agentId,
+    sessionKey: `agent:${agentId}:dashboard:${id}`,
+    sessionId: id,
+  });
+  const create = async (child: typeof parent, owner?: typeof parent) => {
+    await replaceSessionEntry(child, {
+      sessionId: child.sessionId,
+      updatedAt: Date.now(),
+      ...(owner
+        ? {
+            spawnedBy: owner.sessionKey,
+            parentSessionKey: owner.sessionKey,
+            parentSessionId: owner.sessionId,
+            spawnDepth: owner === branch ? 2 : 1,
+          }
+        : {}),
     });
+  };
+  const start = async (owner: typeof parent, turnId: string, child: typeof parent) => {
+    await create(child, owner);
+    const slot = await reserveTaskLaunch({
+      ...owner,
+      entry: await read(owner),
+      limit,
+      turnId,
+      requestId: child.sessionId,
+    });
+    assert("origin" in slot);
+    await slot.bindTurn({ ...child, runId: child.sessionId });
+    slot.dispatch();
+    return slot.origin;
+  };
+  const branch = session("branch");
+  const other = session("independent");
+  const source = session("sender", crossAgent ? "other" : "main");
+  const recipient = session("target");
+  await create(parent);
+  if (branches) {
+    await start(parent, "root-task", branch);
+  }
+  const shared = await start(parent, "root-task", source);
+  if (branches) {
+    await start(branch, branch.sessionId, recipient);
+  } else if (kind === "peer") {
+    await create(recipient);
+  } else if (kind === "different root") {
+    await create(other);
+    await start(other, "root-task", recipient);
+  } else {
+    await start(parent, kind === "different task" ? "other-task" : "root-task", recipient);
+  }
+  const sender = kind === "from root" ? parent : kind === "to root" ? recipient : source;
+  const target = kind === "to root" ? parent : recipient;
+  const senderRun =
+    kind === "resumed" ? "resume" : sender === parent ? "root-task" : sender.sessionId;
+  if (kind === "resumed") {
+    const claim = claimAgentRunContext(
+      senderRun,
+      { ...sender, resumesRunId: sender.sessionId },
+      { trackOwner: true },
+    );
+    assert(claim);
+    onTestFinished(() => releaseAgentRunContext(senderRun, claim));
+  }
+  const before = (await read(parent)).subagentTaskLaunches;
+  const followup = "branch-message";
+  const gateway = vi
+    .fn()
+    .mockResolvedValueOnce({ key: target.sessionKey, agentId: target.agentId })
+    .mockResolvedValue({ status: "accepted", runId: followup });
+  if (kind === "steered") {
+    const delivery = await import("../../tools/sessions-send-tool.delivery.js");
+    const steer = vi.spyOn(delivery, "trySessionsSendActiveRunDelivery").mockResolvedValueOnce({
+      ok: true,
+      runId: followup,
+      targetDisposition: "steered",
+      steeredRunId: "active",
+    });
+    onTestFinished(() => {
+      steer.mockRestore();
+    });
+  }
+  const sent = await createSessionsSendTool({
+    config,
+    agentId: sender.agentId,
+    agentSessionKey: sender.sessionKey,
+    agentSessionId: sender.sessionId,
+    requesterTurnRunId: senderRun,
+    idempotencyKey: followup,
+    ...(kind === "branches" ? { completionOwner: "caller" as const } : {}),
+    callGateway: gateway,
+  }).execute("send", {
+    sessionKey: target.sessionKey,
+    message: "delegate",
+    mode: kind === "steered" ? "steer" : "followup",
+    timeoutSeconds: 0,
+  });
+  const methods = gateway.mock.calls.map(([request]) => request.method);
+  if (kind === "blocked") {
+    expect(sent.details).toMatchObject({ status: "forbidden" });
+    expect(methods).not.toContain("agent");
+  } else {
     expect(sent.details).not.toHaveProperty("error");
     expect(sent.details).toMatchObject({ status: "accepted", runId: followup });
-    expect(gateway.mock.calls.map(([request]) => request.method)).toEqual(
+    expect(methods).toEqual(
       kind === "steered" ? ["sessions.resolve"] : ["sessions.resolve", "agent"],
     );
-    expect(subagentRuns.has(followup)).toBe(false);
-    const entry = await read(target);
-    const binding = entry.subagentLaunchTurns?.find((turn) => turn.runId === followup);
-    if (kind === "shared") {
-      expect(
-        await reserveTaskLaunch({
-          ...target,
-          entry,
-          limit: 2,
-          turnId: followup,
-          requestId: "third",
-        }),
-      ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask (2/2)") });
-      expect(binding?.origin).toEqual(
-        entry.subagentLaunchTurns?.find((turn) => turn.runId === target.sessionId)?.origin,
-      );
+  }
+  expect(subagentRuns.has(followup)).toBe(false);
+  const entry = await read(target);
+  const binding = entry.subagentLaunchTurns?.find((turn) => turn.runId === followup);
+  if (kind === "siblings" || (branches && kind !== "blocked")) {
+    expect(
+      await reserveTaskLaunch({ ...target, entry, limit, turnId: followup, requestId: "over" }),
+    ).toEqual({
+      error: expect.stringContaining(`maxLaunchesPerTask (${limit}/${limit})`),
+    });
+    expect(binding?.origin).toEqual(shared);
+    if (target !== parent) {
       expect((await read(target)).subagentTaskLaunches).toBeUndefined();
-    } else {
-      expect(binding).toBeUndefined();
     }
-    expect((await read(parent)).subagentTaskLaunches).toEqual(before);
-  },
-);
+  } else {
+    expect(binding).toBeUndefined();
+  }
+  expect((await read(parent)).subagentTaskLaunches).toEqual(before);
+});
 
 it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
   "binds an owned persistent child follow-up before dispatch (%s sender)",

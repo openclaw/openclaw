@@ -104,7 +104,7 @@ export async function dispatchSessionsSendFollowup(
     requesterSession?: { sessionId: string; storePath: string };
     targetStorePath?: string;
     targetSession?: AgentStepSession &
-      Pick<InternalSessionEntry, "label" | "spawnedBy" | "parentSessionId" | "subagentLaunchTurns">;
+      Pick<InternalSessionEntry, "label" | "subagentLaunchTurns" | "subagentTaskLaunches">;
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
 ) {
@@ -125,13 +125,14 @@ export async function dispatchSessionsSendFollowup(
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
   const startsChildTurn = options.ownChild && !("ok" in active);
   const registryTurn = startsChildTurn ? requesterTurn : undefined;
-  const sibling =
+  const { agentId, canonicalKey: sessionKey } = params.sessionStoreTarget;
+  const peer =
     !options.ownChild &&
     options.requesterSession &&
     options.requesterTurnRunId &&
-    options.requesterAgentId === params.sessionStoreTarget.agentId &&
-    options.requesterSessionKey !== params.sessionStoreTarget.canonicalKey &&
-    options.targetSession?.spawnedBy
+    (options.requesterAgentId !== agentId || options.requesterSessionKey !== sessionKey) &&
+    (options.targetSession?.subagentLaunchTurns?.length ||
+      options.targetSession?.subagentTaskLaunches?.length)
       ? options.targetSession
       : undefined;
   let launchOrigin: SubagentLaunchOrigin | undefined;
@@ -140,7 +141,7 @@ export async function dispatchSessionsSendFollowup(
     options.nativeChild &&
     !params.targetSessionEntry?.swarmCollector &&
     params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-    (options.ownChild || sibling?.subagentLaunchTurns?.length)
+    (options.ownChild || peer)
   ) {
     const sender =
       options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);
@@ -156,7 +157,7 @@ export async function dispatchSessionsSendFollowup(
       sessionId: sender.sessionId,
       storePath: options.requesterSession?.storePath,
       runId: options.requesterTurnRunId,
-      sibling,
+      sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
     });
     if (!launchOrigin && options.ownChild) {
       throw new Error("Child followup requires its original task session.");
@@ -164,8 +165,8 @@ export async function dispatchSessionsSendFollowup(
     if (launchOrigin) {
       params.assertSendCurrent?.();
       await bindLaunchTurn(launchOrigin, {
-        agentId: params.sessionStoreTarget.agentId,
-        sessionKey: params.sessionStoreTarget.canonicalKey,
+        agentId,
+        sessionKey,
         sessionId: options.targetSession.sessionId,
         storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
         runId: params.runId,

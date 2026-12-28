@@ -253,12 +253,27 @@ function launchBindingPatch(
   };
 }
 
+type LaunchPeer = {
+  agentId: string;
+  sessionKey: string;
+  entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns" | "subagentTaskLaunches">;
+};
+
+function sharesLaunchTask(
+  { agentId, sessionKey, entry }: LaunchPeer,
+  origin: SubagentLaunchOrigin,
+) {
+  return (
+    entry.subagentLaunchTurns?.some((turn) => isDeepStrictEqual(turn.origin, origin)) ||
+    (origin.agentId === agentId &&
+      origin.sessionKey === sessionKey &&
+      origin.sessionId === entry.sessionId &&
+      entry.subagentTaskLaunches?.some((task) => task.taskId === origin.taskId))
+  );
+}
+
 export async function prepareLaunchTurn(
-  turn: LaunchTurn & {
-    agentId: string;
-    userTurn?: boolean;
-    sibling?: Pick<InternalSessionEntry, "spawnedBy" | "parentSessionId" | "subagentLaunchTurns">;
-  },
+  turn: LaunchTurn & { agentId: string; userTurn?: boolean; sharedWith?: LaunchPeer },
   resumesRunId?: string,
 ) {
   let owner: SubagentLaunchOrigin | undefined;
@@ -268,29 +283,20 @@ export async function prepareLaunchTurn(
       return null;
     }
     const task = resolveLaunchTask(entry, turn, resumesRunId);
-    const sibling = turn.sibling;
-    if (
-      sibling &&
-      (!task.inherited ||
-        entry.spawnedBy !== sibling.spawnedBy ||
-        entry.parentSessionId !== sibling.parentSessionId ||
-        !sibling.subagentLaunchTurns?.some(({ origin }) => isDeepStrictEqual(origin, task.origin)))
-    ) {
+    const origin = scopedOrigin(task.origin, scope);
+    const known =
+      task.inherited ||
+      entry.subagentTaskLaunches?.some((row) => row.taskId === task.origin.taskId);
+    if (!origin || (turn.sharedWith && (!known || !sharesLaunchTask(turn.sharedWith, origin)))) {
       return null;
     }
-    owner = scopedOrigin(task.origin, scope);
-    if (!owner) {
-      return null;
-    }
+    owner = origin;
     const binding = task.needsBinding ? launchBindingPatch(entry, turn.runId, owner) : null;
     if (binding === "full") {
       owner = undefined;
       return markUntrackedTurn(entry);
     }
-    if (
-      !canInitializeTask(entry, task) ||
-      entry.subagentTaskLaunches?.some((row) => row.taskId === task.origin.taskId)
-    ) {
+    if (known || !canInitializeTask(entry, task)) {
       return binding;
     }
     if (!turn.userTurn && entry.subagentLaunchHistoryPruned === "untracked-turn") {
