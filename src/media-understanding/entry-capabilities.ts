@@ -75,10 +75,10 @@ export function mediaModelMatchRank(
   }
   if (provider === "ollama" && (/:latest$/iu.test(configured) || /:latest$/iu.test(wanted))) {
     const ollama = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
-      getOllamaLatestDedupeKey: (name: string) => string;
+      getOllamaLatestDedupeKey?: (name: string) => string;
     }>({ dirName: "ollama", artifactCandidates: ["provider-policy-api.js"] });
     if (
-      ollama &&
+      typeof ollama?.getOllamaLatestDedupeKey === "function" &&
       ollama.getOllamaLatestDedupeKey(configured) === ollama.getOllamaLatestDedupeKey(wanted)
     ) {
       return 1;

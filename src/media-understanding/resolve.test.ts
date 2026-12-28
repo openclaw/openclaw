@@ -1,9 +1,10 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
 import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
@@ -41,6 +42,24 @@ describe("media timeout resolution", () => {
 });
 
 describe("resolveModelEntries", () => {
+  it("keeps matching when an Ollama policy omits the alias helper", () => {
+    const artifact = vi
+      .spyOn(publicSurfaceLoader, "loadBundledPluginPublicArtifactModuleFromCandidatesSync")
+      .mockReturnValue({});
+    try {
+      expect(
+        resolve(
+          [{ provider: "ollama", model: "gemma4", capabilities: ["image"] }],
+          "image",
+          undefined,
+          { provider: "ollama", model: "gemma4:latest" },
+        ),
+      ).toEqual([{ entry: { provider: "ollama", model: "gemma4:latest" } }]);
+    } finally {
+      artifact.mockRestore();
+    }
+  });
+
   it.each([
     ["ollama", "gemma4", "gemma4:latest", true],
     ["ollama", "gemma4:latest", "gemma4", true],
