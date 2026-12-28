@@ -92,6 +92,8 @@ type StagedWorkspaceUpload = { publish: () => Promise<void> };
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
 const openShellSkillsPublicationAvailableEntries = new Map<string, ReadonlySet<string>>();
+const pendingPublishedSkillsWrites = new Set<string>();
+const persistedPartialInventories = new WeakSet<ReadonlySet<string>>();
 const openShellLegacySkillsInspectionPending = new Set<string>();
 type OpenShellSkillsPublicationInspection = {
   state: OpenShellSkillsWorkspacePublication;
@@ -119,6 +121,7 @@ async function writeOpenShellSkillsPublicationState(
   const storeKey = openShellSkillsPublicationStoreKey(execContext);
   openShellLegacySkillsInspectionPending.delete(key);
   openShellSkillsPublicationAvailableEntries.delete(key);
+  pendingPublishedSkillsWrites.delete(key);
   if (publicationStore) {
     try {
       await publicationStore.register(storeKey, value);
@@ -127,7 +130,12 @@ async function writeOpenShellSkillsPublicationState(
         await publicationStore.delete(storeKey);
         await publicationStore.register(storeKey, value);
       } catch {
-        openShellSkillsPublicationStates.set(key, "incomplete");
+        // A completed upload is authoritative for this runtime, even when
+        // bookkeeping fails. Never promote a failed clear or partial upload.
+        if (value === "uploaded") {
+          pendingPublishedSkillsWrites.add(key);
+        }
+        openShellSkillsPublicationStates.set(key, value === "uploaded" ? value : "incomplete");
         return;
       }
     }
@@ -142,6 +150,7 @@ async function deleteOpenShellSkillsPublicationState(
   const key = openShellRuntimeIdentityKey(execContext);
   openShellSkillsPublicationStates.delete(key);
   openShellSkillsPublicationAvailableEntries.delete(key);
+  pendingPublishedSkillsWrites.delete(key);
   openShellLegacySkillsInspectionPending.delete(key);
   if (publicationStore) {
     await publicationStore.delete(openShellSkillsPublicationStoreKey(execContext));
@@ -548,6 +557,22 @@ class OpenShellSandboxBackendImpl {
   ): Promise<void> {
     const runtimeKey = openShellRuntimeIdentityKey(this.params.execContext);
     if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
+      if (
+        pendingPublishedSkillsWrites.has(runtimeKey) &&
+        openShellSkillsPublicationStates.get(runtimeKey) === "uploaded" &&
+        this.params.publicationStore
+      ) {
+        signal?.throwIfAborted();
+        try {
+          await this.params.publicationStore.register(
+            openShellSkillsPublicationStoreKey(this.params.execContext),
+            "uploaded",
+          );
+          pendingPublishedSkillsWrites.delete(runtimeKey);
+        } catch {
+          // Retry on the next admission without replaying the upload.
+        }
+      }
       return;
     }
     let inspection: OpenShellSkillsPublicationInspection;
@@ -563,8 +588,15 @@ class OpenShellSandboxBackendImpl {
       openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
       return;
     }
+    // The durable row only stores the scalar state. Refresh the inventory on
+    // every partial admission without rewriting an unchanged, confirmed row.
+    const previous = openShellSkillsPublicationAvailableEntries.get(runtimeKey);
+    const alreadyPartial =
+      inspection.state === "incomplete" &&
+      previous !== undefined &&
+      persistedPartialInventories.has(previous);
     let persisted = true;
-    if (this.params.publicationStore) {
+    if (this.params.publicationStore && !alreadyPartial) {
       try {
         await this.params.publicationStore.register(
           openShellSkillsPublicationStoreKey(this.params.execContext),
@@ -582,11 +614,14 @@ class OpenShellSandboxBackendImpl {
       }
     }
     signal?.throwIfAborted();
-    if (persisted) {
+    if (persisted && inspection.state !== "incomplete") {
       openShellLegacySkillsInspectionPending.delete(runtimeKey);
     }
     openShellSkillsPublicationStates.set(runtimeKey, inspection.state);
     if (inspection.state === "incomplete" && inspection.availableEntries !== undefined) {
+      if (persisted && this.params.publicationStore) {
+        persistedPartialInventories.add(inspection.availableEntries);
+      }
       openShellSkillsPublicationAvailableEntries.set(runtimeKey, inspection.availableEntries);
     } else {
       openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
@@ -691,8 +726,8 @@ class OpenShellSandboxBackendImpl {
       return { state: "uploaded" };
     }
     // A verified directory view requires coverage in the other direction too.
-    // Never present a mixed or empty partial transfer as a complete skills tree.
-    if (guestKeys.size > 0 && availableEntries.size === guestKeys.size) {
+    // A successful zero-entry probe proves the root itself, not its host children.
+    if (availableEntries.size === guestKeys.size) {
       availableEntries.add("d:");
     }
     return { state: "incomplete", availableEntries };

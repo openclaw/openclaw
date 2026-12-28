@@ -1110,6 +1110,50 @@ it("fails skills copies closed without recorded publication while ordinary copie
   expect(seedUploadCalls()).toHaveLength(0);
 });
 
+it("keeps completed skills uploads readable during metadata failure and retries without republishing", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-upload-retry");
+  await writeFiles(skillsWorkspaceDir, { "demo/SKILL.md": "published" });
+  const publicationStore = createMemoryPublicationStore();
+  publicationStore.failRegister = true;
+  const backend = await createBackend("agent:skills-upload-retry", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "upload-retry",
+    publicationStore,
+  });
+  await withExec(backend);
+  const uploads = seedUploadCalls().length;
+  expect(uploads).toBeGreaterThan(0);
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "published bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "published admission");
+  const filePath = "/sandbox/.openclaw/sandbox-skills/demo/SKILL.md";
+  const read = async () => {
+    const paths = await admission.resolvePolicyPaths({ filePath });
+    return bridge.readFile({ filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths });
+  };
+  await expect(read()).resolves.toEqual(Buffer.from("published"));
+  expect(publicationStore.values.size).toBe(0);
+  publicationStore.failRegister = false;
+  await expect(read()).resolves.toEqual(Buffer.from("published"));
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+  const attempts = publicationStore.registerAttempts;
+  await expect(read()).resolves.toEqual(Buffer.from("published"));
+  expect(publicationStore.registerAttempts).toBe(attempts);
+  expect(seedUploadCalls()).toHaveLength(uploads);
+});
+
 it("restores a settled uploaded skills view for a fresh handle without guest work", async () => {
   const workspaceDir = await createWorkspace();
   await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
@@ -1907,6 +1951,15 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
       Buffer.from("host skill"),
     );
     expect([...publicationStore.values]).toEqual([[key, "incomplete"]]);
+    probe = emptySkillsProbeOutput;
+    expect(await traverse("/sandbox/.openclaw")).toEqual(["/sandbox/.openclaw/settings.json={}"]);
+    await expect(admission.readDirectory(await authorize(root))).resolves.toEqual([]);
+    await expect(authorize(root + "/demo/SKILL.md")).rejects.toThrow("publication is incomplete");
+    probe = await skillsProbeOutput(skillsWorkspaceDir);
+    await expect(bridge.readFile(await authorize(root + "/demo/EXTRA.md"))).resolves.toEqual(
+      Buffer.from("not in guest"),
+    );
+    expect([...publicationStore.values]).toEqual([[key, "uploaded"]]);
     expect(publicationStore.lookupAttempts).toBeGreaterThan(0);
   },
 );
