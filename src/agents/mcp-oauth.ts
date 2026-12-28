@@ -26,6 +26,7 @@ import {
   applyMcpOAuthScopeLimit,
   assertMcpOAuthScopeChallengeAllowed,
   isWithinMcpOAuthScopeLimit,
+  McpOAuthScopeLimitError,
   resolveMcpOAuthScopeLimit,
   withMcpOAuthRegistrationScope,
 } from "./mcp-oauth-scope-limit.js";
@@ -162,12 +163,32 @@ export async function resolveMcpOAuthAccessToken(
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
       if (params.interactiveAuthorizationRequired === true) {
-        assertMcpOAuthScopeChallengeAllowed({
-          identity: params.identity,
-          limit: scopeLimit,
-          requested: params.scope,
-          granted: rejectedCurrentToken ? tokens?.scope : undefined,
-        });
+        try {
+          assertMcpOAuthScopeChallengeAllowed({
+            identity: params.identity,
+            limit: scopeLimit,
+            requested: params.scope,
+            granted: rejectedCurrentToken ? tokens?.scope : undefined,
+          });
+        } catch (error) {
+          if (
+            error instanceof McpOAuthScopeLimitError &&
+            params.authorizationChallenge === true &&
+            params.resourceMetadataUrl &&
+            store.tokens === undefined &&
+            !store.codeVerifier &&
+            !store.lastAuthorizationUrl
+          ) {
+            await mutateMcpOAuthStore(
+              { storeKey, lease, context },
+              {
+                kind: "authorizationChallenge",
+                resourceMetadataUrl: params.resourceMetadataUrl.toString(),
+              },
+            );
+          }
+          throw error;
+        }
       }
       if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {
         const resourceMetadataUrl = params.resourceMetadataUrl?.toString();
