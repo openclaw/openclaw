@@ -135,6 +135,7 @@ A reset removes access for every OpenClaw ID device, including yours. All member
 5. Set up a device again with the new kit.
 6. Open **Automations**, review the paused ones, and choose **Turn all back on**.
    Other members must rejoin and review their own.
+7. After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 `--status` checks once. Running `reset` again follows the current request.
 `--cancel` works only before the reset starts to apply.
@@ -192,8 +193,11 @@ also compromised, link this computer again as a new claw. After any leak, also c
 When you reset or unlink a v2 claw, OpenClaw stops the background commands that remote access
 started. It can't always tell who started a command, for example when an automation started it
 and the Gateway has restarted since. It leaves those running, because they could be yours, and the
-Control UI shows how many there are. Computers it can't reach at that moment aren't counted. If it
-says that OpenClaw couldn't check, restart the Gateway first.
+Control UI shows how many there are. If it says that OpenClaw couldn't check, restart the Gateway
+first.
+
+Commands on paired computers and cloud workers aren't stopped selectively or counted. If you used
+any, check their chats too.
 
 To check them, open the Control UI on the computer that runs the claw:
 
@@ -204,7 +208,7 @@ To check them, open the Control UI on the computer that runs the claw:
 3. Choose **Stop** next to anything you don't trust. On a computer, **Stop** appears when you point
    at the command.
 
-The Gateway log lists the ones on the Gateway computer, with the terminal command that stops each.
+The Gateway log also lists the counted commands, with the terminal command that stops each.
 
 ## Unlink
 
@@ -215,6 +219,7 @@ confirm the address. This works even if you lost the computer or the kit.
 All members, devices, and nodes lose access. Local data, settings, and automations
 stay, but automations that need remote access stop. You can set up remote access
 again with the same address; then invite people and pair nodes again.
+After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 ### Unlink a v1 claw
 
