@@ -1236,11 +1236,15 @@ describe("qa mock openai server", () => {
       result({ ...created, replaySafe: true }),
       result({ ...created, created: false }),
       result({ ...created, error: "write failed" }),
+      result({ ...compactionWriteResult, error: "write failed" }),
+      result({ ...compactionWriteResult, value: { ...created, error: "write failed" } }),
       { ...rendered, is_error: true },
       { ...rendered, call_id: "unrelated" },
     ]) {
       expect(await openAiReply(server, [invalid], options)).not.toBe(marker);
     }
+    const otherSession = { ...options, client_metadata: { session_id: "other-guest" } };
+    expect(await openAiReply(server, [rendered], otherSession)).not.toBe(marker);
     expect(await openAiReply(server, [result(compactionWriteResult)], options)).toBe(marker);
     expect(await openAiReply(server, [rendered], options)).toBe(marker);
     expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(

@@ -89,15 +89,18 @@ export function isCanonicalCompactionRetryWriteResult(
     return false;
   }
   const receipt = parseToolOutputJson(output);
-  // Guest exec renders a fresh file's value alone. Only that exact shape may
-  // omit the envelope, so a replay flag or error can never be ignored.
+  if (!receipt || "error" in receipt) {
+    return false;
+  }
+  // Guest exec can render just the value. A fresh file has exactly the two
+  // flags below, so extra fields cannot hide errors in either form.
   const result =
-    receipt?.status === "completed" && receipt.replaySafe === false
+    receipt.status === "completed" && receipt.replaySafe === false
       ? asOptionalRecord(receipt.value)
-      : guest && receipt && Object.keys(receipt).length === 2
+      : guest
         ? receipt
         : undefined;
-  return result?.changed === true && result.created === true;
+  return result?.changed === true && result.created === true && Object.keys(result).length === 2;
 }
 
 export function readForkedContextCompletion(input: ResponsesInputItem[]) {
