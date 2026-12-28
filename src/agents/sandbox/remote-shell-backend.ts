@@ -16,8 +16,9 @@ import {
   ADMIT_REMOTE_WORKSPACE_ROOT,
   PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
-  CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
+  RECOVER_REMOTE_SKILLS_UPLOAD,
+  VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
   buildRemoteCommand,
@@ -26,6 +27,7 @@ import {
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
+import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
@@ -344,7 +346,24 @@ class RemoteShellSandboxBackendImpl {
         const stageName = `upload-${randomUUID()}`;
         const stagingDir = path.posix.join(remoteSkillsWorkspaceDir, ".staging", stageName);
         const scriptArgs = [runtimeRootDir, remoteSkillsWorkspaceDir, stageName];
-        if (hasSkills) {
+        const expected = hasSkills ? await describeSkillsWorkspace(skillsWorkspaceDir, signal) : {};
+        const runScript = (script: string, stdin?: string) =>
+          session.runCommand({
+            remoteCommand: buildRemoteCommand(["python3", "-c", script, ...scriptArgs]),
+            stdin,
+            signal,
+          });
+        const checkCurrent = () => {
+          signal?.throwIfAborted();
+          this.params.createParams.assertRuntimeCurrent?.();
+        };
+        const verification = await runScript(VERIFY_REMOTE_SKILLS, JSON.stringify(expected));
+        if (verification.stdout.toString("utf8").trim() === "unchanged") {
+          return;
+        }
+        checkCurrent();
+        let staged = !hasSkills;
+        while (!staged) {
           try {
             await session.uploadDirectory({
               localDir: skillsWorkspaceDir,
@@ -352,18 +371,27 @@ class RemoteShellSandboxBackendImpl {
               remoteRootDir: runtimeRootDir,
               signal,
             });
+            staged = true;
           } catch (error) {
-            await this.cleanupRemoteStage(
+            const recovery = await this.cleanupRemoteStage(
               session,
-              CLEANUP_REMOTE_SKILLS_STAGE,
-              scriptArgs,
+              RECOVER_REMOTE_SKILLS_UPLOAD,
+              [...scriptArgs, signal?.aborted ? "stage" : "reclaim"],
               AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
             );
-            throw error;
+            if (recovery === "full") {
+              throw new Error(
+                "The sandbox host has no disk space to update changed skills. The current skills were kept. Free some space on the sandbox host and try again.",
+                { cause: error },
+              );
+            }
+            if (recovery !== "reclaimed") {
+              throw error;
+            }
           }
+          checkCurrent();
         }
-        signal?.throwIfAborted();
-        this.params.createParams.assertRuntimeCurrent?.();
+        checkCurrent();
         await session.runCommand({
           remoteCommand: buildRemoteCommand([
             "/bin/sh",
@@ -393,14 +421,15 @@ class RemoteShellSandboxBackendImpl {
     script: string,
     args: string[],
     signal?: AbortSignal,
-  ): Promise<void> {
-    await session
+  ): Promise<string> {
+    const result = await session
       .runCommand({
         remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
         allowFailure: true,
         signal,
       })
       .catch(() => undefined);
+    return result?.stdout.toString("utf8").trim() ?? "";
   }
 
   async runRemoteShellScript(
