@@ -59,7 +59,9 @@ function parseReport(raw) {
 function load({ provider, input, days }) {
   let raw;
   if (input) {
-    raw = readFileSync(input === "-" ? 0 : input, "utf8");
+    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      readFileSync(input === "-" ? 0 : input),
+    );
   } else {
     const args = ["cost", "--format", "json", "--provider", provider];
     if (days) args.push("--days", String(Number(days)));
@@ -102,7 +104,13 @@ function calendarDay(value) {
 
 function finiteCost(value) {
   if (typeof value === "string") {
-    const decimal = value.trim();
+    const decimal = value.trim().replace(/[\p{Decimal_Number}--[0-9]]/gv, (digit) => {
+      // Unicode decimal digits form ordered groups of ten, including adjacent alphabets.
+      const code = digit.codePointAt(0);
+      let first = code;
+      while (/\p{Decimal_Number}/u.test(String.fromCodePoint(first - 1))) first--;
+      return String((code - first) % 10);
+    });
     if (
       !/^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?$/i.test(
         decimal,

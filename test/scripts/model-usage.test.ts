@@ -70,6 +70,41 @@ describe("bundled model-usage helper", () => {
       "Provider: claude\nModels:\n- older: $8.00\n- café: $2.50\n- tie: $2.50",
     );
   });
+  it("rejects an imported file with an invalid UTF-8 model name", () => {
+    const root = createTempDir("openclaw-cost-encoding-");
+    const file = path.join(root, "export.json");
+    fs.writeFileSync(
+      file,
+      Buffer.concat([
+        Buffer.from('{"daily":[{"modelBreakdowns":[{"modelName":"'),
+        Buffer.from([0xff]),
+        Buffer.from('","cost":1}]}]}'),
+      ]),
+    );
+    const result = run(["--input", file, "--mode", "all"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+  });
+  it("aggregates decimal strings written with different digit alphabets", () => {
+    const input = {
+      daily: [
+        {
+          modelBreakdowns: [
+            { modelName: "chosen", cost: "١.٢٥" },
+            { modelName: "chosen", cost: "𝟙.𝟚𝟝" },
+            { modelName: "chosen", cost: "३e-१" },
+            { modelName: "ignored", cost: "①" },
+          ],
+        },
+      ],
+    };
+    const result = run(
+      ["--input", "-", "--mode", "all", "--format", "json"],
+      JSON.stringify(input),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).models).toEqual([{ model: "chosen", totalCostUSD: 2.8 }]);
+  });
   it("chooses the first highest model in the last matching row and preserves unusable latest cost", () => {
     const data = {
       daily: [
