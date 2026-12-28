@@ -87,18 +87,38 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     }
     return;
   }
+  delete accounts.default;
+  const others = Object.entries(accounts);
+  let name = "main";
+  while (others.some(([id]) => id.toLowerCase() === name)) {
+    name += "-old";
+  }
+  const onlyMainOff =
+    defaultAccount.enabled === false &&
+    qqbot.enabled !== false &&
+    !hasEnvironmentValue("QQBOT_APP_ID") &&
+    others.some(([, account]) => (getRecord(account)?.enabled ?? account) !== false) &&
+    Object.keys({ [name]: true, ...accounts })[0] === name;
+  const target = onlyMainOff ? structuredClone(qqbot) : qqbot;
+  if (onlyMainOff) {
+    delete target.accounts;
+    delete target.defaultAccount;
+    qqbot.accounts = { [name]: target, ...accounts };
+    ["appId", "clientSecret", "clientSecretFile"].forEach((key) => delete qqbot[key]);
+  }
   for (const [key, value] of Object.entries(defaultAccount)) {
     if (key !== "accounts" && !isBlockedObjectKey(key)) {
-      qqbot[key] = value;
+      target[key] = value;
     }
   }
-  delete accounts.default;
   if (Object.keys(accounts).length === 0) {
     delete qqbot.accounts;
   }
   delete qqbot.defaultAccount;
   changes.push(
-    "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
+    onlyMainOff
+      ? `Moved the main QQBot account to channels.qqbot.accounts.${name}. It stays turned off, and the other accounts keep running. If its secret comes from QQBOT_CLIENT_SECRET, set clientSecret there before turning it on again.`
+      : "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
   );
 }
 

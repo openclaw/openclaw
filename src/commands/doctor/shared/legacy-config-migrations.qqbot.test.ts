@@ -206,6 +206,70 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     },
   );
 
+  describe("a turned-off main account next to a running one", () => {
+    const work = { enabled: true, appId: "2", clientSecret: "w", allowFrom: ["M1"] };
+    const secret = { source: "env", provider: "default", id: "QQ_SECRET" };
+    const main = { appId: "1", clientSecret: secret, allowFrom: ["M1"], name: "Main" };
+
+    it.each<[string, Record<string, unknown>, string]>([
+      ["at the top level", { ...main, accounts: { default: { enabled: false }, work } }, "main"],
+      [
+        "under accounts.default",
+        { accounts: { default: { ...main, enabled: false }, work } },
+        "main",
+      ],
+      [
+        "when the name is taken",
+        { ...main, accounts: { default: { enabled: false }, work, Main: { enabled: false } } },
+        "main-old",
+      ],
+      [
+        "next to an account ID with a leading zero",
+        { ...main, accounts: { default: { enabled: false }, work, "001": { enabled: false } } },
+        "main",
+      ],
+    ])("keeps the channel on with the sign-in %s", (_label, input, name) => {
+      vi.stubEnv("QQBOT_APP_ID", "");
+      const { config, qqbot, changes } = migrateChannel({ enabled: true, ...input });
+      const accounts = getRecord(qqbot?.accounts) ?? {};
+      expect(qqbot?.enabled).toBe(true);
+      expect(qqbot).not.toHaveProperty("appId");
+      expect(qqbot).not.toHaveProperty("clientSecret");
+      expect(accounts).not.toHaveProperty("default");
+      expect(accounts.work).toEqual(work);
+      expect(accounts[name]).toEqual({ ...main, enabled: false });
+      expect(Object.keys(accounts)[0]).toBe(name);
+      expect(changes.join("\n")).toContain(`channels.qqbot.accounts.${name}. It stays turned off`);
+      expect(migrate(config)).toMatchObject({ config, changes: [] });
+    });
+
+    it.each<[string, Record<string, unknown>, string?]>([
+      [
+        "the whole channel is off",
+        { enabled: false, accounts: { default: { enabled: false }, work } },
+      ],
+      [
+        "every account is off",
+        { accounts: { default: { enabled: false }, work: { ...work, enabled: false } } },
+      ],
+      [
+        "a numeric account ID would come first",
+        { accounts: { default: { enabled: false }, 123: work } },
+      ],
+      ["there is no other account", { accounts: { default: { enabled: false } } }],
+      [
+        "the app ID is in the environment",
+        { accounts: { default: { enabled: false }, work } },
+        "1",
+      ],
+    ])("leaves the channel off when %s", (_label, input, appId) => {
+      vi.stubEnv("QQBOT_APP_ID", appId ?? "");
+      const { qqbot } = migrateChannel({ ...main, ...input });
+      expect(qqbot).toMatchObject({ enabled: false, appId: "1", clientSecret: secret });
+      expect(getRecord(qqbot?.accounts) ?? {}).not.toHaveProperty("main");
+    });
+  });
+
   it("selects the lowercase named default without closing wildcard DMs", () => {
     const { qqbot } = migrateChannel({
       defaultAccount: "Ops",
