@@ -370,23 +370,6 @@ describe("Workboard gateway lifecycle sync", () => {
     expect(reviewed?.metadata?.claim).toBeUndefined();
   });
 
-  it("honors the runtime limit when a sweep sees expiry before dispatch", async () => {
-    const sessionKey = "agent:worker:limited";
-    const { card, read, sweep } = await runningCard(sessionKey);
-    await store.update(card.id, { maxRuntimeSeconds: 30 });
-    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
-    const ts = claimed.updatedAt + 1;
-    await sweep([lifecycleSession(sessionKey, "done", ts)], { now: ts + 6 * 60_000 });
-    expect((await read())?.status).toBe("blocked");
-    await store.dispatch(ts + 7 * 60_000);
-    const blocked = await read();
-    expect(blocked).toMatchObject({
-      status: "blocked",
-      metadata: { attempts: [{ status: "blocked" }], failureCount: 1 },
-    });
-    expect(blocked?.metadata?.claim).toBeUndefined();
-  });
-
   it("still hands off a finished session when the saved claim has no expiry", async () => {
     store = createWorkboardSqliteTestStore({
       beforeCardWrite: (_key, { card }) => {
@@ -969,6 +952,32 @@ describe("Workboard prepared launch restart recovery", () => {
     });
   });
 
+  it("honors the runtime limit when a sweep recovers a prepared launch", async () => {
+    const card = await read();
+    const expiresAt = card?.metadata?.claim?.expiresAt;
+    if (!card || !expiresAt) {
+      throw new Error("expected a timed claim");
+    }
+    await store.update(card.id, { maxRuntimeSeconds: 30 });
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(expiresAt + 5 * 60_000 + 1);
+    await sweep([lifecycleSession(canonicalSessionKey, "done", card.updatedAt + 1)]);
+    expect((await read())?.status).toBe("blocked");
+    await sweep([]);
+    await store.dispatch();
+    const blocked = await read();
+    expect(blocked).toMatchObject({
+      status: "blocked",
+      sessionKey: canonicalSessionKey,
+      metadata: {
+        automation: { launch: { phase: "accepted" } },
+        attempts: [{ status: "blocked", sessionKey: canonicalSessionKey }],
+        failureCount: 1,
+      },
+    });
+    expect(blocked?.metadata?.claim).toBeUndefined();
+  });
+
   it.each([false, true])(
     "settles the expired claim when dispatch sees expiry first (ambiguous=%s)",
     async (ambiguous) => {
@@ -997,6 +1006,7 @@ describe("Workboard prepared launch restart recovery", () => {
       ]);
       if (ambiguous) {
         expect(result.blocked).toMatchObject([{ status: "blocked" }]);
+        expect(settled?.metadata?.automation?.launch?.phase).toBe("failed");
         expect(enqueueRun).not.toHaveBeenCalled();
       } else {
         expect(result.reclaimed).toMatchObject([

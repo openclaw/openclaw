@@ -348,18 +348,19 @@ export class WorkboardStore extends WorkboardNotificationStore {
         const turnClaim =
           input.turnEnded && card.status === "running" ? card.metadata?.claim : undefined;
         const expired = isWorkboardClaimReclaimable(turnClaim, input.now);
+        const timeout =
+          expired && input.sourceUpdatedAt !== undefined && runtimeTimeoutReason(card, input.now);
         if (turnClaim?.expiresAt && !expired) {
           targetStatus = "running";
           executionStatus = "running";
+        } else if (timeout) {
+          targetStatus = "blocked";
+          executionStatus = "blocked";
         }
         if (
           input.sourceUpdatedAt !== undefined &&
           shouldSyncWorkboardLifecycleStatus(card, targetStatus)
         ) {
-          const timeout = expired && runtimeTimeoutReason(card, input.now);
-          if (timeout) {
-            return this.blockedRunPatch(card, input.now, timeout);
-          }
           patch.status = targetStatus;
           metadata = {
             lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
@@ -414,6 +415,10 @@ export class WorkboardStore extends WorkboardNotificationStore {
             status: executionStatus,
             updatedAt: input.now,
           };
+        }
+        if (timeout) {
+          const linked = { ...card, metadata: { ...card.metadata, ...metadata } };
+          metadata = this.blockedRunPatch(linked, input.now, timeout).metadata;
         }
         if (input.stale) {
           const existing = card.metadata?.stale;
@@ -511,22 +516,28 @@ export class WorkboardStore extends WorkboardNotificationStore {
           const claimExpired = isWorkboardClaimReclaimable(latest.metadata?.claim, now);
           const retriesExhausted = retryBudgetExhausted(latest);
           const completed =
-            latest.status === "running" && claimExpired && !timeout
+            latest.status === "running" && claimExpired
               ? await this.readCompletedTurn?.(latest, now)
               : undefined;
           if (completed) {
             latest = (await this.applyLifecycle(latest.id, completed.input, latest.updatedAt)).card;
           }
-          if (latest.status === "running" && (timeout || claimExpired)) {
+          if (completed && latest.status !== "running") {
+            (latest.status === "blocked" ? blocked : reclaimed).push(latest);
+            await completed.onMatched();
+          } else if (latest.status === "running" && (timeout || claimExpired)) {
             const reason = timeout ?? "Claim expired without a recent heartbeat.";
-            latest = await this.updateCard(latest, this.blockedRunPatch(latest, now, reason));
+            const launch = latest.metadata?.automation?.launch;
+            latest = await this.updateCard(latest, this.blockedRunPatch(latest, now, reason), {
+              automationLaunch:
+                launch?.phase === "prepared"
+                  ? { ...launch, phase: "failed", failedAt: now, reason }
+                  : undefined,
+            });
             blocked.push(latest);
           } else if (claimExpired) {
-            if (latest.metadata?.claim) {
-              latest = await this.updateCard(latest, { metadata: { claim: null } });
-            }
+            latest = await this.updateCard(latest, { metadata: { claim: null } });
             reclaimed.push(latest);
-            await completed?.onMatched();
           }
           if (
             !latest.metadata?.claim &&
