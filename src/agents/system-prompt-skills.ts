@@ -92,7 +92,7 @@ export function buildSkillsSection(params: {
             `Only when the task needs workflow instructions or domain knowledge you lack, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} (it matches installed skill descriptions). When the task names local files or data, read them first.`,
           ]
         : []),
-      "Read every skill that applies, the most general rules first; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
+      "Read each skill the task needs, such as shared rules plus a matching procedure, general rules first; skip alternatives that add nothing; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],

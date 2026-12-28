@@ -571,10 +571,12 @@ describe("buildAgentSystemPrompt", () => {
     expectPromptText(prompt, ["## Skills", "<name>demo</name>", "read exact `<location>`"]);
   });
 
-  it("asks for every applicable skill, not only the most specific one", () => {
+  it("asks for each skill the task needs and to skip alternatives that add nothing", () => {
     expectPromptText(
       renderPrompt({ toolNames: ["read"], skillsPrompt: SKILLS }),
-      ["Read every skill that applies, the most general rules first; never invent names or paths."],
+      [
+        "Read each skill the task needs, such as shared rules plus a matching procedure, general rules first; skip alternatives that add nothing; never invent names or paths.",
+      ],
       ["at most one", "most specific"],
     );
   });
