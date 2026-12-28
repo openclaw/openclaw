@@ -16,7 +16,7 @@ import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.chatReaderOwnerKey
 import ai.openclaw.app.ui.chat.chatTimelineItemKey
 import ai.openclaw.app.ui.chat.prepareChatHistory
-import ai.openclaw.app.ui.chat.rebindPreviousMessage
+import ai.openclaw.app.ui.chat.provisionalMessageIndex
 import ai.openclaw.app.ui.chat.rememberChatReaderScrollController
 import ai.openclaw.app.ui.chat.restoreResults
 import android.app.Application
@@ -103,20 +103,29 @@ class LegacyChatReaderActivityTest {
   @Test
   fun previousResultsDoNotOpenReplacementCallsAfterRotation() = checkPreviousResults(recreate = true, replaced = true)
 
+  @Test
+  fun previousResultsWaitForASecondLiveSnapshot() = checkPreviousResults(recreate = false, delayed = true)
+
+  @Test
+  fun manualReadingCancelsPendingResultsAfterTheFirstLiveSnapshot() = checkPreviousResults(recreate = false, delayed = true, manual = true)
+
   private fun checkPreviousResults(
     recreate: Boolean,
     replaced: Boolean = false,
+    delayed: Boolean = false,
+    manual: Boolean = false,
   ) {
     val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
     val previous = checkNotNull(oldToolGroup(true, true).forOwner(owner))
 
     var cached by mutableStateOf(true)
+    var waiting by mutableStateOf(delayed)
     val partial = reportHistory("first")
     val full = if (replaced) reportHistory("third", "fourth") else reportHistory("first", "second")
 
     fun ComponentActivity.showResults(initial: PreviousChatReader?) {
       setContent {
-        val timeline = if (cached) partial else full
+        val timeline = if (cached || waiting) partial else full
         reader =
           rememberChatReaderScrollController(
             session,
@@ -151,9 +160,16 @@ class LegacyChatReaderActivityTest {
       }
       cached = false
       advanceFrames()
+      if (delayed) {
+        assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+        assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
+        if (manual) reader.navigation.pause()
+        waiting = false
+        advanceFrames()
+      }
       val both = full.items.first() as ChatTimelineItem.ToolActivity
       assertEquals(previous.state.readingItemKey, chatTimelineItemKey(both))
-      val expected = if (replaced) emptySet() else setOf("first" to "first", "second" to "second")
+      val expected = if (replaced || manual) emptySet() else setOf("first" to "first", "second" to "second")
       assertEquals(expected, checkNotNull(reader.expandedTools[both]).openResults)
       assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
     } finally {
@@ -324,11 +340,11 @@ class LegacyChatReaderActivityTest {
   fun previousReaderDoesNotGuessAnUnrelatedListPosition() {
     val cached = rows(30).map { it.copy(id = "cache-" + it.id) }
     val timeline = prepareChatHistory(cached, "agent:scout:reading", "main").buildTimeline(0, emptyList(), null)
-    assertNull(previousMessage(listOf(10, 24)).state.rebindPreviousMessage(timeline))
-    assertNull(previousMessage(listOf(10, 23), listOf(12, 23)).state.rebindPreviousMessage(timeline))
+    assertNull(previousMessage(listOf(10, 24)).state.provisionalMessageIndex(timeline))
+    assertNull(previousMessage(listOf(10, 23), listOf(12, 23)).state.provisionalMessageIndex(timeline))
     val state = previousMessage(listOf(10, 23)).state
-    assertNull(state.rebindPreviousMessage(timeline.copy(latestUserMessageVersion = "different prompt")))
-    assertNull(state.rebindPreviousMessage(timeline.copy(latestContentVersion = "changed:answer")))
+    assertNull(state.provisionalMessageIndex(timeline.copy(latestUserMessageVersion = "different prompt")))
+    assertNull(state.provisionalMessageIndex(timeline.copy(latestContentVersion = "changed:answer")))
   }
 
   @Test
@@ -340,19 +356,42 @@ class LegacyChatReaderActivityTest {
     val state = previousMessage(listOf(10, 23)).state.copy(latestContentVersion = original)
     val idle = cached.rawHistoryVersionPrefix + ":runs=0:subagents=false:tools=:stream=0:outbox=:questions="
     val waiting = cached.rawHistoryVersionPrefix + ":runs=0:subagents=true:tools=:stream=0:outbox=:questions="
-    assertEquals("message:cache-row-20", state.rebindPreviousMessage(timeline)?.readingItemKey)
-    assertEquals("message:cache-row-20", state.rebindPreviousMessage(timeline.copy(latestContentVersion = idle))?.readingItemKey)
-    assertNull(state.rebindPreviousMessage(timeline.copy(latestContentVersion = waiting)))
+    val current = checkNotNull(state.provisionalMessageIndex(timeline))
+    val explicit = checkNotNull(state.provisionalMessageIndex(timeline.copy(latestContentVersion = idle)))
+    assertEquals(10, current)
+    assertEquals("message:cache-row-20", chatTimelineItemKey(timeline.items[current]))
+    assertEquals("message:cache-row-20", chatTimelineItemKey(timeline.items[explicit]))
+    assertNull(state.provisionalMessageIndex(timeline.copy(latestContentVersion = waiting)))
   }
 
   @Test
-  fun previousReaderRebindsTheCachedPositionWhenRoomRegeneratesIds() {
+  fun previousReaderRebindsTheCachedPositionWhenRoomRegeneratesIds() = checkPreviousMessage()
+
+  @Test
+  fun missingCachedImageDoesNotDisplaceTheOriginalLiveKey() = checkPreviousMessage(imageGap = true, exact = true)
+
+  @Test
+  fun missingCachedImageDoesNotBecomeASavedAnchorOnRotation() = checkPreviousMessage(imageGap = true, recreate = true)
+
+  @Test
+  fun missingCachedImageCannotOverrideManualReading() = checkPreviousMessage(imageGap = true, manual = true)
+
+  @Test
+  fun provisionalIndexIsAbandonedForUnrelatedHistory() = checkPreviousMessage(disjoint = true)
+
+  private fun checkPreviousMessage(
+    imageGap: Boolean = false,
+    exact: Boolean = false,
+    recreate: Boolean = false,
+    manual: Boolean = false,
+    disjoint: Boolean = false,
+  ) {
     val previous = previousMessage(listOf(10, 23))
-    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    try {
-      var messages by mutableStateOf(emptyList<ChatMessage>())
-      var cached by mutableStateOf(true)
-      activity.get().setContent {
+    var messages by mutableStateOf(emptyList<ChatMessage>())
+    var cached by mutableStateOf(true)
+
+    fun ComponentActivity.showMessages(initial: PreviousChatReader?) {
+      setContent {
         val timeline = prepareChatHistory(messages, "agent:scout:reading", "main").buildTimeline(0, emptyList(), null)
         reader =
           rememberChatReaderScrollController(
@@ -361,7 +400,7 @@ class LegacyChatReaderActivityTest {
             historyLoading = messages.isEmpty(),
             historyFromCache = cached,
             ownerKey = checkNotNull(previous.state.ownerSessionKey),
-            previousReader = previous,
+            previousReader = initial,
           )
         LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
           items(timeline.items, key = ::chatTimelineItemKey) { item ->
@@ -370,25 +409,60 @@ class LegacyChatReaderActivityTest {
         }
       }
       advanceFrames()
-      messages = rows(30).map { it.copy(id = "cache-" + it.id) }
+    }
+
+    var activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      activity.get().showMessages(previous)
+      messages = rows(30).filterNot { imageGap && it.id == "row-25" }.map { it.copy(id = "cache-" + it.id) }
       advanceFrames()
-      assertEquals(
-        "message:cache-row-20",
-        reader.listState.layoutInfo.visibleItemsInfo
-          .first()
-          .key,
-      )
-      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
-      messages = rows(35).map { it.copy(id = "live-" + it.id) }
+      val list = reader.listState
+      val initialRows = list.layoutInfo.visibleItemsInfo
+      if (!imageGap) assertEquals("message:cache-row-20", initialRows.first().key)
+      assertEquals(10, list.firstVisibleItemIndex)
+      assertEquals(23, list.firstVisibleItemScrollOffset)
+      if (recreate) {
+        val state = Bundle()
+        activity.pause().stop().saveInstanceState(state)
+        activity.destroy()
+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup(state)
+        activity.get().showMessages(null)
+        assertEquals(10, reader.listState.firstVisibleItemIndex)
+        assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+      }
+      if (manual) {
+        reader.navigation.launch(activity.get().lifecycleScope) { list.scrollToItem(12, 41) }
+        advanceFrames()
+        val selected = list.layoutInfo.visibleItemsInfo
+        assertEquals("message:cache-row-17", selected.first().key)
+      }
+      messages =
+        rows(35).map { message ->
+          when {
+            disjoint -> message.copy(id = "other-" + message.id, timestampMs = checkNotNull(message.timestampMs) + 100)
+            imageGap && message.id == "row-25" -> message.copy(content = listOf(ChatMessageContent(type = "image", mimeType = "image/png", base64 = "AQ==")))
+            exact && message.id == "row-20" -> message
+            else -> message.copy(id = "live-" + message.id)
+          }
+        }
       cached = false
       advanceFrames()
-      assertEquals(
-        "message:live-row-20",
-        reader.listState.layoutInfo.visibleItemsInfo
-          .first()
-          .key,
-      )
-      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+      val expected =
+        when {
+          disjoint -> "message:other-row-35"
+          manual -> "message:live-row-17"
+          exact -> "message:row-20"
+          else -> "message:live-row-20"
+        }
+      val expectedOffset =
+        when {
+          disjoint -> 0
+          manual -> 41
+          else -> 23
+        }
+      val visible = reader.listState.layoutInfo.visibleItemsInfo
+      assertEquals(expected, visible.first().key)
+      assertEquals(expectedOffset, reader.listState.firstVisibleItemScrollOffset)
     } finally {
       activity.pause().stop().destroy()
     }

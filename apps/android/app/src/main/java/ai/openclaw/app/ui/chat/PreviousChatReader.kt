@@ -81,17 +81,19 @@ private fun ChatReaderState.matchesPreviousHistory(timeline: ChatTimeline): Bool
   return latestUserMessageVersion == timeline.latestUserMessageVersion && tail == timeline.latestContentVersion.previousHistoryTail()
 }
 
-internal fun ChatReaderState.rebindPreviousMessage(timeline: ChatTimeline): ChatReaderState? {
-  val index = previousPosition?.listIndex ?: return null
-  val item = timeline.items.getOrNull(index) as? ChatTimelineItem.Message ?: return null
-  if (!matchesPreviousHistory(timeline)) return null
-  return copy(
-    readingItemKey = chatTimelineItemKey(item),
-    readingItemVersion = chatTimelineItemVersion(item),
-    readingItemCanonicalVersion = chatTimelineItemCanonicalVersion(item),
-    readingWindowSize = timeline.historyMessageCount,
-    previousPosition = null,
-  )
+private const val IDLE_READER_SUFFIX = ":runs=0:tools=:stream=0:outbox=:questions="
+
+internal fun ChatReaderState.provisionalMessageIndex(timeline: ChatTimeline): Int? {
+  val index = previousPosition?.listIndex?.takeIf { it >= 0 } ?: return null
+  val newer =
+    if (matchesPreviousHistory(timeline)) {
+      0
+    } else {
+      val tail = latestContentVersion?.previousHistoryTail() ?: return null
+      if (!tail.endsWith(IDLE_READER_SUFFIX) || !timeline.latestContentVersion.previousHistoryTail().endsWith(IDLE_READER_SUFFIX)) return null
+      timeline.previousHistoryBoundary(tail.removeSuffix(IDLE_READER_SUFFIX), latestUserMessageVersion) ?: return null
+    }
+  return (newer + index).takeIf { timeline.items.getOrNull(it) is ChatTimelineItem.Message }
 }
 
 internal fun ChatReaderState.restoreResults(

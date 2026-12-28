@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageProvenance
+import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.reconcileMessageIds
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -560,6 +561,47 @@ class ChatHistoryReaderLayoutTest {
         .last()
         .activity.toolCallId,
     )
+  }
+
+  @Test
+  fun aProjectedTwentiethCallStaysVisibleWhenOlderCallsJoin() {
+    fun history(first: Int) =
+      prepareChatHistory(
+        (first..24).map { i ->
+          val call = ChatToolActivity("read-$i", "read", "report-$i", "done", false)
+          row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = call)))
+        },
+        "session",
+        "session",
+      )
+    val saved = history(6)
+    val live = listOf(ChatPendingToolCall("read-25", "read", startedAtMs = 25L))
+    var shown by mutableStateOf(saved.buildTimeline(0, emptyList(), null))
+
+    fun group() = shown.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+
+    fun lastVisible(): String? {
+      val group = group()
+      val limit = checkNotNull(reader.expandedTools[group]).limit
+      val visible = group.tools.take(limit)
+      return visible.last().activity.toolCallId
+    }
+    composeRule.setContent {
+      reader = rememberChatReaderScrollController("session", shown, historyLoading = false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(shown.items, key = ::chatTimelineItemKey) { Text(chatTimelineItemKey(it)) }
+      }
+    }
+    composeRule.runOnIdle {
+      reader.expandedTools[group()] = 20
+      assertEquals("read-24", lastVisible())
+      shown = saved.buildTimeline(0, live, null)
+    }
+    composeRule.runOnIdle {
+      assertEquals("read-25", lastVisible())
+      shown = history(1).buildTimeline(0, live, null)
+    }
+    composeRule.runOnIdle { assertEquals("read-25", lastVisible()) }
   }
 
   @Test

@@ -165,30 +165,31 @@ internal fun prepareChatHistory(
         it.role.trim().equals("user", ignoreCase = true)
       }
     }
-  val latest = messages.lastOrNull()
   return PreparedChatHistory(
     rows = rows,
     historyMessageCount = messages.size,
     latestUserMessageId = latestUser?.id,
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
-    rawHistoryVersionPrefix =
-      buildString {
-        append(latest?.id.orEmpty())
-        append(':')
-        append(latest?.role.orEmpty())
-        append(':')
-        append(latest?.timestampMs ?: "")
-        latest?.content?.forEach { appendContentVersion(it) }
-        append(latest?.activity)
-        append(":turnBoundary=")
-        append(latest?.turnBoundary ?: false)
-      },
+    rawHistoryVersionPrefix = historyVersionPrefix(messages.lastOrNull()),
     workSpans = workSpans,
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
   )
 }
+
+private fun historyVersionPrefix(latest: ChatMessage?): String =
+  buildString {
+    append(latest?.id.orEmpty())
+    append(':')
+    append(latest?.role.orEmpty())
+    append(':')
+    append(latest?.timestampMs ?: "")
+    latest?.content?.forEach { appendContentVersion(it) }
+    append(latest?.activity)
+    append(":turnBoundary=")
+    append(latest?.turnBoundary ?: false)
+  }
 
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
@@ -444,6 +445,26 @@ private fun StringBuilder.appendContentVersion(content: ChatMessageContent) {
 }
 
 internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean = messagesAfterUserVersion(version) != null
+
+internal fun ChatTimeline.previousHistoryBoundary(
+  version: String,
+  prompt: String?,
+): Int? {
+  val index =
+    items.indices.singleOrNull { i ->
+      val message = (items[i] as? ChatTimelineItem.Message)?.message ?: return@singleOrNull false
+      val time = message.timestampMs ?: return@singleOrNull false
+      version.startsWith("${message.role}:$time:") && historyVersionPrefix(message).substringAfter(':') == version
+    } ?: return null
+  if (index == 0) return null
+  val user =
+    items
+      .asSequence()
+      .drop(index)
+      .filterIsInstance<ChatTimelineItem.Message>()
+      .firstOrNull { it.message.role.equals("user", ignoreCase = true) }
+  return index.takeIf { if (prompt == null) user == null else user?.matchesUserVersion(prompt) == true }
+}
 
 private fun ChatTimelineItem.Message.matchesUserVersion(version: String): Boolean =
   message.role.trim().equals("user", ignoreCase = true) &&

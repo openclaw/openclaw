@@ -59,7 +59,9 @@ internal data class ChatReaderState(
   val readingTailHeight: Int? = null,
   val readingTextRun: Int = -1,
   val previousPosition: PreviousChatPosition? = null,
-)
+) {
+  val waitingForResults: Boolean get() = (previousPosition?.openResults ?: 0) > 0
+}
 
 internal fun chatReaderOwnerKey(parts: List<String>): String = parts.joinToString("") { "${it.length}:$it" }
 
@@ -296,7 +298,6 @@ internal fun rememberChatReaderScrollController(
   var lastRestoreWindow by remember(ownerKey) { mutableStateOf(windowRevision) }
   var unpositionedProbes by remember(ownerKey) { mutableStateOf(0) }
   val expandedTools = rememberExpandedTools(ownerKey) { currentTimeline }
-  LaunchedEffect(expandedTools, timeline.toolHistory) { expandedTools.reconcile() }
   var manualCachePosition by remember(ownerKey) { mutableStateOf<ChatReaderState?>(null) }
 
   val navigation =
@@ -374,14 +375,27 @@ internal fun rememberChatReaderScrollController(
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
   val canLoadOlder = onRestoreOlderHistory != null
-  val readingIndex = if (restoring) remember(timeline, readerState, olderComplete) { timeline.readingIndex(readerState, olderComplete) } else -1
+  val awaitingReader = restoring || readerState.waitingForResults
+  val readingIndex = if (awaitingReader) remember(timeline, readerState, olderComplete) { timeline.readingIndex(readerState, olderComplete) } else -1
   val reopenTools =
     (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
-      if (expandedTools[group] != null) return@let null
+      if (!restoring || expandedTools[group] != null) return@let null
       val limit = group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
       if (limit > 0) group to limit else null
     }
   LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools, readerState.previousPosition) {
+    expandedTools.reconcile()
+    if (readerState.waitingForResults) {
+      val group = timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity
+      val disclosure = group?.let { expandedTools[it] }
+      if (group != null && disclosure != null) {
+        val restored = readerState.restoreResults(group, disclosure, timeline)
+        if (restored != readerState) {
+          readerState = restored
+          return@LaunchedEffect
+        }
+      }
+    }
     if (historyFromCache) {
       lastRestoreMessageCount = -1
       lastRestorePage = olderPagesLoaded
@@ -405,16 +419,10 @@ internal fun rememberChatReaderScrollController(
       return@LaunchedEffect
     }
     if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
-    if (readerState.previousPosition != null) {
-      val row = timeline.items.getOrNull(readingIndex)
-      val restored =
-        when {
-          row is ChatTimelineItem.ToolActivity -> expandedTools[row]?.let { readerState.restoreResults(row, it, timeline) }
-          row == null && historyFromCache && currentItemIndexOffset == 0 -> readerState.rebindPreviousMessage(timeline)
-          else -> null
-        }
-      if (restored != null && restored != readerState) {
-        readerState = restored
+    if (readingIndex < 0 && currentItemIndexOffset == 0) {
+      val index = readerState.provisionalMessageIndex(timeline)
+      if (index != null) {
+        navigation.launch(this, automatic = true) { listState.scrollToItem(index, readerState.readingOffset) }.join()
         return@LaunchedEffect
       }
     }
@@ -441,7 +449,7 @@ internal fun rememberChatReaderScrollController(
           }
           listState.scrollToItem(target, offset)
         }.join()
-      if (historyFromCache || !restoring || (historyLoading && readerState.previousPosition != null)) return@LaunchedEffect
+      if (historyFromCache || !restoring) return@LaunchedEffect
       val first = listState.firstVisibleItemIndex
       val clamped = !listState.canScrollForward && (first < target || (first == target && listState.firstVisibleItemScrollOffset < offset))
       if (!clamped || onRestoreOlderHistory == null) {
@@ -475,8 +483,8 @@ internal fun rememberChatReaderScrollController(
 
   // Loading only changes empty-timeline transitions. A populated-history refresh
   // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(ownerKey, timeline, historyLoading && timeline.items.isEmpty(), restoring, historyFromCache && restoringLiveEdge) {
-    if (restoring) return@LaunchedEffect
+  LaunchedEffect(ownerKey, timeline, historyLoading && timeline.items.isEmpty(), awaitingReader, historyFromCache && restoringLiveEdge) {
+    if (awaitingReader) return@LaunchedEffect
     if (restoringLiveEdge) {
       if (timeline.items.isEmpty()) return@LaunchedEffect
       applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = ownerKey))
@@ -526,7 +534,7 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.revision,
         listState.layoutInfo,
         listState.canScrollBackward || listState.canScrollForward,
-        navigation.isNavigating || restoring,
+        navigation.isNavigating || restoring || readerState.waitingForResults,
       )
     }.collect { viewport ->
       // Observe geometry during navigation without replaying its suppressed resize later.
@@ -643,7 +651,7 @@ private fun List<ChatTimelineItem>.readingIndex(
 
 internal fun ChatReaderState.onMissingReadingItem(timeline: ChatTimeline): ChatReaderTransition =
   if (
-    readingItemVersion == null && readingItemCanonicalVersion == null && readingItemKey?.startsWith("message:") == true &&
+    previousPosition == null && readingItemVersion == null && readingItemCanonicalVersion == null && readingItemKey?.startsWith("message:") == true &&
     (latestContentVersion == null || latestContentVersion == timeline.latestContentVersion)
   ) {
     ChatReaderTransition(this)
