@@ -29,6 +29,7 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  findCurrentToolOutput,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
@@ -463,8 +464,12 @@ function readEchoedWaits(
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
   );
+  // Sibling waits may finish in reverse order. Restore every poll issued
+  // before this result, including those called after the matching wait.
+  const output = findCurrentToolOutput(input);
+  const end = output ? input.lastIndexOf(output) : -1;
   let toolOutputCallId: string | undefined;
-  for (let i = first + 1; i <= chain.last; i++) {
+  for (let i = first + 1; i < end; i++) {
     const item = input[i];
     if (!item) {
       continue;

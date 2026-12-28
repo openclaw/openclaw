@@ -1339,12 +1339,24 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [firstResult, otherResult], concurrent)).toBe(marker);
       for (const [index, siblings] of [
         [firstPoll, secondPoll, firstResult, otherResult],
+        [firstPoll, secondPoll, otherResult, firstResult],
         [firstPoll, firstResult, rootAgain, secondPoll, otherResult],
+        [firstPoll, secondPoll, otherResult, rootAgain, wait, resumed, firstResult],
       ].entries()) {
         const cold = options("cold-siblings-" + index);
         expect(await openAiReply(server, [...running, ...siblings], cold)).toBe(marker);
         expect(await openAiReply(server, [firstResult, otherResult], cold)).toBe(marker);
+        expect(await openAiReply(server, [otherResult], cold)).toBe(marker);
       }
+      const closed = options("closed-sibling");
+      const invalidPoll = await respondOpenAi(
+        server,
+        [...running, firstPoll, secondPoll, otherResult, wait, resumed, firstResult],
+        closed,
+      );
+      expectNoTool(invalidPoll);
+      expect(outputText(invalidPoll)).toBe("");
+      expect(await openAiReply(server, [firstResult], closed)).not.toBe(marker);
       expect(exec.id).toEqual(expect.any(String));
       const otherRoot = userInputs(
         compactionPrompt,
