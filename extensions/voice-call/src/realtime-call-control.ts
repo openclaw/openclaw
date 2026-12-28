@@ -6,12 +6,11 @@ import {
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
-import type { VoiceCallRealtimeConfig } from "./config.js";
 
 export function resolveVoiceCallSessionPolicy(
   cfg: OpenClawConfig,
   agentId: string,
-  realtime: VoiceCallRealtimeConfig,
+  realtime: { toolPolicy: RealtimeVoiceAgentConsultToolPolicy; consultPolicy: string },
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
   hasOpening: boolean,
 ) {
