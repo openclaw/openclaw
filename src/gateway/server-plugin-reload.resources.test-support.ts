@@ -625,6 +625,37 @@ export function registerPluginRetainedWorkReloadTests(
       }
     },
   );
+  it("keeps the old version until a Side chat under a live turn's lease is done", async () => {
+    const fixture = await createRecoveryFixture({
+      automatic: true,
+      drainSettled: true,
+      turnHandover: true,
+      abortOnCandidateStart: false,
+    });
+    const instance = fixture.instance();
+    const reload = () => fixture.reload(undefined, ["first"], ["plugins.entries.first"]);
+    const chat = createFixtureLease(fixture);
+    chat.run(() =>
+      createAgentPluginRuntimeRefresh().run(() =>
+        captureAgentPluginRuntimeRefresh().bindConsumer(() => true),
+      ),
+    );
+    chat.run(() => instance.run(() => {}));
+    const sideChat = chat.run(() => createFixtureLease(fixture));
+    const callFromSideChat = () => sideChat.run(() => instance.run(() => "old version"));
+    try {
+      expect(callFromSideChat()).toBe("old version");
+      await observeSettlement(reload()).result;
+      expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+      expect(callFromSideChat()).toBe("old version");
+      await sideChat[Symbol.asyncDispose]();
+      await reload();
+      expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
+    } finally {
+      await sideChat[Symbol.asyncDispose]();
+      await chat[Symbol.asyncDispose]();
+    }
+  });
   it("refuses a live borrowed turn before effects and permits its closed context to reload", async () => {
     let allowEffects = false;
     const prepareConfigEffects = vi.fn(() => {

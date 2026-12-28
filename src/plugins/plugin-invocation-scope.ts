@@ -114,7 +114,7 @@ export class PluginInvocationScope {
     this.ownTurn
       ? this.ownTurn()
       : [...this.turns].some((canHandOver) => canHandOver()) ||
-        this.parent?.canHandOver?.() === true;
+        (!this.work && this.parent?.canHandOver?.() === true);
 
   readonly admitTurn = (canHandOver: () => boolean): (() => void) | undefined => {
     if (!this.ownTurn) {

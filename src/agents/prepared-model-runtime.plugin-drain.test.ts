@@ -279,6 +279,32 @@ it.each([
   },
 );
 
+it.each(["under a live turn's lease", "beside another chat in a common parent scope"])(
+  "keeps a Side chat %s pinned between its plugin calls",
+  async (place) => {
+    const instance = publishHandoverPlugin();
+    const input = await publishConfigured();
+    const common = new PluginInvocationScope(instance.owner!.registry!, [instance]);
+    await using chat = await common.run(() => startChat(input.agentId!, instance));
+    const chatCall = chat.reachModelLoop();
+    expect(instance.pinnedWorkCount).toBe(0);
+    const acquireSideChat = () => acquirePublished(input);
+    const sideChat = await (place.startsWith("under")
+      ? chat.run(acquireSideChat)
+      : common.run(acquireSideChat));
+    try {
+      sideChat.run(() => instance.run(() => {}));
+      expect(instance.pinnedWorkCount).toBeGreaterThan(0);
+    } finally {
+      await sideChat[Symbol.asyncDispose]();
+    }
+    expect(instance.pinnedWorkCount).toBe(0);
+    await chat[Symbol.asyncDispose]();
+    await chatCall;
+    common.release();
+  },
+);
+
 it("keeps held runs in order and lets Stop cancel one while a plugin drains", async () => {
   const input = await publishConfigured();
   const stop = new AbortController();
