@@ -48,11 +48,29 @@ type Engine = {
 
 const log = createSubsystemLogger("sandbox");
 const deadline = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+const backendFor = (runtime: Runtime) =>
+  runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
+
+function recordedEngine(runtime: Runtime): Omit<Engine, "owners"> | undefined {
+  const target = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+  if (backendFor(runtime) === "podman") {
+    if (!target) {
+      throw new Error("The original Podman target is missing.");
+    }
+    return { engine: bindPodmanSandboxEngine(target), target };
+  }
+  return target
+    ? { engine: bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target)), target }
+    : undefined;
+}
 
 function recovery(runtime: Runtime, cause: unknown): Error {
   const { containerName } = runtime.entry;
+  const confirmDocker =
+    backendFor(runtime) === "docker" &&
+    (runtime.kind === "browser" || !runtime.entry.backendTarget);
   return new Error(
-    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. Then run openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
+    `Shared sandbox ${containerName} needs recovery. Stop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need. Then run openclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}. ${cause instanceof Error ? cause.message : String(cause)}`,
     { cause },
   );
 }
@@ -92,7 +110,10 @@ async function configuredDocker(signal: AbortSignal): Promise<Omit<Engine, "owne
   return { engine, target: { key: `docker:${id}`, globalArgs } };
 }
 
-async function validateEngine(selected: Engine, signal: AbortSignal): Promise<void> {
+async function validateEngine(
+  selected: Omit<Engine, "owners">,
+  signal: AbortSignal,
+): Promise<void> {
   if (selected.engine.id === "podman") {
     await validateSandboxContainerEngineTarget(selected.engine, selected.target);
     return;
@@ -105,7 +126,11 @@ async function validateEngine(selected: Engine, signal: AbortSignal): Promise<vo
   }
 }
 
-async function listShared(selected: Engine, signal: AbortSignal) {
+async function listSandboxScope(
+  selected: Omit<Engine, "owners">,
+  signal: AbortSignal,
+  scopeKey = "shared",
+) {
   const { engine } = selected;
   const label =
     engine.id === "podman"
@@ -122,7 +147,7 @@ async function listShared(selected: Engine, signal: AbortSignal) {
       "--filter",
       "label=openclaw.sandbox=1",
       "--filter",
-      "label=openclaw.sessionKey=shared",
+      `label=openclaw.sessionKey=${scopeKey}`,
     ],
     { signal: deadline(signal) },
   );
@@ -133,7 +158,7 @@ async function listShared(selected: Engine, signal: AbortSignal) {
     .map((line) => {
       const [id, name, marker, streamStore, streamParent] = line.split("\t");
       if (!id || !/^[a-f0-9]{64}$/u.test(id) || !name) {
-        throw new Error("Shared sandbox inventory returned an invalid runtime identity.");
+        throw new Error("Sandbox inventory returned an invalid runtime identity.");
       }
       return {
         id,
@@ -144,6 +169,79 @@ async function listShared(selected: Engine, signal: AbortSignal) {
         streamParent,
       };
     });
+}
+
+export async function captureSandboxRecoveryGeneration(
+  runtime: Runtime,
+  assertCurrent: () => void,
+  signal: AbortSignal,
+  originalDockerDaemon?: string,
+) {
+  const recorded = recordedEngine(runtime);
+  if (
+    !recorded &&
+    runtime.entry.sessionKey === "shared" &&
+    !runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) &&
+    !originalDockerDaemon
+  ) {
+    throw recovery(
+      runtime,
+      new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),
+    );
+  }
+  const selected = recorded ?? (await configuredDocker(signal));
+  selected.engine = { ...selected.engine, baseEnv: selected.engine.baseEnv ?? { ...process.env } };
+  if (originalDockerDaemon && selected.target.key !== `docker:${originalDockerDaemon}`) {
+    throw new Error(
+      "The selected Docker daemon does not match --original-docker-daemon. The registration was retained.",
+    );
+  }
+  const validate = async () => {
+    await validateEngine(selected, signal);
+    assertCurrent();
+  };
+  await validate();
+  const rows = await listSandboxScope(selected, signal, runtime.entry.sessionKey);
+  assertCurrent();
+  const row = rows.find(({ name }) => name === runtime.entry.containerName);
+  const conflict = row
+    ? !runtime.entry.configHash || row.configHash !== runtime.entry.configHash
+    : (
+        await containerState(selected.engine, runtime.entry.containerName, {
+          strict: true,
+          signal: deadline(signal),
+        })
+      ).exists;
+  if (conflict) {
+    throw new Error(
+      "The runtime does not match its registered owner. Resolve the name conflict on the original engine before retrying.",
+    );
+  }
+  if (
+    row &&
+    runtime.kind === "container" &&
+    runtime.entry.sessionKey === "shared" &&
+    !row.current
+  ) {
+    const children = rows.filter(
+      (candidate) => !candidate.current && candidate.streamParent === row.id,
+    );
+    if (children.length) {
+      const context = captureOpenClawStateWorkerContext();
+      const scope = context.admission.identity.key.startsWith("file:")
+        ? (await import("./persistent-exec-store.js")).createSandboxPersistentExecStore()
+            .custodyScope
+        : undefined;
+      const unresolved = children.find((child) => !scope || child.streamStore !== scope);
+      if (unresolved) {
+        throw new Error(
+          `Previous shared sandbox ${unresolved.name} (${unresolved.id}) still depends on this registration. Retire it through its original Gateway or engine before recreating ${runtime.entry.containerName}.`,
+        );
+      }
+    }
+  }
+  assertCurrent();
+  return { engine: selected.engine, id: row?.id ?? null, validate };
 }
 
 async function retentionPolicy(engine: SandboxContainerEngine, id: string, signal: AbortSignal) {
@@ -294,8 +392,6 @@ export async function retireLegacySharedSandboxes(
     ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
     ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
   ].filter(({ entry }) => entry.sessionKey === "shared");
-  const backendFor = (runtime: Runtime) =>
-    runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
   const inventoryFailure = (
     backend: EngineId,
     owners: Iterable<Runtime>,
@@ -369,23 +465,13 @@ export async function retireLegacySharedSandboxes(
     ) {
       continue;
     }
-    const target = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
     try {
-      let selected: Engine;
-      if (backend === "podman") {
-        if (!target) {
-          throw new Error("The original Podman target is missing.");
-        }
-        selected = add(bindPodmanSandboxEngine(target), target);
-      } else if (target) {
-        selected = add(
-          bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target)),
-          target,
-        );
-      } else {
+      const recorded = recordedEngine(runtime);
+      if (!recorded) {
         unpinned.push(runtime);
         continue;
       }
+      const selected = add(recorded.engine, recorded.target);
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (error) {
       throw recovery(runtime, error);
@@ -396,12 +482,12 @@ export async function retireLegacySharedSandboxes(
       if (selected.engine.id === "docker") {
         await validateEngine(selected, signal);
       }
-      return await listShared(selected, signal);
+      return await listSandboxScope(selected, signal);
     } catch (error) {
       return inventoryFailure(selected.engine.id, selected.owners.values(), error);
     }
   };
-  const dockerInventories = new Map<Engine, Awaited<ReturnType<typeof listShared>>>();
+  const dockerInventories = new Map<Engine, Awaited<ReturnType<typeof listSandboxScope>>>();
   if (unpinned.length) {
     const active = await currentDocker().catch((error: unknown) =>
       inventoryFailure("docker", unpinned, error),

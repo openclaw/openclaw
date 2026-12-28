@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import * as localStateOwner from "../../cli/local-state-owner.js";
+import { sandboxRecreateCommand } from "../../commands/sandbox.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
@@ -8,13 +10,19 @@ import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { execContainer } from "./container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
+import { removeSandboxBrowserContainer, removeSandboxContainer } from "./manage.js";
 import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import * as prune from "./prune.js";
 import {
   prepareSandboxRegistryClose,
   prepareSandboxWorkspaceAdmission,
 } from "./registry-lifecycle.js";
-import { readRegistryEntry, updateBrowserRegistry, updateRegistry } from "./registry.js";
+import {
+  readBrowserRegistry,
+  readRegistryEntry,
+  updateBrowserRegistry,
+  updateRegistry,
+} from "./registry.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
@@ -378,12 +386,92 @@ it("retains a stream of a registered parent after the database identity changes"
   expect(running).toBe(false);
   await prune.runSandboxPrune(() => {}, {});
   expect(await readRegistryEntry(name)).toMatchObject(legacy());
+  await expect(removeSandboxContainer(name)).rejects.toThrow(
+    /restored-stream.*still depends on this registration/u,
+  );
   await expect(prepare()).rejects.toThrow(/restored-stream.*no matching registry owner/u);
   stream = false;
   await expect(prepare()).resolves.toBeDefined();
   await prune.runSandboxPrune(() => {}, {});
   expect(await readRegistryEntry(name)).toBeNull();
 });
+
+it("keeps a replacement container and its registration during named recovery", async () => {
+  await updateRegistry(legacy());
+  vi.spyOn(localStateOwner, "runWithLocalStateOwner").mockImplementation(async ({ runLocal }) =>
+    runLocal({
+      config,
+      env: process.env,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    }),
+  );
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  const removed: string[] = [];
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "rm") {
+      removed.push(args.at(-1)!);
+      return result();
+    }
+    if (args[0] === "inspect" && args.at(-1) === name) {
+      if (args[2] === "{{.Id}}" && removed.length) {
+        return result("b".repeat(64));
+      }
+      if (args[2] === "{{.Config.Image}}") {
+        return result("image");
+      }
+      return original(engine, [...args.slice(0, -1), id], options);
+    }
+    return original(engine, args, options);
+  });
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  await sandboxRecreateCommand({ all: false, browser: false, force: true, runtime: name }, runtime);
+  expect(removed).toEqual([id]);
+  expect(runtime.exit).toHaveBeenCalledWith(1);
+  expect(await readRegistryEntry(name)).toMatchObject({ containerName: name, configHash: hash });
+});
+
+it.each(["browser", "container"] as const)(
+  "requires explicit original Docker confirmation to recover an unpinned %s",
+  async (kind) => {
+    const entry = { ...legacy(), backendTarget: undefined };
+    if (kind === "browser") {
+      await updateBrowserRegistry({ ...entry, cdpPort: 0 });
+    } else {
+      await updateRegistry(entry);
+    }
+    const remove = kind === "browser" ? removeSandboxBrowserContainer : removeSandboxContainer;
+    const registered = async () =>
+      kind === "browser"
+        ? (await readBrowserRegistry()).entries.some(
+            (candidate) => candidate.containerName === name,
+          )
+        : Boolean(await readRegistryEntry(name));
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    const removed: string[] = [];
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "rm") {
+        removed.push(args.at(-1)!);
+        listed = false;
+        return result();
+      }
+      return original(engine, args, options);
+    });
+    await expect(remove(name)).rejects.toThrow(/--original-docker-daemon <id>/u);
+    await expect(remove(name, undefined, {})).rejects.toThrow(/--original-docker-daemon <id>/u);
+    await expect(remove(name, undefined, { originalDockerDaemon: "different" })).rejects.toThrow(
+      /does not match --original-docker-daemon/u,
+    );
+    expect(removed).toEqual([]);
+    expect(await registered()).toBe(true);
+    if (kind === "container") {
+      listed = false;
+    }
+    await remove(name, undefined, { originalDockerDaemon: "original" });
+    expect(removed).toEqual(kind === "browser" ? [id] : []);
+    expect(await registered()).toBe(false);
+  },
+);
 
 it("requires recovery when the original registered shared Podman runtime is missing", async () => {
   listed = false;

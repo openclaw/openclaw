@@ -37,14 +37,15 @@ openclaw sandbox recreate --browser --all      # only browser containers
 
 Stop the Gateway first. Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
-| Flag               | Effect                                                                |
-| ------------------ | --------------------------------------------------------------------- |
-| `--all`            | Recreate every sandbox.                                               |
-| `--runtime <name>` | Recreate one runtime by its `containerName` in `sandbox list --json`. |
-| `--session <key>`  | Recreate one, by the exact key that `sandbox list` shows.             |
-| `--agent <id>`     | Recreate all sandboxes of one agent.                                  |
-| `--browser`        | Only browser containers.                                              |
-| `--force`          | Skip the confirmation.                                                |
+| Flag                            | Effect                                                                |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `--all`                         | Recreate every sandbox.                                               |
+| `--runtime <name>`              | Recreate one runtime by its `containerName` in `sandbox list --json`. |
+| `--original-docker-daemon <id>` | Confirm the original Docker daemon when using `--runtime`.            |
+| `--session <key>`               | Recreate one, by the exact key that `sandbox list` shows.             |
+| `--agent <id>`                  | Recreate all sandboxes of one agent.                                  |
+| `--browser`                     | Only browser containers.                                              |
+| `--force`                       | Skip the confirmation.                                                |
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The
@@ -54,6 +55,13 @@ next run copies your local workspace again.
 The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
+
+For a previous shared Docker or browser registration without a recorded daemon, restore the original Docker
+connection and verify the daemon's ID with `docker info --format '{{.ID}}'`. Pass that ID with
+`--original-docker-daemon` and the runtime name with `--runtime`. Add `--browser` for a browser. OpenClaw checks
+the daemon and the registered container labels and removes the matching container by its ID. If the original
+daemon confirms that the container is gone, the command clears the stale registration. Bulk and live recreation
+leave these registrations in place and direct you to the named command.
 
 #### Recreate while the Gateway runs
 

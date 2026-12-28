@@ -74,6 +74,10 @@ export function registerSandboxCli(program: Command) {
     .description("Remove containers to force recreation with updated config")
     .option("--all", "Recreate all sandbox containers", false)
     .option("--runtime <name>", "Recreate one exact runtime from sandbox list --json")
+    .option(
+      "--original-docker-daemon <id>",
+      "Confirm the original daemon for a previous shared Docker runtime",
+    )
     .option("--session <key>", "Recreate container for specific session")
     .option("--agent <id>", "Recreate containers for specific agent")
     .option("--browser", "Only recreate browser containers", false)

@@ -1,12 +1,15 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
 import {
+  BROWSER_BRIDGES,
   stopCachedBrowserBridgesForContainer,
   stopCachedBrowserBridge,
   type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
+import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
@@ -18,6 +21,7 @@ import {
 import {
   readBrowserRegistry,
   readRegistry,
+  assertSandboxRegistryRetirementCurrent,
   removeBrowserRegistryEntry,
   removeRegistryEntry,
   removeSandboxRegistryRuntime,
@@ -25,6 +29,7 @@ import {
   type SandboxBrowserRegistryEntry,
   type SandboxRegistryEntry,
 } from "./registry.js";
+import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
 type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
@@ -35,6 +40,13 @@ type ListOptions = {
   matches?: (entry: SandboxRegistryEntry) => boolean;
   requireLiveStatus?: boolean;
 };
+type NamedRecovery = { signal?: AbortSignal; originalDockerDaemon?: string };
+type RegisteredRuntime =
+  | { kind: "container"; entry: SandboxRegistryEntry }
+  | { kind: "browser"; entry: SandboxBrowserRegistryEntry };
+
+const previousShared = (entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry) =>
+  entry.sessionKey === "shared" && !entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX);
 
 function toBrowserDockerRuntimeEntry(entry: SandboxBrowserRegistryEntry): SandboxRegistryEntry {
   return {
@@ -117,9 +129,7 @@ export async function listSandboxBrowsers(
 }
 
 export async function removeSandboxRuntimeGeneration(params: {
-  runtime:
-    | { kind: "container"; entry: SandboxRegistryEntry }
-    | { kind: "browser"; entry: SandboxBrowserRegistryEntry };
+  runtime: RegisteredRuntime;
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
   id: string | null;
@@ -127,6 +137,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
+  retainRegistration?: true;
 }): Promise<void> {
   const { runtime, engine, id } = params;
   const revalidateGeneration = async () => {
@@ -177,18 +188,63 @@ export async function removeSandboxRuntimeGeneration(params: {
   if (params.bridges.length) {
     await assertAbsent();
   }
-  await removeSandboxRegistryGeneration(
-    runtime.kind,
-    runtime.entry,
+  if (!params.retainRegistration) {
+    await removeSandboxRegistryGeneration(
+      runtime.kind,
+      runtime.entry,
+      assertCurrent,
+      params.database,
+      engine.stateGuard,
+    );
+  }
+}
+
+async function prepareNativeRecovery(
+  runtime: RegisteredRuntime,
+  assertCallerCurrent: (() => void) | undefined,
+  named?: NamedRecovery,
+) {
+  const assertCurrent = () => assertCallerCurrent?.();
+  const { captureSandboxRecoveryGeneration } = await import("./shared-workspace-retirement.js");
+  const generation = await captureSandboxRecoveryGeneration(
+    runtime,
     assertCurrent,
-    params.database,
-    engine.stateGuard,
+    named?.signal ?? new AbortController().signal,
+    named?.originalDockerDaemon,
   );
+  const context = captureOpenClawStateWorkerContext();
+  return (current: RegisteredRuntime, retainRegistration?: true) =>
+    removeSandboxRuntimeGeneration({
+      runtime: current,
+      database: {
+        path: context.admission.databasePath,
+        env: context.environment,
+        assertCurrent: () => context.admission.assertCurrent(),
+      },
+      engine: generation.engine,
+      id: generation.id,
+      bridges:
+        current.kind === "browser"
+          ? [...BROWSER_BRIDGES].filter(
+              ([, bridge]) => bridge.containerName === current.entry.containerName,
+            )
+          : [],
+      assertCurrent,
+      assertGenerationCurrent: async () => {
+        await generation.validate();
+        assertSandboxRegistryRetirementCurrent(current.kind, current.entry);
+      },
+      signal: named?.signal
+        ? AbortSignal.any([named.signal, AbortSignal.timeout(120_000)])
+        : undefined,
+      retainRegistration,
+    });
 }
 
 export async function removeSandboxContainer(
   containerName: string,
   assertCurrent?: () => void,
+  named?: NamedRecovery,
 ): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readRegistry();
@@ -202,10 +258,26 @@ export async function removeSandboxContainer(
       );
     }
     assertCurrent?.();
+    if (named?.originalDockerDaemon && backendId !== "docker") {
+      throw new Error("--original-docker-daemon applies only to Docker runtimes.");
+    }
+    const removeGeneration =
+      (named || previousShared(entry)) && (backendId === "docker" || backendId === "podman")
+        ? await prepareNativeRecovery({ kind: "container", entry }, assertCurrent, named)
+        : undefined;
     await removeSandboxRegistryRuntime(
       entry,
-      (current) => {
+      async (current) => {
         assertCurrent?.();
+        if (removeGeneration) {
+          const { runtimeState: _state, ...currentGeneration } = current;
+          const { runtimeState: _initialState, ...initialGeneration } = entry;
+          if (!sameSandboxRegistryGeneration(currentGeneration, initialGeneration)) {
+            throw new Error("Sandbox runtime generation changed during recreation.");
+          }
+          await removeGeneration({ kind: "container", entry: current }, true);
+          return;
+        }
         return manager.removeRuntime({
           entry: current,
           config,
@@ -219,10 +291,20 @@ export async function removeSandboxContainer(
   await removeRegistryEntry(containerName);
 }
 
-export async function removeSandboxBrowserContainer(containerName: string): Promise<void> {
+export async function removeSandboxBrowserContainer(
+  containerName: string,
+  assertCurrent?: () => void,
+  named?: NamedRecovery,
+): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readBrowserRegistry();
   const entry = registry.entries.find((item) => item.containerName === containerName);
+  if (entry && (named || previousShared(entry))) {
+    const runtime = { kind: "browser" as const, entry };
+    const removeGeneration = await prepareNativeRecovery(runtime, assertCurrent, named);
+    await removeGeneration(runtime);
+    return;
+  }
   await stopCachedBrowserBridgesForContainer(containerName);
   if (entry) {
     await dockerSandboxBackendManager.removeRuntime({

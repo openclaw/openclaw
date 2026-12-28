@@ -103,6 +103,7 @@ export async function sandboxRecreateCommand(
   opts: {
     all: boolean;
     runtime?: string;
+    originalDockerDaemon?: string;
     session?: string;
     agent?: string;
     browser: boolean;
@@ -112,6 +113,14 @@ export async function sandboxRecreateCommand(
 ): Promise<void> {
   if (opts.runtime !== undefined && !opts.runtime.trim()) {
     runtime.error("--runtime requires a non-empty name.");
+    runtime.exit(1);
+    return;
+  }
+  if (
+    opts.originalDockerDaemon !== undefined &&
+    (!opts.runtime || !/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,255}$/u.test(opts.originalDockerDaemon))
+  ) {
+    runtime.error("--original-docker-daemon requires --runtime and a valid Docker daemon ID.");
     runtime.exit(1);
     return;
   }
@@ -138,7 +147,7 @@ export async function sandboxRecreateCommand(
       selected.browser || selected.runtime
         ? undefined
         : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
-    runLocal: async ({ assertCurrent }) => {
+    runLocal: async ({ assertCurrent, signal }) => {
       const matches = selected.runtime
         ? (item: Pick<SandboxContainerInfo, "containerName">) =>
             item.containerName === selected.runtime
@@ -186,7 +195,14 @@ export async function sandboxRecreateCommand(
         containers,
         async ({ containerName }) => {
           assertCurrent();
-          await remove(containerName);
+          if (selected.runtime) {
+            await remove(containerName, assertCurrent, {
+              signal,
+              originalDockerDaemon: selected.originalDockerDaemon,
+            });
+          } else {
+            await remove(containerName);
+          }
         },
         ({ containerName }, failure) => {
           if (failure) {

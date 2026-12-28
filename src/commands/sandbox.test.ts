@@ -156,6 +156,16 @@ describe("sandboxRecreateCommand", () => {
     ],
     [{ all: true, runtime: "", force: true }, "--runtime requires a non-empty name.", undefined],
     [{ runtime: "  ", force: true }, "--runtime requires a non-empty name.", undefined],
+    [
+      { all: true, originalDockerDaemon: "original" },
+      "--original-docker-daemon requires --runtime",
+      undefined,
+    ],
+    [
+      { runtime: "previous-shared", originalDockerDaemon: "" },
+      "--original-docker-daemon requires --runtime",
+      undefined,
+    ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
     await recreate(options);
     expectOutput("error", message);
@@ -188,8 +198,14 @@ describe("sandboxRecreateCommand", () => {
     mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
       containers.filter(matches),
     );
-    await recreate({ runtime: "previous-shared", force: true });
-    expect(mocks.removeSandboxContainer.mock.calls).toEqual([["previous-shared"]]);
+    await recreate({ runtime: "previous-shared", originalDockerDaemon: "original", force: true });
+    expect(mocks.removeSandboxContainer.mock.calls).toEqual([
+      [
+        "previous-shared",
+        expect.any(Function),
+        { signal: undefined, originalDockerDaemon: "original" },
+      ],
+    ]);
   });
 
   it("should cancel on clack cancel symbol", async () => {

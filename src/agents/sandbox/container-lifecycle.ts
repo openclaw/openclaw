@@ -314,6 +314,7 @@ export async function removeSandboxContainerRuntime(
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
       signal: generation?.signal ?? timeout,
+      assertCurrent: generation?.assertCurrent,
     }).catch((error: unknown) => {
       throw timeout?.aborted
         ? new Error(`${engine.displayName} did not answer in time while removing ${name}`)

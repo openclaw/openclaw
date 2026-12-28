@@ -63,6 +63,8 @@ changing engines or prefixes, retire any unregistered shared sandboxes through t
 engine. A previous shared Docker runtime with no recorded daemon also requires its original Docker
 connection. Retire it before switching daemons, including when it has already stopped. Stop
 the Gateway before restoring old containers or changing the selected engine connection.
+For named recovery of an unpinned Docker or browser runtime, verify the original daemon's ID
+with `docker info --format '{{.ID}}'` and pass it as `--original-docker-daemon <id>`.
 If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
