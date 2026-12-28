@@ -249,7 +249,7 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
     });
     if (!Array.isArray(payload?.providers)) {
       throwExpectedCliError(
-        "Gateway returned an invalid tts.providers response (expected a providers array). Check the Gateway logs and retry.",
+        "Gateway tts.providers reply did not include a providers array. Try again, or contact the Gateway administrator if the problem persists.",
       );
     }
     return {

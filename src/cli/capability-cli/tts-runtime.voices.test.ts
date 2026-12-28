@@ -9,7 +9,7 @@ import { runTtsProviders, runTtsVoices } from "./tts-runtime.js";
 it("distinguishes malformed Gateway TTS provider lists from empty and populated lists", async () => {
   using rpc = vi.spyOn(await import("../../gateway/call.js"), "callGateway");
   const message =
-    "Gateway returned an invalid tts.providers response (expected a providers array). Check the Gateway logs and retry.";
+    "Gateway tts.providers reply did not include a providers array. Try again, or contact the Gateway administrator if the problem persists.";
   for (const payload of [{}, null, undefined, [], { providers: null }, { providers: {} }]) {
     rpc.mockResolvedValueOnce(payload);
     const run = runTtsProviders("gateway");
