@@ -279,7 +279,8 @@ passes the same voice-note regression.
 
 The [Bun upload change](https://github.com/WhiskeySockets/Baileys/pull/3256)
 selects the existing Node HTTP uploader to preserve proxy agents and replayable
-redirect bodies. Also check diagnostics for upload errors without a stack.
+redirect bodies. [Baileys 7.3.1](https://github.com/WhiskeySockets/Baileys/blob/0a8550e56691ac99b1ca35d4f06cf5bd87c38132/packages/baileys/src/Utils/messages-media.ts#L1410)
+still omits the error message from upload warnings when the stack is missing.
 Retire the upload repair when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun.
 
