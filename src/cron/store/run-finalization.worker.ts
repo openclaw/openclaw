@@ -1,5 +1,9 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -34,7 +38,7 @@ import {
 } from "./run-receipt-delivery.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import {
-  countFailedCronRunReceiptsSinceInDatabase,
+  CRON_RUN_RECEIPT_TERMINAL_RETENTION,
   finishCronRunReceiptInDatabase,
 } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
@@ -47,25 +51,35 @@ import type {
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
 
-function countOneShotFailedAttempts(
-  database: Parameters<typeof countFailedCronRunReceiptsSinceInDatabase>[0]["database"],
-  storeKey: string,
-  job: CronJob,
-  receiptId: string | undefined,
-): number | undefined {
-  if (job.schedule.kind !== "at") {
+export function countOneShotFailedAttemptsInDatabase(params: {
+  database: Parameters<typeof finishCronRunReceiptInDatabase>[0]["database"];
+  storeKey: string;
+  job: CronJob;
+  receiptId?: string;
+}): number | undefined {
+  const { job } = params;
+  const scheduledAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  if (scheduledAtMs === null) {
     return undefined;
   }
-  const scheduledAtMs = parseAbsoluteTimeMs(job.schedule.at);
-  return scheduledAtMs === null
-    ? undefined
-    : countFailedCronRunReceiptsSinceInDatabase({
-        database,
-        storeKey,
-        jobId: job.id,
-        sinceMs: scheduledAtMs,
-        excludeReceiptId: receiptId,
-      });
+  let select = getNodeSqliteKysely<CronRunReceiptDatabase>(params.database)
+    .selectFrom("cron_run_receipts")
+    .select(["status", "started_at_ms"])
+    .where("store_key", "=", params.storeKey)
+    .where("job_id", "=", job.id)
+    .where("status", "!=", "running");
+  if (params.receiptId !== undefined) {
+    select = select.where("receipt_id", "!=", params.receiptId);
+  }
+  const rows = executeSqliteQuerySync(params.database, select).rows;
+  const failures = rows.filter((row) => row.status === "error");
+  const reachesScheduledTime =
+    rows.length < CRON_RUN_RECEIPT_TERMINAL_RETENTION - 1 ||
+    rows.some((row) => row.started_at_ms < scheduledAtMs);
+  if (!reachesScheduledTime || failures.length < (job.state.consecutiveErrors ?? 0)) {
+    return undefined;
+  }
+  return failures.filter((row) => row.started_at_ms >= scheduledAtMs).length;
 }
 
 export function finalizeCronRunsInWorker(
@@ -405,12 +419,12 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
-                oneShotFailedAttempts: countOneShotFailedAttempts(
-                  db,
-                  input.storeKey,
+                oneShotFailedAttempts: countOneShotFailedAttemptsInDatabase({
+                  database: db,
+                  storeKey: input.storeKey,
                   job,
-                  receipt?.receiptId,
-                ),
+                  receiptId: receipt?.receiptId,
+                }),
                 triggeredCronRetryAfterMs,
               },
             );
