@@ -1,5 +1,7 @@
 # Android app
 
+Prove changes on the emulator with [Android E2E](../../.agents/skills/android-e2e/SKILL.md).
+
 Use [PR visual proof](../../.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof) except for store screenshots.
 
 Follow the [source-comment rule](../../AGENTS.md#design) for Kotlin, including KDoc prose. Keep bundled third-party license notices verbatim.
