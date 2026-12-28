@@ -30,11 +30,11 @@ it.each([
 });
 
 it("names the device in recovery kit history, keeping real names and removed devices", () => {
-  const use = (peerKey: string, deviceLabel: string) => ({
+  const use = (peerKey: string, savedName: string) => ({
     seq: 1,
     accountId: "alice",
     memberName: "Alice",
-    deviceLabel,
+    deviceLabel: savedName,
     peerKey,
     peerFp: "fp",
     usedAt: 1,
