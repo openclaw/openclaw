@@ -45,6 +45,9 @@ async function tree() {
 }
 
 function find(nodes, label) {
+  if (label instanceof RegExp) {
+    return nodes.find((node) => label.test(node.text ?? ""));
+  }
   return nodes.find((node) => node.text === label || node.description === label);
 }
 
@@ -109,21 +112,20 @@ async function captureScene() {
     await capture("threads-no-snoozed-pill", ["Recent", "Current"], ["Snoozed"]);
   }
   await tap("Trip checklist", true);
-  await capture("active-row-menu", after ? ["Pin", "Snooze"] : ["Pin"], after ? [] : ["Snooze"]);
+  // The Gateway can disable personal pins independently of the local snooze action.
+  await capture("active-row-menu", after ? ["Snooze"] : ["Pin"], after ? [] : ["Snooze"]);
   await run("shell", "input", "keyevent", "4");
   if (after) {
     await tap("Snoozed");
-    if (!(await waitFor("Weekend reading")).nodes.some((node) => node.text?.startsWith("Wakes "))) {
-      throw new Error("Snoozed row does not show its wake time");
-    }
-    await capture("threads-snoozed", ["Weekend reading"], ["Trip checklist"]);
+    await capture("threads-snoozed", ["Weekend reading", /^Wakes .+/u], ["Trip checklist"]);
   }
   await tap("Weekend reading", true);
-  const { nodes } = await waitFor("Pin");
-  if (nodes.some((node) => node.text?.startsWith("Wake session · ")) !== after) {
-    throw new Error("Wake session menu state does not match capture phase");
+  const menuAction = after ? /^Wake session · .+/u : "Pin";
+  const { nodes } = await waitFor(menuAction);
+  if (!after && find(nodes, /^Wake session · /u)) {
+    throw new Error("Pre-feature menu unexpectedly offers to wake the session");
   }
-  await capture("snoozed-row-menu", ["Pin"], ["Snooze"]);
+  await capture("snoozed-row-menu", [menuAction], ["Snooze"]);
 }
 
 if (adb === "--check" && process.argv.length === 3) {

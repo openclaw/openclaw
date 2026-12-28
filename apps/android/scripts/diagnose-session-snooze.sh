@@ -142,7 +142,9 @@ capture() {
   ln -s "$ANDROID_SDK_ROOT/platform-tools/adb" "$tools/adb"
   local phase name source target failed=0
   mkdir -p "$capture_root/$apk_dir"
-  for phase in before after; do
+  local phases=(before after)
+  [[ "$AFTER_ONLY" != true ]] || phases=(after)
+  for phase in "${phases[@]}"; do
     cp "$inputs/$phase.apk" "$capture_root/$apk_dir/fixture-play-debug.apk"
     cmp "$inputs/$phase.apk" "$capture_root/$apk_dir/fixture-play-debug.apk"
     # Only loopback is available to this ADB server and the emulator it starts.

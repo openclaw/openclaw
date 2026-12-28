@@ -436,6 +436,8 @@ capture tools independently. The job verifies the producing job, archive and
 APK digest, builds the pre-feature app with the same synthetic session fixture,
 and captures both phases offline. The artifact contains four PNG/XML pairs and
 the raw UI dump per phase, plus both source revisions and APK digests.
+Select `snooze_after_only` to replay the prebuilt after APK when the before
+evidence is already available.
 
 For completed-work proof, use `openclaw.screenshotScene=completed-work`,
 `active-work`, or `work-boundaries`. These scenes use the same Chat screen with

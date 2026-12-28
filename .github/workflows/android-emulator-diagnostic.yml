@@ -22,6 +22,10 @@ on:
         description: ID of a matching 4 KiB Android access CI artifact for snooze captures
         required: false
         type: string
+      snooze_after_only:
+        description: Replay only the after phase against the selected prebuilt snooze APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -769,7 +773,7 @@ jobs:
           ARTIFACT_ID: ${{ inputs.snooze_apk_artifact }}
         run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh after-apk
 
-      - name: Set up Node for the pre-feature build
+      - name: Set up Node for snooze capture and native resources
         uses: ./.github/actions/setup-node-env
         with:
           node-version: "24.24.0"
@@ -793,11 +797,14 @@ jobs:
         run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh prepare-avd
 
       - name: Build the pre-feature APK with the snooze fixture
+        if: ${{ !inputs.snooze_after_only }}
         shell: bash
         run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh before-apk
 
-      - name: Capture both phases offline
+      - name: Capture selected snooze phases offline
         shell: bash
+        env:
+          AFTER_ONLY: ${{ inputs.snooze_after_only }}
         run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh capture
 
       - name: Upload snooze UI evidence

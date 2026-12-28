@@ -509,10 +509,10 @@ case "$*" in
         emit text Recent 0 0; emit text Current 0 0; emit text 'Trip checklist' 3 5
         if [[ "$PROOF_PHASE" == before ]]; then emit text 'Weekend reading' 4 6; else emit text Snoozed 5 7; fi ;;
       active-menu)
-        emit text Pin 0 0; if [[ "$PROOF_PHASE" == after ]]; then emit text Snooze 0 0; fi ;;
+        if [[ "$PROOF_PHASE" == before ]]; then emit text Pin 0 0; else emit text 'Update the Gateway to change personal session pins.' 0 0; emit text Snooze 0 0; fi ;;
       sleeping) emit text 'Weekend reading' 4 6; emit text 'Wakes tomorrow' 0 0 ;;
       sleeping-menu)
-        emit text Pin 0 0; if [[ "$PROOF_PHASE" == after ]]; then emit text 'Wake session · tomorrow' 0 0; fi ;;
+        if [[ "$PROOF_PHASE" == before ]]; then emit text Pin 0 0; else emit text 'Wake session · tomorrow' 0 0; fi ;;
     esac
     echo '</node></hierarchy>'; echo 'Hierarchy dumped to /dev/tty' ;;
   'exec-out screencap -p') printf '\\211PNG\\r\\n\\032\\n' ;;

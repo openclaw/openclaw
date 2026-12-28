@@ -578,6 +578,15 @@ describe("mobile release CI tools", () => {
       "timeout-minutes": 40,
     });
     expect(snooze.steps[0]?.env).toEqual({ ARTIFACT_ID: "${{ inputs.snooze_apk_artifact }}" });
+    expect(
+      snooze.steps.find((step) => step.name === "Build the pre-feature APK with the snooze fixture")
+        ?.if,
+    ).toBe("${{ !inputs.snooze_after_only }}");
+    expect(
+      snooze.steps.find((step) => step.name === "Capture selected snooze phases offline")?.env,
+    ).toEqual({
+      AFTER_ONLY: "${{ inputs.snooze_after_only }}",
+    });
     expect(snooze.steps.at(-1)?.with).toMatchObject({
       "if-no-files-found": "error",
       "retention-days": 7,
