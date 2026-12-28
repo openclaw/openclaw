@@ -456,11 +456,12 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
           const cacheStatus: UsageCacheStatus | undefined = summed
             ? {
-                status: summed.pricingFailed
-                  ? "partial"
-                  : summed.queued > 0
+                status:
+                  summed.queued > 0
                     ? "refreshing"
-                    : (loadedSummaries.cacheStatus?.status ?? "fresh"),
+                    : summed.pricingFailed
+                      ? "partial"
+                      : (loadedSummaries.cacheStatus?.status ?? "fresh"),
                 cachedFiles: summed.cachedFiles - summed.pending,
                 pendingFiles: summed.queued,
                 staleFiles: loadedSummaries.cacheStatus?.staleFiles ?? 0,

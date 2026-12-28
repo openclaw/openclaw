@@ -510,13 +510,13 @@ async function readUsageProjection(
     }
     failed = true;
   }
-  const degraded = failed || sessionFiles.some((file) => losses.missing.has(file));
   if (completed || failed) {
     admitted?.clear();
   }
-  if (completed && (!degraded || result.kind !== "sessions")) {
+  if (completed && sessionFiles.some((file) => !losses.missing.has(file))) {
     return runUsageCostWorker(prepared, operation);
   }
+  const degraded = failed || sessionFiles.some((file) => losses.missing.has(file));
   const attempted = new Set(sessionFiles);
   result.staleSessionFiles = result.staleSessionFiles.filter((file) => !attempted.has(file));
   if ("invalidRows" in result) {
@@ -596,7 +596,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
     deadline,
     {
       kind: "sessions",
-      useAppliedUsage: deadline !== undefined,
+      useAppliedUsage: params.maxPublicationWaitMs !== undefined,
       pricingFingerprint,
       sessions: params.sessions,
       startMs: params.startMs,

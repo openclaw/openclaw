@@ -617,7 +617,7 @@ it.each(["overview", "status"])("repairs a masked estimate for %s across days", 
   });
 });
 
-it.each(["unreadable", "memory", "filtered"] as const)(
+it.each(["unreadable", "memory", "filtered", "detail"] as const)(
   "returns partial totals on price changes under %s holds",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -657,21 +657,24 @@ it.each(["unreadable", "memory", "filtered"] as const)(
           });
         });
       publishPrice(state.agentDir(), 20_000);
-      if (failure === "filtered") {
-        const filtered = () =>
+      if (failure === "filtered" || failure === "detail") {
+        const read = () =>
           readUsageReport(
             held,
             config,
             {
-              projection: "overview",
-              query: "price",
+              ...(failure === "filtered" ? { projection: "overview", query: "price" } : {}),
               startDate: "2026-09-18",
               endDate: "2026-09-18",
             },
             [held, healthy],
           );
-        for (const result of [await filtered(), await filtered()]) {
-          expect(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
+        const first = await read();
+        expect(first.cacheStatus?.status).toBe("partial");
+        for (const result of failure === "filtered" ? [first, await read()] : [first]) {
+          if (failure === "filtered") {
+            expect(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
+          }
           expect(
             result.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
           ).toMatchObject({ totalCost: 4, totalTokens: 200 });
@@ -688,6 +691,28 @@ it.each(["unreadable", "memory", "filtered"] as const)(
         await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
       }
       publishPrice(state.agentDir(), 30_000);
+      if (failure === "unreadable") {
+        using deadline = vi
+          .spyOn(cacheRuntime, "createUsageCostPublicationDeadline")
+          .mockReturnValueOnce(0);
+        const work = new AsyncWorkScope();
+        const active = await work.track(() =>
+          readUsageReport(
+            held,
+            config,
+            {
+              projection: "overview",
+              startDate: "2026-09-18",
+              endDate: "2026-09-18",
+            },
+            [held, healthy],
+          ),
+        );
+        await work.runWhenIdle(() => {});
+        await work.drain();
+        expect(deadline).toHaveBeenCalledOnce();
+        expect.soft(active.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
+      }
       expect.soft(await overview()).toMatchObject({
         queued: 0,
         report: { pricingFiles: [], pricingFailed: true, tableTotals: { cost: 7 } },
@@ -713,6 +738,43 @@ it.each(["unreadable", "memory", "filtered"] as const)(
     });
   },
 );
+
+it("reads a newly applied SQLite detail without replay when the batch has no wait left", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("late-detail");
+    ensureSessionUsageTables(openOpenClawAgentDatabase(target).db);
+    await writeUsage(target, state.workspaceDir, 40, timestamp, 0.4);
+    const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+    const work = new AsyncWorkScope();
+    const result = await work.track(() =>
+      cacheRuntime.loadSessionCostSummariesFromCache({
+        config,
+        agentId: target.agentId,
+        maxPublicationWaitMs: 0,
+        sessions: [
+          {
+            sessionId: target.sessionId,
+            sessionFile: formatSqliteSessionFileMarker({
+              ...target,
+              storePath: resolveOpenClawAgentSqlitePath(target),
+            }),
+          },
+        ],
+        startMs: timestamp,
+        endMs: timestamp + 900_000 - 1,
+      }),
+    );
+    await work.runWhenIdle(() => {});
+    await work.drain();
+    expect(result).toMatchObject({
+      cacheStatus: { status: "fresh", pendingFiles: 0 },
+      summaries: [{ totalCost: 0.4, totalTokens: 40 }],
+    });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});
 
 it("keeps an empty usage window fresh after a local price change", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
