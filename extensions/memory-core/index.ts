@@ -427,15 +427,15 @@ export default definePluginEntry({
           "plugins.entries.voice-call",
         ],
       },
-      start({ config, logger }) {
+      async start({ config, logger }) {
         const configured = listAgentIds(config);
         const agentIds = retainMemoryIndexingAgents(configured);
         if (previousIndexConfig) {
           for (const agentId of configured) {
             if (
               !agentIds.includes(agentId) &&
-              !shouldIndexSessions(previousIndexConfig, agentId) &&
-              shouldIndexSessions(config, agentId)
+              !(await shouldIndexSessions(previousIndexConfig, agentId)) &&
+              (await shouldIndexSessions(config, agentId))
             ) {
               agentIds.push(agentId);
             }

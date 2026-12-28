@@ -21,7 +21,28 @@ export const voiceCallConfigSchema = {
   },
 };
 
-export function readsVoiceCallSessions(cfg: OpenClawConfig, agentId: string, inCall: boolean) {
+export async function resolveCallRealtimeProvider(
+  cfg: OpenClawConfig,
+  agentId: string,
+  realtime: VoiceCallConfig["realtime"],
+) {
+  const { resolveConfiguredRealtimeVoiceProviderAsync } =
+    await import("./src/realtime-voice.runtime.js");
+  return resolveConfiguredRealtimeVoiceProviderAsync({
+    configuredProviderId: realtime.provider,
+    providerConfigs: realtime.providers,
+    cfg,
+    agentId,
+    surface: "gateway-relay",
+    useProviderDefaultModel: true,
+  });
+}
+
+export async function readsVoiceCallSessions(
+  cfg: OpenClawConfig,
+  agentId: string,
+  inCall: boolean,
+) {
   const config = resolveVoiceCallConfig(
     voiceCallConfigSchema.parse(cfg.plugins?.entries?.["voice-call"]?.config),
   );
@@ -45,10 +66,14 @@ export function readsVoiceCallSessions(cfg: OpenClawConfig, agentId: string, inC
   ) {
     return false;
   }
-  return (
+  const routed =
     agentId === resolveVoiceCallAgentId(config, cfg) ||
     Object.values(config.numbers).some(
       (route) => route.agentId && normalizeAgentId(route.agentId) === agentId,
-    )
-  );
+    );
+  if (!routed) {
+    return false;
+  }
+  const { capabilities } = await resolveCallRealtimeProvider(cfg, agentId, realtime);
+  return capabilities?.supportsAgentConsult !== false;
 }

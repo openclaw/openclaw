@@ -413,7 +413,7 @@ describe("memory-core plugin runtime registration", () => {
 
     markMemoryIndexingLive("main");
     await service.stop?.(context);
-    const routed = (allowFrom: string[]) => ({
+    const routed = (allowFrom: string[], provider = "openai") => ({
       ...indexConfig("memory-core"),
       agents: { entries: { main: {}, research: {}, unrelated: {} } },
       plugins: {
@@ -425,21 +425,32 @@ describe("memory-core plugin runtime registration", () => {
               provider: "mock",
               inboundPolicy: "allowlist",
               allowFrom,
-              realtime: { enabled: true, fastContext: { enabled: true } },
+              realtime: {
+                enabled: true,
+                provider,
+                providers: {
+                  openai: { apiKey: "fixture" },
+                  google: { apiKey: "fixture", model: "gemini-4-live-translate" },
+                },
+                fastContext: { enabled: true },
+              },
             },
           },
         },
       },
     });
-    const blocked = routed([]);
-    await service.start({ ...context, config: blocked });
-    await Promise.all(backgroundTasks);
-    await service.stop?.(context);
-    const enabled = routed(["+15555550100"]);
+    const callers = ["+15555550100"];
+    for (const cfg of [routed([]), routed(callers, "missing"), routed(callers, "google")]) {
+      await service.start({ ...context, config: cfg });
+      await Promise.all(backgroundTasks);
+      expect(getMemorySearchManagerMock.mock.calls).toEqual([[{ cfg, agentId: "main" }]]);
+      getMemorySearchManagerMock.mockClear();
+      await service.stop?.(context);
+    }
+    const enabled = routed(callers);
     await service.start({ ...context, config: enabled });
     await Promise.all(backgroundTasks);
     expect(getMemorySearchManagerMock.mock.calls).toEqual([
-      [{ cfg: blocked, agentId: "main" }],
       [{ cfg: enabled, agentId: "main" }],
       [{ cfg: enabled, agentId: "research" }],
     ]);

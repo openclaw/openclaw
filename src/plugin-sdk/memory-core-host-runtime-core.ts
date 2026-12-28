@@ -5,13 +5,13 @@ import {
 import type { OpenClawConfig } from "../config/config.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 
-export function readsVoiceCallSessions(
+export async function readsVoiceCallSessions(
   cfg: OpenClawConfig,
   agentId: string,
   inCall: boolean,
-): boolean {
+): Promise<boolean> {
   try {
-    return loadBundledPluginPublicSurfaceModuleSyncCore<{
+    return await loadBundledPluginPublicSurfaceModuleSyncCore<{
       readsVoiceCallSessions: typeof readsVoiceCallSessions;
     }>({ dirName: "voice-call", artifactBasename: "fast-context-api.js" }).readsVoiceCallSessions(
       cfg,

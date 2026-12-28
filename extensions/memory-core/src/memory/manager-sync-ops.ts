@@ -181,6 +181,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     const progress = params?.progress ? this.createSyncProgress(params.progress) : undefined;
     let hasTargetArchiveFiles = hasTargetSessionRequest;
     let recoveringSessionFullRetry = false;
+    const sessionsPaused =
+      !this.sources.has("sessions") && this.settings.sources.includes("sessions");
     let syncingSources = false;
     const cacheWrittenSince = this.cacheRetireSince ?? Date.now();
     let memoryPublished = false;
@@ -376,8 +378,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           this.recordAutomaticRebuild();
         }
         const preserveSessions =
-          !this.sources.has("sessions") &&
-          this.settings.sources.includes("sessions") &&
+          sessionsPaused &&
           (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
         await this.runInPlaceReindex(progress, preserveSessions);
         return;
@@ -422,6 +423,13 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const shouldFallback = isMemoryEmbeddingOperationError(err);
       if (shouldFallback) {
         this.endSyncProviderGeneration();
+        if (
+          sessionsPaused &&
+          this.settings.fallback !== "none" &&
+          (await this.database.readSourceState({ source: "sessions" })).length > 0
+        ) {
+          throw err;
+        }
       }
       const activated = shouldFallback && (await this.activateFallbackProvider(reason));
       if (activated) {

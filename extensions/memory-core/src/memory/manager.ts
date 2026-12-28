@@ -118,7 +118,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return await managerRegistry.acquire(
       { agentId, purpose },
       {
-        prepare: () => {
+        prepare: async () => {
           const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
           if (!settings) {
             return null;
@@ -131,7 +131,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               agentId,
               settings,
             });
-          const sources = shouldIndexSessions(cfg, agentId)
+          const sources = (await shouldIndexSessions(cfg, agentId))
             ? settings.sources
             : settings.searchSources;
           const key = resolveMemoryIndexManagerCacheKey({
@@ -337,7 +337,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     return await this.withManagerOperation(async () => {
       if (params?.reason === "voice-fast-context") {
-        if (!this.sources.has("sessions") && shouldIndexSessions(this.cfg, this.agentId, true)) {
+        if (
+          !this.sources.has("sessions") &&
+          (await shouldIndexSessions(this.cfg, this.agentId, true))
+        ) {
           await this.syncPublishedIndexInBackground({ reason: params.reason });
         }
         return;
@@ -440,18 +443,19 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         throw err;
       }
     }
-    if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
-      const current = getRuntimeConfigSnapshot();
-      if (
-        current &&
-        current !== this.cfg &&
-        !shouldIndexSessions(current, this.agentId, params?.reason === "voice-fast-context")
-      ) {
-        return;
-      }
-    }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
     const run = async () => {
+      if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
+        const current = getRuntimeConfigSnapshot();
+        const inCall = params?.reason === "voice-fast-context";
+        if (
+          current &&
+          current !== this.cfg &&
+          !(await shouldIndexSessions(current, this.agentId, inCall))
+        ) {
+          return;
+        }
+      }
       this.setSyncBackground(options?.background);
       let outcome: MemorySyncOutcome;
       await this.publishedDatabase.withPublicationGeneration(async () => {

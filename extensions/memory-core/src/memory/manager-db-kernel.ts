@@ -10,12 +10,15 @@ import {
   rebuildMemoryChunkFts,
   stageMemoryIndexSchemaExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
-import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { decodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+  runSqliteImmediateTransactionSync,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
-import type {
-  MemoryPublicationSchema,
-  MemoryPublicationState,
-} from "./manager-publication-task.js";
+import type { MemoryPublicationSchema } from "./manager-publication-task.js";
+import { admitMemoryVectorIndex } from "./manager-search-knn.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 const MEMORY_REINDEX_SCHEMA = "memory_reindex";
@@ -51,6 +54,28 @@ function replaceMemoryVectorTable(db: DatabaseSync, createSql: string | null): v
   );
 }
 
+function restoreSessionVectors(db: DatabaseSync) {
+  const { capability, index } = admitMemoryVectorIndex(db);
+  const chunks = getNodeSqliteKysely<{
+    memory_index_chunks: { id: string; source: string; embedding: Uint8Array };
+  }>(db)
+    .selectFrom("memory_index_chunks")
+    .select(["id", "embedding"])
+    .where("source", "=", "sessions");
+  const batch: { id: string; embedding: number[] }[] = [];
+  for (const row of iterateSqliteQuerySync(db, chunks)) {
+    const embedding = decodeMemoryEmbedding(row.embedding);
+    if (embedding.length) {
+      batch.push({ id: row.id, embedding });
+    }
+    if (batch.length === 128) {
+      capability.write(index, batch);
+      batch.length = 0;
+    }
+  }
+  capability.write(index, batch);
+}
+
 type MemoryDatabasePublication = {
   targetDb: DatabaseSync;
   sourcePath: string;
@@ -61,7 +86,6 @@ type MemoryDatabasePublication = {
   withCommit?: (commit: () => void) => void;
   vectorIndexComplete?: boolean;
   preserveSessions?: boolean;
-  state?: MemoryPublicationState;
 };
 
 export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): void {
@@ -98,13 +122,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           .run(params.metaKey);
 
         const keep = params.preserveSessions;
-        if (keep && params.sourceSchema.vector && params.state?.hasVectorTable) {
-          params.targetDb.exec(
-            `INSERT INTO ${MEMORY_REINDEX_SCHEMA}.memory_index_chunks_vec (id, embedding)
-             SELECT id, embedding FROM main.memory_index_chunks_vec
-             WHERE id IN (SELECT id FROM main.memory_index_chunks WHERE source = 'sessions')`,
-          );
-        }
         const filter = keep ? " WHERE source = 'memory'" : "";
         params.targetDb.exec(
           `DELETE FROM main.memory_index_chunks${filter}; DELETE FROM main.memory_index_sources${filter};`,
@@ -146,6 +163,9 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           ensureMemoryPathFtsTriggers(params.targetDb);
         }
         replaceMemoryVectorTable(params.targetDb, params.sourceSchema.vector);
+        if (keep && params.sourceSchema.vector) {
+          restoreSessionVectors(params.targetDb);
+        }
         if (params.vectorIndexComplete) {
           markMemoryVectorIndexClean(params.targetDb);
         }
