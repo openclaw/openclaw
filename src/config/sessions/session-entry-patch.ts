@@ -25,7 +25,10 @@ import type {
   AgentDatabaseExecutionScope,
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  runOpenClawAgentWorkerWrite,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
@@ -381,6 +384,26 @@ export async function patchSessionEntryInWorker(params: {
     settleTurnObjectScope(standaloneCensus, "error");
     throw error;
   }
+}
+
+export function runWithResolvedSessionWrite<T>(
+  operation: { database: OpenClawAgentDatabaseOptions; chatKeys?: readonly string[] },
+  chatKeys: readonly string[],
+  resolve: () => Promise<readonly string[]>,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runOpenClawAgentWriteAdmission(
+    {
+      ...operation.database,
+      admissionScope: { chatKeys },
+      async resolveChatKeys() {
+        operation.chatKeys = await resolve();
+        return operation.chatKeys;
+      },
+    },
+    run,
+    true,
+  );
 }
 
 export async function runSessionEntryWorkerOperation<

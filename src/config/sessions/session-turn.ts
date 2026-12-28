@@ -8,7 +8,6 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -25,7 +24,10 @@ import type {
 import { sessionActorWriteKeys, transcriptWriteKeys } from "./session-actor-command.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
-import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
+import {
+  runSessionEntryWorkerOperation,
+  runWithResolvedSessionWrite,
+} from "./session-entry-patch.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
 import { prepareSessionInputFromReplica } from "./session-input-preparation.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -586,19 +588,14 @@ export async function appendSessionTurnInWorker(
       ) {
         return run();
       }
-      const chatKeys = transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId);
-      return runOpenClawAgentWriteAdmission(
-        {
-          ...database,
-          admissionScope: { chatKeys },
-          async resolveChatKeys() {
-            selectRuntimeTarget(await resolveTarget());
-            operation.chatKeys = sessionActorWriteKeys(scope.sessionKey, plan);
-            return operation.chatKeys;
-          },
+      return runWithResolvedSessionWrite(
+        operation,
+        transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId),
+        async () => {
+          selectRuntimeTarget(await resolveTarget());
+          return sessionActorWriteKeys(scope.sessionKey, plan);
         },
         run,
-        true,
       );
     };
     for (let restorations = 0; ; restorations++) {

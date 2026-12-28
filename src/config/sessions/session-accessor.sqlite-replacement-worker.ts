@@ -23,7 +23,10 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  type PostgresWriterSelection,
+  runOpenClawAgentWorkerWrite,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
 import {
   retainSessionEntryWorkerPublication,
@@ -89,7 +92,7 @@ export async function withSessionEntryWorker<T>(
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
   chatKeys?: readonly string[],
-  postgresWriter?: number,
+  postgresWriter?: PostgresWriterSelection,
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;

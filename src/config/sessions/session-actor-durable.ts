@@ -118,7 +118,10 @@ function bindDurableSessionActor(
           source?.workspaceEvidence,
           source?.readCustody,
           chatKeys ?? [params.target.sessionKey],
-          postgresWriter,
+          postgresWriter ??
+            (postgres && chatKeys?.length === 0
+              ? { preferSessionKey: params.target.sessionKey }
+              : undefined),
         );
       },
       release: () => execution.release(),

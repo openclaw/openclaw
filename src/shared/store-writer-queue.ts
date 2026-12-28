@@ -351,8 +351,8 @@ export async function runQueuedStoreWrite<T>(params: {
       }
     };
     const task: StoreWriterTask = {
-      keys,
       resolveKeys: selectKeys && (() => runInAsyncContext(selectKeys)),
+      keys,
       fn: async () => {
         detach();
         return await runInAsyncContext(

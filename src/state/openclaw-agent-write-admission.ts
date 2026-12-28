@@ -163,9 +163,11 @@ async function withAvailableWriter<T>(
   }
 }
 
+export type PostgresWriterSelection = number | { preferSessionKey: string };
+
 type AdmissionScope =
   | "store"
-  | { chatKeys: readonly string[]; postgresWriter?: number }
+  | { chatKeys: readonly string[]; postgresWriter?: PostgresWriterSelection }
   | { resource: "preparation" | "usage-cache" };
 type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
 
@@ -411,7 +413,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
-  readWriter?: number | "history",
+  readWriter?: PostgresWriterSelection | "history",
   resolveChatKeys?: () => Promise<readonly string[]>,
 ): Promise<T> {
   let queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
@@ -531,7 +533,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
                     dispatch,
                     signal,
                     typeof readWriter === "number" ? readWriter : undefined,
-                    keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
+                    typeof readWriter === "object"
+                      ? admissionKeys({ chatKeys: [readWriter.preferSessionKey] })?.[0]
+                      : keys?.[0]?.startsWith("session:")
+                        ? keys[0]
+                        : undefined,
                   )
                 : await dispatch();
             } finally {
