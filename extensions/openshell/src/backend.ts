@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
@@ -155,19 +154,19 @@ let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } |
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
 const LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON = `
-import hashlib, os, stat, sys
+import json, os, stat, sys
 root = sys.argv[1]
 try:
     root_stat = os.lstat(root)
 except FileNotFoundError:
-    print("absent")
+    print(json.dumps({"status": "absent"}))
     sys.exit(0)
 except OSError:
     sys.exit(1)
 if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
     sys.exit(1)
 exclude_top = {"hooks", "git-hooks", ".git"}
-lines = []
+entries = []
 def walk(directory, relative, top):
     try:
         names = sorted(os.listdir(directory), key=lambda n: n.encode("utf-8"))
@@ -211,33 +210,26 @@ def walk(directory, relative, top):
                 and marker_stat.st_size == 0
             ):
                 continue
-            lines.append("d:" + rel)
+            entries.append({"type": "d", "path": rel})
             walk(full, rel, False)
         elif stat.S_ISREG(entry_stat.st_mode):
-            digest = hashlib.sha256()
-            try:
-                with open(full, "rb") as handle:
-                    for chunk in iter(lambda: handle.read(1048576), b""):
-                        digest.update(chunk)
-            except OSError:
-                sys.exit(1)
-            lines.append("f:" + rel + ":" + digest.hexdigest())
+            entries.append({"type": "f", "path": rel})
 walk(root, "", True)
-lines.sort(key=lambda line: line.encode("utf-8"))
-print("manifest:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest())
+entries.sort(key=lambda entry: entry["path"].encode("utf-8"))
+print(json.dumps({"status": "entries", "entries": entries}, separators=(",", ":")))
 `;
-const EMPTY_SKILLS_MANIFEST = createHash("sha256").update("", "utf8").digest("hex");
+type SkillsPublicationEntry = { type: "d" | "f"; path: string };
 
-async function hostSkillsContentManifest(
+async function hostSkillsPublicationEntries(
   root: string,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<SkillsPublicationEntry[] | undefined> {
   signal?.throwIfAborted();
   const rootStats = await lstatIfExists(root, "ENOENT");
   if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
     return undefined;
   }
-  const lines: string[] = [];
+  const entries: SkillsPublicationEntry[] = [];
   const walk = async (directory: string, relative: string, top: boolean): Promise<void> => {
     signal?.throwIfAborted();
     const names = (await fs.readdir(directory)).toSorted((a, b) =>
@@ -259,23 +251,16 @@ async function hostSkillsContentManifest(
         if (await isOwnedMirrorStage(full)) {
           continue;
         }
-        lines.push(`d:${rel}`);
+        entries.push({ type: "d", path: rel });
         await walk(full, rel, false);
       } else if (stats.isFile()) {
-        const digest = createHash("sha256");
-        for await (const chunk of createReadStream(full, {
-          highWaterMark: 256 * 1024,
-          signal,
-        })) {
-          digest.update(chunk);
-        }
-        lines.push(`f:${rel}:${digest.digest("hex")}`);
+        entries.push({ type: "f", path: rel });
       }
     }
   };
   await walk(root, "", true);
-  lines.sort((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
-  return createHash("sha256").update(lines.join("\n"), "utf8").digest("hex");
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));
+  return entries;
 }
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
 import os, sys
@@ -387,6 +372,9 @@ export function createOpenShellSandboxBackendFactory(
       if (!publicationStore) {
         if (hasPublicationStoreProvider) {
           openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          }
         }
       } else if (registeredRuntime && currentMemoryState !== undefined) {
         if (currentMemoryState === "incomplete") {
@@ -403,6 +391,9 @@ export function createOpenShellSandboxBackendFactory(
         }
         if (lookupFailed) {
           openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          }
         } else if (stored === undefined) {
           if (registeredRuntime) {
             openShellLegacySkillsInspectionPending.add(runtimeKey);
@@ -617,23 +608,43 @@ class OpenShellSandboxBackendImpl {
       throw new Error("legacy skills publication probe failed");
     }
     const output = result.stdout.toString("utf8").trim();
-    if (output === "absent") {
-      return "absent";
-    }
-    if (!output.startsWith("manifest:")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(output);
+    } catch {
       throw new Error("legacy skills publication probe returned an invalid result");
     }
-    const guestManifest = output.slice("manifest:".length);
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    const probe = parsed as { status?: unknown; entries?: unknown };
+    if (probe.status === "absent") {
+      return "absent";
+    }
+    if (probe.status !== "entries" || !Array.isArray(probe.entries)) {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    const guestKeys = new Set<string>();
+    for (const rawEntry of probe.entries) {
+      if (!rawEntry || typeof rawEntry !== "object") {
+        throw new Error("legacy skills publication probe returned an invalid result");
+      }
+      const entry = rawEntry as { type?: unknown; path?: unknown };
+      if ((entry.type !== "d" && entry.type !== "f") || typeof entry.path !== "string") {
+        throw new Error("legacy skills publication probe returned an invalid result");
+      }
+      guestKeys.add(`${entry.type}:${entry.path}`);
+    }
     const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
     if (!skillsWorkspaceDir) {
       return "incomplete";
     }
-    const hostManifest = await hostSkillsContentManifest(skillsWorkspaceDir, signal);
-    if (hostManifest !== undefined && hostManifest === guestManifest) {
-      return "uploaded";
+    const hostEntries = await hostSkillsPublicationEntries(skillsWorkspaceDir, signal);
+    if (hostEntries === undefined) {
+      return guestKeys.size === 0 ? "empty" : "incomplete";
     }
-    if (hostManifest === undefined && guestManifest === EMPTY_SKILLS_MANIFEST) {
-      return "empty";
+    if (hostEntries.every((entry) => guestKeys.has(`${entry.type}:${entry.path}`))) {
+      return "uploaded";
     }
     return "incomplete";
   }
