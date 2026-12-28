@@ -329,7 +329,7 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
   );
 }
 
-function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
+export function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
     hasAssistantDisplayableNonTextContent(message) ||
