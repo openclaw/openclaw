@@ -18,6 +18,7 @@ import {
 import * as pendingInputs from "../config/sessions/session-accessor.pending-inputs.js";
 import * as owners from "../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { captureCommandWorker } from "../config/sessions/session-native-binding.execution.test-support.js";
 import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
@@ -1023,13 +1024,15 @@ it.for(["slash", "refusal"] as const)(
 );
 
 it.for([
-  { when: "before", deferred: false },
-  { when: "after", deferred: false },
-  { when: "before", deferred: true },
-  { when: "after", deferred: true },
+  { when: "before", deferred: false, workerExit: false },
+  { when: "after", deferred: false, workerExit: false },
+  { when: "before", deferred: true, workerExit: false },
+  { when: "after", deferred: true, workerExit: false },
+  { when: "after", deferred: false, workerExit: true },
 ] as const)(
-  "resumes later work without another send when Stop persistence fails $when adoption (initial deferral: $deferred)",
-  async ({ when, deferred }, { signal }) => {
+  "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit)",
+  async (scenario, { signal }) => {
+    const { when, deferred, workerExit } = scenario;
     const created = await createFixture();
     await using fixture = created.fixture;
     const runId = fixture.params.idempotencyKey;
@@ -1127,16 +1130,27 @@ it.for([
       await entered.waitBefore(attempt, "Startup never attempted B", signal);
       expect(preparation).toHaveBeenCalledOnce();
       {
+        using terminate = workerExit
+          ? captureCommandWorker("session.pendingInputs.mutate")
+          : undefined;
+        let stopped: Promise<number> | undefined;
         using _ = refusePendingInputCommit({
           operation: "finish",
           runId,
           sessionId: fixture.scope.sessionId,
           message: "idle write refused",
+          beforeRefusal: () => {
+            stopped = terminate?.();
+          },
         });
         const respond = vi.fn<RespondFn>();
-        await expect(stopRecoveringInput(fixture, respond, "idle-stop")).rejects.toThrow(
-          /idle write refused/,
-        );
+        const request = stopRecoveringInput(fixture, respond, "idle-stop");
+        if (terminate) {
+          await expect(request).rejects.toThrow();
+          await expectDefined(stopped, "Stop did not reach the worker commit");
+        } else {
+          await expect(request).rejects.toThrow(/idle write refused/);
+        }
         expect(respond).not.toHaveBeenCalled();
       }
       release.resolve();

@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+  SqliteWorkerError,
+} from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -392,14 +396,51 @@ export async function preparePendingInputStore(
             identity?.key.slice(5),
             assertMutationOpen,
             async (execution, source) => {
-              const result = await execution.runExisting(source, async (worker) => {
+              let cancellation: SessionWorkerReceiptAdmission | undefined;
+              const mutationSource: typeof source =
+                input.kind === "finish" &&
+                input.disposition === "cancelled" &&
+                input.endCause === "user-stop"
+                  ? {
+                      ...source,
+                      createAdmission(binding) {
+                        const create = source.createAdmission(binding);
+                        return (retained) => {
+                          const owner = create(retained);
+                          cancellation = { admission: owner.admission, retained };
+                          return owner;
+                        };
+                      },
+                    }
+                  : source;
+              const result = await execution.runExisting(mutationSource, async (worker) => {
+                cancellation = undefined;
                 const receipt = await settleSessionWorkerReceipt(
                   () => worker.execute({ type: "session.pendingInputs.mutate", input }),
                   () => admitted,
                   readPendingInputMutationReceipt,
                   "Pending input has no confirmed native completion and commit receipt",
                   "Pending input native commitment is unknown; do not replay",
-                );
+                ).catch(async (error: unknown) => {
+                  if (cancellation && !admitted && isSqliteWorkerError(error, "outcome-unknown")) {
+                    const { admission, retained } = cancellation;
+                    const settlement = await retained.settled;
+                    if (
+                      settlement.kind === "unknown" &&
+                      settlement.nativeStopped &&
+                      !admitted &&
+                      !admission.committed &&
+                      !admission.cleanupFailures.length &&
+                      admission.failureSource !== "protocol"
+                    ) {
+                      throw new SqliteWorkerError(
+                        "Database worker stopped before the cancellation was admitted to commit",
+                        "unavailable",
+                      );
+                    }
+                  }
+                  throw error;
+                });
                 if (publish) {
                   assertMutationOpen();
                   publish(committedFacts, assertMutationOpen);

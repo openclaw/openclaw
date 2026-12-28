@@ -63,7 +63,10 @@ export function captureCommandWorker(type: string) {
     ) => ReturnType<Worker["postMessage"]>;
   } = Worker.prototype;
   const posted = workerPrototype.postMessage;
-  vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, ...args) {
+  const spy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    ...args
+  ) {
     const message: unknown = args[0];
     if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
       const command: unknown = deserialize(message.input);
@@ -73,10 +76,13 @@ export function captureCommandWorker(type: string) {
     }
     return posted.apply(this, args);
   });
-  return () => {
-    assert(terminate, "the requested command must dispatch before its commit grant");
-    return terminate();
-  };
+  return Object.assign(
+    () => {
+      assert(terminate, "the requested command must dispatch before its commit grant");
+      return terminate();
+    },
+    { [Symbol.dispose]: () => spy.mockRestore() },
+  );
 }
 
 export const bindingWrites = (queries: readonly string[]) =>

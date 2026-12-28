@@ -5,6 +5,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 export function refusePendingInputCommit(params: {
   operation: "stage" | "complete" | "finish";
   message: string;
+  beforeRefusal?: () => void;
   sessionId: string;
   runId: string;
 }) {
@@ -25,6 +26,7 @@ export function refusePendingInputCommit(params: {
       publication.receipt.sessionId === params.sessionId &&
       publication.receipt.runId === params.runId
     ) {
+      params.beforeRefusal?.();
       throw new Error(params.message);
     }
     callback(request, grant);
