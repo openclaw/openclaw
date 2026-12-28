@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { stageSandboxMedia } from "../../../auto-reply/reply/stage-sandbox-media.js";
@@ -92,6 +92,14 @@ it.each(["written once", "rebuilt for a queued batch"])(
   "offers only the sender's own video after the record is reloaded: %s",
   async (route) => {
     const owner = new AbortController().signal;
+    const tool = createVideoViewTool(owner);
+    const own = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+    await mkdir(path.join(getMediaDir(), "inbound"), { recursive: true });
+    await writeFile(path.join(getMediaDir(), "inbound", "own.mp4"), own);
+    await writeFile(
+      path.join(getMediaDir(), "inbound", "quoted.mp4"),
+      Buffer.concat([own, Buffer.alloc(8)]),
+    );
     const upload = { kind: "video" as const, contentType: "video/mp4" };
     let written = buildPersistedUserTurnMessage({
       text: "inspect",
@@ -112,13 +120,17 @@ it.each(["written once", "rebuilt for a queued batch"])(
         messages: [
           structuredClone(canonicalizePersistedUserMessageMedia(written).message) as never,
         ],
-        tools: [createVideoViewTool(owner)],
+        tools: [tool],
       },
       workspaceDir: process.cwd(),
       supportsNativeVideo: false,
       videoViewOwner: owner,
     });
     expect(JSON.stringify(result.messages).match(/source_ref=/g)).toHaveLength(1);
+    const source_ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(result.messages))?.[1];
+    await expect(tool.execute("survivor", { source_ref })).resolves.toMatchObject({
+      details: { bytes: own.length },
+    });
   },
 );
 
@@ -345,6 +357,71 @@ it.each([
       details: { bytes: clip.length },
     });
   }),
+);
+
+it.each([
+  { scope: "sandbox", kept: false },
+  { scope: "host", kept: false },
+  { scope: "workspace", kept: false },
+  { scope: "sandbox", kept: true },
+  { scope: "host", kept: true },
+  { scope: "workspace", kept: true },
+])(
+  "offers an earlier channel video only while its staged copy is readable: %o",
+  ({ scope, kept }) =>
+    withSandboxMediaTempHome("aged-video-", async (home) => {
+      const clip = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+      const source = path.join(getMediaDir(), "inbound", "aged.mp4");
+      await mkdir(path.dirname(source), { recursive: true });
+      await writeFile(source, clip);
+      const workspaceDir = path.join(home, "workspace");
+      const sandboxRoot = path.join(home, "sandbox");
+      const root = scope === "sandbox" ? sandboxRoot : workspaceDir;
+      workspace.mockResolvedValue(
+        scope === "sandbox" ? { workspaceDir: sandboxRoot, containerWorkdir: "/work" } : null,
+      );
+      const fixture = createSandboxMediaContexts(source);
+      fixture.ctx.media = [{ path: source, url: source, contentType: "video/mp4" }];
+      const cfg = createSandboxMediaStageConfig(home);
+      if (scope === "workspace") {
+        cfg.tools = { fs: { workspaceOnly: true } };
+      }
+      await stageSandboxMedia({ ...fixture, cfg, sessionKey: "agent:main:main", workspaceDir });
+      const media = [{ ...fixture.ctx.media![0]! }];
+      expect(media[0]).toMatchObject({ staged: true, url: "media://inbound/aged.mp4" });
+      if (!kept) {
+        await rm(path.resolve(root, media[0]!.path!));
+      }
+      const owner = new AbortController().signal;
+      const tool = createVideoViewTool(owner);
+      const result = await materializeProviderContext({
+        context: {
+          messages: [
+            buildPersistedUserTurnMessage({ text: "inspect", media }) as never,
+            { role: "user", content: "what happens at the end?", timestamp: 2 },
+          ],
+          tools: [tool],
+        },
+        workspaceDir: root,
+        workspaceOnly: scope !== "host",
+        localRoots:
+          scope === "host" ? sessionMediaLocalRoots({ sessionWorkspaceDir: root }) : undefined,
+        sandbox:
+          scope === "sandbox" ? { root, bridge: createHostSandboxFsBridge(root) } : undefined,
+        supportsNativeVideo: false,
+        videoViewOwner: owner,
+      });
+      const projected = JSON.stringify(result.messages);
+      const source_ref = /source_ref=([0-9a-f]+)/.exec(projected)?.[1];
+      if (!kept) {
+        expect(source_ref).toBeUndefined();
+        expect(projected).toContain("(video omitted: source unavailable)");
+        return;
+      }
+      await expect(tool.execute("aged", { source_ref })).resolves.toMatchObject({
+        details: { bytes: clip.length },
+      });
+    }),
 );
 
 it("does not offer a staged file that has no managed identity", async () => {

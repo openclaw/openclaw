@@ -123,7 +123,6 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
-    // Lets video_view trust that a video without a `source` here was the sender's own upload.
     ...(normalizedMedia.some(isVideoMediaFact) ? { mediaSourceRecorded: true } : {}),
     ...(input.mediaImageLayout
       ? {

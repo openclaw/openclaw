@@ -121,7 +121,9 @@ export async function readVideoPage(
     // Cover art is also a video stream; size and pictures must come from the same moving one.
     const video = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
     if (!video?.width || !video.height || video.width * video.height > 16_777_216) {
-      throw new Error("Unsupported video dimensions");
+      throw new Error(
+        "Unsupported video dimensions. Export the video at 16,777,216 pixels or fewer (for example 1920x1080), then ask the user to attach the new file.",
+      );
     }
     if (format.duration === undefined) {
       throw new Error(
@@ -187,7 +189,9 @@ export async function readVideoPage(
     const long = Math.max(video.width, video.height);
     const side = Math.min(args.resolution, Math.floor((960 * short) / long));
     if (withFrames && side < 1) {
-      throw new Error("Unsupported video aspect ratio");
+      throw new Error(
+        "Unsupported video aspect ratio. The long side can be at most 960 times the short side. Crop or pad the video (for example to 16:9), then ask the user to attach the new file.",
+      );
     }
     const frameBytes = (Math.ceil((side * long) / short) + 2) * side * 4 + 4096;
     const frameLimit = Math.min(8, Math.floor((4 * 1024 * 1024) / frameBytes));
@@ -280,7 +284,7 @@ export async function readVideoPage(
       ).catch(explain("Could not read this video's sound. Request frames only."));
       return (Number.parseFloat(first) || 0) - format.start_time < end;
     };
-    const audio =
+    const readSound = async () =>
       hasAudio && modes.includes("audio") && (await soundStartsBeforeEnd())
         ? // Seek on the output and pad from zero: a container seek follows the video index
           // and would drop earlier sound, and a late audio track must keep its delay.
@@ -304,6 +308,18 @@ export async function readVideoPage(
             ],
           ).then(({ stdout }) => stdout)
         : undefined;
+    let audio: Buffer | undefined;
+    let audioUnavailable: string | undefined;
+    try {
+      audio = await readSound();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!withFrames) {
+        throw error;
+      }
+      audioUnavailable =
+        "The sound could not be decoded, so this page has frames only. If the sound is needed, ask the user to attach a re-exported MP4 or WebM copy with AAC or Opus audio.";
+    }
     const samples = audio && hasSamples(audio) ? audio : undefined;
     return {
       metadata: {
@@ -312,7 +328,11 @@ export async function readVideoPage(
         end,
         cursor: end < stop ? end : undefined,
         ...(withFrames && !frames.length ? { intervalHasVideoFrames: false } : {}),
-        ...(modes.includes("audio") ? { intervalHasAudioSamples: Boolean(samples) } : {}),
+        ...(audioUnavailable
+          ? { audioUnavailable }
+          : modes.includes("audio")
+            ? { intervalHasAudioSamples: Boolean(samples) }
+            : {}),
       },
       frames,
       audio: samples,

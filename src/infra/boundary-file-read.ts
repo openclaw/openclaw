@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   matchRootFileOpenFailure as matchRootFileOpenFailureFsSafe,
   readFileDescriptorBounded as readFileDescriptorBoundedFsSafe,
@@ -5,6 +6,7 @@ import {
   type RootFileOpenFailure,
 } from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 
 export {
   canUseRootFileOpen,
@@ -57,7 +59,34 @@ function preserveOpenClawOverflowError(error: unknown, maxBytes: number): never 
   throw error;
 }
 
-export async function readFileDescriptorBounded(fd: number, maxBytes: number): Promise<Buffer> {
+async function* readDescriptorChunks(fd: number, signal: AbortSignal) {
+  for (;;) {
+    signal.throwIfAborted();
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const bytesRead = await new Promise<number>((resolve, reject) => {
+      fs.read(fd, chunk, 0, chunk.length, null, (error, count) =>
+        error ? reject(error) : resolve(count),
+      );
+    });
+    signal.throwIfAborted();
+    if (bytesRead === 0) {
+      return;
+    }
+    yield chunk.subarray(0, bytesRead);
+  }
+}
+
+export async function readFileDescriptorBounded(
+  fd: number,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (signal) {
+    return await readByteStreamWithLimit(readDescriptorChunks(fd, signal), {
+      maxBytes,
+      onOverflow: () => new RangeError(`File exceeds ${maxBytes} bytes`),
+    });
+  }
   try {
     return await readFileDescriptorBoundedFsSafe(fd, maxBytes);
   } catch (error) {

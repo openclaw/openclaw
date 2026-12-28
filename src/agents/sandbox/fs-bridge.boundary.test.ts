@@ -123,3 +123,56 @@ it("re-validates target before the pinned write helper runs", async () => {
 
   expect(getScriptsFromCalls().join("\n")).not.toContain("os.replace(");
 });
+
+it("stops a bounded read between chunks when the caller aborts", async () => {
+  await withTempDir("openclaw-fs-bridge-abort-", async (stateDir) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const size = 1024 * 1024;
+    await fs.writeFile(path.join(workspaceDir, "clip.bin"), Buffer.alloc(size));
+    const bridge = createSandboxFsBridge({
+      sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
+    });
+    const stop = new AbortController();
+    const read = fsSync.read;
+    let received = 0;
+    const spy = vi.spyOn(fsSync, "read").mockImplementation(((...args: unknown[]) => {
+      const done = args[5] as (error: unknown, bytesRead: number, buffer: unknown) => void;
+      return (read as (...input: unknown[]) => void)(
+        ...args.slice(0, 5),
+        (error: unknown, bytesRead: number, buffer: unknown) => {
+          received += bytesRead;
+          stop.abort(new Error("Stopped by user"));
+          done(error, bytesRead, buffer);
+        },
+      );
+    }) as typeof fsSync.read);
+    try {
+      await expect(
+        bridge.readFile({ filePath: "clip.bin", maxBytes: 2 * size, signal: stop.signal }),
+      ).rejects.toThrow("Stopped by user");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(received).toBeGreaterThan(0);
+    expect(received).toBeLessThan(size);
+  });
+});
+
+it("keeps the byte limit and contents for a cancellable bounded read", async () => {
+  await withTempDir("openclaw-fs-bridge-bounded-", async (stateDir) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const bytes = Buffer.alloc(200_000, 7);
+    await fs.writeFile(path.join(workspaceDir, "clip.bin"), bytes);
+    const bridge = createSandboxFsBridge({
+      sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
+    });
+    const signal = new AbortController().signal;
+    const data = await bridge.readFile({ filePath: "clip.bin", maxBytes: bytes.length, signal });
+    expect(data.equals(bytes)).toBe(true);
+    await expect(
+      bridge.readFile({ filePath: "clip.bin", maxBytes: bytes.length - 1, signal }),
+    ).rejects.toThrow(`File exceeds ${bytes.length - 1} bytes`);
+  });
+});

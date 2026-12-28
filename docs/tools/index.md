@@ -137,6 +137,10 @@ video. One read covers at most 10 seconds. It needs:
 - For sound, **Settings → Labs → Audio recordings** and a model with **Audio input**. Without
   both, a read returns pictures only and does not decode the soundtrack.
 
+If the soundtrack cannot be decoded, a read of both still returns the frames and says that
+sound is missing. An earlier attachment is offered only while the session can still read it.
+Otherwise, attach it again.
+
 **Permissions.** The `coding` and `full` profiles include `video_view`, as does an unset profile,
 so existing setups get it when they upgrade. It is in `group:media` and `group:openclaw`.
 `minimal` and `messaging` do not include it. Sandboxed sessions also need it in

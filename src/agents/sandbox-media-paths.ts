@@ -35,6 +35,7 @@ export async function resolveSandboxedBridgeMediaPath(params: {
   sandbox: SandboxedBridgeMediaPathConfig;
   mediaPath: string;
   inboundFallbackDir?: string;
+  signal?: AbortSignal;
 }): Promise<{ resolved: string; rewrittenFrom?: string }> {
   const mediaPathInfo = params.inboundFallbackDir
     ? resolveMediaReferenceSandboxPath(params.mediaPath, params.inboundFallbackDir)
@@ -50,6 +51,7 @@ export async function resolveSandboxedBridgeMediaPath(params: {
     const directStat = await params.sandbox.bridge.stat({
       filePath,
       cwd: params.sandbox.root,
+      signal: params.signal,
     });
     if (!directStat) {
       rewrittenFrom = filePath;
@@ -60,6 +62,7 @@ export async function resolveSandboxedBridgeMediaPath(params: {
     const stat = await params.sandbox.bridge.stat({
       filePath,
       cwd: params.sandbox.root,
+      signal: params.signal,
     });
     if (!stat) {
       throw new Error(`Sandbox media reference is not staged: ${rewrittenFrom}`);
@@ -122,11 +125,13 @@ export async function resolveSandboxedBridgeMediaPath(params: {
       const stat = await params.sandbox.bridge.stat({
         filePath: fallbackPath,
         cwd: params.sandbox.root,
+        signal: params.signal,
       });
       if (!stat) {
         throw err;
       }
     } catch {
+      params.signal?.throwIfAborted();
       throw err;
     }
     const resolvedFallback = params.sandbox.bridge.resolvePath({

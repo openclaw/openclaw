@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import {
@@ -16,6 +17,7 @@ import {
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
+import { assertLocalMediaAllowed } from "../../../media/local-media-access.js";
 import {
   applyRunHydrationSuppression,
   isRecordedAudioFact,
@@ -230,13 +232,11 @@ function isMediaSizeLimitFailure(error: unknown): boolean {
   );
 }
 
-async function loadMediaFromRef(
-  ref: MediaFileRef & { workspaceDir?: string },
+async function openMediaReadScope(
+  ref: MediaFileRef,
   options: PromptMediaOptions,
-  label: string,
-  attachment = false,
-  onFailure?: (error: unknown) => void,
-): Promise<WebMediaResult | null> {
+  attachment: boolean,
+) {
   options.signal?.throwIfAborted();
   const gatewayAttachment =
     attachment &&
@@ -251,49 +251,106 @@ async function loadMediaFromRef(
   if (sandbox) {
     await getSandboxStart(sandbox.bridge)?.(options.signal);
   }
+  return { gatewayAttachment, sandbox };
+}
+
+async function resolveMediaReadTarget(
+  ref: MediaFileRef & { workspaceDir?: string },
+  options: PromptMediaOptions,
+  label: string,
+  { gatewayAttachment, sandbox }: Awaited<ReturnType<typeof openMediaReadScope>>,
+) {
+  let targetPath = ref.resolved;
+
+  if (!sandbox) {
+    targetPath = await resolveMediaReferenceLocalPath(targetPath);
+  }
+
+  if (sandbox) {
+    try {
+      const resolved = await resolveSandboxedBridgeMediaPath({
+        sandbox: {
+          ...sandbox,
+          workspaceOnly: options.workspaceOnly,
+        },
+        mediaPath: targetPath,
+        inboundFallbackDir: "media/inbound",
+        signal: options.signal,
+      });
+      targetPath = resolved.resolved;
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      const detail = error instanceof Error ? error.message : "";
+      const reason = detail.startsWith("Sandbox media reference is not staged:")
+        ? "not-staged"
+        : /escapes|outside|not within/i.test(detail)
+          ? "outside-workspace"
+          : "invalid-path";
+      const pathClass = targetPath.startsWith("media://")
+        ? "managed-media"
+        : path.isAbsolute(targetPath)
+          ? "absolute"
+          : "relative";
+      log.warn(`${label}: sandbox validation failed (reason=${reason}, pathClass=${pathClass})`);
+      return null;
+    }
+  } else if (!path.isAbsolute(targetPath)) {
+    targetPath = path.resolve(ref.workspaceDir ?? options.workspaceDir, targetPath);
+  }
+
+  const localRoots = sandbox
+    ? undefined
+    : gatewayAttachment
+      ? [getMediaDir()]
+      : ((typeof options.localRoots === "function" ? options.localRoots() : options.localRoots) ??
+        (options.workspaceOnly ? [options.workspaceDir] : undefined));
+  return { targetPath, localRoots };
+}
+
+async function isMediaRefReadable(
+  ref: MediaFileRef & { workspaceDir?: string },
+  options: PromptMediaOptions,
+  label: string,
+): Promise<boolean> {
   try {
-    let targetPath = ref.resolved;
-
-    if (!sandbox) {
-      targetPath = await resolveMediaReferenceLocalPath(targetPath);
+    const scope = await openMediaReadScope(ref, options, true);
+    const target = await resolveMediaReadTarget(ref, options, label, scope);
+    if (!target) {
+      return false;
     }
-
+    const { sandbox } = scope;
+    const { targetPath, localRoots } = target;
     if (sandbox) {
-      try {
-        const resolved = await resolveSandboxedBridgeMediaPath({
-          sandbox: {
-            ...sandbox,
-            workspaceOnly: options.workspaceOnly,
-          },
-          mediaPath: targetPath,
-          inboundFallbackDir: "media/inbound",
-        });
-        targetPath = resolved.resolved;
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : "";
-        const reason = detail.startsWith("Sandbox media reference is not staged:")
-          ? "not-staged"
-          : /escapes|outside|not within/i.test(detail)
-            ? "outside-workspace"
-            : "invalid-path";
-        const pathClass = targetPath.startsWith("media://")
-          ? "managed-media"
-          : path.isAbsolute(targetPath)
-            ? "absolute"
-            : "relative";
-        log.warn(`${label}: sandbox validation failed (reason=${reason}, pathClass=${pathClass})`);
-        return null;
-      }
-    } else if (!path.isAbsolute(targetPath)) {
-      targetPath = path.resolve(ref.workspaceDir ?? options.workspaceDir, targetPath);
+      const stat = await sandbox.bridge.stat({
+        filePath: targetPath,
+        cwd: sandbox.root,
+        signal: options.signal,
+      });
+      return stat?.type === "file";
     }
+    await assertLocalMediaAllowed(targetPath, localRoots);
+    return (await fs.stat(targetPath)).isFile();
+  } catch {
+    options.signal?.throwIfAborted();
+    return false;
+  }
+}
 
-    const localRoots = sandbox
-      ? undefined
-      : gatewayAttachment
-        ? [getMediaDir()]
-        : ((typeof options.localRoots === "function" ? options.localRoots() : options.localRoots) ??
-          (options.workspaceOnly ? [options.workspaceDir] : undefined));
+async function loadMediaFromRef(
+  ref: MediaFileRef & { workspaceDir?: string },
+  options: PromptMediaOptions,
+  label: string,
+  attachment = false,
+  onFailure?: (error: unknown) => void,
+): Promise<WebMediaResult | null> {
+  const scope = await openMediaReadScope(ref, options, attachment);
+  const { sandbox } = scope;
+  try {
+    const target = await resolveMediaReadTarget(ref, options, label, scope);
+    if (!target) {
+      return null;
+    }
+    const { targetPath, localRoots } = target;
     const media = sandbox
       ? await loadWebMediaRaw(targetPath, {
           maxBytes: options.maxBytes,
@@ -845,22 +902,30 @@ async function materializePromptMediaMessages(
                   url: `media://inbound/${encodeURIComponent(path.basename(source.resolved))}`,
                 })
               : source;
-          // Staging moves the bytes into the turn's scope; the managed URL still names the upload.
           const upload = resolveMediaFactLocalRef({ url: fact.url });
           const managed = [ref, upload].find((item) => item?.type === "media-uri");
           if (
             options.videoView &&
             ref &&
             managed &&
-            // Records written before quote provenance was kept cannot prove whose video this is.
             asNonArrayRecord(meta).mediaSourceRecorded === true &&
             !fact.source &&
-            // Chat suppresses automatic loading of offloaded videos, not an explicit tool read.
             (!fact.hydrationSuppressed ||
               (index === activeUserIndex &&
                 [source, upload].some((item) => item?.type === "media-uri"))) &&
             !fact.unresolvedThisTurn
           ) {
+            if (
+              index !== activeUserIndex &&
+              !(await isMediaRefReadable(
+                { ...ref, workspaceDir: fact.workspaceDir },
+                options,
+                "Video attachment",
+              ))
+            ) {
+              projected.push({ type: "text", text: VIDEO_OMISSION.unavailable });
+              continue;
+            }
             projected.push(
               options.videoView.offer(managed.resolved, async (signal) => {
                 let tooLarge = false;

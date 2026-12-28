@@ -386,7 +386,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         if (initialStat.size > maxBytes) {
           throw new RangeError(`File exceeds ${maxBytes} bytes`);
         }
-        data = await readFileDescriptorBounded(opened.fd, maxBytes);
+        data = await readFileDescriptorBounded(opened.fd, maxBytes, signal);
         signal?.throwIfAborted();
         const finalStat = fs.fstatSync(opened.fd);
         if (!finalStat.isFile() || finalStat.size > maxBytes) {

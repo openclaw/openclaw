@@ -116,3 +116,25 @@ describe("sandbox media container file URLs", () => {
     await expect(fs.readFile(resolved.resolved, "utf8")).resolves.toBe("image");
   });
 });
+
+it("passes the caller's cancellation to the staged path stat", async () => {
+  const stop = new AbortController();
+  const bridge: Partial<SandboxFsBridge> = {
+    resolvePath: () => {
+      throw new Error("Sandbox path escapes workspace root");
+    },
+    stat: async ({ signal }) => {
+      stop.abort(new Error("Stopped by user"));
+      signal?.throwIfAborted();
+      return { type: "file", size: 1, mtimeMs: 0 };
+    },
+  };
+  await expect(
+    resolveSandboxedBridgeMediaPath({
+      sandbox: sandbox(bridge),
+      mediaPath: "/outside/clip.mp4",
+      inboundFallbackDir: "media/inbound",
+      signal: stop.signal,
+    }),
+  ).rejects.toThrow("Stopped by user");
+});

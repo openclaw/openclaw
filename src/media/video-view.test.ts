@@ -594,3 +594,63 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   30000,
 );
+
+const picture = (size: string) => [
+  "-f",
+  "lavfi",
+  "-i",
+  `color=red:s=${size}:r=1:d=1`,
+  "-c:v",
+  "png",
+];
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "keeps decoded frames when the soundtrack cannot be decoded",
+  async () => {
+    const clip = await encode(
+      [...source(red, 3), ...source(tone, 3), "-c:v", "mpeg4", "-c:a", "aac"],
+      "clip.mkv",
+    );
+    const codec = clip.indexOf("A_AAC");
+    expect(codec).toBeGreaterThan(0);
+    clip.write("A_ZZZ", codec);
+    const page = await readVideoPage(clip, { source_ref }, true, signal);
+    expect(page.frames.map((frame) => frame.time)).toEqual([0, 1, 2]);
+    expect(page.audio).toBeUndefined();
+    expect(page.metadata).toMatchObject({
+      hasAudio: true,
+      audioUnavailable: expect.stringMatching(/frames only.*re-exported.*AAC or Opus/),
+    });
+    expect(page.metadata).not.toHaveProperty("intervalHasAudioSamples");
+    await expect(
+      readVideoPage(clip, { source_ref, modalities: ["audio"] }, true, signal),
+    ).rejects.toThrow(/Could not decode this interval/);
+    const stop = new AbortController();
+    const probeFile = vi.mocked(runFfprobe).getMockImplementation()!;
+    vi.mocked(runFfprobe)
+      .mockImplementationOnce(probeFile)
+      .mockImplementationOnce(async () => {
+        stop.abort(new Error("Stopped by user"));
+        throw new Error("killed");
+      });
+    await expect(readVideoPage(clip, { source_ref }, true, stop.signal)).rejects.toThrow(
+      "Stopped by user",
+    );
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "says how to export a video with unsupported dimensions",
+  async () => {
+    await expect(
+      readVideoPage(await encode(picture("4200x4096"), "clip.mkv"), { source_ref }, false, signal),
+    ).rejects.toThrow(
+      /^Unsupported video dimensions.*16,777,216 pixels.*1920x1080.*attach the new file/,
+    );
+    await expect(
+      readVideoPage(await encode(picture("2000x2"), "clip.mkv"), { source_ref }, false, signal),
+    ).rejects.toThrow(/^Unsupported video aspect ratio.*960 times.*16:9.*attach the new file/);
+  },
+  30000,
+);
