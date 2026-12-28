@@ -28,7 +28,7 @@ import { isWSL } from "../../infra/wsl.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { formatInvalidConfigRecoveryHint } from "../config-recovery-hints.js";
 import { resolveGatewayTokenForDriftCheck } from "./gateway-token-drift.js";
 import { resumeOperatorDisabledLaunchAgent } from "./launchd-recovery.js";
@@ -138,7 +138,7 @@ function warnServiceConfig(
   const warning = [
     `Config needs repair: ${issue.message}`,
     ...(issue.hints ?? []),
-    formatCliCommand("openclaw doctor --fix"),
+    formatRecoveryCommand("openclaw doctor --fix"),
   ].join("\n");
   context.warnings.push(warning);
   if (!context.json) {

@@ -424,6 +424,15 @@ describe("status commands", () => {
     },
   );
 
+  it("keeps an explicit default profile in status config diagnostics", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    setScan({ configDiagnostics: diagnostics, gatewayReachable: true });
+    mocks.callGateway.mockResolvedValueOnce(healthyGateway());
+    const text = stripAnsi(await runStatusOutput({ deep: true }));
+    expect(text).toContain("- Fix: openclaw --profile default doctor --fix");
+  });
+
   it("excludes unmeasured prompts from both cache percentages in verbose status", async () => {
     const recent = currentScan.summary.sessions.recent.map((row) => ({
       ...row,

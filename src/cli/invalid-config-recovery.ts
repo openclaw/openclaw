@@ -1,7 +1,7 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { isTerminalInteractive } from "./terminal-interactivity.js";
 
 export async function offerInvalidConfigRecovery(params: {
@@ -9,7 +9,7 @@ export async function offerInvalidConfigRecovery(params: {
   runDoctor?: () => Promise<void>;
   retry: () => Promise<void>;
 }): Promise<boolean> {
-  const command = formatCliCommand("openclaw doctor --fix");
+  const command = formatRecoveryCommand("openclaw doctor --fix");
   const printCommand = () =>
     withoutFileLogging(() =>
       params.runtime.error(`Run "${command}" to repair the config, then retry.`),
