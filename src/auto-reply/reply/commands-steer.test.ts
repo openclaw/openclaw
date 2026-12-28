@@ -1,4 +1,3 @@
-// Tests explicit continuation commands, target capture, and prepared-path handoff.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -120,8 +119,6 @@ describe("handleSteerCommand", () => {
     expect(params.ctx.Body).toBe(message);
     expect(params.ctx.BodyForAgent).toBe(message);
     expect(params.command.commandBodyNormalized).toBe(message);
-    // Injection now happens only after the normal path has prepared durable
-    // transcript, identity, media, cancellation, and adoption ownership.
     expect(queueMessage).not.toHaveBeenCalled();
   });
 
@@ -180,7 +177,7 @@ describe("handleSteerCommand", () => {
 
     expect(result).toEqual({
       shouldContinue: false,
-      reply: { text: "Usage: /steer <message>" },
+      reply: { text: "Type your message after /steer." },
     });
     expect(queueMessage).not.toHaveBeenCalled();
   });
@@ -229,7 +226,7 @@ describe("handleFollowupCommand", () => {
   it("returns usage without dispatching an empty followup or accepting unauthorized input", async () => {
     expect(await handleFollowupCommand(buildParams("/followup"), true)).toEqual({
       shouldContinue: false,
-      reply: { text: "Usage: /followup <message>" },
+      reply: { text: "Type your follow-up message after /followup." },
     });
     const params = buildParams("/followup private instruction");
     params.command.isAuthorizedSender = false;

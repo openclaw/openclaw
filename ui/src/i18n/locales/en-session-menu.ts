@@ -118,6 +118,7 @@ const catalog = {
     groupByPerson: "Person",
     showSessionPreview: "Show message preview",
     hideEmptyGroups: "Hide empty groups",
+    nestCustomGroups: "Nest custom groups",
     emptyGroupsWhenFiltering: "When filtering",
     emptyGroupsAlways: "Always",
     emptyGroupsNever: "Never",

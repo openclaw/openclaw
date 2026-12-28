@@ -26,7 +26,6 @@ import {
   runUpdateCandidateSnapshotWorker,
 } from "./update-candidate-state.test-support.js";
 
-// Windows symlinks need a privilege; the dangling-link case runs where links are free.
 const archiveConditions = ["valid", "missing", "corrupt"] as const;
 it.each(process.platform === "win32" ? archiveConditions : [...archiveConditions, "dangling"])(
   "rehearses file-backed cold history while preserving live %s archive diagnostics",
@@ -76,7 +75,6 @@ it.each(process.platform === "win32" ? archiveConditions : [...archiveConditions
         archive.archive_name,
       );
       if (lost) {
-        // The rehearsal mirrors lost live payloads; only a step that reads one fails.
         await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.access(projected)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
@@ -96,12 +94,10 @@ it.each(process.platform === "win32" ? archiveConditions : [...archiveConditions
       if (!lost) {
         const projectedFile = await fs.stat(projected, { bigint: true });
         const source = await fs.stat(file, { bigint: true });
-        // Hard links share the payload; Windows always takes a private copy.
         expect(projectedFile.dev === source.dev && projectedFile.ino === source.ino).toBe(
           process.platform !== "win32",
         );
       }
-      // A rehearsal must not depend on any live database or cold file after capture.
       await fs.rename(state.stateDir, state.path("unavailable-source"));
       const scope = {
         ...fixture.scope,
@@ -140,7 +136,6 @@ it("includes cold payload bytes in the released parent's capacity allowance", as
     const input = { stateDir: state.stateDir, env, config: {} };
     const databases = await collectStateDatabasePaths(input);
     const paths = [...databases.values()].map(({ spellings }) => spellings[0]);
-    // Rollback journals keep metadata inspection from creating transient WAL index bytes.
     for (const family of (await measureUpdateStateFiles(paths)).families) {
       if (family.bytes > 0) {
         using database = openNodeSqliteDatabase(family.path);

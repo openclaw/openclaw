@@ -1,4 +1,3 @@
-// Records a confirmed outbound send in the destination conversation's model history.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
@@ -25,33 +24,26 @@ import { resolveAgentRoute } from "../routing/resolve-route.js";
 import type { RoutePeer } from "../routing/resolve-route.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { deliveryContextKey } from "../utils/delivery-context.shared.js";
+import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
 
-/** Inputs describing one payload the channel confirmed as delivered. */
 export type ConfirmedVisibleMessageParams = {
   config: OpenClawConfig;
   channel: ChannelId;
   to: string;
   accountId?: string;
   threadId?: string | number | null;
-  /** Known destination route; `null` means the caller proved there is none. */
   route?: OutboundSessionRoute | null;
-  /** The conversation whose turn produced this send, if any. */
   producer?: OutboundSessionContext;
   payload: ReplyPayload;
-  /** Stable per-delivery identity; retries of the same delivery reuse it. */
   deliveryId: string;
   payloadIndex: number;
   signal?: AbortSignal;
   expectedGeneration?: { sessionKey?: string };
-  /** Background producer recorded on the history row, when there is one. */
   provenance?: BackgroundSessionResultProvenance;
   assertCurrent?: () => void;
-  /** Fences new route-discovery I/O, not persistence of an accepted delivery. */
   assertDirectAdapterHandoff?: () => void;
-  /** State root captured when the delivery began; history never follows a later ambient root. */
   stateDir?: string;
 };
 
@@ -63,40 +55,41 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-// One plugin action is one visible send. When its handler already recorded the send
-// through core delivery (under the queue's own identity, which recovery reuses), the
-// action's receipt commit must not add a second row.
-const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+const pluginActionScope = new AsyncLocalStorage<{
+  producer?: OutboundSessionContext;
+  recorded: boolean;
+}>();
 
-/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
-export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
-  return pluginActionScope.run({ recorded: false }, run);
+export function runPluginActionHistoryScope<T>(
+  producer: OutboundSessionContext | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return pluginActionScope.run({ producer, recorded: false }, run);
 }
 
-/** True when a send inside the current plugin action was already added to history. */
 export function pluginActionSendRecorded(): boolean {
   return pluginActionScope.getStore()?.recorded === true;
 }
 
-/** Commits only confirmed external output; a producing conversation already owns its own turn. */
 export async function commitConfirmedVisibleMessage(
   params: ConfirmedVisibleMessageParams,
 ): Promise<BackgroundPayloadsCommit> {
-  // Session stores resolve from the ambient root, so a moved root would record elsewhere.
   if (params.stateDir !== undefined && resolveStateDir(process.env) !== params.stateDir) {
     return skipped("state root changed after the delivery began");
   }
-  const agentId = params.producer?.agentId ?? resolveDefaultAgentId(params.config);
+  const scope = pluginActionScope.getStore();
+  const producer = scope?.producer ?? params.producer;
+  const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
-  const producerKey = params.producer?.key ? toStoreKey(params.producer.key) : undefined;
+  const producerKey = producer?.key ? toStoreKey(producer.key) : undefined;
 
   const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
   if ("skip" in resolved) {
     return skipped(resolved.skip);
   }
-  const { destination, route } = resolved;
+  const { destination, route, bindOnlyIfMissing } = resolved;
   const destinationKey = toStoreKey(destination.sessionKey);
   if (producerKey === destinationKey) {
     return { ok: true };
@@ -114,7 +107,7 @@ export async function commitConfirmedVisibleMessage(
 
   params.assertCurrent?.();
   const existing =
-    route && !resolved.bindOnlyIfMissing
+    route && !bindOnlyIfMissing
       ? undefined
       : await readSessionEntryInWorker({
           agentId,
@@ -122,10 +115,15 @@ export async function commitConfirmedVisibleMessage(
           storePath,
           readConsistency: "latest",
         });
-  if (!existing) {
-    if (!route) {
-      return { ok: false, reason: "destination conversation is unavailable" };
-    }
+  if (!existing && !route) {
+    return { ok: false, reason: "destination conversation is unavailable" };
+  }
+  if (
+    route &&
+    (!existing ||
+      (bindOnlyIfMissing === "deliveryTarget" &&
+        !hasDeliveryTargetFields(deliveryContextFromSession(existing))))
+  ) {
     await bindOutboundSessionEntry({
       cfg: params.config,
       channel: params.channel,
@@ -135,17 +133,13 @@ export async function commitConfirmedVisibleMessage(
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
   }
-  // Loaded at use: only a confirmed external send needs this commit graph (gateway media
-  // helpers), and a one-shot turn would otherwise load it on its startup path.
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
-  // The destination is another conversation, so the producer's write claim must not apply.
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
       payloads: [params.payload],
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
-      // A send without a background producer names the conversation whose turn made it.
       provenance:
         params.provenance ??
         (producerKey ? { kind: "session", sessionKey: producerKey } : undefined),
@@ -154,15 +148,12 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
-  const scope = pluginActionScope.getStore();
   if (scope && result.ok && !result.skipped) {
     scope.recorded = true;
   }
   return result;
 }
 
-// Prefers a recorded live conversation for the address, then the channel route.
-// Ambiguous and unresolvable destinations are skipped with a diagnostic.
 async function resolveConfirmedDestination(input: {
   params: ConfirmedVisibleMessageParams;
   agentId: string;
@@ -171,7 +162,7 @@ async function resolveConfirmedDestination(input: {
   | {
       destination: ConfirmedDestination;
       route: OutboundSessionRoute | null | undefined;
-      bindOnlyIfMissing?: true;
+      bindOnlyIfMissing?: "session" | "deliveryTarget";
     }
   | { skip: string }
 > {
@@ -192,7 +183,6 @@ async function resolveConfirmedDestination(input: {
       threadId: params.threadId == null ? undefined : String(params.threadId),
     },
   );
-  // `null` means the caller already proved there is no channel route.
   const discoverRoute = () =>
     params.route === null
       ? null
@@ -214,7 +204,7 @@ async function resolveConfirmedDestination(input: {
         route.sessionKey === primary.sessionKey &&
         route.chatType === primary.kind
       ) {
-        return { destination: route, route, bindOnlyIfMissing: true };
+        return { destination: route, route, bindOnlyIfMissing: "session" };
       }
     }
     logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
@@ -239,18 +229,20 @@ async function resolveConfirmedDestination(input: {
         skip: "Conversation context skipped: the shared DM participant has no confirmed route.",
       };
     }
-    // The route identifies the transcript. Don't replace its inbound address (or Home's latest DM).
-    return { destination: route, route, bindOnlyIfMissing: true };
+    return { destination: route, route, bindOnlyIfMissing: "session" };
   }
   return route
-    ? { destination: route, route }
+    ? {
+        destination: route,
+        route,
+        bindOnlyIfMissing:
+          route.recipientSessionExact && route.chatType === "group" ? "deliveryTarget" : undefined,
+      }
     : {
         skip: "Conversation context skipped: destination conversation could not be resolved without a network lookup.",
       };
 }
 
-// A caller-pinned conversation is the destination when the send went to its own address.
-// This settles addresses that several current conversations share.
 async function resolvePinnedDestination(
   params: ConfirmedVisibleMessageParams,
   agentId: string,
@@ -283,7 +275,6 @@ async function resolvePinnedDestination(
   return pinned && pinned === sent ? { sessionKey } : undefined;
 }
 
-// Normalizes one channel address so separately recorded contexts compare equal.
 function deliveryAddressKey(
   channel: ChannelId,
   context: { to?: string; accountId?: string; threadId?: string | number } | undefined,
@@ -299,7 +290,6 @@ function deliveryAddressKey(
   });
 }
 
-// A destination bound to another agent is not this agent's history to write.
 function belongsToAgent(
   params: ConfirmedVisibleMessageParams,
   destination: ConfirmedDestination,
@@ -318,7 +308,6 @@ function belongsToAgent(
   );
 }
 
-// Text, media or a location can be shown as history; native-only data cannot.
 function hasRecordablePayload(payload: ReplyPayload): boolean {
   return Boolean(
     normalizeOptionalString(payload.text) ||

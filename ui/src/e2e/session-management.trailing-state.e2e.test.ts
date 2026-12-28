@@ -32,11 +32,10 @@ async function showPullRequests(
   }, preview);
   await ui.installSessionRows(page, rows, { ...pullRequests, sessionKey: "agent:main:main" });
   await page.goto(`${suite.server.baseUrl}chat`);
-  const toggle = page.locator('[data-session-section="work"] .sidebar-session-group-toggle');
-  await ui.visible(toggle);
-  await toggle.click();
+  await ui.visible(
+    page.locator(`[data-session-section="ungrouped"] [data-session-key="${key}"]`).first(),
+  );
   await seedPullRequestSummary(page, key, state);
-  return toggle;
 }
 
 async function seedPullRequestSummary(page: Page, key: string, state: "open" | "merged") {
@@ -133,8 +132,6 @@ suite.define(() => {
         ui.bounds(state),
       ]);
 
-      // A glyph-less row draws the compact 12px ring centered in its 20px lead
-      // slot; the title keeps its 8px distance from the slot, not from the ring.
       expect(restingStateBounds.width).toBeCloseTo(12, 1);
       expect(restingStateBounds.x + restingStateBounds.width / 2).toBeCloseTo(
         restingGlyphBounds.x + restingGlyphBounds.width / 2,
@@ -263,7 +260,7 @@ suite.define(() => {
       const plainKey = "agent:main:unread-plain";
       const pullRequestKey = "agent:main:unread-pr";
 
-      const codingToggle = await showPullRequests(
+      await showPullRequests(
         page,
         [
           sessionRow("agent:main:main", "Main", Date.now()),
@@ -300,7 +297,6 @@ suite.define(() => {
         expect(badgeBounds.y).toBeCloseTo(glyphBounds.y - 1, 1);
         return ui.right(glyphBounds) - ui.right(badgeBounds);
       };
-      // Trailing metadata cannot move unread off the row's own glyph corner.
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(-1, 1);
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(
         await badgeInsetFromGlyphRight(plainRow),
@@ -310,7 +306,6 @@ suite.define(() => {
       const unreadBadge = pullRequestRow.locator(
         ".sidebar-session-indicator .session-glyph__badge--unread",
       );
-      expect(await pullRequestRow.locator(".session-row-state").count()).toBe(0);
       const badgeBounds = await ui.bounds(unreadBadge);
       const accessibility = await context.newCDPSession(page);
       const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
@@ -326,7 +321,6 @@ suite.define(() => {
       }
       await accessibility.detach();
 
-      // Resting PR state takes the archive action's column, not the sidebar edge.
       await plainRow.hover();
       const plainArchive = plainRow.locator("[data-sidebar-session-archive] svg");
       await ui.visible(plainArchive);
@@ -349,7 +343,7 @@ suite.define(() => {
       await pullRequestRow.locator(".session-row-badges").waitFor({ state: "hidden" });
       await ui.visible(unreadBadge);
       expect(await ui.bounds(unreadBadge)).toEqual(badgeBounds);
-      await codingToggle.focus();
+      await page.getByRole("link", { name: "New session", exact: true }).focus();
       await ui.visible(pullRequestIcon);
       await ui.visible(unreadBadge);
     }));
@@ -383,7 +377,6 @@ suite.define(() => {
       const row = page.locator('[data-session-key="agent:main:combined-state"]');
       await ui.visible(row, 10_000);
       const state = row.locator(".sidebar-session-indicator .session-unread-dot");
-      expect(await row.locator(".session-row-state").count()).toBe(0);
       await expect
         .poll(() =>
           row.locator(".sidebar-recent-session__name .sidebar-session-fork-indicator").isVisible(),

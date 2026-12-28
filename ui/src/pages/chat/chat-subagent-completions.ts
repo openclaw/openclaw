@@ -6,6 +6,7 @@ import {
 import { groupToolCalls } from "../../../../src/chat/tool-call-grouping.js";
 import { isToolResultContentType } from "../../../../src/chat/tool-content.js";
 import {
+  isSubagentCompletionMessage,
   messageSubagentCompletions,
   readSubagentCompletions,
   readCollectedSubagentCompletions,
@@ -28,7 +29,12 @@ import {
   type ChatProjection,
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
-import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsUserTurn,
+  projectedContinuationBoundary,
+  readProjectedContinuation,
+  type ProjectedContinuationSource,
+} from "./chat-turn-boundary.ts";
 import { projectActivityOperations } from "./components/chat-activity-operations.ts";
 
 function rebuildProjectedCompletion(source: unknown, completions: readonly SubagentCompletion[]) {
@@ -42,7 +48,6 @@ function rebuildProjectedCompletion(source: unknown, completions: readonly Subag
     : receipt;
 }
 
-/** Fold a repeated outcome into the confirmed stop operation in the same display turn. */
 export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
   if (
     !items.some(
@@ -54,7 +59,6 @@ export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
     return items;
   }
 
-  // Resolve transport wrappers and hidden operations the same way the activity rows do.
   const sources = new Map<ToolCard, number>();
   const prepared = new Map<ToolCard, NonNullable<ToolCard["activity"]>>();
   const suppressed = new Set<ToolCard>();
@@ -101,7 +105,6 @@ export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
 
   const projected: Array<ChatItem | undefined> = [...items];
   for (const [index, item] of items.entries()) {
-    // A wake also places the resumed run in the transcript.
     if (item.kind !== "message" || readProjectedContinuation(item.message)) {
       continue;
     }
@@ -132,37 +135,11 @@ export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
   return projected.filter((item) => item !== undefined);
 }
 
-/** Read the result before call/result coalescing moves it to the invocation's start. */
-export function projectSubagentCompletions(
-  source: ChatItem[],
-  showToolCalls: boolean,
+function insertCollectedSubagentCompletions(
+  items: ChatItem[],
   hidden?: Set<string>,
   matchesSearch?: (message: unknown) => boolean,
-): ChatItem[] {
-  if (!showToolCalls) {
-    // Hidden receipts hand a settle wake's continuation to the resumed row.
-    let continuation: unknown;
-    return source.flatMap((item): ChatItem[] => {
-      if (item.kind !== "message") {
-        return [item];
-      }
-      const metadata = asOptionalRecord(asOptionalRecord(item.message)?.["__openclaw"]);
-      if (messageSubagentCompletions(item.message).length) {
-        continuation ??= metadata?.continuation;
-        return [];
-      }
-      if (!continuation) {
-        return [item];
-      }
-      const message = {
-        ...asOptionalRecord(item.message),
-        __openclaw: { ...metadata, continuation },
-      };
-      continuation = undefined;
-      return [{ ...item, message }];
-    });
-  }
-  const items = source;
+) {
   const inserts: ChatProjection[] = [];
   for (const [index, item] of items.entries()) {
     if (item.kind !== "message") {
@@ -264,15 +241,89 @@ export function projectSubagentCompletions(
     }
   }
   insertChatItemsByTimestamp(items, inserts);
+}
+
+export function projectSubagentCompletions(
+  items: ChatItem[],
+  showToolCalls: boolean,
+  hidden?: Set<string>,
+  matchesSearch?: (message: unknown) => boolean,
+  soleActiveRunId?: string,
+): ChatItem[] {
+  if (showToolCalls) {
+    insertCollectedSubagentCompletions(items, hidden, matchesSearch);
+  }
   const seen = new Set<string>();
   const projected: ChatItem[] = [];
-  for (const item of items) {
+  let continuation:
+    | {
+        runId: string;
+        source: ProjectedContinuationSource;
+        key: string;
+        timestamp: number;
+        live?: true;
+      }
+    | undefined;
+  for (let item of items) {
     if (item.kind !== "message") {
+      if (continuation && chatItemStartsUserTurn(item)) {
+        continuation = undefined;
+      } else if (continuation && (item.kind === "stream" || item.kind === "reading-indicator")) {
+        const runId = item.runId ?? soleActiveRunId;
+        if (runId === continuation.runId) {
+          if (!continuation.live) {
+            projected.push(projectedContinuationBoundary(continuation.key, continuation.timestamp));
+            continuation.live = true;
+          }
+          if (!item.runId) {
+            item = { ...item, runId };
+          }
+        } else if (runId) {
+          continuation = undefined;
+        }
+      }
       projected.push(item);
       continue;
     }
-    const completions = messageSubagentCompletions(item.message);
-    if (!completions.length) {
+    const completions = isSubagentCompletionMessage(item.message)
+      ? showToolCalls
+        ? readSubagentCompletions(item.message.subagentCompletions)
+        : []
+      : undefined;
+    if (completions?.length === 0) {
+      const source = readProjectedContinuation(item.message);
+      const runId = source && transcriptRunId(item.message);
+      if (runId && source) {
+        continuation = {
+          runId,
+          source,
+          key: item.key,
+          timestamp: rawMessageTimestamp(item.message) ?? 0,
+        };
+      }
+      continue;
+    }
+    if (continuation) {
+      const runId = transcriptRunId(item.message);
+      const boundary = chatItemStartsUserTurn(item);
+      if (runId === continuation.runId && !boundary && !readProjectedContinuation(item.message)) {
+        const message = asOptionalRecord(item.message);
+        item = {
+          ...item,
+          message: {
+            ...message,
+            __openclaw: {
+              ...asOptionalRecord(message?.["__openclaw"]),
+              continuation: { source: continuation.source },
+            },
+          },
+        };
+      }
+      if (runId || boundary) {
+        continuation = undefined;
+      }
+    }
+    if (!completions) {
       projected.push(item);
       continue;
     }
@@ -309,7 +360,6 @@ export function projectSubagentCompletions(
         cached.sources.every((candidate, index) => candidate === sources[index])
           ? cached.message
           : rebuildProjectedCompletion(previous.message, [
-              // An agent that settles again is named once, with its latest outcome.
               ...earlier.map(
                 (entry) => fresh.find((next) => next.sessionKey === entry.sessionKey) ?? entry,
               ),

@@ -1,5 +1,4 @@
-// OpenClaw runtime test setup installs runtime mocks and cleanup.
-import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, vi, type TestContext } from "vitest";
 import type {
   ChannelId,
   ChannelOutboundAdapter,
@@ -8,10 +7,11 @@ import type {
 import type { OpenClawConfig } from "../src/config/config.js";
 import type { OutboundSendDeps } from "../src/infra/outbound/deliver.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
+import type { PluginRegistryGatewayOwner } from "../src/plugins/registry-types.js";
 import type { PluginRegistry } from "../src/plugins/registry.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
-installSharedTestSetup();
+await installSharedTestSetup();
 
 const WORKER_RUNTIME_STATE = Symbol.for("openclaw.testSetupRuntimeState");
 const WORKER_CLEANUP_HELPERS = Symbol.for("openclaw.testSetupCleanupHelpers");
@@ -28,7 +28,7 @@ type WorkerCleanupHelpers = {
   resetFileLockStateForTest: typeof import("../src/plugin-sdk/file-lock.js").resetFileLockStateForTest;
   resetModelsJsonReadyCacheForTest: typeof import("../src/agents/models-config-state.test-support.js").resetModelsJsonReadyCacheForTest;
   resetPreparedModelRuntimeSnapshotsForTest: typeof import("../src/agents/prepared-model-runtime.test-support.js").resetPreparedModelRuntimeSnapshotsForTest;
-  resetStickyRateLimitFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickyRateLimitFallbacksForTest;
+  resetStickySessionFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickySessionFallbacksForTest;
 };
 
 type ReplyToModeResolver = NonNullable<
@@ -100,7 +100,7 @@ function loadWorkerCleanupHelpers(): Promise<WorkerCleanupHelpers> {
       resetModelsJsonReadyCacheForTest: modelsConfigState.resetModelsJsonReadyCacheForTest,
       resetPreparedModelRuntimeSnapshotsForTest:
         preparedModelRuntime.resetPreparedModelRuntimeSnapshotsForTest,
-      resetStickyRateLimitFallbacksForTest: stickyFallbacks.resetStickyRateLimitFallbacksForTest,
+      resetStickySessionFallbacksForTest: stickyFallbacks.resetStickySessionFallbacksForTest,
     };
   })();
   return globalState[WORKER_CLEANUP_HELPERS];
@@ -358,9 +358,21 @@ async function settlePluginCacheRetirements(): Promise<void> {
   }
 }
 
+async function readLiveGatewayRegistryOwner() {
+  const [{ getActivePluginRegistry }, { getPluginRegistryGatewayOwner }] = await Promise.all([
+    vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js"),
+    vi.importActual<typeof import("../src/plugins/registry-lifecycle.js")>(
+      "../src/plugins/registry-lifecycle.js",
+    ),
+  ]);
+  const registry = getActivePluginRegistry();
+  const owner = registry && getPluginRegistryGatewayOwner(registry);
+  return owner?.current() === registry ? owner : undefined;
+}
+
+const suiteRegistryOwners = new WeakMap<TestContext["task"], PluginRegistryGatewayOwner>();
+
 async function installDefaultPluginRegistry(): Promise<void> {
-  // Worker module resets retire the lifecycle maps. Activate through the current
-  // real module, never a cached closure or a suite's partial runtime mock.
   const { clearActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
     await vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js");
   await clearActivePluginRegistry();
@@ -370,16 +382,22 @@ async function installDefaultPluginRegistry(): Promise<void> {
   await settlePluginCacheRetirements();
 }
 
-// Some suites import channel/plugin consumers at module top level, before
-// Vitest runs hooks. Seed the lazy registry during setup module evaluation so
-// import-time lookups still see the default test registry.
 await installDefaultPluginRegistry();
 
 beforeAll(async () => {
   await installDefaultPluginRegistry();
 });
 
-afterEach(async () => {
+beforeEach(async ({ task }) => {
+  const owner = await readLiveGatewayRegistryOwner();
+  if (owner) {
+    suiteRegistryOwners.set(task, owner);
+  }
+});
+
+afterEach(async ({ task }) => {
+  const suiteOwner = suiteRegistryOwners.get(task);
+  suiteRegistryOwners.delete(task);
   const {
     drainOpenClawAgentWriteQueuesForTest,
     clearSessionStoreCacheForTest,
@@ -389,7 +407,7 @@ afterEach(async () => {
     resetFileLockStateForTest,
     resetModelsJsonReadyCacheForTest,
     resetPreparedModelRuntimeSnapshotsForTest,
-    resetStickyRateLimitFallbacksForTest,
+    resetStickySessionFallbacksForTest,
   } = await loadWorkerCleanupHelpers();
   await drainOpenClawAgentWriteQueuesForTest();
   await drainSessionStoreWriterQueuesForTest();
@@ -398,9 +416,14 @@ afterEach(async () => {
   resetFileLockStateForTest();
   resetContextWindowCacheForTest();
   resetModelsJsonReadyCacheForTest();
-  resetStickyRateLimitFallbacksForTest();
+  resetStickySessionFallbacksForTest();
   await resetPreparedModelRuntimeSnapshotsForTest();
-  await installDefaultPluginRegistry();
+  // A beforeAll Gateway owns its registry until shutdown; case-created or replaced owners still reset.
+  if (!suiteOwner || (await readLiveGatewayRegistryOwner()) !== suiteOwner) {
+    await installDefaultPluginRegistry();
+  } else {
+    await settlePluginCacheRetirements();
+  }
 });
 
 afterAll(async () => {

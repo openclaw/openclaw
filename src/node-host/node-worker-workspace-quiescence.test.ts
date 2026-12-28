@@ -96,8 +96,6 @@ function fixture(guestPlatform: "win32" | "linux" = "win32") {
     return row ? JSON.parse(String(row.lease_json)) : undefined;
   };
 
-  // Execute the generated program with real lease storage and IPC receipts.
-  // Only the OS transport, process identity and expiry clock are simulated.
   const script = (args: readonly string[], child?: ChildProcess) => {
     const inline = args[0] === "-e";
     const fileOffset = args[0] === "--no-install" ? 1 : 0;

@@ -126,7 +126,7 @@ it.each([true, false])(
           childSessionKey,
           sessionEntry,
           task: "Continue the child",
-          requesterSessionKey: "agent:main:main",
+          requesterSessionKey: childSessionKey,
         }),
         { assertCurrent },
       );

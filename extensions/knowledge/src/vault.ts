@@ -21,7 +21,6 @@ import { temporalPredicate, type TimeFilter } from "./temporal-query.js";
 import { VaultScanner } from "./vault-scan.js";
 export { digest, type ScanResult, type ScanCache } from "./vault-scan.js";
 
-// Scope is selected by the service from trusted authority, never from operation inputs.
 export class SampleVault extends VaultScanner {
   async list(
     input: TimeFilter & {
@@ -73,7 +72,6 @@ export class SampleVault extends VaultScanner {
       limit = input.limit ?? 50;
     type Row = ReturnType<typeof summary> & { card?: ReturnType<typeof claimCard> };
     const envelope = (records: Row[], compactEndpoints = false) => {
-      // Resolve only the returned page's endpoints within this authorized scan.
       const endpointIds = new Set(
         records.flatMap((r) => (r.kind === "relationship" ? [r.from, r.to] : [])),
       );
@@ -106,7 +104,6 @@ export class SampleVault extends VaultScanner {
         if (result.records.length) {
           break;
         }
-        // Keep oversized records reachable; full prose/provenance stays in detail.
         candidate = envelope([compactSummary(summary(record))], true);
         if (!withinBudget(candidate)) {
           throw new Error("Record summary exceeds the response budget; inspect the record by ID.");
@@ -177,7 +174,6 @@ export class SampleVault extends VaultScanner {
     if (matches.length !== 1) {
       return { record: null, issues: [], references: [], evidence: [] };
     }
-    // Authored references to merged pages are shown as their survivors.
     const redirects = mergeRedirects(data.records),
       resolved = (x: string) => redirects.get(x) ?? x;
     const r = matches[0]!,
@@ -206,43 +202,28 @@ export class SampleVault extends VaultScanner {
           other.metadata.owner === id,
       )
       .map(summary);
-    const evidence = [],
-      inspector = new EvidenceInspector(this.root);
-    for (const e of (r.metadata.evidence ?? []).slice(
-      evidenceOffset,
-      evidenceOffset + evidenceLimit,
-    )) {
-      let excerpt = "",
-        verified = false,
-        excerptTruncated = false;
+    const inspector = new EvidenceInspector(this.root);
+    const inspect = (citation: Evidence, limit: number) => {
       try {
-        if (!e.path.startsWith("artifacts/")) {
+        if (!citation.path.startsWith("artifacts/")) {
           throw new Error("Unsafe evidence");
         }
-        const inspected = inspector.inspect(e, 20000);
-        excerpt = inspected.excerpt;
-        excerptTruncated = inspected.excerptTruncated;
-        verified = true;
+        return { ...inspector.inspect(citation, limit), verified: true };
       } catch {
-        /* The diagnostic is attached to the record; no raw filesystem error escapes. */
-      }
-      evidence.push({ ...e, excerpt: verified ? excerpt : "", verified, excerptTruncated });
-    }
-    const current = eligible(data, undefined, false);
-    const inspect = (e: Evidence) => {
-      try {
-        if (!e.path.startsWith("artifacts/")) {
-          throw new Error("Unsafe evidence");
-        }
-        const result = inspector.inspect(e, 4000);
-        return { ...e, ...result, verified: true };
-      } catch {
-        return { ...e, excerpt: "", excerptTruncated: false, verified: false };
+        return { excerpt: "", excerptTruncated: false, verified: false };
       }
     };
+    const inspectCitation = (citation: Evidence, limit: number) => {
+      const { excerpt, excerptTruncated, verified } = inspect(citation, limit);
+      return { ...citation, excerpt, excerptTruncated, verified };
+    };
+    const evidence = (r.metadata.evidence ?? [])
+      .slice(evidenceOffset, evidenceOffset + evidenceLimit)
+      .map((citation) => inspectCitation(citation, 20000));
+    const current = eligible(data, undefined, false);
     const identityEvidence = (r.metadata.identity?.candidates ?? []).map((candidate) => ({
       id: candidate.id,
-      evidence: candidate.evidence.map(inspect),
+      evidence: candidate.evidence.map((citation) => inspectCitation(citation, 4000)),
     }));
     const files = new Map<string, { evidence: Evidence; citations: Set<string> }>();
     if (r.kind === "page") {
@@ -265,9 +246,10 @@ export class SampleVault extends VaultScanner {
         }
       }
     }
-    const sourceFiles = [...files.values()]
-      .slice(0, 100)
-      .map((file) => ({ evidence: inspect(file.evidence), citations: file.citations.size }));
+    const sourceFiles = [...files.values()].slice(0, 100).map((file) => ({
+      evidence: Object.assign({}, file.evidence, inspect(file.evidence, 4000)),
+      citations: file.citations.size,
+    }));
     const relatedStatements = current
       .flatMap((other) => {
         const outgoing = (r.metadata.continuity ?? [])
@@ -312,7 +294,6 @@ export class SampleVault extends VaultScanner {
       evidenceSourceTotal: sourceCount(r.metadata.evidence),
     };
   }
-  /** Resolve the referenced source within this scope on every passage request. */
   async evidenceRead(input: EvidenceReadInput, withdrawn = new Set<string>()) {
     if (!Check(EvidenceReadInput, input)) {
       throw new Error("Invalid evidence passage input.");

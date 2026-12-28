@@ -17,7 +17,6 @@ export type AudioTranscriptionRequest = MediaUnderstandingProviderRequest & {
 };
 
 type MediaUnderstandingProviderRequest = ImagesDescriptionInput & {
-  /** Compatibility field for existing providers; prefer auth.kind/apiKey. */
   apiKey: string;
   auth?: MediaUnderstandingProviderRequestAuth;
   baseUrl?: string;

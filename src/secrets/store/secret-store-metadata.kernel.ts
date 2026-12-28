@@ -20,7 +20,6 @@ import type {
 
 type SecretStoreDatabase = Pick<DB, "secret_store_entries">;
 
-// Bound the existing read reply in memory, using the SecretRef batch's 32 MiB budget.
 const EXEC_ENVIRONMENT_MAX_BYTES = 512 * SECRET_STORE_VALUE_MAX_BYTES;
 
 function readExecEnvironmentRows(
@@ -87,7 +86,6 @@ function readSelectedSecretRows(sqlite: EngineConnection, names: readonly string
     return [];
   }
   return withMissingSecretStoreFallback(() => {
-    // Values and destination policy come from the same statement's snapshot.
     const query = getNodeSqliteKysely<SecretStoreDatabase>(sqlite)
       .selectFrom("secret_store_entries")
       .select(["name", "value", "allowed_hosts"])

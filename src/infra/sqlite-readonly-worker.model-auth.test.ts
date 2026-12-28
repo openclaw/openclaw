@@ -229,7 +229,6 @@ it(
     try {
       await inContext(() => backend[SQLITE_WORKER_PREPARE_COMMAND]?.("authProfiles.readSources"));
       let rows: unknown;
-      // Corruption/eviction is under test; consume the real paired field transport in-process.
       using _ = vi
         .spyOn(sqliteAdmission, "requestSqliteWorkerOperationAdmission")
         .mockImplementation(({ stage: admissionStage, facts }) => {
@@ -298,7 +297,6 @@ it.each([false, true])(
           (await readUpdateDatabaseGenerationsIsolated([databasePath], { env: state.env }))[
             databasePath
           ];
-        // Hold the valid old WAL-index header over completed frame I/O, then publish it.
         fs.writeSync(sharedMemory, previousHeader, 0, previousHeader.length, 0);
         try {
           const beforePublication = await generation();
@@ -316,7 +314,6 @@ it.each([false, true])(
         }
       });
     } finally {
-      // Closing an SHM descriptor must wait until the fixture closes its SQLite handles.
       if (sharedMemory !== undefined) {
         fs.closeSync(sharedMemory);
       }
@@ -425,7 +422,6 @@ it(
         loading,
         "Model resolution bypassed the publication barrier",
       );
-      // Only the captured model read waits; usage bookkeeping reads independently.
       read.mockRestore();
       await markAuthProfileSuccess({
         store: before,

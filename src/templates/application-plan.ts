@@ -33,9 +33,6 @@ export function planTemplateCronJobs({
   actions: TemplateAddPlanAction[];
   capabilityChanges: TemplateAddCapabilityChange[];
 }): void {
-  // Keep the declared execution session independent from delivery. Templates can only
-  // announce to the last channel, which the scheduler rejects on multi-channel hosts,
-  // so channel delivery remains an owner choice after Add.
   for (const { delivery: _ignoredDelivery, schedule, ...declaration } of automations) {
     const job = {
       ...declaration,

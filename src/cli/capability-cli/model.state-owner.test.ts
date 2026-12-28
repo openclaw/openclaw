@@ -74,6 +74,13 @@ it("refuses an explicit --local run while the Gateway owns the shared credential
   expect(fixture.transport.request).not.toHaveBeenCalled();
 });
 
+it("does not attribute an older Gateway's answer to the requested account", async () => {
+  await runModel("--model", "fixture/oauth-model@fixture:check");
+  const receipt = JSON.parse(fixture.output);
+  expect(receipt.requestedAuthProfileIdHash).toMatch(/^sha256:/);
+  expect(receipt).not.toHaveProperty("authProfileIdHash");
+});
+
 it("refuses infer model auth logout while the Gateway owns the shared credentials", async () => {
   const command = new Command();
   registerModelCapabilityCommands(command);

@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 
-// Production dependency audit helper using pnpm lock data and npm bulk advisories.
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-// This zero-install hook runs on Node 24.16.0+, where native TypeScript stripping is enabled.
 import { truncateUtf16Safe } from "../../packages/normalization-core/src/utf16-slice.ts";
 import { cancelResponseReaderSoon, readBoundedResponseText } from "../lib/bounded-response.mjs";
 import {
@@ -20,7 +18,6 @@ import {
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 const BULK_ADVISORY_PATH = "/-/npm/v1/security/advisories/bulk";
 const MIN_SEVERITY = "high";
-/** Maximum advisory error body characters retained in messages. */
 const BULK_ADVISORY_ERROR_BODY_MAX_CHARS = 4096;
 const BULK_ADVISORY_RESPONSE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const BULK_ADVISORY_REQUEST_TIMEOUT_MS = 60_000;
@@ -35,9 +32,6 @@ const SEVERITY_RANK = {
   critical: 4,
 };
 const SNAPSHOT_SECTIONS = ["dependencies", "optionalDependencies"];
-// GitHub's GHSA-3q49-cfcf-g5fm feed includes an overbroad ">=0" range alongside
-// the compromised @mistralai/mistralai versions. Keep the production audit
-// blocking for the compromised releases while allowing pinned safe locks.
 const AUDIT_ADVISORY_VERSION_OVERRIDES = [
   {
     packageName: "@mistralai/mistralai",
@@ -49,8 +43,6 @@ const AUDIT_ADVISORY_VERSION_OVERRIDES = [
 class AdvisoryUnavailableError extends Error {}
 class AdvisoryRequestTimeoutError extends AdvisoryUnavailableError {}
 
-// Node fetch wraps transport failures in cause; invalid URLs, TLS validation,
-// malformed responses, and programming errors must remain blocking.
 const ADVISORY_TRANSPORT_ERROR_CODES = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
@@ -108,8 +100,8 @@ export function collectProdResolvedPackagesFromLockfile(lockfileText) {
   const versionsByPackage = new Map();
   const seenSnapshots = new Set();
   const queue = [...lockfile.importers];
-  // These build inputs ship as code in the core and AI bundles.
   for (const [importer, name] of [
+    [".", "entities"],
     [".", "tar"],
     ["packages/ai", "@mistralai/mistralai"],
   ]) {
@@ -406,8 +398,6 @@ async function readBulkAdvisoryJson(response, maxBytes, options = {}) {
 
 /** @param {unknown} body @returns {asserts body is Record<string, BulkAdvisory[]>} */
 function validateBulkAdvisoryResponse(body) {
-  // Invalid data is not an empty audit. Both CI and release callers consume
-  // this boundary, so reject it before either can discard unknown findings.
   if (!isRecord(body)) {
     throw new Error("Invalid bulk advisory response: expected a package map");
   }
@@ -460,8 +450,6 @@ export async function fetchBulkAdvisories({
   let budgetFailure = new AdvisoryRequestTimeoutError(
     "Bulk advisory total request budget exhausted",
   );
-  // One deadline bounds requests, body reads, and backoff, even with an oversized
-  // timeout or Retry-After. Each timed-out attempt aborts before the next starts.
   for (let attempt = 0; ; attempt += 1) {
     const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
@@ -498,7 +486,6 @@ export async function fetchBulkAdvisories({
             const httpError = new ErrorType(
               `Bulk advisory request failed (${response.status} ${response.statusText})`,
             );
-            // A diagnostic-body timeout cannot soften an already-known permanent failure.
             if (ErrorType === Error) {
               permanentHttpError = httpError;
             }

@@ -7,6 +7,7 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { createSettingsStatus } from "./settings-status.ts";
 
 export function createMcpSettingsAuth(context: ApplicationContext) {
@@ -36,6 +37,15 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
         )
       : undefined;
   });
+  useVisiblePoll(
+    15_000,
+    () => {
+      if (!auth.pending()) {
+        auth.refresh();
+      }
+    },
+    { enabled: () => Array.from(grants()?.values() ?? []).includes(true) },
+  );
   function ReadError() {
     return (
       <Errored

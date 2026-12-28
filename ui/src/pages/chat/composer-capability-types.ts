@@ -6,7 +6,9 @@ import type { ComposerLibraryProps } from "./composer-library-session.ts";
 
 export type ChatComposerPlusMenuView =
   | "root"
+  | "microphone"
   | "skills"
+  | "resources"
   | "connectors"
   | "libraries"
   | `library:${string}`
@@ -21,10 +23,12 @@ export type ChatComposerMenuSkill = {
   baseEnabled: boolean;
   missingDeps?: boolean;
   blocked?: boolean;
+  learned?: boolean;
 };
 
 export type ChatComposerCapabilityMenuProps = {
   basePath: string;
+  skillsRestricted: boolean;
   skills: readonly ChatComposerMenuSkill[] | null;
   skillsRead: Promise<readonly ChatComposerMenuSkill[] | null> | null;
   library?: ComposerLibraryProps;

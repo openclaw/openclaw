@@ -44,7 +44,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 type Session = ReturnType<typeof createSqliteReadOnlyWorkerSession>;
 const sessions: Array<{ session: Session; child: MockChild }> = [];
-function createSession(deadlineOwnedByCaller = () => true) {
+function createSession(deadlineOwnedByCaller = () => true, ready = true) {
   const child = new MockChild();
   mock.spawn.mockReturnValueOnce(child);
   const readBudget = vi.fn<Parameters<typeof createSqliteReadOnlyWorkerSession>[0]["readBudget"]>(
@@ -66,6 +66,9 @@ function createSession(deadlineOwnedByCaller = () => true) {
     closeTimeoutMs: 60_000,
   });
   sessions.push({ session, child });
+  if (ready) {
+    child.emit("message", "ready");
+  }
   return { session, child, env, readBudget, requestArgs };
 }
 function requestId(child: MockChild): number {
@@ -111,13 +114,59 @@ afterEach(async () => {
   }
 });
 
+it("waits for the installed session handler before posting its first request", async () => {
+  const { session, child } = createSession(() => true, false);
+  const result = session.run("/fixture/source.sqlite", { mode: "staging-create" });
+  const outcome = result.catch((error: unknown) => error);
+  child.emit("spawn");
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  child.emit("message", "ready");
+  await nextTurn();
+  expect(child.send).toHaveBeenCalledExactlyOnceWith(
+    { id: 1, args: ["staging-create", "/fixture/source.sqlite"] },
+    expect.any(Function),
+  );
+  reply(child, { ok: true, location: "/fixture/staged" });
+  await expect(outcome).resolves.toBe("/fixture/staged");
+});
+
+it("closes only after the installed handler is ready", async () => {
+  const { session, child } = createSession(() => true, false);
+  const closing = session.close();
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  child.emit("message", "ready");
+  await nextTurn();
+  expect(child.send).toHaveBeenCalledExactlyOnceWith("close", expect.any(Function));
+  child.emit("close", 0, null);
+  await closing;
+});
+
+it("retains cancellation while waiting for the installed handler", async () => {
+  const { session, child } = createSession(() => true, false);
+  const controller = new AbortController();
+  const reason = new Error("cancelled before handler readiness");
+  const result = session.run("/fixture/source.sqlite", {
+    mode: "staging-create",
+    signal: controller.signal,
+  });
+  const outcome = result.catch((error: unknown) => error);
+  controller.abort(reason);
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+  child.emit("close", null, "SIGKILL");
+  expect(await outcome).toBe(reason);
+});
+
 it.each([
   { code: "EACCES", spawned: false },
   { code: "EPERM", spawned: true },
 ])(
   "attributes $code to startup only before the spawn event (spawned=$spawned)",
   async ({ code, spawned }) => {
-    const { session, child } = createSession();
+    const { session, child } = createSession(() => true, false);
     const failure = Object.assign(new Error("fixture process refusal"), { code });
     const result = session.run("/fixture/snapshot", { mode: "staging-create" });
     const observed = result.catch((error: unknown) => error);
@@ -156,6 +205,18 @@ it("does not mark a runnable runtime unavailable after an ordinary worker abort"
   expect(readChildRuntimeViability().available).toBe(true);
 });
 
+it("keeps the runtime available when a ready worker fails to load a library", async () => {
+  const { session, child } = createSession();
+  const result = session.run("/fixture/snapshot", { mode: "staging-create" });
+  child.stderr.emit(
+    "data",
+    Buffer.from("worker helper: error while loading shared libraries: libfixture.so"),
+  );
+  child.emit("close", 127, null);
+  await expect(result).rejects.toThrow("SQLite read-only worker exited with code 127");
+  expect(readChildRuntimeViability().available).toBe(true);
+});
+
 it("reuses its child after a well-formed staging refusal", async () => {
   const mode = "staging-create";
   const { session, child, readBudget } = createSession();
@@ -163,7 +224,6 @@ it("reuses its child after a well-formed staging refusal", async () => {
   const observed = first.catch((error: unknown) => error);
   const firstId = requestId(child);
   reply(child, { ok: false, message: "fixture staging refused" });
-  // An incorrect retirement must fail here, without waiting forever for a mock child close.
   await nextTurn();
   expect(child.kill).not.toHaveBeenCalled();
   expect(await observed).toMatchObject({
@@ -228,7 +288,6 @@ it("refuses a run after close without budgeting or sending another request", asy
   const late = session.run("/fixture/late.sqlite", { mode: "staging-create" });
   void late.catch(() => undefined);
   await nextTurn();
-  // Check delivery before awaiting rejection so the original missing guard fails promptly.
   expect(child.send).toHaveBeenCalledTimes(sends);
   expect([readBudget.mock.calls, requestArgs.mock.calls]).toEqual([[], []]);
   await expect(late).rejects.toThrow("worker is closed");
@@ -249,6 +308,7 @@ it("keeps detached staging budget inside a caller-owned deadline", async () => {
         retainOnOperationError: true,
       });
       sessions.push({ session, child });
+      child.emit("message", "ready");
       timer.mockClear();
       const result = session.run("/fixture/staging", { mode: "staging-create" });
       await vi.waitFor(() => expect(child.send).toHaveBeenCalledOnce());
@@ -457,7 +517,6 @@ it.each([
           ([file]) => typeof file === "string" && file.endsWith("/oom_score_adj"),
         ),
       ).toEqual(adjusted ? [["/proc/4242/oom_score_adj", "1000"]] : []);
-      // Readers spawn on request paths, so the score write stays off the event loop.
       expect(syncWrite).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();

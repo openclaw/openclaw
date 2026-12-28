@@ -1,12 +1,16 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
+import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
-import {
-  resolveConfiguredThinkingDefault,
-  resolveThinkingSelection,
-} from "../../../agents/model-thinking-default.js";
+import { captureQueuedRecordingRevision } from "../../../agents/model-input.js";
+import { resolveModelSizeClass } from "../../../agents/model-profile-size.js";
+import { resolveConfiguredThinkingDefault } from "../../../agents/model-thinking-default.js";
 import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isRecordedAudioFact } from "../../../media/media-facts.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 import {
   getSessionControllerMailbox,
@@ -19,15 +23,15 @@ import {
   captureSessionTarget,
   type SessionTarget,
 } from "../../../sessions/session-controller.target.js";
-import { normalizeThinkLevel } from "../../thinking.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
+import { resolveThinkingPreference } from "../../thinking.shared.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
-import type { FollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
+import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
 
 export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
 export const DEFAULT_QUEUE_DROP: QueueDropPolicy = "summarize";
 
-// Retries and compacted sources retain their input and its original dispatch scope.
 export const followupSourceRunners = new WeakMap<
   NonNullable<FollowupRun["controllerInput"]>,
   (run: FollowupRun) => Promise<void>
@@ -65,7 +69,6 @@ export function hasPendingFollowupQueueWork(
       continue;
     }
     seen.add(cleaned);
-    // Keep candidates separate: an alias union can hide multiple queued owners.
     const queue = getExistingFollowupQueue(
       cleaned,
       scope
@@ -117,8 +120,6 @@ export function clearRemovedQueuedAuthProfiles(params: {
     if (!removed?.size) {
       return;
     }
-    // Pending work retains config as well as a selected account. Clear both sources
-    // so a later model switch cannot restore the deleted account from its snapshot.
     run.config = params.rewriteConfig(run.config);
     if (run.authProfileId && removed.has(run.authProfileId)) {
       delete run.authProfileId;
@@ -141,10 +142,11 @@ export function clearRemovedQueuedAuthProfiles(params: {
 }
 
 export function refreshQueuedFollowupSession(params: {
-  key: string;
+  target: SessionTarget;
   previousSessionId?: string;
   nextSessionId?: string;
   nextSessionFile?: string;
+  explicitModelSelection?: boolean;
   nextProvider?: string;
   nextModel?: string;
   nextRouteResolution?: ModelFallbackRouteResolution;
@@ -158,7 +160,7 @@ export function refreshQueuedFollowupSession(params: {
     agentRuntime?: string | null;
   };
 }): void {
-  const queue = getExistingFollowupQueue(params.key);
+  const queue = getExistingFollowupQueue(params.target.sessionKey, params.target);
   if (!queue) {
     return;
   }
@@ -179,7 +181,7 @@ export function refreshQueuedFollowupSession(params: {
     return;
   }
 
-  const rewriteRun = (run: FollowupRun["run"]) => {
+  const rewriteRun = (run: InternalFollowupRun["run"]) => {
     if (shouldRewriteSession && run.sessionId === params.previousSessionId) {
       run.sessionId = params.nextSessionId!;
       const nextSessionFile = normalizeOptionalString(params.nextSessionFile);
@@ -207,7 +209,6 @@ export function refreshQueuedFollowupSession(params: {
         run.modelOverrideSource = params.nextModelOverrideSource;
         const scheduledAutomation = run.scheduledAutomation;
         if (scheduledAutomation?.modelFallbackPolicy) {
-          // Queued scheduled work now runs the retargeted session selection, not the admitted one.
           run.scheduledAutomation = {
             ...scheduledAutomation,
             modelFallbackPolicy: {
@@ -228,29 +229,43 @@ export function refreshQueuedFollowupSession(params: {
       if (params.nextCyberAccessProgram !== undefined) {
         run.cyberAccessProgram = params.nextCyberAccessProgram ?? undefined;
       }
+      const prepared = run.preparedModelProfile;
+      const profileContext = prepared?.modelProfile.resolved.context;
+      const nextRuntime = params.nextThinking?.agentRuntime;
+      const nextThinkingModel =
+        prepared && params.nextThinking
+          ? findModelInCatalog(params.nextThinking.catalog ?? [], run.provider, run.model)
+          : undefined;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model ||
+          (nextRuntime !== undefined &&
+            profileContext.runtime !== (nextRuntime === "openclaw" ? "embedded" : nextRuntime)) ||
+          (params.nextThinking &&
+            (profileContext.wireModelId !== nextThinkingModel?.id ||
+              profileContext.modelSizeClass !==
+                resolveModelSizeClass(profileContext.runtime, nextThinkingModel) ||
+              prepared?.catalogCanonicalModelId !==
+                readStringValue(nextThinkingModel?.params?.canonicalModelId))))
+      ) {
+        delete run.preparedModelProfile;
+      }
       if (params.nextThinking) {
         run.thinkingCatalog = params.nextThinking.catalog;
-        const explicitLevel =
-          run.thinkLevelOverride === "default"
-            ? undefined
-            : (run.thinkLevelOverride ?? normalizeThinkLevel(params.nextThinking.level));
-        run.thinkingExplicit =
-          explicitLevel !== undefined ||
+        const preference = resolveThinkingPreference(
+          run.thinkLevelOverride,
+          params.nextThinking.level,
+        );
+        run.thinkLevel =
+          preference.level ??
           resolveConfiguredThinkingDefault({
             cfg: run.config,
             agentId: run.agentId,
             provider: run.provider,
             model: run.model,
-          }) !== undefined;
-        run.thinkLevel = resolveThinkingSelection({
-          cfg: run.config,
-          agentId: run.agentId,
-          provider: run.provider,
-          model: run.model,
-          catalog: params.nextThinking.catalog,
-          agentRuntime: params.nextThinking.agentRuntime,
-          level: explicitLevel,
-        }).requestedLevel;
+          });
+        run.thinkingExplicit = run.thinkLevel !== undefined;
       }
     }
   };
@@ -260,5 +275,22 @@ export function refreshQueuedFollowupSession(params: {
   }
   for (const item of followupQueueSources(queue)) {
     rewriteRun(item.run);
+    if (
+      params.explicitModelSelection &&
+      item.userTurnTranscriptRecorder &&
+      item.media?.some(isRecordedAudioFact)
+    ) {
+      const owner = getUserTurnTranscriptAdmissionOwner(item.userTurnTranscriptRecorder);
+      if (owner) {
+        owner.queuedRecordingRevision = captureQueuedRecordingRevision({
+          config: item.run.config,
+          agentId: item.run.agentId,
+          provider: item.run.provider,
+          model: item.run.model,
+          runtime: params.nextThinking?.agentRuntime,
+          profileId: item.run.authProfileId,
+        }).catch(() => undefined);
+      }
+    }
   }
 }

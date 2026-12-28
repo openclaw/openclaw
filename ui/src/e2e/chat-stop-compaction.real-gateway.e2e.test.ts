@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
+import { isCompactionSummaryRequest } from "../../../test/helpers/compaction-summary-request.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
@@ -10,6 +11,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { createBackgroundWorkInstance } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway } from "./chat-real-gateway.test-support.ts";
 import {
@@ -19,7 +21,6 @@ import {
 
 const sessionKey = "agent:main:stop-compaction";
 
-/** Chat turns answer at once; the compaction summary request stays open until the client leaves. */
 async function startCompactionProvider() {
   const held = createDeferred();
   const closed = createDeferred();
@@ -38,7 +39,7 @@ async function startCompactionProvider() {
           const chunks: Buffer[] = [];
           request.on("data", (chunk: Buffer) => chunks.push(chunk));
           await once(request, "end");
-          if (!Buffer.concat(chunks).toString("utf8").includes("context summarization assistant")) {
+          if (!isCompactionSummaryRequest(Buffer.concat(chunks).toString("utf8"))) {
             writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
             return;
           }
@@ -77,20 +78,12 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startCompactionProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.stop(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.stop()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -113,12 +106,13 @@ suite.define(() => {
             const { pane, composer, send, stop } = chatControls(page);
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
+            const replies = pane
+              .locator(".chat-group.assistant .chat-bubble")
+              .getByText("Done.", { exact: true });
             for (const [index, turn] of ["one", "two", "three"].entries()) {
               await composer.fill(`Seed ${turn} ${"x".repeat(2_000)}`);
               await send.click();
-              await expect
-                .poll(() => pane.getByText("Done.", { exact: true }).count())
-                .toBe(index + 1);
+              await expect.poll(() => replies.count()).toBe(index + 1);
             }
 
             await composer.fill("/compact");

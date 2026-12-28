@@ -6,8 +6,6 @@ import {
   resolvePnpmGlobalInstallOwner,
 } from "./update-global.js";
 
-// 2026.9.33–2026.9.37 updaters import this owner after activation. Keep it while
-// that shipped line remains in the supported upgrade window.
 export async function isRetiredPnpmGenerationOfInstall(params: {
   entrypoint: string;
   activeRoot: string;

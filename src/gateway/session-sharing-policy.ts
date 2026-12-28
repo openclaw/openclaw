@@ -35,6 +35,7 @@ import {
 import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile } from "./session-member-profile.js";
 import {
   captureSessionSharingMemoryFacts,
   readSessionSharingMemoryFacts,
@@ -69,12 +70,13 @@ export function resolveSessionVisibility(
   return entry.visibility ?? "shared";
 }
 
-/** Successful send admission for this exact target; private to the retained invocation. */
 export const admittedSessionSend = Symbol.for("openclaw.gateway.admittedSessionSend");
 
 export function wasSessionSendAdmitted(
   initiator: AdmittedRunOperatorAuthority,
-  target: SessionSharingTarget,
+  target: Pick<SessionSharingTarget, "agentId" | "canonicalKey"> & {
+    entry: Pick<SessionEntry, "sessionId">;
+  },
 ): boolean {
   const invocation:
     | (object & { [admittedSessionSend]?: SessionMutationAuthorization["admittedTarget"] })
@@ -90,7 +92,6 @@ export function wasSessionSendAdmitted(
   );
 }
 
-/** Compare access facts only after the caller has preserved the canonical target. */
 export function hasSessionReadAccessChanged(
   previous: SessionEntry | undefined,
   current: SessionEntry,
@@ -107,8 +108,6 @@ export function hasSessionReadAccessChanged(
 }
 
 export function isGatewayAdmin(client: Pick<GatewayClient, "connect"> | null): boolean {
-  // Internal/plugin-runtime runs reach authorization with a client that has no
-  // connect handshake; treat a connect-less client as a non-admin, never a crash.
   return client?.connect?.scopes?.includes("operator.admin") === true;
 }
 
@@ -176,11 +175,8 @@ export async function resolveSessionSharingTargetAsync(params: {
     key: params.sessionKey,
     agentId: params.agentId,
     clone: false,
-    // Authorization rechecks current metadata; prompt snapshots are not part of that binding.
     projection: "list",
     readConsistency: "latest",
-    // Batch callers reuse one store snapshot; single-target checks must not
-    // materialize unrelated sessions for every task or authorization recheck.
     exactRead: params.exactRead ?? !params.storeCache,
     ...(params.storeCache ? { storeCache: params.storeCache } : {}),
     ...(params.targetDiscoveryCache ? { targetDiscoveryCache: params.targetDiscoveryCache } : {}),
@@ -191,7 +187,6 @@ export async function resolveSessionSharingTargetAsync(params: {
   return toSessionSharingTarget(target);
 }
 
-/** Fresh entry and membership consumed under the existing physical reader owner. */
 export async function withSessionSharingTarget<T>(
   params: { cfg: OpenClawConfig; sessionKey: string; agentId?: string },
   consume: (facts: {
@@ -307,12 +302,11 @@ export function sharingIdentity(
 ) {
   const operator = actor?.kind === "operator" ? { id: actor.profileId } : undefined;
   const profile = client?.authenticatedUserProfile;
-  const identity = profile ? { id: profile.profileId } : operator;
-  // Owner attribution never narrows sharing; solo deployments stay owner-equivalent.
+  const id = client?.internal?.scheduledRequesterCeiling?.profileId;
+  const identity = profile ? { id: profile.profileId } : (operator ?? (id ? { id } : undefined));
   return identity?.id === GATEWAY_OWNER_PROFILE_ID ? undefined : identity;
 }
 
-/** Identityless tool callers retain owner sharing only through their live, bounded source. */
 export function isSessionSharingOwnerEquivalent(
   client: GatewayClient | null,
   actor: ReturnType<typeof resolveGatewayOperatorRoleActor>,
@@ -325,7 +319,6 @@ export function isSessionSharingOwnerEquivalent(
     return false;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  // Attribution alone grants nothing; neither side may widen session-only scopes.
   return (
     authority.profileId === actor.profileId &&
     operatorScopeSatisfied("operator.read", authority.scopes) &&
@@ -341,7 +334,6 @@ export function resolveSessionSharingRole(
   return prepareSessionSharingRole(params, preparedCap, isCreator)(params.target, params.isMember);
 }
 
-/** Caller facts belong to one synchronous read; prepare again after yielding. */
 export function prepareSessionSharingRole(
   params: Pick<SessionSharingRoleParams, "cfg" | "client">,
   preparedCap?: { value: ReturnType<typeof operatorSessionCap> },
@@ -355,7 +347,6 @@ export function prepareSessionSharingRole(
   }
   const operatorActor = resolveGatewayOperatorRoleActor(params.client);
   const identity = sharingIdentity(params.client, operatorActor);
-  // Solo ownership is independent of the shared-secret connection's attribution profile.
   if (!identity) {
     const role =
       params.client?.authenticatedGitHubIdentitySync ||
@@ -395,10 +386,6 @@ export function canManageSessionSharing(role: SessionSharingRole): boolean {
   return role === "admin" || role === "owner";
 }
 
-/**
- * Owner-only conversation work: between attributed people only the creator qualifies, even with
- * admin scope. Unattributed callers and creators keep the owner-equivalent sharing role.
- */
 export function isSessionOwnRequester(
   params: Pick<SessionSharingRoleParams, "cfg" | "client">,
   target: Pick<SessionSharingTarget, "canonicalKey" | "entry">,
@@ -500,7 +487,6 @@ export async function authorizeResolvedSessionMutationAsync(params: {
   });
 }
 
-/** Prepared facts carry no decision; current caller and configuration still determine access. */
 export function authorizePreparedSessionMutation(
   params: Parameters<typeof authorizeResolvedSessionMutationAsync>[0],
   facts: PreparedSessionMutationFacts,
@@ -548,8 +534,12 @@ export function authorizePreparedSessionMutation(
   const sharing = { cfg: params.cfg, client: params.client, target };
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const cap = { value: prepared.policy?.sessions.others };
+  const member = prepareSessionMemberProfile(identity?.id, prepared.aliases)(
+    (id) => facts.membership.has(id),
+    (id) => facts.memberAccess?.[id],
+  );
   const role = resolveSessionSharingRole(
-    { ...sharing, isMember: Boolean(identity && facts.membership.has(identity.id)) },
+    { ...sharing, isMember: member.present },
     cap,
     prepareSessionCreatorProfile(identity?.id, prepared.aliases),
   );
@@ -561,23 +551,17 @@ export function authorizePreparedSessionMutation(
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && facts.membership.has(identity.id)),
-        access: identity ? facts.memberAccess?.[identity.id] : undefined,
-      },
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     }),
   });
 }
 
-/** Narrow mutation admission never borrows write access from sharing or membership. */
 export function authorizeOwnSessionMutation(params: {
   client: GatewayClient | null;
   target: SessionSharingTarget | null;
-  /** Preserve the admitted person even if the retained client's scopes or identity change. */
   expectedProfileId?: string;
-  /** A resident session projection supplies the same canonical creator predicate. */
   isCreator?: (actor: SessionEntry["createdActor"]) => boolean;
 }): ErrorShape | null {
   if (params.expectedProfileId === undefined) {
@@ -600,9 +584,7 @@ export function authorizeSessionAgentRun(
   params: {
     cfg: OpenClawConfig;
     client: GatewayClient | null;
-    /** File readers reuse the admission policy with read-specific recovery guidance. */
     sandboxRequiredMessage?: string;
-    /** Host-resolved invitation to another person's session; never request data. */
     invitedSession?: boolean;
     target: Pick<SessionSharingTarget, "agentId" | "canonicalKey"> & {
       entry?: Pick<SessionEntry, "sandbox" | "createdActor">;
@@ -644,6 +626,7 @@ export function authorizeSessionSharingTarget(
   params: SessionSharingRoleParams & {
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     participation?: boolean;
   },
   prepared?: {
@@ -666,7 +649,8 @@ export function authorizeSessionSharingTarget(
   if (params.requireOwner && !canManageSessionSharing(role)) {
     return errorShape(
       ErrorCodes.FORBIDDEN,
-      `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
+      params.ownerRefusalMessage ??
+        `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
     );
   }
   const policy = !prepared && params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
@@ -704,12 +688,12 @@ export function authorizeSessionSharingTarget(
       });
 }
 
-/** Only direct participation uses a send grant; every other mutation remains management. */
 export function authorizeSessionMutationTargetPolicy(
   params: SessionSharingRoleParams & {
     method: string;
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
       "sessionCap" | "roleForTarget" | "accessForTarget"
@@ -720,7 +704,9 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "session.typing"].includes(params.method),
+      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
+        params.method,
+      ),
     },
     policy
       ? {

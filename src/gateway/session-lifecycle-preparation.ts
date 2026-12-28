@@ -15,6 +15,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { sessionWorktreeSetupConsent } from "../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -46,7 +47,6 @@ type PreparedLifecycleTarget = {
   release(): void | Promise<void>;
 };
 
-/** Retain the canonical targets across asynchronous authority preparation and mutation. */
 export function prepareGatewaySessionLifecycleTargets(params: {
   cfg: OpenClawConfig;
   getCurrentConfig?: () => OpenClawConfig;
@@ -141,7 +141,6 @@ export function prepareGatewaySessionLifecycleTargets(params: {
         targetStorageReady && "ready" in targetStorageReady
           ? targetStorageReady.ready
           : targetStorageReady;
-      // Observe this derivative before selection or inventory work can yield.
       void readiness?.catch(() => {});
       const selected = { ...target };
       const originalIdentity = {
@@ -344,28 +343,43 @@ export function resolveSessionCreateChildIntentError(
   return undefined;
 }
 
-/** Bind prepared workspace facts and consume setup intent only after successful preparation. */
 export function projectPreparedSessionWorkspace(
   existingEntry: SessionEntry | undefined,
   params: {
     projectId?: string;
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
+    setupDatabaseIdentity?: string;
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
 ): Partial<SessionEntry> {
-  const { projectId, pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } =
-    params;
+  const { pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } = params;
+  const projectId = params.projectId ?? preparedLifecycle?.projectId;
   const createdNewEntry = existingEntry === undefined;
+  const setupConsent =
+    pendingWorktree &&
+    sessionWorktreeSetupConsent(
+      preparedLifecycle?.worktreeSetupSource,
+      params.setupDatabaseIdentity,
+      {
+        sessionId: params.entry.sessionId,
+        lifecycleRevision: params.entry.lifecycleRevision,
+        projectId,
+        pendingProjectGitUrl,
+      },
+      pendingWorktree,
+    );
   const recovered =
     preparedLifecycle?.worktree &&
     (existingEntry?.pendingWorktree || existingEntry?.pendingProjectGitUrl);
   return {
     ...(createdNewEntry && projectId ? { projectId } : {}),
     ...(createdNewEntry && pendingProjectGitUrl ? { pendingProjectGitUrl } : {}),
-    ...(createdNewEntry && pendingWorktree ? { pendingWorktree } : {}),
-    // Creation owns cwd adoption; public patching does not grant this authority.
+    ...(createdNewEntry && pendingWorktree
+      ? { pendingWorktree: { ...pendingWorktree, setupConsent } }
+      : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(preparedLifecycle?.worktree ? { worktree: preparedLifecycle.worktree } : {}),
     ...(preparedLifecycle?.repositoryWorkspaceId
@@ -377,7 +391,6 @@ export function projectPreparedSessionWorkspace(
   };
 }
 
-/** Join recorded commit actions even when the enclosing source scope fails during cleanup. */
 export async function settleGatewaySessionLifecycleCommit<T>(
   commit: Promise<T>,
   afterCommit: readonly (() => void | Promise<void>)[],
@@ -419,7 +432,6 @@ export async function rollbackGatewaySessionPreparation(params: {
   }
 }
 
-/** Publish accepted workspace ownership before releasing preparation; roll back only unbound work. */
 export async function commitPreparedSessionWorkspace(params: {
   prepared: PreparedGatewaySessionLifecycle;
   signal?: AbortSignal;
@@ -476,8 +488,6 @@ export async function commitPreparedSessionWorkspace(params: {
     return entry;
   } catch (error) {
     if (prepared.worktree) {
-      // A lost acknowledgement or post-commit error must not remove the accepted checkout.
-      // If this read cannot establish ownership, preserve the allocation for recovery.
       const { withSessionEntryReadOnlyInWorker } =
         await import("../config/sessions/session-entry-read-runtime.js");
       const bound = await withSessionEntryReadOnlyInWorker(
@@ -499,7 +509,6 @@ export async function commitPreparedSessionWorkspace(params: {
   }
 }
 
-/** Adopt only a session-owned workspace; never replace an accepted external source. */
 export async function ensureSessionWorkspaceForPlacement(params: {
   cfg: OpenClawConfig;
   target: { agentId: string; canonicalKey: string; storePath: string; storeKeys: string[] };

@@ -76,7 +76,6 @@ function currentSdk(root: string, onMismatch?: (reason: string) => void) {
     : undefined;
 }
 
-/** Conservative source key locates candidates; the native receipt remains authoritative. */
 function cacheIdentity(root: string) {
   const boundary = createDeclarationInputBoundary(root);
   const require = createRequire(path.join(root, "package.json"));
@@ -136,7 +135,6 @@ function pack(root: string) {
     if (!fs.statSync(target).isFile()) {
       throw new Error("SDK transport requires regular declaration files");
     }
-    // Transport the same output bytes whose digests passed receipt validation.
     return [file, current.snapshot.readText(target)];
   });
   const key = cacheIdentity(root).key;

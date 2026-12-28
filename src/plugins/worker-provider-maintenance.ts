@@ -17,12 +17,16 @@ function configuredSettings(config: OpenClawConfig, providerId: string) {
     .map(([id, profile]) => [id, profile.settings ?? {}] as const);
 }
 
-/** Maintains configured providers without loading plugins or borrowing a successor's authority. */
 export async function maintainConfiguredWorkerProviders(params: {
   getRegistry: () => PluginRegistry;
   getConfig: () => OpenClawConfig;
   signal: AbortSignal;
   warn: (message: string) => void;
+  collectPreparedRepositorySnapshots?: (
+    providerId: string,
+    readRetained: () => Promise<string[]>,
+    assertCurrent: () => void,
+  ) => Promise<void>;
 }): Promise<void> {
   const registry = params.getRegistry();
   const config = params.getConfig();
@@ -40,7 +44,6 @@ export async function maintainConfiguredWorkerProviders(params: {
     if (!registration || !provider || !maintain || !owner || !isOwnerCurrent?.()) {
       return [];
     }
-    // Use the same bundled compatibility policy that admitted the configured provider at startup.
     if (
       !normalizedConfig.enabled ||
       !isManifestPluginOwnerAllowedByControlPlanePolicy({
@@ -88,12 +91,21 @@ export async function maintainConfiguredWorkerProviders(params: {
             signal: params.signal,
             assertCurrent,
           });
+          if (
+            provider.listPreparedRepositorySnapshots &&
+            params.collectPreparedRepositorySnapshots
+          ) {
+            await params.collectPreparedRepositorySnapshots(
+              providerId,
+              () => provider.listPreparedRepositorySnapshots!(),
+              assertCurrent,
+            );
+          }
         } catch {
           if (!params.signal.aborted) {
             params.warn(`Worker provider maintenance failed (${providerId.slice(0, 128)})`);
           }
         } finally {
-          // A retained callback cannot authorize effects after its invocation has settled.
           active = false;
         }
       },

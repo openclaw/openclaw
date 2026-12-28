@@ -637,7 +637,6 @@ describe("model selection policy", () => {
             return [key, localStorage.getItem(key)];
           }),
         );
-      // This owner promise includes identity hydration and its initial browser mirror.
       await first.gateway.persistPreference("main", "/repo", saved);
       await loadModelCatalog(client, scope);
       control.reset();
@@ -652,7 +651,6 @@ describe("model selection policy", () => {
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
-      // Adopt uses the accepted cached receipt; join any real queued writer it started.
       for (const result of writes.mock.results) {
         await result.value;
       }

@@ -13,7 +13,11 @@ import type {
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
 import { resolveDoctorRepairMode } from "../commands/doctor-repair-mode.js";
 import { isDefaultInstallIdentity, resolveIsNixMode, resolveStateDir } from "../config/paths.js";
-import { formatDoctorProgressPhase, type DoctorProgressMeasure } from "../infra/doctor-progress.js";
+import {
+  formatDoctorProgressPhase,
+  writeDoctorProgress,
+  type DoctorProgressMeasure,
+} from "../infra/doctor-progress.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
@@ -32,7 +36,6 @@ export const showDoctorOutro = (message: string) =>
 export function showDoctorComplete(params: { watchExit: boolean }): void {
   showDoctorOutro("Doctor complete.");
   if (params.watchExit) {
-    // Cleanup after this line can outlive arming the settled-exit watchdog; name what it holds.
     watchCliExitAfterOutput(() => {
       writeSync(
         2,
@@ -45,7 +48,6 @@ export function showDoctorComplete(params: { watchExit: boolean }): void {
   }
 }
 
-/** Keep slow checks visible without writing human progress into machine output. */
 export async function withDoctorProgress<T>(
   label: string,
   run: () => T | Promise<T>,
@@ -55,10 +57,9 @@ export async function withDoctorProgress<T>(
     return await run();
   }
   const started = performance.now();
-  const report = (suffix = "") => process.stderr.write(`Doctor: ${label}${suffix}\n`);
-  report();
+  writeDoctorProgress(label, "");
   const timer = setInterval(() => {
-    report(` (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
+    writeDoctorProgress(label, ` (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
   }, 10_000);
   timer.unref();
   try {
@@ -92,7 +93,6 @@ function stateDirectoryExistsAtDoctorStart(): boolean {
   }
 }
 
-// These reads precede maintenance custody; timing out must never abandon a repair.
 function readDoctorStartup<T>(
   phase: string,
   read: (signal?: AbortSignal) => Promise<T>,
@@ -122,8 +122,6 @@ export async function prepareDoctorHealthFlow(
     ...effectiveRuntime,
     exit: createNonExitingRuntime().exit,
   };
-  // Config loading can initialize SQLite-backed state before integrity runs.
-  // Preserve the entry fact so doctor can report that automatic initialization.
   const stateDirExistedAtStart = stateDirectoryExistsAtDoctorStart();
   showIntro("OpenClaw doctor");
   const root = await readDoctorStartup("package root", async (signal) => {
@@ -143,11 +141,7 @@ export async function prepareDoctorHealthFlow(
       await import("../config/config-write-guard.js");
     assertConfigWriteAllowedInCurrentMode();
   }
-  // Shipped updaters expose a restricted config-read bridge which cannot perform
-  // this advisory source read. Defer it to ordinary Doctor after update settlement.
   if (!resolveDoctorRepairMode(options).updateInProgress) {
-    // Source-only config reads avoid database admission and plugin validation: show
-    // configured startup dependencies before offline maintenance and repair prompts.
     const config = await readDoctorStartup("source config", async () => {
       const { readSourceConfigBestEffort } = await import("../config/io.runtime.js");
       return readSourceConfigBestEffort();
@@ -176,8 +170,6 @@ export async function prepareDoctorInteractiveMaintenance(params: {
   const { prepareDoctorDatabasePreflight } =
     await import("../commands/doctor-database-preflight.js");
   const prompter = createDoctorPrompter({ runtime: params.runtime, options: params.options });
-  // Preserve the installed Doctor's update escape hatch before taking service
-  // custody. A newer state schema refuses before any prompt or native effect.
   if (!params.databasePreflight) {
     await prepareDoctorDatabasePreflight({ scope: "state" });
   }
@@ -192,8 +184,6 @@ export async function prepareDoctorInteractiveMaintenance(params: {
     return "handled";
   }
   if (!params.databasePreflight) {
-    // Refuse incompatible agent schemas before consent can pause the service.
-    // Maintenance still rediscovers current facts after excluding publishers.
     await prepareDoctorDatabasePreflight();
   }
   if (process.platform === "darwin" && isDefaultInstallIdentity()) {
@@ -201,7 +191,6 @@ export async function prepareDoctorInteractiveMaintenance(params: {
       import("../config/io.runtime.js"),
       import("../commands/doctor-platform-notes.js"),
     ]);
-    // Schema admission has passed; repair before maintenance captures its service fingerprint.
     await noteMacGatewayPlatformWarnings(await readSourceConfigBestEffort(), prompter);
   }
   const accepted = await prompter.confirmRuntimeRepair({
@@ -214,8 +203,6 @@ export async function prepareDoctorInteractiveMaintenance(params: {
     return "accepted";
   }
   params.runtime.log("Doctor repairs skipped. Continuing read-only diagnosis.");
-  // Suppressing repair prompts does not suppress migrations. Lint owns the
-  // read-only state scope; return its outcome for settlement after outer custody.
   const { runDoctorLintCli } = await import("../commands/doctor-lint.js");
   return {
     diagnosticExitCode: await runDoctorLintCli(params.runtime, {
@@ -225,7 +212,6 @@ export async function prepareDoctorInteractiveMaintenance(params: {
   };
 }
 
-/** The contribution pass ended in a refusal that showDoctorRepairRefusal reports. */
 export function isDoctorRepairRefused(ctx: DoctorHealthFlowContext): boolean {
   return Boolean(ctx.configWriteRefusal) || ctx.postInstallDoctorResult?.status === "error";
 }
@@ -277,22 +263,18 @@ export async function prepareDoctorMaintenanceArchives(
       await prepareCanonicalTranscriptArchiveMigrations(discovery);
     }
   } catch (error) {
-    // Offline admission still owns repairable schema and discovery failures.
     runtime.log(`Archive verification preparation deferred: ${String(error)}`);
   }
-  // Exit cleanup waits for this command to unwind; never join it from inside the command.
   signal?.throwIfAborted();
   return discovery;
 }
 
-/** Reads only the prepared preflight; the preflight refuses an unreadable state database. */
 export function checkDoctorStateSchemaPending(
   schemas: DoctorDatabasePreflight,
 ): DoctorMaintenancePending {
   return schemas.pendingMigrations?.some((entry) => entry.kind === "state") ? "work" : "none";
 }
 
-/** Traces each `doctor.config-flow` input, then the step; no work without maintenance. */
 export async function traceDoctorConfigFlowPending(
   trace: (step: string, check?: DoctorMaintenancePendingCheck) => Promise<boolean> | undefined,
   options: DoctorOptions,
@@ -302,7 +284,7 @@ export async function traceDoctorConfigFlowPending(
     await import("../commands/doctor-config-flow-pending.js");
   await traceConfigFlowPendingInputs(trace, {
     env: process.env,
-    integrityCheck: options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: options.integrityCheck,
     agentDatabaseMigrationDiscovery: schemas.agentDatabaseMigrationDiscovery,
   });
 }
@@ -323,9 +305,8 @@ export async function prepareDoctorStateSchema(
   return receipt;
 }
 
-/** Read-only: whether {@link repairDoctorStateDatabase} would change the state database. */
 export async function checkDoctorStateDatabaseRepairPending(
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
 ): Promise<DoctorMaintenancePending> {
   const { checkOpenClawStateDatabaseRepairPending } =
     await import("../state/openclaw-state-db-repair-pending.js");
@@ -334,13 +315,12 @@ export async function checkDoctorStateDatabaseRepairPending(
 
 export async function repairDoctorStateDatabase(
   runtime: RuntimeEnv,
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
 ) {
   const {
     repairOpenClawStateDatabaseIndexesForDoctor,
     repairOpenClawStateDatabaseReadabilityForDoctor,
   } = await import("../state/openclaw-state-db.js");
-  // Restore physical indexes, then legacy catalog readability before config discovery.
   let repairedState = false;
   for (const repair of [
     repairOpenClawStateDatabaseIndexesForDoctor,
@@ -358,12 +338,6 @@ export async function repairDoctorStateDatabase(
   return repairedState;
 }
 
-/**
- * Read-only: whether {@link prepareDoctorRuntimeChecks} would write. Its notes (source
- * install, plugin runtime links, NOCOW inspection, startup hints) never write; the
- * deletion journal, Control UI assets and the Bun and pnpm launchers answer for themselves.
- * Under an updater's migration capture it reopens the state database for Doctor.
- */
 export async function checkDoctorRuntimeChecksPending(
   preflight: DoctorDatabasePreflight,
   root: string | null,
@@ -441,7 +415,6 @@ export async function prepareDoctorRuntimeChecks(
   for (const message of nocow.notes) {
     runtime.log(message);
   }
-  // Keep side-effect-heavy legacy checks before structured contributions until fully migrated.
   const { maybeRepairUiProtocolFreshness } = await import("../commands/doctor-ui.js");
   const { noteSourceInstallIssues } = await import("../commands/doctor-install.js");
   const { noteBunCliLauncherIssues } = await import("../commands/doctor-bun-cli-launcher.js");
@@ -453,8 +426,6 @@ export async function prepareDoctorRuntimeChecks(
   let restartNotice: string | undefined;
   await measure("CLI launcher", async () => {
     await noteBunCliLauncherIssues({ root, prompter });
-    // Earlier updaters can publish a pnpm launcher that still names their removed stage.
-    // The repair touches only this installation's launcher and is verified before it lands.
     if (root) {
       const { repairPublishedPnpmLaunchers } = await import("../infra/update-launcher-repair.js");
       const { repaired, failed } = await repairPublishedPnpmLaunchers({ root });
@@ -468,7 +439,6 @@ export async function prepareDoctorRuntimeChecks(
           `The openclaw launcher ${file} still points at a removed update stage and could not be repaired (${formatErrorMessage(error)}). Recreate it with \`pnpm add -g --allow-build=openclaw openclaw@<installed-version>\` as the account that owns the pnpm install.`,
         );
       }
-      // A shipped updater published that staged launcher; report the Gateway recovery it needs.
       if (repaired.length > 0 && isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
         const { resolveShippedRestartNotice } =
           await import("../cli/update-cli/update-refused-restart-recovery.js");
@@ -491,11 +461,6 @@ export async function prepareDoctorRuntimeChecks(
   };
 }
 
-/**
- * Retries deletion history that the repair pass deferred, after config flow wrote Doctor's
- * own config migration: fresh discovery verifies ownership against the saved config, so
- * one `doctor --fix` converges. A config that is still invalid keeps refusing.
- */
 export async function retryDeferredDoctorDeletionJournal(
   deferred: {
     schemas: DoctorDatabasePreflight;
@@ -518,7 +483,6 @@ export async function retryDeferredDoctorDeletionJournal(
     shouldRepair: true,
     options,
   });
-  // The deferred NOCOW inspection saw restored stores as unverified; inspect them now.
   const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
     await import("../commands/doctor-sqlite-nocow.js");
   const inspected = new Set(
@@ -545,11 +509,6 @@ export async function retryDeferredDoctorDeletionJournal(
   };
 }
 
-/**
- * Reconstructs lost deletion history and refreshes the preflight its writes changed.
- * A repair pass defers ownership it cannot verify yet: Doctor's own config migration
- * can make it verifiable, so the caller retries once that config is written.
- */
 async function repairDoctorDeletionJournal(params: {
   preflight: DoctorDatabasePreflight;
   runtime: RuntimeEnv;
@@ -578,7 +537,6 @@ async function repairDoctorDeletionJournal(params: {
   for (const message of [...deletionJournal.changes, ...deletionJournal.warnings]) {
     params.runtime.log(message);
   }
-  // Quarantine can turn previously active targets into held stores.
   const schemas =
     deletionJournal.changes.length > 0
       ? await measure("Database preflight", async () =>

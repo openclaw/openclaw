@@ -1,4 +1,3 @@
-// The predecessor seal validates these owner-persisted definitions before this migration runs.
 export const AGENT_VECTOR_SEARCH_POSTGRES_SQL = `DO $migration$
 DECLARE definition jsonb; vector_index jsonb; extension_schema text; dimensions integer; extension_version text[];
 BEGIN

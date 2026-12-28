@@ -13,7 +13,6 @@ import {
 } from "./shared-worker-host.js";
 import { getTrackedWorkerPoolSnapshot } from "./worker-cpu.js";
 
-// The conservative policy Bun Windows reports: closing a database does not prove release.
 vi.mock("./bun-sqlite-library.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./bun-sqlite-library.js")>();
   const unqualified = Object.freeze({
@@ -66,7 +65,6 @@ it("rotates an unqualified reader by physical worker exit while a shared host st
     "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
   );
   seed.close();
-  // A live sibling keeps the physical host isolate alive across the reader's retirement.
   const sibling = createHostedWorker(
     resolveRuntimeProcessEntrypointUrl("sqliteStore"),
     {},
@@ -89,11 +87,9 @@ it("rotates an unqualified reader by physical worker exit while a shared host st
       },
       {},
     );
-    // The reader runs in its own isolate, not as a second endpoint of the shared host.
     expect(census("shared-worker-host")).toMatchObject([{ count: 1, hostedEndpoints: 1 }]);
     expect(census("state-read")).toMatchObject([{ count: 1 }]);
 
-    // Unqualified close retires the reader by rotation, whose release boundary is worker exit.
     await closeReadResources(pool);
     expect(census("state-read")).toEqual([]);
     expect(sibling.executionStopped).toBe(false);

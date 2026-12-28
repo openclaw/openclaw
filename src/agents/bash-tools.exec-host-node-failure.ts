@@ -4,8 +4,10 @@ import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
 import { readNodePermissionError } from "./node-permission-error.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 type NodeInvokeFailure =
@@ -43,7 +45,6 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     };
 
-/** Only NOT_CONNECTED plus explicit pre-dispatch provenance proves a retry cannot duplicate work. */
 function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
   const errorRecord = asNullableRecord(error);
   const details = asNullableRecord(errorRecord?.details);
@@ -161,8 +162,11 @@ export function formatNodeInvokeFailureToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      nodeId: params.nodeId,
       failureKind: params.failure.reason,
+      ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,
+      ...(params.failure.reason === "policy-denied" ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
         ? { permissionMissing: params.failure.permissionMissing }
         : {}),
@@ -184,14 +188,36 @@ export function formatNodeInvokeFailureToolResult(params: {
   };
 }
 
-/** Invokes node system.run and turns every non-cancellation failure into provenance-aware data. */
 export async function invokeNodeSystemRun(params: {
   invokeWaitMs: number;
-  invoke: Record<string, unknown>;
+  invoke: Record<string, unknown> | (() => ReturnType<typeof runSshMachineCommand>);
   signal?: AbortSignal;
   scopes?: OperatorScope[];
-}): Promise<{ ok: true; raw: unknown } | { ok: false; failure: NodeInvokeFailure }> {
+}): Promise<
+  { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
+> {
   try {
+    if (typeof params.invoke === "function") {
+      const payload = await params.invoke();
+      if (payload.timedOut) {
+        return {
+          ok: false,
+          failure: {
+            reason: "outcome-unknown",
+            retrySafe: false,
+            code: "SSH_TIMEOUT",
+            message:
+              "SSH timed out. The command may still be running. Check the machine before retrying.",
+          },
+        };
+      }
+      if (payload.exitCode === null) {
+        throw new Error(
+          "SSH couldn’t confirm the command’s exit status. Check the machine before retrying.",
+        );
+      }
+      return { ok: true, raw: { payload } };
+    }
     const callOptions: Parameters<typeof callGatewayTool>[3] =
       params.scopes || params.signal
         ? {
@@ -205,7 +231,8 @@ export async function invokeNodeSystemRun(params: {
       params.invoke,
       callOptions,
     );
-    if (typeof asNullableRecord(asNullableRecord(raw)?.payload)?.success !== "boolean") {
+    const payload = asNullableRecord(asNullableRecord(raw)?.payload);
+    if (typeof payload?.success !== "boolean") {
       return {
         ok: false,
         failure: {
@@ -215,8 +242,23 @@ export async function invokeNodeSystemRun(params: {
         },
       };
     }
-    return { ok: true, raw };
+    const ptyWarning =
+      asNullableRecord(params.invoke.params)?.pty === true && payload.pty !== true
+        ? "Warning: No terminal was provided on this paired device. Use a command that does not need one."
+        : undefined;
+    return { ok: true, raw, ptyWarning };
   } catch (error) {
+    if (error instanceof SshMachineCredentialError) {
+      return {
+        ok: false,
+        failure: {
+          reason: "policy-denied",
+          retrySafe: false,
+          code: "SYSTEM_RUN_DENIED",
+          message: error.message,
+        },
+      };
+    }
     if (params.signal?.aborted) {
       throw error;
     }

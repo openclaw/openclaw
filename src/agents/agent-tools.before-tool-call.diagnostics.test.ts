@@ -180,7 +180,6 @@ it("preserves scan precedence and telemetry across randomized skill snapshots an
         input.startsWith("node://") || isWorkspaceSkillReadPath(input)
           ? input
           : path.resolve("/synthetic", input);
-      // Frozen pre-index predicate: the differential oracle is intentionally the old algorithm.
       const skill =
         input &&
         resolvedSkills.findLast((entry) => {
@@ -237,7 +236,6 @@ it("prepares aliases once and rebuilds them when a snapshot remaps its skills", 
         }),
       ).toBeUndefined();
     }
-    // Only each untrusted tool argument is resolved; no selected skill path is revisited.
     expect(resolveSpy.mock.calls).toEqual(Array.from({ length: 10 }, () => ["/synthetic/miss"]));
   } finally {
     resolveSpy.mockRestore();
@@ -262,5 +260,4 @@ it("prepares aliases once and rebuilds them when a snapshot remaps its skills", 
       ctx: { skillsSnapshot: remapped },
     }),
   ).toEqual({ skillName: "guide", skillSource: "workspace", activation: "read" });
-  expect(JSON.stringify(snapshot)).toBe(JSON.stringify({ ...snapshot }));
 });

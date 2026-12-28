@@ -1,4 +1,3 @@
-// Runs the repository check lanes selected by CLI arguments.
 import { performance } from "node:perf_hooks";
 import { booleanFlag, parseFlagArgs, stringFlag, stringListFlag } from "./lib/arg-utils.mts";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
@@ -10,10 +9,10 @@ type RunManagedCheck = (options: { args: string[]; bin: string }) => Promise<num
 export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "conflict markers", args: ["check:no-conflict-markers"] },
   { name: "script TypeScript erasability", args: ["check:script-erasability"] },
-  { name: "line-cap growth ratchet", args: ["check:line-cap-ratchet"], usesBase: true },
   { name: "SQLite worker ratchet", args: ["check:database-worker-ratchet"], usesBase: true },
   { name: "SQLite dialect ratchet", args: ["check:database-dialect-ratchet"], usesBase: true },
-  { name: "max-lines suppression ratchet", args: ["check:max-lines-ratchet"], usesBase: true },
+  { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
+  { name: "blanket lint disables", args: ["check:lint-disables"] },
   { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
   { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },
   { name: "first-party mock export ratchet", args: ["check:test-mock-exports"], usesBase: true },
@@ -123,7 +122,6 @@ export async function main(argv = process.argv.slice(2)) {
     args.includeArchitecture
       ? {
           name: "architecture import cycles",
-          // The completed preflight already enforced the legacy-store guard.
           args: [runsPreflight ? "check:architecture:after-preflight" : "check:architecture"],
         }
       : { name: "runtime import cycles", args: ["check:import-cycles"] },

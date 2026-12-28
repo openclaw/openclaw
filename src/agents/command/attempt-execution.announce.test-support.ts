@@ -234,7 +234,6 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     { spawnDepth: 1 },
   ],
-  // A sessions_create session keeps spawn lineage but receives sends as a peer.
   [
     "required",
     "agent:main:dashboard:independent-peer",
@@ -244,7 +243,6 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     INDEPENDENT_SESSION_ENTRY,
   ],
-  // Its opening task still owes a result, whichever opening source the gateway records.
   [
     "result-required",
     "agent:main:dashboard:independent-spawn-opening",

@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { resolveRuntimeWorkerUrl } from "../../../src/infra/runtime-worker-url.js";
-import { runNodeScript } from "../../../test/helpers/run-node-script.js";
+import { runRetentionNodeScript } from "../../../test/helpers/run-node-script.js";
 import { EventHub } from "./event-hub.js";
 import { eventHubRetentionEntrypoint } from "./retention-runtime.test-support.js";
 
@@ -12,20 +11,10 @@ function subscriber<T>(filter?: (event: T) => boolean) {
 const done = { done: true, value: undefined };
 
 it("releases retired payloads but lets a closed hub drain", async ({ signal }) => {
-  const result = await runNodeScript(
-    (workerArgv) => [
-      "--expose-gc",
-      ...workerArgv(resolveRuntimeWorkerUrl(eventHubRetentionEntrypoint)),
-    ],
-    { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
-    15_000,
-    {
-      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-      signal,
-      maxBuffer: 64 * 1024,
-      requireProcessTreeExit: process.platform !== "win32",
-    },
-  );
+  const result = await runRetentionNodeScript(eventHubRetentionEntrypoint, {
+    cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+    signal,
+  });
   expect(result, result.stderr).toMatchObject({ error: undefined, status: 0 });
   expect(JSON.parse(result.stdout)).toEqual({ verdict: "passed", cleanupErrors: [] });
 }, 30_000);

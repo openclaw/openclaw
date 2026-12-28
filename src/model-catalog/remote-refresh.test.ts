@@ -22,11 +22,11 @@ import { resolveRemoteCatalogUrl } from "./remote-config.js";
 import { refreshRemoteModelCatalog as refreshCatalog } from "./remote-refresh.js";
 import {
   markRemoteModelCatalogCheckedAsync as markChecked,
-  readRemoteModelCatalog as readCatalog,
   readRemoteModelCatalogAsync as readAsync,
   writeRemoteModelCatalogAsync as writeCatalog,
   type RemoteModelCatalogCheck,
 } from "./remote-store.js";
+import { readRemoteModelCatalog as readCatalog } from "./remote-store.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const defaultUrl = resolveRemoteCatalogUrl({});
@@ -174,7 +174,6 @@ describe("remote model catalog refresh", () => {
     });
     mockFetch(async () => {
       competitor.exec("BEGIN IMMEDIATE");
-      // Native port delivery needs a caller event-loop turn; no timer races the write.
       port2.postMessage("release");
       return new Response(JSON.stringify(bundle));
     });
@@ -377,7 +376,6 @@ describe("remote model catalog store", () => {
         row: updated,
       });
     }
-    // Malformed bytes belonging to an older client cannot block a current-generation check.
     put(previousKey, null);
     const sql = stateDb.openOpenClawStateDatabase(db).db;
     sql
@@ -408,7 +406,6 @@ describe("remote model catalog store", () => {
       put(key, latest);
       expect(readCatalog(db)).toEqual({ id: 1, ...latest });
       if (key === legacyKey) {
-        // Raw v2 precedence survives a null payload, while reads still fall back to v1.
         put(previousKey, null);
         expect(await check(15, { expected: latest })).toBe(false);
         expect(state()).toBeUndefined();

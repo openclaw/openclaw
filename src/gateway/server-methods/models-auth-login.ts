@@ -1,5 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSystemAgentSetupAuthStartParams,
@@ -8,10 +12,12 @@ import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   formatProviderLoginChoiceRef,
+  groupedApiKeyChoices,
   isProviderCliLoginChoiceStartable,
   isProviderLoginChoiceStartable,
 } from "../../plugins/provider-login-options.js";
@@ -54,11 +60,13 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const offerAccountName = hasGatewayClientCap(
+        client.connect.caps,
+        GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME,
+      );
       let assertOwner: (() => void) | undefined;
       if (params.expectedOwnerId) {
         try {
-          // A wizard publishes its own config changes; bind each effect to the
-          // same physical owner without pinning the pre-login config snapshot.
           const expectedOwnerId = params.expectedOwnerId;
           assertOwner = () => captureLocalStateMutationGuard(expectedOwnerId, options)();
           assertOwner();
@@ -68,18 +76,25 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         }
       }
       const resolveChoice = () => {
-        const matches = resolveManifestDeclaredProviderAuthChoices({
+        const choices = resolveManifestDeclaredProviderAuthChoices({
           config: context.getRuntimeConfig(),
           includeUntrustedWorkspacePlugins: false,
           includeWorkspacePlugins: false,
-        }).filter((entry) => formatProviderLoginChoiceRef(entry) === params.authChoice);
-        return matches.length === 1 ? matches[0] : undefined;
+        });
+        const matches = choices.filter(
+          (entry) => formatProviderLoginChoiceRef(entry) === params.authChoice,
+        );
+        const entry = matches.length === 1 ? matches[0] : undefined;
+        if (!entry) {
+          return undefined;
+        }
+        const startable = params.expectedOwnerId
+          ? isProviderCliLoginChoiceStartable(entry)
+          : isProviderLoginChoiceStartable(entry) || groupedApiKeyChoices(choices).has(entry);
+        return startable ? entry : undefined;
       };
-      const isStartable = params.expectedOwnerId
-        ? isProviderCliLoginChoiceStartable
-        : isProviderLoginChoiceStartable;
       const choice = resolveChoice();
-      if (!choice || !isStartable(choice)) {
+      if (!choice) {
         respond(
           false,
           undefined,
@@ -95,7 +110,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const current = resolveChoice();
         if (
           !current ||
-          !isStartable(current) ||
           current.pluginId !== choice.pluginId ||
           current.providerId !== choice.providerId ||
           current.methodId !== choice.methodId
@@ -103,10 +117,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           throw new Error("That provider login is no longer available.");
         }
       };
-      // An agent without a chosen model gets the model the sign-in recommends (as
-      // `openclaw onboard` applies it), else the catalog's recommended model, else the
-      // first available one, verified and selected by the saved-sign-in activation owner.
-      // A primary set by the operator, before or during sign-in, is never replaced.
       const resolveFirstModel = async (profileId: string, signInModel: string | undefined) => {
         const config = context.getRuntimeConfig();
         const agentId = params.agentId ?? resolveDefaultAgentId(config);
@@ -117,9 +127,12 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const { models } = await buildModelsListResult({
           source: { kind: "gateway", context },
           agentId,
-          // Discover the new account's own catalog before choosing from it.
+          waitForCatalogRefresh: true,
           params: { agentId, provider: choice.providerId, refresh: true },
         });
+        if (resolveNativeModelPrimary(context.getRuntimeConfig(), agentId)) {
+          return undefined;
+        }
         const usable = models
           .filter(
             (model) =>
@@ -170,8 +183,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      // The sign-in outlives its socket: the user leaves for the provider's page and
-      // comes back on a new connection. The retained grant still stops it on revocation.
       await startGatewayWizard({
         request: options,
         sessionId: params.sessionId,
@@ -189,6 +200,28 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runner) => {
+              if (!params.expectedOwnerId && choice.appGuidedSecret && !choice.credentialOnly) {
+                const apiKey = await prompter.text({
+                  message: choice.choiceLabel,
+                  sensitive: true,
+                });
+                assertCurrent();
+                await runSetupActivation({
+                  activation: {
+                    kind: "api-key",
+                    authChoice: choice.choiceId,
+                    apiKey,
+                    agentId: params.agentId,
+                    selectModel: params.selectModel === true,
+                    requireUnconfiguredPrimary: params.selectModel,
+                  },
+                  prompter,
+                  signal,
+                  runnerSession: runner,
+                  assertCurrent,
+                });
+                return;
+              }
               const runtime = createNonExitingRuntime();
               const openUrl = async (url: string) => {
                 assertFlowCurrent();
@@ -217,28 +250,31 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               };
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
-                result = await runModelsAuthLoginFlowForGateway({
-                  provider: choice.providerId,
-                  method: choice.methodId,
-                  ownerPluginId: choice.pluginId,
-                  credentialOnly: true,
-                  agent: params.agentId,
-                  config: context.getRuntimeConfig(),
-                  runtime,
-                  prompter,
-                  signal: browser?.signal ?? signal,
-                  isRemote: !params.expectedOwnerId,
-                  openUrl,
-                  nodes: createProviderAuthNodes(),
-                  browserAuthorization: browser?.available ? browser.authorize : undefined,
-                  assertCurrent: assertFlowCurrent,
-                  beforePersistentEffect: () => {
-                    assertFlowCurrent();
-                    runner.lockCancellationForPreparation();
+                result = await runModelsAuthLoginFlowForGateway(
+                  {
+                    provider: choice.providerId,
+                    method: choice.methodId,
+                    ownerPluginId: choice.pluginId,
+                    credentialOnly: true,
+                    agent: params.agentId,
+                    config: context.getRuntimeConfig(),
+                    runtime,
+                    prompter,
+                    signal: browser?.signal ?? signal,
+                    isRemote: !params.expectedOwnerId,
+                    openUrl,
+                    nodes: createProviderAuthNodes(),
+                    browserAuthorization: browser?.available ? browser.authorize : undefined,
+                    assertCurrent: assertFlowCurrent,
+                    beforePersistentEffect: () => {
+                      assertFlowCurrent();
+                      runner.lockCancellationForPreparation();
+                    },
+                    refreshAfterLogin: (agentId) =>
+                      refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
                   },
-                  refreshAfterLogin: (agentId) =>
-                    refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
-                });
+                  offerAccountName,
+                );
                 if (result.profiles.length === 0) {
                   throw new Error(`${choice.choiceLabel} did not return a credential profile.`);
                 }
@@ -258,22 +294,23 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               const profileId = result.profiles[0]?.profileId;
               const activation =
                 params.selectModel === true && profileId
-                  ? await resolveFirstModel(profileId, result.defaultModel)
+                  ? await racePromiseWithAbortSignal(() => {
+                      runner.finishPreparation();
+                      return resolveFirstModel(profileId, result.defaultModel);
+                    }, signal)
                   : undefined;
               if (activation) {
                 try {
                   await runSetupActivation({
-                    activation,
+                    activation: { ...activation, requireUnconfiguredPrimary: true },
                     isLocalClient: client.internal?.isLocalClient === true,
                     prompter,
                     signal,
                     runnerSession: runner,
-                    // The browser callback closed with sign-in; activation needs only the session.
                     assertCurrent,
                   });
                 } catch (error) {
                   signal.throwIfAborted();
-                  // Activation's message already says the sign-in is saved and why the check failed.
                   throw new ProviderCredentialsSavedError(formatErrorMessage(error), {
                     cause: error,
                   });

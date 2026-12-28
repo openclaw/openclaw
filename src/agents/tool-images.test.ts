@@ -141,7 +141,6 @@ describe("tool image sanitizing", () => {
       }
       resizeToJpegMock.mockClear();
 
-      // Check the newest entry before reinserting the evicted oldest entry.
       const last = expectDefined(blocks.at(-1), "last image");
       expect(await replay(last)).toEqual(replaced(last));
       expect(resizeToJpegMock).not.toHaveBeenCalled();
@@ -189,7 +188,6 @@ describe("tool image sanitizing", () => {
   }, 20_000);
 
   it("downscales a tall screenshot above the generic decode cap", async () => {
-    // 25.2 MP: over MAX_IMAGE_INPUT_PIXELS, which used to drop the image before any resize.
     const tall = createSolidPngBuffer(2000, 12_600, { r: 17, g: 31, b: 47 });
     const image = getImageBlock(await sanitize(tall, { maxDimensionPx: 1200 }));
     expect(image.mimeType).toBe("image/jpeg");

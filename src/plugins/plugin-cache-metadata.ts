@@ -88,6 +88,7 @@ export type PluginCacheMetadata = {
       {
         candidates: ReadonlyArray<{ candidate: PluginCandidate; usesWorkspace: boolean }>;
         diagnostics: PluginDiscoveryResult["diagnostics"];
+        resourceDeclarations?: PluginDiscoveryResult["resourceDeclarations"];
       }
     >;
     discoveryMountPoints?: ReadonlySet<string>;

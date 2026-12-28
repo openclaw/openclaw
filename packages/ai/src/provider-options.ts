@@ -4,15 +4,6 @@ import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
 import type { StreamOptions } from "./types.js";
 
-/** Identity of a provider compaction checkpoint the server rejected on replay. */
-export type CompactionReplayRejection = {
-  data: string;
-  id?: string;
-};
-
-/** @deprecated Use CompactionReplayRejection. */
-export type OpenAIResponsesCompactionRejection = CompactionReplayRejection;
-
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
   afterToolIdentities: readonly string[];
@@ -27,7 +18,6 @@ const measuredRequestPressures = new WeakMap<
   }
 >();
 
-/** Request-local pressure admitted by the host's matched provider-usage owner. */
 export const measuredRequestPressure = {
   set(model: RequestModelIdentity, context: ProviderContext, tokens: number | undefined): void {
     if (tokens === undefined) {
@@ -57,7 +47,6 @@ export const measuredRequestPressure = {
   },
 };
 
-// The host and provider can load different builds of this module. Option spreads retain the symbol.
 const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
 export type ProviderToolResultObserver = (result: {
   toolName: string;
@@ -128,7 +117,6 @@ export const codeModeToolSurfaceObserver = {
   },
 };
 
-/** Internal output policy for callers that must not recover ambiguous reasoning as visible text. */
 export const reasoningTagTextPolicy = {
   markStrict: markStrictReasoningTagText,
   isStrict: isStrictReasoningTagText,
@@ -141,7 +129,6 @@ export const reasoningTagTextPolicy = {
 
 const PREPARED_REQUEST_SUFFIX = Symbol("preparedRequestSuffix");
 
-/** The caller supplies a captured wire prefix; transport repair must retain its late tool results. */
 export const preparedRequestSuffix = {
   mark(context: object, toolCallIds: ReadonlySet<string>): void {
     Reflect.set(context, PREPARED_REQUEST_SUFFIX, toolCallIds);
@@ -166,78 +153,44 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 export type AnthropicContextManagementOptions = {
-  anthropicServerCompaction?: boolean;
-  anthropicCompactThreshold?: number;
   cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-  /** Internal owner notification after Anthropic rejects a replayed compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
 };
 
-/** Provider options shared by the Anthropic provider and canonical transport. */
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {
-  /**
-   * Called when Anthropic rejected an OAuth request with claude_code_version_too_old
-   * and the transport adopted the version it named. Owners persist it so the next
-   * process starts at that version instead of being rejected again.
-   */
   onClaudeCodeVersionRequired?: (version: string) => void;
-  /**
-   * Called when Anthropic rejected `speed: "fast"` for this model; the transport
-   * already resent the request at standard speed. Owners stop offering fast mode.
-   */
   onFastModeUnsupported?: (modelId: string) => void;
-  /**
-   * Enable extended thinking.
-   * For Opus 4.6+ and Sonnet 4.6: uses adaptive thinking (model decides when/how much to think).
-   * For older models: uses budget-based thinking with thinkingBudgetTokens.
-   */
   thinkingEnabled?: boolean;
-  /**
-   * Token budget for extended thinking (older models only).
-   * Ignored for Opus 4.6+ and Sonnet 4.6, which use adaptive thinking.
-   */
   thinkingBudgetTokens?: number;
-  /**
-   * Effort level for adaptive thinking (Opus 4.6+ and Sonnet 4.6).
-   * Controls how much thinking Claude allocates:
-   * - "max": Always thinks with no constraints (Opus 4.6 only)
-   * - "xhigh": Highest reasoning level (Opus 4.7+)
-   * - "high": Always thinks, deep reasoning (default)
-   * - "medium": Moderate thinking, may skip for simple queries
-   * - "low": Minimal thinking, skips for simple tasks
-   * Ignored for older models.
-   */
   effort?: AnthropicEffort;
-  /**
-   * Controls how thinking content is returned in API responses.
-   * - "summarized": Thinking blocks contain summarized thinking text (default here).
-   * - "omitted": Thinking blocks return an empty thinking field; the encrypted
-   *   signature still travels back for multi-turn continuity. Use for faster
-   *   time-to-first-text-token when your UI does not surface thinking.
-   *
-   * Note: Anthropic's API default for Claude Opus 4.7+ and Claude Mythos Preview
-   * is "omitted". We default to "summarized" here to keep behavior consistent
-   * with older Claude 4 models. Set this explicitly to "omitted" to opt in.
-   */
   thinkingDisplay?: AnthropicThinkingDisplay;
   interleavedThinking?: boolean;
   toolChoice?: "auto" | "any" | "none" | { type: "tool"; name: string };
   /**
-   * Pre-built Anthropic client instance. When provided, skips internal client
-   * construction entirely. Use this to inject alternative SDK clients such as
-   * `AnthropicVertex` that shares the same messaging API.
+   * Builds the SDK client for providers that need another Anthropic SDK class or auth
+   * (for example Vertex or Bedrock Mantle). Core passes its guarded model fetch, so
+   * requests keep proxy, SSRF and redirect policy plus model-fetch tracing.
+   */
+  createClient?: (options: AnthropicClientFactoryOptions) => Anthropic | Promise<Anthropic>;
+  /**
+   * @deprecated Use `createClient`. A prebuilt client bypasses the guarded model fetch
+   * (proxy, SSRF and redirect policy). Kept only so already-published provider plugins
+   * keep working; removed once @openclaw/anthropic-vertex-provider and
+   * @openclaw/amazon-bedrock-mantle-provider ship with `createClient`.
    */
   client?: Anthropic;
 }
 
-/** Options shared by the OpenAI Responses and Completions transports. */
+type AnthropicClientFactoryOptions = {
+  baseURL: string;
+  fetch: typeof globalThis.fetch | undefined;
+  maxRetries: 0;
+};
+
 export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   topP?: number;
   authProfileId?: string;
   firstEventTimeoutMs?: number;
   onFirstEventTimeout?: (reason: Error) => void;
-  /** Internal owner notification after a server rejects a persisted compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
   openclawCodeModeToolSurface?: boolean;
   openclawCodeModeAllowedHostedToolTypes?: Set<string>;
   frequencyPenalty?: number;
@@ -245,7 +198,6 @@ export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   seed?: number;
 };
 
-/** Superset retained under the provider's published compatibility type name. */
 export type OpenAICompletionsOptions = BaseOpenAIStreamOptions & {
   streaming?: boolean;
   toolChoice?: OpenAICompletionsToolChoice;

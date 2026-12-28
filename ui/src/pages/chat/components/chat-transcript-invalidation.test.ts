@@ -32,6 +32,7 @@ import {
 } from "../chat-thread.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
+import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import {
   render,
@@ -53,20 +54,13 @@ import { transcriptContainer, threadFixture } from "./chat-transcript-fixture.te
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
+  requireElement as required,
   threadProps,
+  transcriptMessage as msg,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-const msg = <Content>(role: string, content: Content, timestamp = 1_000, extra = {}) => ({
-  role,
-  content,
-  timestamp,
-  ...extra,
-});
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
-const required = (root: ParentNode, selector: string) =>
-  expectDefined(find(root, selector), selector);
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const pending = (id: string, runId: string, content: unknown) => ({
   id,
@@ -100,8 +94,44 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 }
 
 describe("chat transcript invalidation", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
+
+  it.each([
+    ["Home", "agent:main:main", undefined, 0],
+    ["another agent's Home", "agent:writer:home", undefined, 0],
+    ["global Home", "global", undefined, 0],
+    ["a side chat from Home", "agent:main:dashboard:side", "agent:main:main", 0],
+    ["another session", "agent:main:dashboard:task", undefined, 1],
+    ["a side chat from another session", "agent:main:dashboard:side", "agent:main:task", 1],
+  ])(
+    "shows attached context labels outside Home only: %s",
+    async (_, sessionKey, source, count) => {
+      const props = threadProps("pane-attached-context", sessionKey, [
+        {
+          role: "user",
+          content: "What is left here?",
+          timestamp: 1_000,
+          __openclaw: { workContext: { snapshot: { page: "chat", title: "Parser work" } } },
+        },
+      ]);
+      props.mainKey = "home";
+      const session = selectedSession(
+        props,
+        source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {},
+      );
+      props.transcriptMetadata = projectChatTranscriptMetadata(session);
+      const { container, rerender } = threadFixture(props);
+      const expectLabels = async () => {
+        rerender();
+        await waitForSolid(() => expect(container.textContent).toContain("What is left here?"));
+        expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
+      };
+      await expectLabels();
+      props.transcriptMetadata = undefined;
+      props.selectedSession = session;
+      await expectLabels();
+    },
+  );
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",
@@ -287,23 +317,25 @@ describe("chat transcript invalidation", () => {
     });
 
     it.each(["video", "image"])(
-      "keeps an openable gallery card when %s decoding fails",
+      "keeps inline playback and download available when %s decoding fails",
       async (stage) => {
         if (stage === "video") {
           vi.mocked(videoPoster.requestVideoPoster).mockResolvedValue(null);
         }
         await renderPreview();
-        const frame = find(container, ".chat-video-preview");
+        const frame = required(container, ".chat-video-preview");
         if (stage === "image") {
-          expectDefined(frame?.querySelector("img"), "loaded video poster").dispatchEvent(
+          expectDefined(frame.querySelector("img"), "loaded video poster").dispatchEvent(
             new Event("error"),
           );
           flush();
         }
-        expect(frame?.querySelector(".chat-assistant-attachment-card--compact")).toBeInstanceOf(
-          HTMLElement,
-        );
-        required(container, '.chat-video-preview button[aria-label^="Play:"]').click();
+        const play = required(frame, 'button[aria-label="Play: Recording.mp4"]');
+        const download = required(frame, 'a[aria-label="Download Recording.mp4"]');
+        expect(download.getAttribute("href")).toBe(videoUrl);
+        expect(download.getAttribute("download")).toBe("Recording.mp4");
+        expect(find(container, "openclaw-chat-video-player")).toBeNull();
+        play.click();
         await waitForSolid(() =>
           expect(find(container, "openclaw-chat-video-player")).not.toBeNull(),
         );
@@ -449,8 +481,9 @@ describe("chat transcript invalidation", () => {
     try {
       rerender();
       transcript.start();
-      await flushDeferredRowPrune();
-      const finalBubble = required(container, '[data-entry-id="settled-final"]');
+      const finalBubble = await waitForSolid(() =>
+        required(container, '[data-entry-id="settled-final"]'),
+      );
       const workToggle = expectDefined(
         finalBubble.closest(".chat-group")?.querySelector(".chat-work-group button"),
         "completed work disclosure",

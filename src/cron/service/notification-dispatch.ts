@@ -1,10 +1,11 @@
-/** Sends committed cron notifications through the live host and records delivery. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { retryAsync } from "../../infra/retry.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
-import type { CronFailureNotificationDelivery } from "../types.js";
+import { loadCronJobsStoreWithConfigJobsReadOnlyByKey } from "../store/read-only.js";
+import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -39,22 +40,12 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(
-      state,
-      notification.job,
-      notification.text,
-      notification.kind,
-      routing,
-    );
+    await enqueueCronNotification(state, notification, routing);
   } else {
     await transportFailureAlert(state, notification, routing);
   }
 }
 
-/**
- * Sends the failure notice to the agent in the conversation that owns the job. If that turn
- * cannot start, the plain alert goes to the job's route instead.
- */
 async function requestFailureRepair(
   state: CronServiceState,
   notification: Extract<CronNotificationIntent, { kind: "failure-repair" }>,
@@ -69,27 +60,60 @@ async function requestFailureRepair(
     notificationId: notification.job.state.lastFailureNotificationId,
     lifecycleGeneration: state.lifecycleGeneration,
   };
+  let accepted = false;
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    if (!notification.fallback) {
+      if (!accepted && notification.repairId) {
+        await recordFailureAlertOutcome(state, cycle, { rejectedRepairId: notification.repairId });
+      }
+      return;
+    }
+    let jobs = state.store?.jobs;
+    if (state.handedOver) {
+      const { store } = await locked(state, () =>
+        retryAsync(
+          () => loadCronJobsStoreWithConfigJobsReadOnlyByKey(state.deps.storeKey, state.deps.env),
+          { attempts: 2, minDelayMs: 0 },
+        ),
+      );
+      jobs = store.jobs;
+    }
+    const current = jobs?.find((candidate) => candidate.id === jobId)?.state;
+    if (
+      !current ||
+      current.lastFailureNotificationId !== cycle.notificationId ||
+      current.lastFailureAlertAtMs !== cycle.alertAtMs
+    ) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
     });
   };
-  if (!sessionKey || !cycle.notificationId || !state.deps.runCronFailureRepair) {
+  const repairId = notification.repairId ?? cycle.notificationId;
+  if (!sessionKey || !repairId || !state.deps.runCronFailureRepair) {
     await failed(new Error("Missing failure repair runner, owner session, or notice ID"));
     return;
   }
   void state.deps
     .runCronFailureRepair({
       jobId,
-      repairId: cycle.notificationId,
+      repairId,
+      onAccepted: () => {
+        accepted = true;
+      },
       timeoutMs: state.deps.failureRepairTimeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS,
       agentId: owner?.agentId,
       sessionKey,
       message: notification.text,
     })
-    .then(() => recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" }))
+    .then(async () => {
+      if (notification.fallback) {
+        await recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" });
+      }
+    })
     .catch(failed)
     .catch((err: unknown) =>
       state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair fallback failed"),
@@ -107,16 +131,17 @@ type FailureAlertCycle = {
 const FAILURE_ALERT_ERROR_MAX_LENGTH = 1_000;
 type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 
-/** Writes one settled transport fact while the exact alert cycle still owns the row. */
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
+  outcome: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"]["outcome"],
 ): Promise<FailureAlertRecordResult> {
+  const canSettle = () =>
+    state.handedOver || (!state.stopped && state.lifecycleGeneration === cycle.lifecycleGeneration);
   let ownsCycle: boolean | undefined;
   try {
     return await locked(state, async () => {
-      if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+      if (!canSettle()) {
         return "stale";
       }
       const context = captureOpenClawStateWorkerContext();
@@ -131,20 +156,23 @@ async function recordFailureAlertOutcome(
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
           notificationId: cycle.notificationId,
-          outcome: {
-            ...outcome,
-            error: outcome.error
-              ? truncateUtf16Safe(formatErrorMessage(outcome.error), FAILURE_ALERT_ERROR_MAX_LENGTH)
-              : undefined,
-          },
+          outcome:
+            "error" in outcome && outcome.error
+              ? {
+                  ...outcome,
+                  error: truncateUtf16Safe(
+                    formatErrorMessage(outcome.error),
+                    FAILURE_ALERT_ERROR_MAX_LENGTH,
+                  ),
+                }
+              : outcome,
         },
         assertCurrent() {
-          if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+          if (!canSettle()) {
             ownsCycle = false;
             throw new Error("Cron failure-alert owner retired");
           }
         },
-        // A replacement alert may race dispatch; the worker checks its persisted cycle.
         snapshot: {},
         publish(committed) {
           ownsCycle = committed.job !== undefined;
@@ -177,19 +205,10 @@ async function transportFailureAlert(
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
-    if (params.plainOnly) {
+    if (params.plainOnly && !params.hadPotentialSideEffects) {
       return;
     }
-    // No transport means no send whose outcome could be recorded: the alert
-    // goes straight to the in-app fallback queue and the intent stays
-    // "unknown", matching the pre-existing contract for transport-less setups.
-    await enqueueCronNotification(
-      state,
-      params.job,
-      params.payload.text ?? "",
-      "failure-alert",
-      routing,
-    );
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -212,18 +231,12 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          await enqueueCronNotification(
-            state,
-            params.job,
-            params.payload.text ?? "",
-            "failure-alert",
-            routing,
-            {
-              privateFallback:
-                params.route.target === "owner" || params.route.directPolicy === "block",
-            },
-          );
+        if (
+          (!params.plainOnly || params.hadPotentialSideEffects) &&
+          recordResult !== "stale" &&
+          outcome.status === "not-delivered"
+        ) {
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })

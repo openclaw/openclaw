@@ -1,4 +1,3 @@
-// Auth-choice grouping tests consume prepared flow results; real metadata selection is tested separately.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildAuthChoiceGroups,

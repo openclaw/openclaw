@@ -71,7 +71,6 @@ export function registerPendingRequesterAuthorityCases({
       });
       bindUnlinkedChannelRequester(params.ctx, () => true);
       await runPrepared(params);
-      // prepareReplyAgentTurn clones this projection before run admission.
       const sourceContext = { ...requireRunReplyAgentCall().followupRun.run };
       const source = new AbortController();
       const prepare = (runId: string) =>

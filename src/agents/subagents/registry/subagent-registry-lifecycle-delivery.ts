@@ -22,7 +22,10 @@ import type {
   SubagentLifecycleCommonContext,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRequesterRunCandidates,
+} from "./subagent-registry-memory.js";
 import { resolveYieldedRunContinuation } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
@@ -35,7 +38,6 @@ export const formatAnnounceDeliveryError = (delivery: SubagentAnnounceDeliveryRe
   const errors = [
     delivery.error,
     delivery.reason,
-    // A phase that only repeats the delivery error adds nothing; the parent chat shows this text.
     ...(delivery.phases ?? []).map((phase) =>
       phase.error && phase.error.trim() !== delivery.error?.trim()
         ? `${phase.phase}: ${phase.error}`
@@ -71,9 +73,10 @@ export const recordAnnounceDeliveryResult = (
       delivery.requesterVisibleFinalDelivered &&
       requesterTurnRunId
     ) {
-      const siblings = [...runs.values()].filter(
+      const siblings = [
+        ...getSubagentRequesterRunCandidates(runs, entry.requesterSessionKey),
+      ].filter(
         (sibling) =>
-          sibling.requesterSessionKey === entry.requesterSessionKey &&
           hasRequesterTurn(sibling, requesterTurnRunId) &&
           sibling.expectsCompletionMessage === true,
       );
@@ -86,7 +89,6 @@ export const recordAnnounceDeliveryResult = (
             (isSameSubagentRunOwner(sibling, entry) || sibling.delivery?.status === "delivered"),
         )
       ) {
-        // Bind final evidence before yielding; direct delivery is fenced once a yield is frozen.
         deliveryState.requesterVisibleFinal = {
           requesterTurnRunId,
           batchRunIds: siblings.map((sibling) => sibling.runId).toSorted(),
@@ -200,7 +202,6 @@ export const captureSubagentRunResult = async (
   }
   const isOwnerCurrent = () => {
     const current = getCurrentSubagentRunOwner(params.runs, entry);
-    // A yield pauses capture only while a continuation could still extend the transcript.
     return (
       current !== undefined &&
       (!isSubagentPausedByYield(current) ||
@@ -245,7 +246,6 @@ export const captureSubagentRunResult = async (
             waitForReply: entry.expectsCompletionMessage === true,
             outcome,
             ...(sessionTarget ? { sessionTarget } : {}),
-            // Only unreachable yielded collectors need a historical execution window.
             ...(entry.collect === true && isSubagentPausedByYield(entry)
               ? {
                   completedCollectorTurn: {

@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+} from "../../../agents/agent-runtime-id.js";
+import {
   listAgentEntries,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -9,6 +13,7 @@ import {
 } from "../../../agents/agent-scope.js";
 import { isCliRuntimeModelBackendForProvider } from "../../../agents/cli-backends.js";
 import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import { resolveAgentHarnessOwnerPluginIds } from "../../../agents/harness/runtime-plugin-load-plan.js";
 import { parseModelCatalogJson } from "../../../agents/model-catalog-json.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
@@ -50,20 +55,25 @@ function providerFromModelRef(ref: string): string | undefined {
   return normalizeProviderId(trimmed.slice(0, slash)) || undefined;
 }
 
-function collectPluginProviderIds(
-  cfg: OpenClawConfig,
-  options: RepairOptions,
-): { providerIds?: Set<string>; warnings: string[] } {
+function resolveRepairSnapshot(cfg: OpenClawConfig, options: RepairOptions) {
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const workspaceDir = defaultAgentId ? resolveAgentWorkspaceDir(cfg, defaultAgentId) : undefined;
-  const snapshot =
+  return (
     options.pluginMetadataSnapshot ??
     resolvePluginMetadataSnapshot({
       config: cfg,
       workspaceDir: workspaceDir ?? undefined,
       env: options.env ?? process.env,
       allowWorkspaceScopedCurrent: true,
-    });
+    })
+  );
+}
+
+function collectPluginProviderIds(
+  cfg: OpenClawConfig,
+  options: RepairOptions,
+): { providerIds?: Set<string>; snapshot?: PluginMetadataSnapshot; warnings: string[] } {
+  const snapshot = resolveRepairSnapshot(cfg, options);
   if (hasIncompletePluginDiscovery(snapshot.diagnostics)) {
     return {
       warnings: [
@@ -94,7 +104,7 @@ function collectPluginProviderIds(
       providerIds.add(providerId);
     }
   }
-  return { providerIds, warnings: [] };
+  return { providerIds, snapshot, warnings: [] };
 }
 
 function collectPersistedProviderIds(params: {
@@ -206,14 +216,12 @@ export function repairStaleAgentModelRefs(
   const configuredModels = asOptionalRecord(cfg.models);
   const replaceMode = configuredModels?.mode === "replace";
   const pluginProviders = replaceMode
-    ? { providerIds: new Set<string>(), warnings: [] }
+    ? { providerIds: new Set<string>(), snapshot: options.pluginMetadataSnapshot, warnings: [] }
     : collectPluginProviderIds(cfg, options);
   if (!pluginProviders.providerIds) {
     return { config: cfg, changes: [], warnings: pluginProviders.warnings };
   }
 
-  // Bundled core providers declare provider ownership in their plugin manifests,
-  // so the metadata snapshot is the canonical inventory for both core and plugins.
   const baseAvailableProviders = pluginProviders.providerIds;
   if (!replaceMode) {
     baseAvailableProviders.add(normalizeProviderId(DEFAULT_PROVIDER));
@@ -279,10 +287,33 @@ export function repairStaleAgentModelRefs(
       aggregation,
     );
   };
-  // Shared defaults must not pick up the compatibility agent's runtime overrides.
   const defaultRuntimeConfig: OpenClawConfig = {
     ...cfg,
     agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
+  };
+  const harnessAgentId = tryResolveDefaultAgentId(cfg);
+  let harnessSnapshot = pluginProviders.snapshot;
+  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) => {
+    if (
+      provider !== runtime &&
+      !isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime))
+    ) {
+      return false;
+    }
+    const snapshot = (harnessSnapshot ??= resolveRepairSnapshot(cfg, options));
+    return resolveAgentHarnessOwnerPluginIds({
+      runtime: provider,
+      provider,
+      config: cfg,
+      workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
+      metadataSnapshot: snapshot,
+    }).some(
+      (id) =>
+        runtime === provider ||
+        snapshot.plugins.some(
+          (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
+        ),
+    );
   };
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
@@ -295,9 +326,10 @@ export function repairStaleAgentModelRefs(
       modelId: splitTrailingAuthProfile(ref).model,
       agentId,
     }).policy?.id;
-    return runtime &&
+    return (runtime &&
       isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
-      isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })
+      isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
+      isPluginHarnessRuntime(runtime, provider)
       ? undefined
       : provider;
   };
@@ -312,7 +344,6 @@ export function repairStaleAgentModelRefs(
       return agent.id;
     }
     const agentAvailability = availabilityForAgent(agent.id);
-    // This stale override will be removed or replaced later in the same repair.
     return agentAvailability && makeStaleChecker(agentAvailability, agent.id)(explicitPrimary)
       ? agent.id
       : undefined;
@@ -360,7 +391,6 @@ export function repairStaleAgentModelRefs(
             : undefined
           : availableDefault;
         const fallbacks: unknown[] = Array.isArray(selector?.fallbacks) ? selector.fallbacks : [];
-        // No implicit model remains to fall back to, so a live fallback becomes the primary.
         replacement =
           fallbacks.find(
             (fallback): fallback is string => typeof fallback === "string" && !isStale(fallback),
@@ -386,7 +416,6 @@ export function repairStaleAgentModelRefs(
     }
     if (selector) {
       if (Array.isArray(selector.fallbacks)) {
-        // An empty array disables inherited fallbacks, including after stale refs are removed.
         const fallbacks: unknown[] = selector.fallbacks;
         const filtered = fallbacks.filter((ref) => {
           if (typeof ref !== "string") {

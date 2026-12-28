@@ -1,8 +1,3 @@
-/**
- * Compact references for active background bash sessions.
- * These references are surfaced in agent context so follow-up turns can
- * reconnect to prior long-running work.
- */
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import {
   compareProcessSessionStartOrder,
@@ -27,7 +22,6 @@ export type ActiveProcessSessionReference = {
   truncated: boolean;
 };
 
-/** List active background process sessions for one scope key, newest first. */
 export function listActiveProcessSessionReferences(params: {
   scopeKey?: string;
   exclude?: ProcessSession;

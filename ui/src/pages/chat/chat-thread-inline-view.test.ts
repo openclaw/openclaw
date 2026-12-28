@@ -1,10 +1,12 @@
 // @vitest-environment node
+
 import { expect, it } from "vitest";
 import type { PluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 const block = (id: string): PluginInlineViewBlock => ({
   type: "plugin_view",
@@ -75,9 +77,9 @@ it.each([false, true])(
       });
       const unfiltered = inlineRows(props);
       expect(unfiltered).toHaveLength(2);
-      expect(unfiltered.map(({ message }) => normalizeMessage(message).content[1])).toEqual([
-        block("Cafe\u0301-one"),
-        block("Café-two"),
+      expect(unfiltered.map(({ message }) => normalizeMessage(message).content)).toEqual([
+        [block("Cafe\u0301-one")],
+        [block("Café-two")],
       ]);
       for (const [searchOpen, searchQuery, indexes] of [
         [true, " SHOWING CAFÉ-ONE ", [0]],
@@ -87,7 +89,11 @@ it.each([false, true])(
         [true, "   ", [0, 1]],
         [false, "unrelated", [0, 1]],
       ] as const) {
-        const rows = inlineRows({ ...props, searchOpen, searchQuery });
+        const rows = inlineRows({
+          ...props,
+          searchOpen,
+          searchQuery: compileTranscriptSearch(searchQuery),
+        });
         expect(
           rows.map(({ message }) => extractTextCached(message)),
           source + ": " + searchQuery,

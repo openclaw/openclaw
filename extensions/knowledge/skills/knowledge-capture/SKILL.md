@@ -25,7 +25,7 @@ inferred when the text names exactly one entity page. It resolves subjects,
 reports exact repeats and never creates pages. Ordinary new saves, including
 after withdrawal, can omit `requestId`. To retry a save, pass its original ID and
 identical input. For exact recovery when a Code Mode cell runs again, retain
-the UUID outside the cell and pass it on each execution. [Save and retry behavior](https://github.com/openclaw/openclaw/pull/208849)
+the UUID outside the cell and pass it on each execution.
 
 ### Outcomes, not progress
 

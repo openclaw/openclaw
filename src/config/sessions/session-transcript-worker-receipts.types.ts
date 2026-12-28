@@ -1,5 +1,4 @@
 import type { ConversationDeliveryLookup } from "./conversation-delivery-store.types.js";
-import type { SessionGoalOperationLookup } from "./goals-operations.types.js";
 
 export type SessionPendingInputReceiptsWorkerInput = {
   kind: "session-pending-input-receipts";
@@ -16,10 +15,4 @@ export type ConversationDeliveryWorkerInput = {
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
   lookup: ConversationDeliveryLookup;
-};
-
-export type SessionGoalOperationReceiptWorkerInput = SessionGoalOperationLookup & {
-  kind: "goal-operation-receipt";
-  database: { agentId: string; path: string };
-  env: NodeJS.ProcessEnv;
 };

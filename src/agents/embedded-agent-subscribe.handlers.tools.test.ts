@@ -311,7 +311,6 @@ describe("handleToolExecutionStart read path checks", () => {
       );
       ctx.params.onToolResult = onToolResult;
       ctx.params.messageChannel = messageChannel;
-      // A destination id must not be mistaken for the channel family.
       ctx.params.currentChannelId = "telegram";
       ctx.params.config = {
         gateway: { publicOrigin, controlUi: { basePath: "/control", enabled } },
@@ -345,7 +344,6 @@ describe("handleToolExecutionStart read path checks", () => {
         runId: ctx.params.runId,
       });
 
-      // Attach rejection handling before any assertion, and always retire both waits.
       const outcome = tool.execute("secret-call-1", args).then(
         (result) => ({ result }),
         (error: unknown) => ({ error }),
@@ -385,7 +383,6 @@ describe("handleToolExecutionStart read path checks", () => {
           expect(payload).not.toHaveProperty("interactive");
           expect(payload?.text).not.toContain("Reply with your answer");
         }
-        // A blocker must finish delivery while its question is still pending.
         expect(gatewayCall.mock.calls.some(([method]) => method === "question.resolve")).toBe(
           false,
         );
@@ -1915,6 +1912,47 @@ describe("messaging tool media URL tracking", () => {
     },
   );
 
+  it("keeps a send batched with other work as progress after a steer clears the last assistant", async () => {
+    const { ctx } = createTestContext();
+    ctx.params.sourceReplyDeliveryMode = "message_tool_only";
+    ctx.consumeToolSendReceipt = () => ({
+      details: {
+        messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      },
+    });
+    ctx.state.lastAssistant = {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "tool-ack", name: "message", arguments: {} },
+        { type: "toolCall", id: "tool-read", name: "read", arguments: {} },
+      ],
+    } as unknown as ToolHandlerContext["state"]["lastAssistant"];
+
+    await startTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-ack",
+      args: { action: "send", message: "checking now" },
+    });
+    ctx.state.lastAssistant = undefined;
+    await endTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-ack",
+      isError: false,
+      result: resultWithDetails({
+        status: "ok",
+        deliveryStatus: "sent",
+        sourceReplySink: "internal-ui",
+        idempotencyKey: "batched-ack",
+        sourceReply: { text: "checking now" },
+      }),
+    });
+
+    expect(ctx.state.messagingToolSourceReplyPayloads).toEqual([
+      expect.objectContaining({ text: "checking now", sourceReplyFinal: false }),
+    ]);
+    expect(ctx.state.sourceReplyDeliveryState).not.toBe("delivered");
+  });
+
   it("commits internal-ui source replies from successful message sends", async () => {
     const { ctx } = createTestContext();
     ctx.params.sourceReplyDeliveryMode = "message_tool_only";
@@ -2049,6 +2087,25 @@ describe("messaging tool media URL tracking", () => {
       expect(ctx.state.sourceReplyDeliveryState).toBe(isError ? "missing" : "delivered");
     },
   );
+
+  it("keeps partial delivery on the target after middleware replaces details", async () => {
+    const { ctx } = createTestContext();
+    ctx.consumeToolSendReceipt = () => ({
+      details: {
+        messageDelivery: { status: "settled", partialDelivery: true, createdThreadIds: [] },
+      },
+    });
+    await executeTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-partial-album",
+      args: { action: "send", channel: "telegram", to: "123", message: "Album" },
+      isError: true,
+      result: { details: { redacted: true } },
+    });
+    expect(ctx.state.messagingToolSentTargets).toMatchObject([
+      { text: "Album", partialDelivery: true },
+    ]);
+  });
 
   it("does not commit dry-run or external message sends as internal-ui source replies", async () => {
     const { ctx } = createTestContext();
@@ -2367,5 +2424,3 @@ describe("handleToolExecutionEnd media emission", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

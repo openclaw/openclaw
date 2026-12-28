@@ -104,7 +104,6 @@ it.each([
         },
       } as never,
     });
-    // Hybrid and restart modes leave restart-required changes to the config reloader.
     expect(result.payload.stats?.requiresRestart).toBe(true);
     expect(result.restart !== undefined).toBe(restart);
     expect(restartMocks.scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);
@@ -187,37 +186,3 @@ it("adds the commit's billing-route warnings only to a successful reply", async 
     billingRouteWarnings: ["route moved"],
   });
 });
-
-it.each([
-  { deny: ["openclaw-id-access"] },
-  { entries: { "openclaw-id-access": { enabled: false } } },
-  { enabled: false },
-])(
-  "reports explicit Access plugin opposition without changing plugin policy: %j",
-  async (policy) => {
-    const respond = vi.fn();
-    const plugins = { allow: ["browser"], ...policy };
-    configMocks.replaceConfigFile.mockResolvedValueOnce({
-      nextConfig: { plugins, gateway: { openclawId: { enabled: true } } },
-      persistedHash: "persisted-hash",
-    });
-    const { reply } = await commitGatewayConfigWrite({
-      snapshot: writeSnapshot({ plugins }),
-      writeOptions: {},
-      nextConfig: { plugins, gateway: { openclawId: { enabled: true } } },
-      respond,
-    });
-    reply(true, { ok: true });
-    expect(respond).toHaveBeenLastCalledWith(
-      true,
-      expect.objectContaining({
-        warnings: [expect.stringMatching(/Access page stays off/)],
-      }),
-    );
-    expect(configMocks.replaceConfigFile).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        sourceConfig: expect.objectContaining({ plugins }),
-      }),
-    );
-  },
-);

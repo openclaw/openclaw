@@ -25,7 +25,6 @@ export type NativeReferenceProgress = { pluginId: string; completed: number };
 export const nativeReferenceProgress = channel("openclaw.plugin-native-reference");
 let verifiedMembers = 0;
 
-/** A hardlink or copy needs the owner's complete-directory check before exposing the generation. */
 export function linkPluginNativeReference(
   source: string,
   target: string,
@@ -74,7 +73,6 @@ function resolveNativeHost(filename: string): string | undefined {
   return undefined;
 }
 
-/** Verdicts belong to one capture; replacement namespaces and placements must be admitted again. */
 export function createPluginNativeReferenceValidator(boundary: string, pluginId: string) {
   const admitted = new WeakMap<
     PluginNativeNamespaceFact,
@@ -98,7 +96,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
           admitted.set(namespace, verdict);
         }
         const admittedMembers = verdict.members;
-        // Hardlinks and copies keep bytes but not realpath parents; require a coherent directory.
         nativeReferenceProgress.publish({
           pluginId,
           completed: verifiedMembers,
@@ -108,7 +105,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
             continue;
           }
           const memberPath = path.join(path.dirname(target), path.relative(directory, name || "."));
-          // Parent and child native directories can cover the same member at the same placement.
           const memberKey = `${name}\0${memberPath}`;
           if (admittedMembers.has(memberKey)) {
             continue;
@@ -162,7 +158,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
   };
 }
 
-/** The caller has selected this exact recovery-map entry; symlinks and hardlinks retain its inode. */
 export function admitPluginNativeRecoveryReference(
   canonical: string,
   fact: PluginNativeArtifactFact,

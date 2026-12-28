@@ -7,8 +7,6 @@ import {
 
 export function messagesMatchForIdempotentReplay(stored: unknown, candidate: unknown): boolean {
   const storedDelivery = isRecord(stored) ? stored.openclawDelivery : undefined;
-  // Shipped core and SDK mirrors did not retain URLs. Compare their original representation
-  // without rewriting accepted bytes; an explicit mediaUrls field stays strict.
   const legacyMediaMirror =
     isRecord(stored) &&
     isOpenClawDeliveryMirrorAssistantMessage(stored) &&

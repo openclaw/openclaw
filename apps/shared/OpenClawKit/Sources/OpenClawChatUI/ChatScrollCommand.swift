@@ -19,33 +19,36 @@ func chatReaderInitialRestorePolicy() -> ChatReaderInitialRestorePolicy {
     #endif
 }
 
-func chatReaderUserTransition(
+func chatReaderUserTransition<IDs: BidirectionalCollection<UUID>>(
     previousID: UUID?,
-    visibleIDs: [UUID]) -> ChatReaderUserTransition
+    visibleIDs: IDs,
+    startsTurn: (IDs.Index) -> Bool = { _ in true }) -> ChatReaderUserTransition
 {
-    let latestID = visibleIDs.last
-    if let previousID, !visibleIDs.contains(previousID) {
+    guard let latest = visibleIDs.indices.last(where: startsTurn) else {
+        return previousID == nil ? .unchanged : .removed(latestRemainingID: nil)
+    }
+    let latestID = visibleIDs[latest]
+    guard previousID != latestID else { return .unchanged }
+    if let previousID,
+       !visibleIDs.indices[..<latest].reversed().contains(where: { visibleIDs[$0] == previousID && startsTurn($0) })
+    {
         return .removed(latestRemainingID: latestID)
     }
-    if let latestID, latestID != previousID {
-        return .added(latestID)
-    }
-    return .unchanged
+    return .added(latestID)
 }
 
 func chatReaderHasNewerContent(
     after messageID: UUID,
-    visibleIDs: [UUID],
+    visibleIDs: some BidirectionalCollection<UUID>,
     hasTransientContent: Bool) -> Bool
 {
-    guard let messageIndex = visibleIDs.firstIndex(of: messageID) else { return false }
-    return messageIndex < visibleIDs.index(before: visibleIDs.endIndex) || hasTransientContent
+    visibleIDs.indices.dropLast(hasTransientContent ? 0 : 1).reversed().contains { visibleIDs[$0] == messageID }
 }
 
 /// `hasNewerContentBelow` is derived structurally (a later message or streaming text exists),
 /// which is true from the first Writing tick of a turn even when the whole transcript is on
 /// screen. Gating on the live-edge geometry keeps the jump affordance hidden until content is
-/// actually below the viewport; without it the button flashes during every reply (#108693).
+/// actually below the viewport; without it the button flashes during every reply.
 func chatReaderShowsJumpToLatest(
     hasNewerContentBelow: Bool,
     isAtLiveEdge: Bool,
@@ -82,6 +85,31 @@ final class ChatScrollFollowState {
     #if os(iOS)
     /// The iOS transcript's only offset writer. It owns the mode; reads here are not observed.
     @ObservationIgnored let readingPosition = ChatReadingPosition()
+    @ObservationIgnored private var pinnedHistoryStorage: ChatReaderHistorySnapshot?
+
+    var pinnedHistory: ChatReaderHistorySnapshot? {
+        guard let pinnedHistoryStorage else { return nil }
+        self.access(keyPath: \.pinnedHistory)
+        return pinnedHistoryStorage
+    }
+
+    func pinHistory(from model: OpenClawChatViewModel, refreshing: Bool = false) {
+        guard !model.isShowingCachedTranscript else { return }
+        let revision = model.readerHistoryDeletionRevision
+        guard refreshing || self.pinnedHistoryStorage?.deletionRevision != revision else { return }
+        let snapshot = ChatReaderHistorySnapshot(messages: model.transcriptMessages, deletionRevision: revision)
+        if self.pinnedHistoryStorage == nil {
+            self.pinnedHistoryStorage = snapshot
+        } else {
+            self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = snapshot }
+        }
+    }
+
+    func releaseHistory() {
+        guard self.pinnedHistoryStorage != nil else { return }
+        self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = nil }
+    }
+
     var followTarget: ScrollFollowTarget? {
         get { self.readingPosition.mode }
         set { self.readingPosition.setMode(newValue) }

@@ -12,6 +12,7 @@ import { createSessionActorMemoryTranscript } from "./session-actor-memory-trans
 import { isReadableSessionMessage } from "./session-entry-codec.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { appendSessionPriorWorkspaceCopies } from "./session-prior-workspace-boundary.js";
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
@@ -21,7 +22,6 @@ import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
 
 type Scope = SessionMetadataOperations["session.metadata.append"]["input"]["scope"];
 
-/** Metadata participates in the actor's working copy and commits with its other domains. */
 export function createSessionActorMemoryMetadata(context: SessionActorMemoryStorageContext) {
   const { state, agentId, path } = context;
   const events = createSessionActorMemoryEvents(context);
@@ -273,7 +273,6 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
               throw new Error("Transcript rewrite produced an invalid message");
             }
             entry.message = appended.result.message;
-            // The returned view must match the stored row for later source comparisons.
             entry.supersedesEntryId = source.id;
             if (
               state.pendingInputs.size &&
@@ -349,6 +348,13 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
           }),
         };
         const before = events.version();
+        if (
+          prepared.expectedVersion &&
+          (before.generation !== prepared.expectedVersion.generation ||
+            (prepared.appendIntent === "active-branch" && event.parentId !== events.parent({})))
+        ) {
+          throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+        }
         if (
           !events.appendRaw(event, { expectedMutationAt: prepared.expectedMutationAt }).appended
         ) {

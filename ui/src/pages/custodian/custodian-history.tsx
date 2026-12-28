@@ -1,5 +1,5 @@
 import type { SystemChangeEntry } from "@openclaw/gateway-protocol";
-import { createMemo, For, isPending, latest, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { RetryAction, SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
@@ -62,15 +62,13 @@ export type HistorySnapshot = {
 };
 
 export function CustodianChangeHistory(props: {
-  request: { reset: boolean; result: Promise<HistorySnapshot> } | null;
-  previous: HistorySnapshot;
+  snapshot: HistorySnapshot;
+  loading: "reset" | "more" | null;
+  canLoad: boolean;
   onLoad: (reset: boolean) => void;
 }) {
-  const read = createMemo(() => props.request?.result ?? props.previous, {
-    loadingValue: undefined,
-  });
-  const snapshot = () => latest(read) ?? props.previous;
-  const pending = () => latest(read) === undefined || isPending(read);
+  const snapshot = () => props.snapshot;
+  const pending = () => props.loading !== null;
   const initialLoading = () =>
     pending() && !snapshot().entries.length && (!snapshot().loaded || Boolean(snapshot().error));
   return (
@@ -87,7 +85,11 @@ export function CustodianChangeHistory(props: {
         {(error) => (
           <div class="custodian__history-error" role="alert">
             <span>{formatUiError(error())}</span>
-            <RetryAction type="button" onRetry={() => props.onLoad(true)} />
+            <RetryAction
+              type="button"
+              disabled={!props.canLoad}
+              onRetry={() => props.onLoad(true)}
+            />
           </div>
         )}
       </Show>
@@ -112,11 +114,11 @@ export function CustodianChangeHistory(props: {
         <button
           class="btn btn--ghost custodian__history-more"
           type="button"
-          disabled={pending()}
+          disabled={pending() || !props.canLoad}
           onClick={() => props.onLoad(false)}
         >
           {t(
-            pending() && props.request?.reset === false
+            props.loading === "more"
               ? "custodian.history.loadingMore"
               : "custodian.history.loadMore",
           )}

@@ -312,7 +312,6 @@ describe("rich message plan wiring", () => {
     ["A&#10; &#10; &#10;B", "A\n \n \nB", "\n\n"],
     ["A&#10; &#10;&#9;&#10;B", "A\n \n\t\nB", "\n\n"],
   ])("preserves the parsed paragraph separator in %j", (markdown, parsedText, paragraphBreak) => {
-    // Raw blank lines normalize; decoded entities can retain additional rows.
     expect(markdownToIRWithMeta(markdown).ir.text).toBe(parsedText);
     const [page] = pagesFor(markdown);
     expect(page?.richMessage?.blocks).toEqual([paragraph("A"), paragraph([paragraphBreak, "B"])]);
@@ -341,8 +340,6 @@ describe("rich message plan wiring", () => {
     for (const plan of plans) {
       const original = structuredClone(plan.richMessage.blocks);
       const chunks = splitTelegramRichMessageTextChunks({ plan, textLimit: 2 });
-      // Diagnostic: the synthesized gap currently starts page two. Its client
-      // rendering is unverified; a generic trim would also erase native content.
       expect(chunks.map((chunk) => chunk.plainText)).toEqual(["A", "\nB", "C"]);
       expect(chunks.slice(1).map((chunk) => chunk.richMessage.blocks)).toEqual([
         [paragraph(["\n", styledLink("B")])],
@@ -417,7 +414,6 @@ describe("rich message plan wiring", () => {
   });
 
   it("applies the document-level skip flag to every chunk", () => {
-    // The later email disables detection document-wide, protecting README.md in earlier chunks.
     const chunks = pagesFor(
       `see README.md for details\n\n${"filler ".repeat(20)}\n\nping owner@example.com`,
       80,

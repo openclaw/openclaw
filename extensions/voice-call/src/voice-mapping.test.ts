@@ -1,4 +1,3 @@
-// Voice Call tests cover voice mapping plugin behavior.
 import { describe, expect, it } from "vitest";
 import { escapeXml, mapVoiceToPolly } from "./voice-mapping.js";
 

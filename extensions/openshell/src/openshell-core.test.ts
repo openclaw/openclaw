@@ -1,4 +1,3 @@
-// Openshell tests cover openshell core plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -30,6 +29,7 @@ import {
 import {
   createOpenShellBackendSandboxConfig,
   createOpenShellRuntimeEntryFixture,
+  trustedOpenShellRuntimeOutput,
 } from "./openshell.test-support.js";
 
 describe("openshell cli helpers", () => {
@@ -150,6 +150,7 @@ describe("openshell backend manager", () => {
 
   it("builds deterministic OpenShell-compatible sandbox names", async () => {
     const factory = createOpenShellSandboxBackendFactory({
+      config: {},
       pluginConfig: resolveOpenShellPluginConfig({ command: "openshell" }),
     });
     const createBackend = async (scopeKey: string, registeredRuntimeIds?: readonly string[]) =>
@@ -197,6 +198,7 @@ describe("openshell backend manager", () => {
       stderr: "sandbox not found",
     });
     const factory = createOpenShellSandboxBackendFactory({
+      config: {},
       pluginConfig: resolveOpenShellPluginConfig({ command: "openshell", mode: "remote" }),
     });
     const backend = await factory({
@@ -241,14 +243,14 @@ describe("openshell backend manager", () => {
   );
 
   it.each<[string, string, string | undefined]>([
-    ["Ready", JSON.stringify({ phase: "Ready" }), undefined],
-    ["Error", JSON.stringify({ phase: "Error" }), 'OpenShell reports phase "Error".'],
-    ["missing phase", "{}", "OpenShell did not report a lifecycle phase for this sandbox."],
+    ["Ready", trustedOpenShellRuntimeOutput(), undefined],
+    ["Error", trustedOpenShellRuntimeOutput("Error"), 'OpenShell reports phase "Error".'],
     [
-      "malformed detail",
-      "not json",
+      "missing phase",
+      trustedOpenShellRuntimeOutput(""),
       "OpenShell did not report a lifecycle phase for this sandbox.",
     ],
+    ["malformed detail", "not json", "has no verified creation-source provenance"],
   ])(
     "checks a registered legacy sandbox lifecycle from get: %s",
     async (_name, stdout, message) => {
@@ -260,6 +262,7 @@ describe("openshell backend manager", () => {
         stderr: Buffer.alloc(0),
       });
       const factory = createOpenShellSandboxBackendFactory({
+        config: {},
         pluginConfig: resolveOpenShellPluginConfig({ command: "openshell", mode: "remote" }),
       });
       const backend = await factory({
@@ -304,7 +307,11 @@ describe("openshell backend manager", () => {
       await fs.mkdir(materializedDir, { recursive: true });
       await fs.writeFile(path.join(materializedDir, "stale.txt"), "stale", "utf8");
       await fs.writeFile(path.join(skillsWorkspaceDir, "SKILL.md"), "# Skill\n", "utf8");
-      cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
 
       const backend = await createOpenShellBackendFixture({
         workspaceDir,
@@ -341,7 +348,11 @@ describe("openshell backend manager", () => {
       const outsideDir = outsideWorkspace.dir;
       await fs.symlink(outsideDir, path.join(sandboxMocks.remoteRoot, ".openclaw"));
       await fs.writeFile(path.join(skillsWorkspaceDir, "SKILL.md"), "# Skill\n", "utf8");
-      cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
 
       const backend = await createOpenShellBackendFixture({
         workspaceDir,
@@ -362,7 +373,7 @@ describe("openshell backend manager", () => {
   it("checks runtime status with config override from OpenClaw config", async () => {
     cliMocks.runOpenShellCli.mockResolvedValue({
       code: 0,
-      stdout: JSON.stringify({ phase: "Ready" }),
+      stdout: trustedOpenShellRuntimeOutput(),
       stderr: "",
     });
 
@@ -411,7 +422,7 @@ describe("openshell backend manager", () => {
   it("does not report a provisioning OpenShell runtime as running", async () => {
     cliMocks.runOpenShellCli.mockResolvedValue({
       code: 0,
-      stdout: JSON.stringify({ phase: "Provisioning" }),
+      stdout: trustedOpenShellRuntimeOutput("Provisioning"),
       stderr: "",
     });
     const manager = createOpenShellSandboxBackendManager({
@@ -534,7 +545,11 @@ describe("openshell backend manager", () => {
       await using agentRemote = await createOpenShellTestWorkspace("env-agent");
       sandboxMocks.remoteRoot = remote.dir;
       sandboxMocks.remoteAgentRoot = agentRemote.dir;
-      cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
       const sshCommand = await makeExecutable({
         name: "ssh-refuse",
         script: ["#!/bin/sh", `printf 'unexpected launch\\n' >> "__LOG__"`, "exit 91"].join("\n"),
@@ -593,7 +608,11 @@ describe("openshell backend manager", () => {
 
   it("stages exec environment outside SSH argv and cleans completed execs before session disposal", async () => {
     const sentinel = "synthetic-openshell-env-value";
-    cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
     sandboxMocks.runSshSandboxCommand.mockResolvedValueOnce({
       stdout: Buffer.from("1\n"),
       stderr: Buffer.alloc(0),
@@ -643,7 +662,11 @@ describe("openshell backend manager", () => {
   });
 
   it("disposes the OpenShell SSH session when secure exec staging fails", async () => {
-    cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
     sandboxMocks.runSshSandboxCommand.mockResolvedValueOnce({
       stdout: Buffer.from("1\n"),
       stderr: Buffer.alloc(0),
@@ -678,7 +701,7 @@ describe("openshell backend manager", () => {
         await fs.mkdir(path.join(tmpDir, ".openclaw"), { recursive: true });
         await fs.writeFile(path.join(tmpDir, ".openclaw", "sandbox-skills"), "poison", "utf8");
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
     });
 
     const backend = await createOpenShellBackendFixture({ workspaceDir, mode: "mirror" });
@@ -691,6 +714,55 @@ describe("openshell backend manager", () => {
     await expectPathMissing(path.join(workspaceDir, ".openclaw", "sandbox-skills"));
   });
 
+  it.each(["file", "symlink"] as const)(
+    "restores materialized skills on the next mirror exec after guest replacement with %s",
+    async (replacement) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      await using skills = await createOpenShellTestWorkspace("skills");
+      await using remote = await createOpenShellTestWorkspace("remote");
+      await using remoteAgent = await createOpenShellTestWorkspace("agent-remote");
+      await using outside = await createOpenShellTestWorkspace("outside");
+      await fs.writeFile(path.join(outside.dir, "sentinel"), "preserve");
+      sandboxMocks.remoteRoot = remote.dir;
+      sandboxMocks.remoteAgentRoot = remoteAgent.dir;
+      await fs.writeFile(path.join(skills.dir, "SKILL.md"), "# Skill\n");
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+        if (args[0] === "sandbox" && args[1] === "download") {
+          await fs.cp(remote.dir, expectDefined(args[4], "OpenShell download destination"), {
+            recursive: true,
+          });
+        }
+        return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        skillsWorkspaceDir: skills.dir,
+        mode: "mirror",
+      });
+      const execute = () => backend.buildExecSpec({ command: "true", env: {}, usePty: false });
+      const finish = (token: unknown) =>
+        backend.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token });
+      const first = await execute();
+      const materialized = path.join(remote.dir, ".openclaw", "sandbox-skills");
+      await fs.rm(materialized, { recursive: true });
+      if (replacement === "symlink") {
+        await fs.symlink(outside.dir, materialized, "dir");
+      } else {
+        await fs.writeFile(materialized, "guest replacement");
+      }
+      await finish(first.finalizeToken);
+      await expectPathMissing(path.join(workspace.dir, ".openclaw", "sandbox-skills"));
+      const second = await execute();
+      try {
+        expect((await fs.lstat(materialized)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(outside.dir, "sentinel"), "utf8")).toBe("preserve");
+        expect(await fs.readdir(outside.dir)).toEqual(["sentinel"]);
+      } finally {
+        await finish(second.finalizeToken);
+      }
+    },
+  );
+
   it("keeps a local shadow when the downloaded parent is a file", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const shadow = ".openclaw/sandbox-skills/user-note";
@@ -702,7 +774,7 @@ describe("openshell backend manager", () => {
           ordinary: "remote",
         });
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
     });
     const backend = await createOpenShellBackendFixture({
       workspaceDir: workspace.dir,
@@ -805,7 +877,11 @@ describe("openshell fs bridges", () => {
       const workspaceDir = workspace.dir;
       sandboxMocks.remoteRoot = workspaceDir;
       sandboxMocks.remoteAgentRoot = workspaceDir;
-      cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
       const backend = await createOpenShellBackendFixture({ workspaceDir, mode });
       const sandbox = createSandboxTestContext({
         overrides: {
@@ -840,6 +916,13 @@ describe("openshell fs bridges", () => {
         return;
       }
 
+      let uploadedText: string | undefined;
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+        if (args[1] === "upload" && args.at(-1) === "/sandbox/owner.txt") {
+          uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+        }
+        return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      });
       await bridge.writeFile({ filePath: "owner.txt", data: "owner" });
       await expect(fs.readFile(path.join(workspaceDir, "owner.txt"), "utf8")).resolves.toBe(
         "owner",
@@ -852,11 +935,12 @@ describe("openshell fs bridges", () => {
             "upload",
             "--no-git-ignore",
             backend.runtimeId,
-            path.join(workspaceDir, "owner.txt"),
+            expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/owner\.txt$/),
             "/sandbox/owner.txt",
           ],
         }),
       );
+      expect(uploadedText).toBe("owner");
     },
   );
 
@@ -879,7 +963,11 @@ describe("openshell fs bridges", () => {
       await fs.symlink(outsideDir, path.join(remoteRoot, "alias"));
       sandboxMocks.remoteRoot = remoteRoot;
       sandboxMocks.remoteAgentRoot = remoteAgentRoot;
-      cliMocks.runOpenShellCli.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
       const backend = await createOpenShellBackendFixture({
         workspaceDir: hostRoot,
         mode: "mirror",

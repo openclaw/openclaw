@@ -1,6 +1,6 @@
-// Synthetic syscall delay. Inject only into disposable proof processes.
-// macOS: cc -dynamiclib -o delay.dylib scripts/perf/bulk-unlink-delay.c
-// Linux: cc -shared -fPIC -o delay.so scripts/perf/bulk-unlink-delay.c -ldl
+
+
+
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>

@@ -37,9 +37,7 @@ export function resolveChannelGatewayAccountId(
     return explicit;
   }
   const channelId = params.plugin.id;
-  // Explicit account controls must not inspect unrelated configured accounts.
   const runtime = getRuntimeSnapshot?.();
-  // Paused controls use recorded selection without entering a quiesced plugin.
   if (runtime?.reloadingChannels?.has(channelId)) {
     return (
       runtime.reloadingChannels.get(channelId) ||
@@ -47,7 +45,6 @@ export function resolveChannelGatewayAccountId(
       DEFAULT_ACCOUNT_ID
     );
   }
-  // Outside reload, preserve setup's default-account precedence.
   return (
     params.plugin.config.defaultAccountId?.(params.cfg) ||
     params.plugin.config.listAccountIds(params.cfg)[0] ||
@@ -90,7 +87,6 @@ export async function logoutChannelAccount(
     }
   };
   assertCurrent();
-  // Credential removal uses current config rather than a paused runtime's older inventory.
   const resolvedAccountId = resolveChannelGatewayAccountId(params);
   const account = await resolveChannelAccount({
     plugin: params.plugin,
@@ -98,8 +94,6 @@ export async function logoutChannelAccount(
     accountId: resolvedAccountId,
   });
   assertCurrent();
-  // Stop the runtime before clearing channel-owned auth so no active watcher can
-  // immediately reconnect with credentials the user is trying to remove.
   await params.context.stopChannel(params.channelId, resolvedAccountId);
   assertCurrent();
   const result = await params.plugin.gateway?.logoutAccount?.({
@@ -114,7 +108,6 @@ export async function logoutChannelAccount(
   }
   const cleared = result.cleared;
   const loggedOut = typeof result.loggedOut === "boolean" ? result.loggedOut : cleared;
-  // Logout may publish new config; its completed result must not mark a replacement runtime.
   if (loggedOut && isRuntimeCurrent()) {
     params.context.markChannelLoggedOut(params.channelId, true, resolvedAccountId);
   }

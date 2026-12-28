@@ -4,6 +4,24 @@ import XCTest
 @testable import OpenClaw
 
 final class NativeToolSettingsModelsTests: XCTestCase {
+    func testCatalogSearchSkipsBlankQueriesAndChecksEachNameOnceOtherwise() {
+        let names = ["Notes", "Café", "Café au lait"]
+        var reads = 0
+        func name(_ item: String) -> String {
+            reads += 1
+            return item
+        }
+        for query in ["", "  \t\n"] {
+            XCTAssertEqual(NativeToolSearch(query: query).filter(names, name: name), names)
+            XCTAssertEqual(reads, 0)
+        }
+        XCTAssertEqual(NativeToolSearch(query: " missing ").filter(names, name: name), [])
+        XCTAssertEqual(reads, names.count)
+        reads = 0
+        XCTAssertEqual(NativeToolSearch(query: " cafe ").filter(names, name: name), ["Café", "Café au lait"])
+        XCTAssertEqual(reads, names.count)
+    }
+
     func testPluginsGroupByStateWithAttentionFirst() throws {
         let plugins = try Self.plugins([
             ["id": "anthropic", "enabled": true, "state": "enabled", "runtime": ["state": "active"]],
@@ -20,6 +38,25 @@ final class NativeToolSettingsModelsTests: XCTestCase {
         XCTAssertEqual(NativeToolStatus.plugin(plugins[3]).tone, .warning)
         XCTAssertEqual(NativeToolStatus.plugin(plugins[4]).tone, .failure)
         XCTAssertEqual(NativeToolSection<NativeInstalledPlugin>.plugins(Array(plugins[0...1])).map(\.id), ["enabled"])
+    }
+
+    func testMCPArtworkRequiresOneEnabledOwnerFromTheGateway() throws {
+        let plugins = try Self.plugins([
+            ["id": "tasks", "enabled": true, "state": "enabled"],
+            [
+                "id": "owner",
+                "enabled": true,
+                "state": "enabled",
+                "mcpAuth": [["serverName": "tracker"], ["serverName": "shared"]],
+            ],
+            ["id": "other", "enabled": true, "state": "enabled", "mcpAuth": [["serverName": "shared"]]],
+            ["id": "disabled", "enabled": false, "state": "disabled", "mcpAuth": [["serverName": "old"]]],
+        ])
+        let inventory = NativeInstalledPluginsReport(plugins: plugins, mutationAllowed: false)
+        XCTAssertEqual(inventory.mcpPluginID(for: "tracker"), "owner")
+        XCTAssertNil(inventory.mcpPluginID(for: "shared"))
+        XCTAssertNil(inventory.mcpPluginID(for: "old"))
+        XCTAssertNil(inventory.mcpPluginID(for: "tasks"))
     }
 
     func testSkillsPutUnavailableLast() throws {

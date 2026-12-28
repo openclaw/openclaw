@@ -157,7 +157,6 @@ function validateGoogleChatServiceAccountCredentials(
 }
 
 function sanitizeCredentialFileReadError(error: unknown): Error {
-  // Filesystem messages and causes can contain the private credential path.
   return new Error(
     extractErrorCode(error) === "too-large"
       ? `Google Chat service account file exceeds ${MAX_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE_BYTES} bytes.`
@@ -204,9 +203,7 @@ async function readCredentialsFile(filePath: string): Promise<Record<string, unk
     }
     return parsed;
   } finally {
-    await handle.close().catch(() => {
-      // Closing this read-only descriptor cannot change the credential read outcome.
-    });
+    await handle.close().catch(() => {});
   }
 }
 
@@ -243,7 +240,6 @@ function resolveGoogleAuthDispatcherPolicy(
       ? googleAuthInit.agent(requestUrl)
       : googleAuthInit.agent;
   const tlsOptions = resolveGoogleAuthTlsOptions(googleAuthInit, agent);
-  // Gaxios has already applied proxy/noProxy/environment policy before invoking this fetch hook.
   if (hasProxyAgentShape(agent)) {
     return {
       dispatcherPolicy: {
@@ -286,8 +282,6 @@ async function googleAuthFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       statusText: response.statusText,
     });
   } finally {
-    // The reader releases its lock before cancellation. Capture tees can
-    // retain cancellation until dispatcher release, so do not await it.
     void response.body?.cancel().catch(() => undefined);
     await release();
   }

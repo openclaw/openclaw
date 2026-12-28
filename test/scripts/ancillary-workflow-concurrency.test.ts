@@ -2,7 +2,6 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { runBarnacleAutoResponse } from "../../scripts/github/barnacle-auto-response.mjs";
-import { evaluatePullRequestContext } from "../../scripts/github/real-behavior-proof-policy.mjs";
 import { readWorkflow as readWorkflowDocument } from "./ci-workflow.test-support.js";
 
 type ManualPolicy =
@@ -214,8 +213,6 @@ function expectRejected(run: Admission) {
   expect(Object.values(run.eligibility.jobs).every((eligible) => !eligible)).toBe(true);
 }
 
-// Evaluate the fixtures' Actions subset; missing properties are empty strings.
-// Fixtures avoid JS/Actions coercion differences; admission folds group case.
 function expression(source: string, context: Record<string, unknown>): unknown {
   return runInNewContext(
     source.replace(
@@ -294,7 +291,6 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
           steps[step.id] = { ...steps[step.id], outputs };
         }
         if (step.uses === "./.github/actions/detect-scheduled-changes") {
-          // Admission ordering uses changed inputs; the cost suite owns proof-reuse decisions.
           outputs.changed = "true";
         }
         if (!step.with?.script) {
@@ -314,11 +310,14 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
           exec: {
             getExecOutput: async (command: string, args: string[]) => {
               expect(command).toBe("git");
-              expect(args.filter((arg) => arg !== "--no-renames").slice(0, 5)).toEqual(
-                "diff --quiet HEAD^1 HEAD --".split(" "),
-              );
+              const comparison =
+                workflow.name === "macOS Periphery Dead Code"
+                  ? "diff-tree -r --quiet --no-renames"
+                  : "diff --quiet --no-renames";
+              const prefix = `${comparison} HEAD^1 HEAD --`.split(" ");
+              expect(args.slice(0, prefix.length)).toEqual(prefix);
               diffCalls++;
-              return { exitCode: 1 }; // A scoped change; path selection has its own suite.
+              return { exitCode: 1 };
             },
           },
         });
@@ -339,7 +338,6 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
   return { jobs, diffCalls, checkouts };
 }
 
-// Observe the workflow-owned inputs to GitHub admission; GitHub owns queue scheduling.
 async function admission(workflow: Workflow, github: Github, vars: Record<string, string> = {}) {
   expect(subscribes(workflow, github), `${workflow.name}: ${github.event_name}`).toBe(true);
   const eligibility = await eligibleJobs(workflow, github, vars);
@@ -555,45 +553,6 @@ describe("Labeler admission", () => {
     expect([first.cancel, other.cancel, edited.cancel]).toEqual([true, true, true]);
     expectUseful(first, other, edited);
     expect(Object.values(body.eligibility.jobs).every((eligible) => !eligible)).toBe(true);
-  });
-});
-
-describe("PR context admission", () => {
-  const workflow = readWorkflow(workflowPath("real-behavior-proof"));
-  const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
-    targetEvent(workflow, runId, action, changes);
-
-  it.each([
-    ["contributor", "User", "NONE"],
-    ["contributor", "User", "FIRST_TIMER"],
-    ["maintainer", "User", "OWNER"],
-    ["maintainer", "User", "MEMBER"],
-    ["contributor", "User", "COLLABORATOR"],
-    ["automation", "Bot", "NONE"],
-    ["automation[bot]", "User", "NONE"],
-    ["app/automation", "User", "NONE"],
-  ])("matches the owner exemption for %s/%s/%s", async (login, type, association) => {
-    const github = event(100, "opened");
-    const pullRequest = {
-      ...github.event.pull_request!,
-      user: { login, type },
-      author_association: association,
-    };
-    github.event.pull_request = pullRequest;
-    expect((await eligibleJobs(workflow, github)).jobs["real-behavior-proof"]).toBe(
-      evaluatePullRequestContext({ pullRequest }).applies,
-    );
-  });
-
-  it("replaces body validation without allowing a skipped title edit into its group", async () => {
-    const old = await admission(workflow, event(100, "opened"));
-    const latest = await admission(workflow, event(101, "edited", { body: { from: "old" } }));
-    const irrelevant = await admission(workflow, event(102, "edited", { title: { from: "old" } }));
-    expect(old.group).toBe(latest.group);
-    expect([old.cancel, latest.cancel]).toEqual([true, true]);
-    expectUseful(old, latest);
-    expect(irrelevant.group).toBe("");
-    expect(irrelevant.eligibility.jobs["real-behavior-proof"]).toBe(false);
   });
 });
 

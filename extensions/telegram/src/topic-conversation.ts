@@ -64,7 +64,6 @@ export function parseTelegramTopicConversation(params: {
   return canonicalConversationId ? { chatId, thread, canonicalConversationId } : null;
 }
 
-/** Thread spec carried by a parsed target; an encoded topic wins over the fallback. */
 export function resolveTelegramTargetThread(
   target: Pick<TelegramTarget, "messageThreadId" | "directMessagesTopicId">,
   fallbackThreadId?: string | number | null,
@@ -80,10 +79,17 @@ export function resolveTelegramTargetThread(
   return Number.isFinite(id) ? { id, scope: "forum" } : { scope: "none" };
 }
 
-/**
- * The one Telegram conversation identity: a topic conversation id, else a
- * target whose encoded topic wins over the separate thread id.
- */
+export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
+  const parsed = parseTelegramTarget(to);
+  const thread = resolveTelegramTargetThread({
+    ...parsed,
+    messageThreadId: messageThreadId ?? parsed.messageThreadId,
+  });
+  return thread.scope === "none"
+    ? to
+    : buildTelegramConversationId({ chatId: parsed.chatId, thread });
+}
+
 export function resolveTelegramConversationRef(params: {
   to?: string;
   conversationId?: string;
@@ -114,7 +120,6 @@ export function resolveTelegramConversationRef(params: {
   return { chatId, thread, conversationId: buildTelegramConversationId({ chatId, thread }) };
 }
 
-/** Delivery target for a bound conversation: the chat, plus its topic when present. */
 export function resolveTelegramDeliveryTarget(params: {
   conversationId: string;
   parentConversationId?: string;

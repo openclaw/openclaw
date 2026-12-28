@@ -45,7 +45,6 @@ describe.skipIf(!connection)("PostgreSQL tool usage migration", () => {
       expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
         schema_version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
-      // v42/v43 are strict; v44 only adds nullable member access.
       expect(upgraded.prepare("SELECT min_reader FROM openclaw_schema_meta").get()).toEqual({
         min_reader: 43,
       });

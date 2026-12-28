@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
-import { resolveEffectiveCompactionMode } from "../agents/agent-settings.js";
 import { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { writeConfigFile } from "../config/config.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -59,11 +58,9 @@ it("preserves computed defaults from cold startup through a live config reload",
     const initialConfig = getRuntimeConfig();
     expect(initialConfig).not.toBe(kernel.cfgAtStart);
     expect(kernel.gatewayRequestContext.getCommittedRuntimeConfig?.()).toBe(initialConfig);
-    // The provider plugin is active by default; the config need not name it.
     expect(
       getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
     ).toMatchObject({ enabled: true, status: "loaded" });
-    expect(resolveEffectiveCompactionMode(initialConfig)).toBe("safeguard");
     expect(initialConfig.models?.providers?.anthropic?.models).toEqual([]);
     expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(sourceConfig);
 
@@ -82,7 +79,6 @@ it("preserves computed defaults from cold startup through a live config reload",
     expect(
       getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
     ).toMatchObject({ enabled: true, status: "loaded" });
-    expect(resolveEffectiveCompactionMode(reloadedConfig)).toBe("safeguard");
     expect(reloadedConfig.models?.providers?.anthropic?.models).toEqual([]);
     const accessConfig = {
       ...nextSourceConfig,

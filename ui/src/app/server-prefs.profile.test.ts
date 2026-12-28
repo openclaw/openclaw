@@ -87,7 +87,6 @@ it.each([
     applyServerUiPrefs(options.configObject, options);
     await refresh();
     expect(loadSettings()).toMatchObject({ theme: "knot", themeMode: "dark" });
-    // Startup restoration is not permission to reapply unchanged values on later syncs.
     patchSettings({ theme: "rose", themeMode: "light" });
     await refresh();
     expect(loadSettings()).toMatchObject({ theme: "rose", themeMode: "light" });
@@ -280,7 +279,6 @@ it.each([
   const pending = refresh();
   await waitForFast(() => expect(request).toHaveBeenCalledOnce());
   await resetProfile(writer, config, key, fallback);
-  // users.prefs.changed forces a fresh read before an older response can publish.
   await refresh();
   delayed.resolve(response(savedEntries));
   await pending;

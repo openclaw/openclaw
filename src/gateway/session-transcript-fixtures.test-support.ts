@@ -18,7 +18,6 @@ export function transcriptMessage(
   return { type: "message", id, parentId, ...fields, message };
 }
 
-/** Each case owns its environment and drains its database workers before removal. */
 export function useTranscriptFixture(prefix: string) {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   beforeEach(async () => {

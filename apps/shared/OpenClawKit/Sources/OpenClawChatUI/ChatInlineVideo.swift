@@ -20,8 +20,24 @@ final class ChatInlineVideos {
         }
     }
 
+    /// The duration follows the bitmap lifetime; neither survives eviction on its own.
+    final class Poster {
+        let image: UIImage
+        private(set) var duration: Double?
+
+        init(image: UIImage, duration: Double?) {
+            self.image = image
+            self.rememberDuration(duration)
+        }
+
+        func rememberDuration(_ seconds: Double?) {
+            guard let seconds, seconds.isFinite, seconds >= 0 else { return }
+            self.duration = seconds
+        }
+    }
+
     @ObservationIgnored private let sent = NSCache<NSString, Sent>()
-    @ObservationIgnored let posters = NSCache<NSString, UIImage>()
+    @ObservationIgnored let posters = NSCache<NSString, Poster>()
     private(set) var activeRow: UUID?
     private(set) var player: ChatMediaVideoPlayer?
 
@@ -104,36 +120,34 @@ struct ChatInlineVideo<Fallback: View>: View {
     var body: some View {
         let image = self.source.local?.preview ?? self.poster
         let active = self.videos?.activeRow == self.row ? self.videos?.player : nil
-        let shape = RoundedRectangle(cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous)
-        return ChatImageBox(pixelSize: self.source.size, maxWidth: self.maxWidth) {
-            ZStack {
-                if self.failed || active?.isUnavailable == true {
-                    self.fallback()
-                } else {
-                    shape.fill(OpenClawChatTheme.assistantText.opacity(0.07))
-                    if let active {
-                        ChatInlineSystemPlayer(player: active.player)
-                        if active.isPlaybackBlocked {
-                            Text(String(localized: "Pause Talk mode before playing this attachment."))
-                                .font(OpenClawChatTypography.caption)
-                                .padding(6)
-                                .background(.regularMaterial)
+        let allowed = self.playbackAllowed()
+        return Group {
+            if self.failed || active?.isUnavailable == true {
+                self.fallback()
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ChatImageBox(pixelSize: self.source.size, maxWidth: self.maxWidth) {
+                        ZStack {
+                            OpenClawChatTheme.assistantText.opacity(0.07)
+                            if let active, allowed {
+                                ChatInlineSystemPlayer(player: active.player)
+                            } else if let image {
+                                self.poster(image, allowed: allowed)
+                            }
                         }
-                    } else if let image {
-                        Button {
-                            self.playIntent = ChatMediaPlaybackCoordinator.shared.claimPlaybackIntent()
-                        } label: {
-                            Image(uiImage: image).resizable().scaledToFill()
-                                .overlay(alignment: .bottomTrailing) { self.durationLabel }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(String(localized: "Play video"))
-                        .accessibilityValue(self.clock ?? "")
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous))
+                    }
+                    if !allowed {
+                        Text(String(localized: "Available after Talk mode or voice input finishes."))
+                            .font(OpenClawChatTypography.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipShape(shape)
+        }
+        .onChange(of: allowed) { _, allowed in
+            if !allowed { self.stop() }
         }
         .task(id: self.resolverReady) { await self.preparePoster() }
         .task(id: self.playIntent) { await self.startPlayback() }
@@ -156,21 +170,47 @@ struct ChatInlineVideo<Fallback: View>: View {
             .time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
     }
 
-    @ViewBuilder private var durationLabel: some View {
+    /// While Talk owns audio the poster stays at full strength but is not a control.
+    @ViewBuilder
+    private func poster(_ image: UIImage, allowed: Bool) -> some View {
+        let still = Color.clear
+            .overlay { Image(uiImage: image).resizable().scaledToFill() }
+            .clipped()
+            .overlay(alignment: .bottomTrailing) { self.durationBadge }
+        if allowed {
+            Button {
+                self.playIntent = ChatMediaPlaybackCoordinator.shared.claimPlaybackIntent()
+            } label: {
+                still.overlay {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(OpenClawChatTheme.assistantText)
+                        .frame(width: 44, height: 44)
+                        .modifier(ChatImageViewerGlass())
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Play video"))
+            .accessibilityValue(self.clock ?? "")
+        } else {
+            still
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: self.title))
+                .accessibilityValue(self.clock ?? "")
+        }
+    }
+
+    @ViewBuilder private var durationBadge: some View {
         if let clock {
             Text(verbatim: clock)
-                .font(OpenClawChatTypography.caption2.weight(.semibold))
+                .font(OpenClawChatTypography.footnote.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.9), radius: 1, y: 0.5)
-                .padding(7)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: "play.fill")
-                .font(.caption2)
-                .foregroundStyle(.white)
-                .shadow(color: .black, radius: 1)
-                .padding(7)
+                .padding(.horizontal, 9)
+                .frame(minHeight: 24)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(8)
                 .accessibilityHidden(true)
         }
     }
@@ -189,33 +229,45 @@ struct ChatInlineVideo<Fallback: View>: View {
         }
         self.failed = false
         guard self.poster == nil else { return }
-        if let id = self.source.artifactID, self.source.duration != nil,
-           let poster = self.videos?.posters.object(forKey: id as NSString)
-        {
-            self.poster = poster
-            return
+        let cached = self.source.artifactID.flatMap { self.videos?.posters.object(forKey: $0 as NSString) }
+        if let cached {
+            cached.rememberDuration(self.source.duration)
+            self.poster = cached.image
+            self.assetDuration = cached.duration
+            if self.source.duration != nil || cached.duration != nil { return }
         }
         do {
             let url = try await playbackURL()
             let asset = AVURLAsset(url: url)
+            if let cached {
+                try await self.loadDuration(asset, into: cached)
+                return
+            }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 1080, height: 1080)
             let frame = try await generator.image(at: .zero).image
+            let poster = ChatInlineVideos.Poster(image: UIImage(cgImage: frame), duration: self.source.duration)
             if self.source.duration == nil {
-                self.assetDuration = try await asset.load(.duration).seconds
+                try await self.loadDuration(asset, into: poster)
             }
             try Task.checkCancellation()
-            let poster = UIImage(cgImage: frame)
-            self.poster = poster
+            self.poster = poster.image
             if let id = self.source.artifactID {
                 self.videos?.posters.setObject(poster, forKey: id as NSString, cost: frame.bytesPerRow * frame.height)
             }
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, self.poster == nil {
                 self.failed = true
             }
         }
+    }
+
+    private func loadDuration(_ asset: AVURLAsset, into poster: ChatInlineVideos.Poster) async throws {
+        let seconds = try await asset.load(.duration).seconds
+        try Task.checkCancellation()
+        poster.rememberDuration(seconds)
+        self.assetDuration = poster.duration
     }
 
     private func startPlayback() async {

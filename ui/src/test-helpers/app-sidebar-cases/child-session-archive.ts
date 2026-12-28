@@ -20,7 +20,7 @@ import "../../components/app-sidebar.tsx";
 const parentKey = "agent:main:parent";
 const childKey = "agent:main:child";
 const childSelector = `[data-session-key="${childKey}"]`;
-function session(name: string, extra: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
+function session(name: string, extra: Partial<GatewaySessionRow>): GatewaySessionRow {
   return { key: `agent:main:${name}`, sessionId: `${name}-id`, kind: "direct", ...extra };
 }
 function family() {
@@ -152,7 +152,6 @@ describe("AppSidebar child session archives", () => {
     childButton(sidebar).click();
     await archiveSession.mock.results[0]!.value;
     await closeArchiveUndoToast();
-    // Await the committed archive and its reconciliation, not just rendering.
     await waitForFast(() => expect(archived).toBe(true));
     await waitForFast(() => expect(query("[data-child-session-toggle]")).toBeNull());
     expect(query(childSelector)).toBeNull();

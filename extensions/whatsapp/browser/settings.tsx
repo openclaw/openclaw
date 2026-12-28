@@ -85,7 +85,6 @@ export function WhatsAppCard(props: {
       }
     })();
     void setCompletion(pending);
-    // The current receipt renders failures; superseded or disposed work still needs a consumer.
     void pending.catch(() => undefined);
   }
   async function logout() {
@@ -178,16 +177,10 @@ export function WhatsAppCard(props: {
               <div class="qr-wrap">
                 <img src={qr()} alt={t("channels.setup.whatsappQrAlt")} />
               </div>
-              <div class="settings-row__control">
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={login()?.busy}
-                  onClick={() => run(() => props.context.login!.wait())}
-                >
-                  {t("common.waitForScan")}
-                </button>
-              </div>
+              {}
+              <span class="settings-row__desc" role="status">
+                {t("channels.whatsapp.waitingForScan")}
+              </span>
             </div>
           )}
         </Show>

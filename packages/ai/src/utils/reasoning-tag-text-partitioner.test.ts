@@ -123,7 +123,6 @@ describe("createReasoningTagTextPartitioner", () => {
       return vi
         .spyOn(reasoningTagParser, name)
         .mockImplementation((text: string, ...args: unknown[]) => {
-          // Bound reparsed input independently of runner speed, and fail before quadratic work.
           parsedCharacters += text.length;
           expect(parsedCharacters).toBeLessThanOrEqual(input.length * 4);
           return Reflect.apply(original, undefined, [text, ...args]);
@@ -187,6 +186,13 @@ describe("createReasoningTagTextPartitioner", () => {
     ]);
     expect(partitioner.flush()).toEqual([]);
   });
+  it("streams prose after successive code spans without losing later tag ownership", () => {
+    for (const chunk of ["- Use `one` and `two`. ", "Ordinary prose.\n\n", "  More prose. "]) {
+      expect(collect(partitioner.pushVisible(chunk))).toEqual({ text: chunk, thinking: "" });
+    }
+    const rest = pushChunks(["`<th", "ink>literal</think>` <internal>private</internal>Done"]);
+    expect(collect(rest)).toEqual({ text: "`<think>literal</think>` Done", thinking: "" });
+  });
   it("retains unresolved link context after releasing a stable code span", () => {
     expect(
       collect(pushChunks(["Use `code` now [label](", "url`x) <think>private</think> (y`) after"])),
@@ -216,7 +222,6 @@ describe("createReasoningTagTextPartitioner", () => {
   });
   it("keeps a literal reasoning close private when the next delta confirms a table", () => {
     expect(partitioner.pushVisible("<think>\n```ts\nconst hidden = true;\n``")).toEqual([]);
-    // Until the delimiter row arrives, the first two backticks can pair across cells.
     const header = partitioner.pushVisible(
       "`\n| ` | `</think><final>PRIVATE_IN_TABLE</final>` |\n",
     );

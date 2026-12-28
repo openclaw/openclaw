@@ -32,18 +32,11 @@ import {
 import { searchSessionTranscripts } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory search opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory search allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory search opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory search allocated a worker"));
 
 describe("actor-owned transcript search", () => {
   const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
@@ -239,7 +232,6 @@ describe("actor-owned transcript search", () => {
     });
     expect((await search("fresh", { sessionId: "before-reset" })).hits).toHaveLength(1);
     expect((await search("fresh", { sessionId: "after-reset" })).hits).toEqual([]);
-    // A current acquisition closes the previous window's handle; deletion removes every retained window.
     const current = (await acquireSessionActorStorage(
       { agentId, storePath, env, sessionKey: session.sessionKey },
       { authority, lifetime },
@@ -422,7 +414,6 @@ describe("Memory export from the session actor", () => {
   });
 
   it("blocks the next export page when a page consumer revokes permission", async () => {
-    // Each message fills one 512 KiB export page.
     const { actor } = await fixture(scope, [
       message("first", `first ${"x".repeat(600_000)}`),
       message("second", `second ${"y".repeat(600_000)}`),

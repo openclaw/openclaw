@@ -1,4 +1,3 @@
-// Register suite mocks before imports that read the install catalog.
 import "./missing-configured-plugin-install.suite.test-support.js";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -137,6 +136,50 @@ describe("configured plugin install health findings", () => {
           installSpec,
           installSource: source,
         },
+      ]);
+    },
+  );
+
+  it.each([undefined, "1"])(
+    "reports install candidates only outside Nix mode (OPENCLAW_NIX_MODE=%s)",
+    async (nixMode) => {
+      const installPath = path.resolve("/missing/discord");
+      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue({
+        discord: { source: "npm", spec: "@openclaw/discord", installPath },
+      });
+      mocks.listChannelPluginCatalogEntries.mockReturnValue([
+        channelPluginEntry({ id: "discord", label: "Discord", npmSpec: "@openclaw/discord" }),
+        channelPluginEntry({ id: "matrix", label: "Matrix", npmSpec: "@openclaw/plugin-matrix" }),
+      ]);
+
+      const issues = await detect(
+        {
+          plugins: { entries: { discord: { enabled: true }, matrix: { enabled: true } } },
+          channels: {
+            discord: { enabled: true },
+            matrix: { enabled: true, homeserver: "https://matrix.example.org" },
+          },
+        },
+        { ...testEnv, OPENCLAW_NIX_MODE: nixMode },
+      );
+
+      expect(issues).toEqual([
+        {
+          kind: "missing-installed-payload",
+          pluginId: "discord",
+          installPath,
+          installSpec: "@openclaw/discord",
+          installSource: "npm",
+        },
+        ...(nixMode
+          ? []
+          : [
+              {
+                kind: "missing-install-record",
+                pluginId: "matrix",
+                installSpec: "@openclaw/plugin-matrix",
+              },
+            ]),
       ]);
     },
   );

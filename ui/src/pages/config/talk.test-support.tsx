@@ -57,7 +57,6 @@ export function nativeVoice(snapshot: NonNullable<NativeDeviceSettingsCapability
   };
 }
 
-/** The realtime model picker; the speech-to-text section renders its own picker. */
 export function realtimeModelPicker(page: HTMLElement): SelectPicker | null {
   return (
     [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
@@ -168,7 +167,6 @@ export async function mountTalkSettingsRoutes(initialContext: ApplicationContext
   onTestFinished(async () => {
     outlet.dispose();
     router.stop();
-    // The production route starts independent lazy siblings; finish their imports before teardown.
     await vi.dynamicImportSettled();
   });
   await router.navigate("talk", context);
@@ -178,7 +176,6 @@ export async function mountTalkSettingsRoutes(initialContext: ApplicationContext
   };
 }
 
-/** Mounted Talk page with a scripted Gateway client and a stubbed runtime config. */
 export type TalkMutationHarnessOptions = {
   configSaving?: boolean;
   speakerVoice?: string | null;

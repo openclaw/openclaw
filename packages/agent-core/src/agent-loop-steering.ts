@@ -4,6 +4,8 @@ import {
   commitInternalToolTurnInput,
   getInternalSteeringQueueObserver,
   getInternalSyncSteeringGetter,
+  hasInternalSteeringPreparation,
+  prepareInternalSteeringMessage,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
@@ -14,12 +16,26 @@ export async function commitInputMessages(
   config: AgentLoopConfig,
   emit: AgentEventSink,
   newMessages: AgentMessage[],
+  signal: AbortSignal | undefined,
   onUserMessage: () => void,
 ): Promise<boolean> {
   let injectedMessage = false;
+  let batchStartedAt: number | undefined;
   for (const message of orderSystemUpdateMessages(messages)) {
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
+    }
+    if (signal && hasInternalSteeringPreparation(message)) {
+      batchStartedAt ??= performance.now();
+      const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
+      const cancelled = config.consumeQueuedMessageCancellation?.(message);
+      finish?.(!signal.aborted && !cancelled);
+      if (signal.aborted) {
+        break;
+      }
+      if (cancelled) {
+        continue;
+      }
     }
     await emit({ type: "message_start", message });
     if (config.consumeQueuedMessageCancellation?.(message)) {
@@ -31,7 +47,6 @@ export async function commitInputMessages(
     context.messages.push(message);
     newMessages.push(message);
     if (!isOpenClawSystemUpdateMessage(message)) {
-      // Acceptance precedes fallible publication so continuation cannot reuse the prior input.
       commitInternalToolTurnInput(config.completesToolTurn);
     }
     await emit({ type: "message_end", message });
@@ -58,8 +73,6 @@ export function createStreamedSteeringConfig(config: AgentLoopConfig) {
       if (streamedSteering) {
         return streamedSteering;
       }
-      // Batches retain a drained FIFO batch until injection; empty sync drains stay uncached
-      // so an overlapping checkpoint drains again instead of reusing a stale empty snapshot.
       const steering = getSteeringAtCheckpoint(config);
       if (Array.isArray(steering)) {
         if (steering.length > 0) {

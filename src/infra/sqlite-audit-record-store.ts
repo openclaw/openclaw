@@ -3,7 +3,6 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
-// Shared SQLite storage for bounded diagnostic audit records.
 import type { EngineConnection } from "./sql-connection.js";
 import {
   createSqliteAuditRecordKernel,
@@ -11,7 +10,6 @@ import {
   type SqliteAuditRecordEntry,
 } from "./sqlite-audit-record.kernel.js";
 
-/** Opens one bounded audit-record scope in the shared state database. */
 export function createSqliteAuditRecordStore<T>(
   options: OpenClawStateDatabaseOptions & { scope: string; maxEntries: number },
 ) {

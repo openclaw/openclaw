@@ -10,7 +10,7 @@ import {
   createNodeTestShardBundles,
   resolveUiE2ePrTestSelection,
 } from "../../scripts/lib/ci-node-test-plan.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import {
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
@@ -20,12 +20,29 @@ import { fallbackGroups, selectedFiles } from "./ci-changed-node-test-plan.test-
 
 afterEach(() => vi.unstubAllEnvs());
 
-// Real-checkout compositions share the planner's process-scoped import-graph cache.
-// Small synthetic graphs and canonical process selection remain in the unit file.
 it("selects the forced-cron process owner through its runtime-worker descriptor", () => {
   expect(resolveChangedNodeTestTargets(["src/cron/service/run-queue.ts"])).toContain(
     "src/cli/gateway-cli/run-loop.forced-cron.process.test.ts",
   );
+});
+
+it("keeps cron recovery suites in bounded scheduler-worker plans", () => {
+  const files = selectedFiles(
+    createChangedNodeTestShards(["src/cron/store/scheduler-actor.worker.ts"], {
+      selectionMode: "aggressive",
+      preferNamedTestFamilies: true,
+      runnerBackend: "hybrid",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    }),
+  );
+  expect(files).toEqual(
+    expect.arrayContaining([
+      "src/cron/service/ops.test.ts",
+      "src/cron/service.one-shot-schedule-ownership.test.ts",
+    ]),
+  );
+  expect(files).not.toContain("src/cron/isolated-agent.model-preflight.test.ts");
 });
 
 it("keeps the aggressive fixed smoke within two Node rows", () => {
@@ -55,20 +72,41 @@ it("keeps the hybrid hourly plan within the main-tier cap", () => {
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const workerRows = createNodeWorkerE2eTestShards();
-  const hourly = [
-    ...createNodeTestShardBundles({
-      runnerBackend: "hybrid",
-      compactMode: "pull-request",
-      compactNodeJobCap: 77 - workerRows.length,
-      mainValidation: true,
-      includeProofTests: true,
-      includeReleaseOnlyToolingShards: true,
-      includePrExemptRuntimeTests: true,
-      includeReleaseOnlyRuntimeTests: false,
-      includeReleaseOnlyPluginShards: false,
-    }),
-    ...workerRows,
-  ];
+  const plannerProofPattern = /^test\/scripts\/ci-changed-node-test-plan(?:\.[^/]+)?\.test\.ts$/u;
+  const plannerProofSource = plannerProofPattern.source;
+  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original receiver below.
+  const testPattern = RegExp.prototype.test;
+  let plannerFileChecks = 0;
+  // oxlint-disable-next-line eslint/no-extend-native -- Count synchronous work without retaining every regex call in a spy.
+  RegExp.prototype.test = function (this: RegExp, value: string) {
+    if (this.source === plannerProofSource && this.flags === "u") {
+      plannerFileChecks += 1;
+    }
+    return testPattern.call(this, value);
+  };
+  const hourly = (() => {
+    try {
+      return [
+        ...createNodeTestShardBundles({
+          runnerBackend: "hybrid",
+          compactMode: "pull-request",
+          compactNodeJobCap: 77 - workerRows.length,
+          mainValidation: true,
+          includeProofTests: true,
+          includeReleaseOnlyToolingShards: true,
+          includePrExemptRuntimeTests: true,
+          includeReleaseOnlyRuntimeTests: false,
+          includeReleaseOnlyPluginShards: false,
+        }),
+        ...workerRows,
+      ];
+    } finally {
+      // oxlint-disable-next-line eslint/no-extend-native -- Restore the instrumented method even when planning throws.
+      RegExp.prototype.test = testPattern;
+    }
+  })();
+  expect(plannerFileChecks).toBeGreaterThan(0);
+  expect(plannerFileChecks).toBeLessThan(100_000);
   expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
   expect(hourly.length).toBeLessThanOrEqual(79);
   expect(
@@ -127,7 +165,6 @@ it("retains package and plugin consumers together in a mixed diff", () => {
 it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   "selects channel chunk-contract suites when %s changes",
   (source) => {
-    // Channels import the chunker through the Plugin SDK facade, below the PR import-walk depth.
     expect(
       resolveChangedNodeTestTargets([source], {
         selectionMode: "aggressive",
@@ -138,8 +175,6 @@ it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   },
 );
 
-// #170662 moved transcript layout completion to a microtask. PR selection omitted
-// these mocked-Gateway cases, so the resulting renderer freeze first failed on main.
 it.each([
   {
     name: "the #170662 diff",
@@ -188,14 +223,11 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
   expect(targets).not.toContain("src/audit/execution-decision-facts.test.ts");
   expect(new Set(targets).size).toBe(targets.length);
   expect(new Set(shards?.map((shard) => shard.checkName)).size).toBe(shards?.length);
+  const protectedFiles = getPrProtectedRuntimeTestFiles();
   expect(
-    targets
-      .filter(isReleaseOnlyRuntimeTestFile)
-      .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+    targets.filter(isReleaseOnlyRuntimeTestFile).every((file) => protectedFiles.includes(file)),
   ).toBe(true);
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
-  // Resource projection is covered by the unit suite's precise-process ownership and >96-target cases.
-  // Missing ui/src/AGENTS.md models a deleted path, so retain its QA reference check.
   const deletedDocumentationPaths = [paths[1]!, "ui/src/AGENTS.md"];
   expect(createChangedNodeTestShards(deletedDocumentationPaths, options)).toEqual(
     createChangedNodeTestShards(deletedDocumentationPaths, {
@@ -217,8 +249,6 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
 });
 
 it("keeps new-plugin, core, and manifest changes within the complete PR matrix cap", () => {
-  // Minimal representatives of the #159879 diff: global, new-plugin, catalog,
-  // core-source, explicit-test, and generated-tooling routes.
   const changedPaths = [
     "package.json",
     "extensions/slack-huddles/openclaw.plugin.json",
@@ -244,7 +274,6 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   expect(new Set(shards.map((shard) => shard.checkName)).size).toBe(shards.length);
   const files = selectedFiles(shards);
   expect(files).toContain("src/plugins/official-external-plugin-catalog.test.ts");
-  // Global inputs keep protection for suites split out of protected owners.
   for (const split of [
     "src/cli/run-main.bare-root.test.ts",
     "src/cli/run-main.command-dispatch.test.ts",
@@ -263,37 +292,52 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   ).toBe(true);
 });
 
-// #204111 and #204180 changed these owners with green PR CI. Their prompt-cache and compaction
-// behavior tests sit 3-10 imports away and first failed on scheduled main (#204252).
 it.each([
-  "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
-  "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
-  "src/agents/compaction.ts",
-  "src/agents/sessions/agent-session-compaction.ts",
-  "src/auto-reply/reply/agent-runner-memory.ts",
-  "packages/agent-core/src/harness/compaction/summarization-completion.ts",
-  "packages/ai/src/transports/anthropic-messages.ts",
-])("selects the declared behavior tests and same-directory importers when %s changes", (source) => {
-  // PR CI excludes PR-exempt files; the declared set opts its matches in regardless.
-  const declared = new Set(
+  [
+    "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
+    ["cache", "fallback", "accounting"],
+  ],
+  ["src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts", ["cache"]],
+  ["src/agents/sessions/agent-session-compaction.ts", ["fallback", "accounting"]],
+  ["src/auto-reply/reply/agent-runner-memory.ts", ["fallback"]],
+  [
+    "packages/agent-core/src/harness/compaction/compaction-preparation.ts",
+    ["fallback", "accounting"],
+  ],
+  ["packages/ai/src/transports/anthropic-messages.ts", ["cache"]],
+  ["src/gateway/server-methods/agent-subagent-registration.ts", ["cancellation"]],
+  ["src/agents/tools/message-tool-schema.ts", ["promptBudget"]],
+  ["src/agents/bash-tools.schemas.ts", ["promptBudget"]],
+  ["src/agents/system-prompt.ts", ["promptBudget"]],
+  ["src/agents/tools/message-tool-schema.test.ts", []],
+  ["src/agents/subagents/spawn/subagent-system-prompt.ts", []],
+] as const)("selects only owned cross-boundary proofs when %s changes", (source, proofs) => {
+  const behaviorTests = {
+    cache: "src/agents/embedded-agent-runner.prompt-cache.test.ts",
+    fallback: "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
+    accounting: "src/cron/session-context-accounting.gateway.integration.test.ts",
+    cancellation: "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
+    promptBudget: "src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts",
+  };
+  const declared = new Set<string>();
+  const selected = new Set(
     resolveChangedNodeTestTargets([source], {
       selectionMode: "aggressive",
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyRuntimeTests: false,
+      onSelection: ({ rule, targets }) => {
+        if (rule === "declared-behavior") {
+          targets.forEach((test) => declared.add(test));
+        }
+      },
     }),
   );
-  for (const test of [
-    "src/agents/embedded-agent-runner.prompt-cache.test.ts",
-    "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
-    "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
-    "src/cron/session-context-accounting.gateway.integration.test.ts",
-    "src/agents/command/cli-compaction.test.ts",
-  ]) {
-    expect(declared.has(test), test).toBe(true);
+  expect([...declared].toSorted()).toEqual(proofs.map((proof) => behaviorTests[proof]).toSorted());
+  if (source.endsWith("/subagent-system-prompt.ts")) {
+    expect(selected).toContain("src/agents/subagents/spawn/subagent-system-prompt.test.ts");
+    expect(selected).not.toContain(behaviorTests.cancellation);
   }
-  const selected = new Set(
-    resolveChangedNodeTestTargets([source], { selectionMode: "aggressive" }),
-  );
+  if (source.startsWith("src/gateway/")) {
+    return;
+  }
   const directory = source.replace(/[^/]+$/u, "");
   const importers = resolveAffectedTestsFromImportGraph(source, process.cwd(), {
     tooling: true,
@@ -307,8 +351,6 @@ it.each([
   expect(importers.filter((file) => !selected.has(file))).toEqual([]);
 });
 
-// #204265 changed src/sessions/owed.ts with green PR CI; the exec completion tests in src/agents
-// that deliver its rows first failed on scheduled main.
 it("selects the exec completion tests when the owed-result owner changes", () => {
   const selected = new Set(
     resolveChangedNodeTestTargets(["src/sessions/owed.ts"], {

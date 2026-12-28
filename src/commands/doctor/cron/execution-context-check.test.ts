@@ -125,7 +125,6 @@ it.each([
 it("leaves an admin-role profile requester to admission", async () => {
   mocks.jobs = [jobRow("current", { createdActor: profileActor })];
   mocks.profiles = new Map([["profile-1", "admin"]]);
-  // Its agents list and access policy decide ownership at run time.
   expect(await noteText(roleConfig)).toContain("Doctor could not verify it");
 });
 

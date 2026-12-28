@@ -6,8 +6,6 @@ let deeplyFrozenPlainData = new WeakSet<object>();
 let frozenPlainDataAdmissions = 0;
 
 function boundFrozenPlainData(root: object): void {
-  // Dead weak keys can leave a large backing table behind. Evict only after the
-  // traversal finishes: trusted freezing also uses this set to stop cycles.
   if (frozenPlainDataAdmissions > MAX_FROZEN_PLAIN_DATA_ADMISSIONS) {
     deeplyFrozenPlainData = new WeakSet([root]);
     frozenPlainDataAdmissions = 1;
@@ -55,7 +53,6 @@ function inspectPlainData(value: unknown, freeze: boolean, requireFrozen = true)
       return false;
     }
     inspected.add(candidate);
-    // Direct members disprove the container before queued child graphs are inspected.
     for (const key of Reflect.ownKeys(candidate)) {
       const descriptor = Object.getOwnPropertyDescriptor(candidate, key)!;
       const member: unknown = descriptor.value;
@@ -74,7 +71,6 @@ function inspectPlainData(value: unknown, freeze: boolean, requireFrozen = true)
       Object.freeze(candidate);
     }
   }
-  // A cycle is proven only when every reachable member passes, not on a back edge.
   if (plain && (freeze || requireFrozen)) {
     for (const candidate of inspected) {
       deeplyFrozenPlainData.add(candidate);
@@ -85,49 +81,59 @@ function inspectPlainData(value: unknown, freeze: boolean, requireFrozen = true)
   return plain;
 }
 
-/** Inspect mutable plain graphs without caching them or reading accessors. */
 export function isPlainData(value: unknown): boolean {
   return inspectPlainData(value, false, false);
 }
 
-/** Memoized proofs use weak keys and can be evicted without changing graph immutability. */
 export function isDeeplyFrozenPlainData(value: unknown): boolean {
   return inspectPlainData(value, false);
 }
 
-/** Freeze an owner's cloned JSON snapshot without executing opaque members. */
 export function freezeJsonSnapshot<T>(value: T): T {
   inspectPlainData(value, true);
   return value;
 }
 
-/** Freeze decoded/internal JSON only; callers own the plain-data guarantee. */
 export function freezeTrustedJsonSnapshot<T>(value: T): T {
-  if (!value || typeof value !== "object" || deeplyFrozenPlainData.has(value)) {
+  return freezeTrustedJson(value, false);
+}
+
+export function freezeTrustedTranscriptJsonTree<T>(value: T): T {
+  return freezeTrustedJson(value, true);
+}
+
+function freezeTrustedJson<T>(value: T, transcriptTree: boolean): T {
+  const known = (candidate: object) =>
+    deeplyFrozenPlainData.has(candidate) || (transcriptTree && isOwnedTranscriptPayload(candidate));
+  if (!value || typeof value !== "object" || known(value)) {
     return value;
   }
-  Object.freeze(value);
-  deeplyFrozenPlainData.add(value);
-  frozenPlainDataAdmissions++;
   const pending: object[] = [value];
+  if (!transcriptTree) {
+    deeplyFrozenPlainData.add(value);
+  }
   while (pending.length) {
     const candidate = pending.pop()!;
+    Object.freeze(candidate);
+    if (!transcriptTree) {
+      frozenPlainDataAdmissions++;
+    }
     for (const key in candidate) {
       const child: unknown = Reflect.get(candidate, key);
-      if (child && typeof child === "object" && !deeplyFrozenPlainData.has(child)) {
-        // Admit before queuing so shared frozen tails and cycles need no work item.
-        Object.freeze(child);
-        deeplyFrozenPlainData.add(child);
-        frozenPlainDataAdmissions++;
+      if (child && typeof child === "object" && !known(child)) {
+        if (!transcriptTree) {
+          deeplyFrozenPlainData.add(child);
+        }
         pending.push(child);
       }
     }
   }
-  boundFrozenPlainData(value);
+  if (!transcriptTree) {
+    boundFrozenPlainData(value);
+  }
   return value;
 }
 
-/** Reuse a pure projection only while its entire source graph is immutable. */
 export function memoizeFrozenPlainDataProjection<T extends object, R>(
   project: (source: T) => R,
 ): (source: T) => R {
@@ -139,7 +145,10 @@ export function memoizeFrozenPlainDataProjection<T extends object, R>(
     if (!isOwnedTranscriptPayload(source) && !isDeeplyFrozenPlainData(source)) {
       return project(source);
     }
-    const projected = freezeJsonSnapshot(project(source));
+    const projected = project(source);
+    if (projected && typeof projected === "object" && !isOwnedTranscriptPayload(projected)) {
+      freezeJsonSnapshot(projected);
+    }
     projections.set(source, projected);
     return projected;
   };

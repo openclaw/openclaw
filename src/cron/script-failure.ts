@@ -4,10 +4,20 @@ import type {
   CronTriggerFailureCode,
 } from "./types.js";
 
-/**
- * A script failure is an ordinary run failure: the job stays scheduled and its next run
- * tries again. Only timeouts and an unavailable runtime are transient retry causes.
- */
+type CronScriptFailureSource = Extract<
+  CronFailureNotificationDetail,
+  { kind: "script-failure" }
+>["source"];
+
+export function formatCronScriptFailure(
+  source: CronScriptFailureSource,
+  code: CronTriggerFailureCode,
+  error: string,
+): string {
+  const label = source === "trigger" ? "cron trigger evaluation" : "cron script payload";
+  return `${label} failed (${code}): ${error}`;
+}
+
 function classifyCronScriptFailure(
   code: CronTriggerFailureCode,
 ): CronRunErrorClassification | undefined {
@@ -17,16 +27,14 @@ function classifyCronScriptFailure(
   if (code === "runtime_unavailable") {
     return { kind: "reason", reason: "server_error" };
   }
-  // An abort ends this attempt; it says nothing about the job, so the job stays scheduled.
   if (code === "aborted") {
     return { kind: "aborted" };
   }
   return undefined;
 }
 
-/** Authors matched retry policy and safe notification detail from one closed code. */
 export function cronScriptFailureMetadata(
-  source: Extract<CronFailureNotificationDetail, { kind: "script-failure" }>["source"],
+  source: CronScriptFailureSource,
   code: CronTriggerFailureCode,
 ) {
   const errorClassification = classifyCronScriptFailure(code);

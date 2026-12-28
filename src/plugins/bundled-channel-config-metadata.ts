@@ -1,4 +1,3 @@
-/** Loads bundled channel config schema metadata from source or public surface modules. */
 import path from "node:path";
 import {
   buildChannelConfigSchema,

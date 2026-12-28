@@ -15,6 +15,7 @@ import {
   localCalendarDisabled,
   localOnlyDiscoveryPlugin,
   mobileViewport,
+  pluginMethods,
   server,
   setupPluginPage,
   setupPluginsE2e,
@@ -114,6 +115,57 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
   });
 
   it.each([
+    { name: "desktop", viewport: undefined },
+    { name: "mobile", viewport: mobileViewport },
+  ])(
+    "offers Sign in instead of the Enabled switch until the account connects on $name",
+    async ({ name, viewport }) => {
+      const installedCalendar = { ...calendarPlugin, catalogId: calendarDiscoveryPlugin.id };
+      const inspection = (state: "requires-authorization" | "authorized") => ({
+        ...calendarInspection,
+        plugin: installedCalendar,
+        mcpAuth: [{ serverName: "calendar-plus", state }],
+      });
+      const { page, gateway } = await setupPluginPage(
+        { "mcp.authLogin": { done: true, status: "done" } },
+        { featureMethods: [...pluginMethods, "mcp.authLogin"] },
+        viewport,
+      );
+      await page.goto(`${server.baseUrl}plugins/${calendarDiscoveryPlugin.id}`);
+      await gateway.deferNext("plugins.install");
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await gateway.waitForRequest("plugins.install");
+      await gateway.setMethodResponse(
+        "plugins.list",
+        inventory([...initialInventory.plugins, installedCalendar]),
+      );
+      await gateway.setMethodResponse("plugins.inspect", inspection("requires-authorization"));
+      await gateway.resolveDeferred("plugins.install", {
+        ok: true,
+        plugin: installedCalendar,
+        restartRequired: false,
+      });
+      const actions = page.locator(".plugin-catalog-detail__actions");
+      const signIn = actions.getByRole("button", { name: "Sign in to calendar-plus", exact: true });
+      const enabled = page.getByRole("switch", { name: "Calendar Plus", exact: true });
+      await signIn.waitFor();
+      await captureScreenshot(page, `sign-in-required-${name}.png`);
+      expect(await enabled.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").count()).toBe(0);
+      await gateway.setMethodResponse("plugins.inspect", inspection("authorized"));
+      await signIn.click();
+      await gateway.waitForRequest("mcp.authLogin");
+      await enabled.waitFor();
+      expect(await enabled.isChecked()).toBe(true);
+      expect(await signIn.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").textContent()).toContain(
+        "Enabled",
+      );
+      await captureScreenshot(page, `signed-in-${name}.png`);
+    },
+  );
+
+  it.each([
     { withWarnings: false, inspection: "before" },
     { withWarnings: true, inspection: "during" },
   ])("retains uninstall feedback through $inspection inspection", async (scenario) => {
@@ -158,7 +210,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       .getByRole("main")
       .getByRole("searchbox", { name: "Search settings", exact: true })
       .waitFor();
-    // Settings open in Settings; going back returns to the catalog detail.
     expect(new URL(page.url())).toMatchObject({
       pathname: "/settings/plugins/calendar-plus",
       search: "?view=settings&from=plugins",
@@ -187,7 +238,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     await page.getByRole("button", { name: "Uninstall Calendar Plus", exact: true }).click();
     await page.locator("openclaw-modal-dialog").waitFor();
     if (inspection === "before") {
-      // Let confirmation inspect first; hold the background read that overlaps removal.
       const inspectionReads = (await gateway.getRequests("plugins.inspect")).length;
       await gateway.deferNext("plugins.inspect");
       await gateway.emitGatewayEvent("plugins.changed", { generation: 17 });
@@ -222,7 +272,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.waitForRequest("plugins.list", { after: listReads });
     }
     await captureScreenshot(page, `lifecycle-uninstall-inspection-${inspection}.png`);
-    // Keep reloads unavailable until feedback is checked, including any successor read.
     await gateway.setMethodResponse(
       "config.get",
       withWarnings
@@ -454,8 +503,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     const { page, gateway } = await setupPluginPage({
       "plugins.list": inventory([...initialInventory.plugins, installedCalendar]),
     });
-    // macOS WebKit does not focus buttons on click; mousedown focuses the nearest
-    // focusable ancestor instead, which the confirm dialog later restores.
     await page.addInitScript(() => {
       document.addEventListener(
         "mousedown",
@@ -486,7 +533,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       .click();
     await gateway.waitForRequest("plugins.uninstall");
     await expect.poll(() => trigger.getAttribute("aria-busy")).toBe("true");
-    // The shell's programmatic focus anchor never paints a ring; the page panel would.
     await expect
       .poll(() => page.evaluate(() => document.activeElement?.id))
       .toBe("control-ui-main");

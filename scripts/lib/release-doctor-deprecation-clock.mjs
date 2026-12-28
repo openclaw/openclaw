@@ -1,6 +1,3 @@
-// Release preflight preload: pins the frozen source's Doctor deprecation clock.
-// Deadlines that pass after a release line leaves main must not block its publication.
-// The preflight reports those deadlines separately as warnings.
 import path from "node:path";
 
 const AS_OF_ENV = "OPENCLAW_RELEASE_DOCTOR_DEPRECATION_AS_OF";
@@ -19,7 +16,6 @@ export function pinDoctorDeprecationClock(
   if (!entry || path.resolve(cwd, entry) !== path.resolve(cwd, REGISTRY_SCRIPT)) {
     return false;
   }
-  // Only an argument-free check run is pinned; explicit dates stay authoritative.
   if (argv.length !== 2) {
     return false;
   }

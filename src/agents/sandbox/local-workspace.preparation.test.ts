@@ -1,15 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { projectionOperations } from "../../gateway/worker-environments/local-workspace-state.js";
 import type { LocalWorkspaceOwner } from "../../gateway/worker-environments/local-workspace-types.js";
 import { withOpenClawStateLeaseAsync } from "../../state/openclaw-state-lease.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import * as allocation from "../worktrees/allocation.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../worktrees/capacity-contract.js";
 import {
@@ -22,7 +19,10 @@ import { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 
-type Projection = Pick<ReturnType<typeof projectionOperations>, "reuse" | "prepare">;
+type Projection = Pick<
+  ReturnType<typeof projectionOperations>,
+  "reuse" | "prepare" | "initialTemplateInputs"
+>;
 const fixture = vi.hoisted(() => {
   const release = vi.fn();
   const owner: LocalWorkspaceOwner & Disposable = {
@@ -66,7 +66,12 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,
-  ) => run({ reuse: fixture.reuse, prepare: fixture.prepare }),
+  ) =>
+    run({
+      reuse: fixture.reuse,
+      prepare: fixture.prepare,
+      initialTemplateInputs: async () => undefined,
+    }),
 }));
 // mock-isolation: This timing fixture supplies a synthetic projection without state storage.
 vi.mock("../../gateway/worker-environments/local-workspace-checkout.js", () => ({
@@ -137,9 +142,9 @@ it.for([false, true])(
     vi.spyOn(fs, "statfsSync").mockReturnValue(
       createWorktreeCapacityStatfs(fs.statfsSync(roots.root), 6 * GiB),
     );
-    const reserved = createDeferred();
+    const reserved = createTestCheckpoint();
     const release = createDeferred();
-    const waiting = createDeferred();
+    const waiting = createTestCheckpoint();
     const wait = allocation.waitForWorktreeCapacity;
     vi.spyOn(allocation, "waitForWorktreeCapacity").mockImplementation((...args) => {
       waiting.resolve();
@@ -167,10 +172,7 @@ it.for([false, true])(
     );
     let preparing: ReturnType<typeof prepareLocalSandboxWorkspace> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(reserved.promise, holder, "Disk reservation did not start"),
-        signal,
-      );
+      await reserved.waitBefore(holder, "Disk reservation did not start", signal);
       preparing = prepareLocalSandboxWorkspace({
         cfg: {},
         agentId: fixture.owner.agentId,
@@ -183,10 +185,7 @@ it.for([false, true])(
           }
         },
       });
-      await withinTest(
-        awaitGateBeforeSettlement(waiting.promise, preparing, "Disk contention did not wait"),
-        signal,
-      );
+      await waiting.waitBefore(preparing, "Disk contention did not wait", signal);
       await withOpenClawStateLeaseAsync(
         {
           scope: WORKTREE_MUTATION_LEASE_SCOPE,

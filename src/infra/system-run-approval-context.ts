@@ -13,7 +13,6 @@ import {
   readNonBlankString,
 } from "./system-run-normalize.js";
 
-// System-run approval context normalizes prepared node-run payloads before exec policy.
 export type PreparedRunExecPolicy = {
   security: ExecSecurity;
   ask: ExecAsk;
@@ -21,6 +20,7 @@ export type PreparedRunExecPolicy = {
 
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
+  execHost?: "app";
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: {
     complete: boolean;
@@ -91,6 +91,7 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(raw.execHost === "app" ? { execHost: raw.execHost } : {}),
     ...(execPolicy ? { execPolicy } : {}),
     ...(allowAlwaysCoverage ? { allowAlwaysCoverage } : {}),
   };
@@ -132,7 +133,6 @@ export function resolveSystemRunApprovalRequestContext(params: {
   };
 }
 
-/** Build the runtime approval context from already-normalized command inputs. */
 export function resolveSystemRunApprovalRuntimeContext(params: {
   plan?: unknown;
   command?: unknown;

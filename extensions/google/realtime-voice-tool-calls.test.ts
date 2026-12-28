@@ -10,6 +10,7 @@ import { GoogleLivePendingCalls } from "./realtime-voice-tool-calls.js";
 
 const CONSULT = "openclaw_agent_consult";
 const ANSWER = "It starts at 3.";
+const TURN = { spoke: false };
 const CONSULT_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: CONSULT,
@@ -28,7 +29,6 @@ const { connect, sendToolResponse } = vi.hoisted(() => {
     }),
   };
 });
-// mock-isolation: The bridge must talk to a scripted Live session, never a real Google client.
 vi.mock("./google-genai-runtime.js", () => ({
   createGoogleGenAI: () => ({ live: { connect } }),
 }));
@@ -62,9 +62,7 @@ async function connectBridge(model = "gemini-3.8-live") {
   });
   await bridge.connect();
   return {
-    /** Ids of the calls the host was asked to run. */
     started: () => onToolCall.mock.calls.map(([call]) => call.callId),
-    /** Ids of the calls the host was told the provider cancelled. */
     cancelled: () =>
       onEvent.mock.calls
         .filter(([event]) => event.type === "tool.call.cancelled")
@@ -72,28 +70,24 @@ async function connectBridge(model = "gemini-3.8-live") {
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
     final: (callId: string, text = ANSWER) => void bridge.submitToolResult(callId, { text }),
-    /** The host cancelled the consult, for example along with the Talk turn. */
     cancelByHost: (callId: string) =>
       void bridge.submitToolResult(callId, buildRealtimeVoiceAgentCancelProviderResult()),
     sendUserTurn: (text: string) => bridge.sendUserMessage?.(text),
   };
 }
 type Results = Awaited<ReturnType<typeof connectBridge>>;
-/** Call id, scheduling and `willContinue` of every function response sent, in order. */
 function sent(): unknown[] {
   return sendToolResponse.mock.calls.map(([params]) => {
     const { id, scheduling, willContinue } = params.functionResponses[0];
     return [id, scheduling, willContinue];
   });
 }
-/** Call id, scheduling and text of every answer sent, in order: who got which answer. */
 function answers(): unknown[] {
   return sendToolResponse.mock.calls
     .map(([params]) => params.functionResponses[0])
     .filter((response) => response.willContinue !== true)
     .map((response) => [response.id, response.scheduling, response.response.text]);
 }
-/** The transport drops and resumes, but is not set up yet: results wait for `setupComplete`. */
 async function dropTransport(): Promise<void> {
   receive({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-1" } });
   connect.mockImplementationOnce(async ({ callbacks }: LiveConnectParameters) => {
@@ -118,7 +112,6 @@ describe("Google Live repeated consult call", () => {
     ["repeated", "SILENT", true],
   ];
 
-  /** The model calls, the host starts working, the model calls again with the same question. */
   async function connectRepeated() {
     const results = await connectBridge();
     callConsult("first", ASKED);
@@ -149,6 +142,24 @@ describe("Google Live repeated consult call", () => {
       ]);
     },
   );
+
+  it("asks only for the answer when the model spoke before the call it repeats", async () => {
+    const results = await connectBridge();
+    const inlineData = { data: "AQACAA==", mimeType: "audio/pcm;rate=24000" };
+    receive({ serverContent: { modelTurn: { parts: [{ inlineData }] } } });
+    callConsult("first", ASKED);
+    results.working("first");
+    callConsult("repeated", ASKED);
+    results.final("first");
+
+    expect(results.started()).toEqual(["first"]);
+    expect(sent()).toEqual([
+      ["first", "SILENT", true],
+      ["repeated", "SILENT", true],
+      ["first", "WHEN_IDLE", undefined],
+      ["repeated", "SILENT", undefined],
+    ]);
+  });
 
   it("keeps the repeat silent when the host reports working again", async () => {
     const results = await connectRepeated();
@@ -207,10 +218,6 @@ describe("Google Live repeated consult call", () => {
     expect(results.started()).toEqual(["first", "second"]);
   });
 
-  /**
-   * Voice activity the way the bridge gets it. A Gemini API message arrives as it was sent,
-   * with the field named `type`; the SDK renames it to `voiceActivityType` only for Vertex AI.
-   */
   type Activity = (type: VoiceActivityType) => LiveServerMessage["voiceActivity"];
   const geminiApi: Activity = (type) => {
     const asSent = { type, audioOffset: "4.440s" };
@@ -219,14 +226,11 @@ describe("Google Live repeated consult call", () => {
   const vertexAi: Activity = (voiceActivityType) => ({ voiceActivityType });
   const speechStarts = (activity = geminiApi): void =>
     receive({ voiceActivity: activity(VoiceActivityType.ACTIVITY_START) });
-  /** The end of the person's utterance as Gemini 4 Live reports it: transcript, then the end. */
   const speechEnds = (activity = geminiApi): void => {
     receive({ serverContent: { inputTranscription: { text: ASKED } } });
     receive({ voiceActivity: activity(VoiceActivityType.ACTIVITY_END) });
   };
 
-  // Recorded with gemini-4-live: the call came 10 ms before the transcript and the end of the
-  // utterance it answers, the repeat 380 ms later, and the host ran the consult twice.
   it.each([
     ["the Gemini API", geminiApi],
     ["Vertex AI", vertexAi],
@@ -359,7 +363,6 @@ describe("Google Live repeated consult call", () => {
         results.final("first");
       }
 
-      // The host is told about the call it knows, never about the repeat.
       expect(results.cancelled()).toEqual(cancelledConsults);
       expect(sent()).toEqual([...INTERIMS, ...expected]);
     },
@@ -385,13 +388,11 @@ describe("Google Live repeated consult call", () => {
       const results = await connectRepeated();
       await dropTransport();
       results.final("first");
-      // The host is done with the call: a late result must not follow the answer.
       results.working("first");
 
       receive({ toolCallCancellation: { ids: [...cancelledIds] } });
       receive({ setupComplete: {} });
 
-      // The host is told once no call is left to answer, and never about the repeat alone.
       expect(results.cancelled()).toEqual(cancelledConsults);
       expect(sent().slice(0, INTERIMS.length)).toEqual(INTERIMS);
       expect(answers()).toEqual(expected);
@@ -404,7 +405,6 @@ describe("Google Live repeated consult call", () => {
     const results = await connectRepeated();
     callConsult("other", "What is planned?");
     await dropTransport();
-    // The queue holds 1,024 responses: one slot is left.
     for (let queued = 0; queued < 1_023; queued += 1) {
       results.working("other");
     }
@@ -449,7 +449,6 @@ describe("Google Live repeated consult call", () => {
     failNextSend();
     receive({ setupComplete: {} });
 
-    // The failed attempt for the repeat is listed too.
     expect(answers()).toEqual([
       ["first", "WHEN_IDLE", "Three."],
       ["repeated", "SILENT", "Three."],
@@ -490,7 +489,6 @@ describe("Google Live consult call repeated after its answer", () => {
   const ASKED = "How many legs does a spider have?";
   const FIRST_ANSWER = ["first", "WHEN_IDLE", ANSWER];
 
-  /** The model calls, the host works and answers: the answer is out before any repeat. */
   async function connectAnswered() {
     vi.useFakeTimers();
     const results = await connectBridge();
@@ -518,10 +516,8 @@ describe("Google Live consult call repeated after its answer", () => {
         ["repeated", "SILENT", undefined],
       ]);
       expect(answers()).toEqual([FIRST_ANSWER, ["repeated", "SILENT", ANSWER]]);
-      // The host never knew the repeat, so its cancellation is none of the host's business.
       receive({ toolCallCancellation: { ids: ["repeated"] } });
       expect(results.cancelled()).toEqual([]);
-      // The provider discarded that copy of the answer, so the next call starts normally.
       callConsult("after-cancel", ASKED);
       expect(results.started()).toEqual(["first", "after-cancel"]);
     },
@@ -565,7 +561,6 @@ describe("Google Live consult call repeated after its answer", () => {
     callConsult("other", "What is planned?");
     results.working("other");
     results.final("other", "A release.");
-    // The repeat cannot be reached once, so the host answers the question a second time.
     failNextSend();
     callConsult("second", ASKED);
     results.working("second");
@@ -588,7 +583,6 @@ describe("Google Live consult call repeated after its answer", () => {
     ],
     ["after the person interrupted", () => receive({ serverContent: { interrupted: true } })],
     [
-      // The transcript of a new request may only arrive after the model's call.
       "after the person began to speak",
       () => receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_START } }),
     ],
@@ -652,7 +646,6 @@ describe("Google Live consult call repeated after its answer", () => {
     results.working("first");
     callConsult("joined", ASKED);
     results.cancelByHost("first");
-    // A cancellation is not an answer: the model asking again gets a consult of its own.
     callConsult("second", ASKED);
 
     expect(results.started()).toEqual(["first", "second"]);
@@ -678,7 +671,6 @@ describe("Google Live consult call repeated after its answer", () => {
     const results = await connectAnswered();
     failNextSend();
     callConsult("second", ASKED);
-    // The host now answers the second call, so the first answer is not given out any more.
     callConsult("third", ASKED);
 
     expect(results.started()).toEqual(["first", "second", "third"]);
@@ -691,14 +683,14 @@ describe("Google Live consult call repeated after its answer", () => {
     ["the host cancelled the consult", {}, buildRealtimeVoiceAgentCancelProviderResult(), false],
   ] as const)("does not answer a repeat when %s", (_case, connection, response, reset) => {
     const calls = new GoogleLivePendingCalls(() => true);
-    calls.receive("first", CONSULT, { question: ASKED }, connection);
+    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response }, true);
     if (reset) {
       calls.clear();
     }
 
-    expect(calls.receive("second", CONSULT, { question: ASKED }, connection)).toBe(false);
+    expect(calls.receive("second", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });
 
   it.each([
@@ -713,15 +705,16 @@ describe("Google Live consult call repeated after its answer", () => {
     const connection = {};
     const send = vi.fn((_response: { response?: unknown }) => true);
     const calls = new GoogleLivePendingCalls(send);
-    // Both calls reach the host: neither had reported working when the other came in.
-    calls.receive("first", CONSULT, { question: ASKED }, connection);
-    calls.receive("second", CONSULT, { question: ASKED }, connection);
+    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
+    calls.receive("second", CONSULT, { question: ASKED }, connection, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("second", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
     calls.submit("second", { name: CONSULT, response: last }, true);
 
-    expect(calls.receive("repeated", CONSULT, { question: ASKED }, connection)).toBe(answered);
+    expect(calls.receive("repeated", CONSULT, { question: ASKED }, connection, TURN)).toBe(
+      answered,
+    );
     expect(send.mock.lastCall?.[0].response).toEqual(last);
   });
 
@@ -729,12 +722,12 @@ describe("Google Live consult call repeated after its answer", () => {
     const connection = {};
     const send = vi.fn(() => false);
     const calls = new GoogleLivePendingCalls(send);
-    calls.receive("first", CONSULT, { question: ASKED }, connection);
+    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
     send.mockReturnValue(true);
     calls.sendQueuedAnswer("first", { name: CONSULT, response: { text: ANSWER } });
 
-    expect(calls.receive("second", CONSULT, { question: ASKED }, connection)).toBe(false);
+    expect(calls.receive("second", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });
 });

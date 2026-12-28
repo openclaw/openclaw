@@ -1,4 +1,3 @@
-// Native client observation shared by the Gateway store fixtures.
 import { expectDefined } from "@openclaw/normalization-core";
 import { onTestFinished, vi } from "vitest";
 import * as browserGateway from "../api/gateway.ts";
@@ -44,7 +43,6 @@ function observeGatewayClient(client: GatewayBrowserClient) {
     constructedOptions.get(client),
     "native Gateway fixture client",
   );
-  // These fixtures drive admission callbacks, not the socket recovery handshake.
   Object.defineProperties(client, {
     recoveryScope: { configurable: true, writable: true, value: undefined },
     recoveryScopeReady: { configurable: true, writable: true, value: undefined },

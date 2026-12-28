@@ -39,18 +39,12 @@ export async function resolveDiscordDmPreflightAccess(params: {
   if (params.preflight.isPolicyCurrent?.() === false) {
     return null;
   }
-  // Session bindings route admitted DMs; current ingress policy owns access.
   if (access.allowed) {
     return access;
   }
   await handleDiscordDmCommandDecision({
     senderAccess: dmAccess.senderAccess,
     accountId: params.preflight.accountId,
-    // Use the resolved sender identity (e.g. PluralKit member UUID) here so
-    // the pairing record is keyed under the same stableId that
-    // resolveDiscordDmCommandAccess / createDiscordDmIngressSubject use on
-    // subsequent inbound messages. Previously this used the raw gateway
-    // author id, which only matched non-PK users.
     sender: {
       id: params.sender.isPluralKit ? `pk:${params.sender.id}` : params.sender.id,
       tag: params.sender.tag ?? formatDiscordUserTag(params.author),

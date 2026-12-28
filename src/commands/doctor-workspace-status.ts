@@ -4,13 +4,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
+import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
 import {
-  buildPluginCompatibilityWarnings,
+  buildPluginCompatibilityNotices,
   buildPluginRegistrySnapshotReport,
 } from "../plugins/status.js";
 
@@ -98,7 +100,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const targetResolution = entry.targetResolution;
     const targetError =
       entry.targetResolution?.status === "unresolved"
@@ -109,12 +111,12 @@ function pluginVersionReadinessToHealthFindings(
       severity: "warning",
       category: "fix-now",
       docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateCommand ? "" : ` Repair target resolution failed: ${targetError}.`}`,
+      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateTarget ? "" : ` Repair target resolution failed: ${targetError}.`}`,
       path: `plugins.entries.${entry.pluginId}`,
       target: entry.pluginId,
       requirement: "plugin-version-drift",
-      fixHint: updateCommand
-        ? `${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway restart")}`
+      fixHint: updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
         : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
     };
   });
@@ -152,7 +154,6 @@ function pluginDiagnosticToHealthFinding(
   };
 }
 
-/** Runtime failures belong to this Doctor run, independently of metadata-only inventory. */
 export function collectPluginLoadHealthFindings(
   diagnostics: readonly WorkspacePluginDiagnostic[],
 ): HealthFinding[] {
@@ -180,15 +181,12 @@ export function collectWorkspaceStatusHealthFindings(
     agentId,
     workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
   }));
+  const reportedSdkNotices = new Set<string>();
   const reportedPluginDiagnostics = new Set<string>();
   for (const { agentId, workspaceDir } of scopes) {
     const inspect = () => {
       const registry = buildPluginRegistrySnapshotReport({ config: cfg, workspaceDir });
-      const compatibilityWarnings = buildPluginCompatibilityWarnings({
-        config: cfg,
-        workspaceDir,
-        report: registry,
-      });
+      const notices = buildPluginCompatibilityNotices({ report: registry });
       const agentLabel = agentIds.length > 1 ? `Agent "${agentId}":` : "";
       const diagnostics = [
         ...registry.diagnostics,
@@ -208,18 +206,30 @@ export function collectWorkspaceStatusHealthFindings(
           })),
       ].filter((diagnostic) => claimPluginDiagnostic(reportedPluginDiagnostics, diagnostic));
       const prefix = agentLabel ? `${agentLabel} ` : "";
-      workspaceFindings.push(
-        ...compatibilityWarnings.map((message): HealthFinding => ({
+      for (const notice of notices) {
+        const sdk = notice.code === "deprecated-sdk-api";
+        if (sdk) {
+          if (reportedSdkNotices.has(notice.pluginId)) {
+            continue;
+          }
+          reportedSdkNotices.add(notice.pluginId);
+        }
+        workspaceFindings.push({
           checkId: WORKSPACE_STATUS_CHECK_ID,
           severity: "warning",
-          docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-          message: `${prefix}${message}`,
+          docsUrl: notice.migrationGuideUrl ?? PLUGIN_DIAGNOSTICS_DOCS,
+          message: sdk
+            ? `Plugin ${notice.pluginId} uses older OpenClaw APIs.${notice.removalDate ? ` Migration date: ${notice.removalDate}.` : ""}`
+            : `${prefix}${formatPluginCompatibilityNotice(notice)}`,
           path: "plugins",
           category: "recommended",
           requirement: "plugin-compatibility",
-          fixHint:
-            "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
-        })),
+          fixHint: sdk
+            ? "Check for a plugin update. If the plugin still fails, contact its maintainer."
+            : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
+        });
+      }
+      workspaceFindings.push(
         ...diagnostics.map((diagnostic) =>
           pluginDiagnosticToHealthFinding(diagnostic, `${prefix}${diagnostic.message}`),
         ),

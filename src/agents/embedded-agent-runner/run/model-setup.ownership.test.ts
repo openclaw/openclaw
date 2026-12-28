@@ -1,7 +1,4 @@
-import {
-  applyOpenAIResponsesPayloadPolicy,
-  resolveOpenAIResponsesPayloadPolicy,
-} from "@openclaw/ai/transports";
+import { AgentProfilesError } from "agentprofiles";
 import { describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { withAgentTurnCompletion } from "../../../auto-reply/reply/agent-runner-completion.js";
@@ -29,23 +26,102 @@ import { withPreparedModelRuntimePluginGenerationScope } from "../../prepared-mo
 import { capturePreparedModelRuntimeCatalog } from "../../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.types.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../session-runtime-compat.js";
-import { resolveExtraParams } from "../extra-params.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
-  registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
+  registerTestEmbeddedRun as setActiveEmbeddedRun,
   steerTestSessionTurn,
 } from "../runs.test-support.js";
 import { createModelOwnershipFixture as createFixture } from "./model-setup.ownership.test-support.js";
 import { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 
-// Installation is outside this composition. Selection, concrete model resolution,
-// prepared-route validation, and usage persistence use their production owners.
 vi.mock("../../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: async () => undefined,
 }));
 
 describe("model chat and native model ownership", () => {
+  it.each(["catalog", "renewal"] as const)(
+    "rejects a non-chat native model from %s before turn setup",
+    async (source) => {
+      const fixture = await createFixture();
+      const entry = {
+        provider: fixture.generation.provider,
+        id: fixture.generation.modelId,
+        name: "Audio only",
+        nativeRuntime: fixture.harness.id,
+        inference: { chat: false },
+      };
+      const catalog = { entries: [entry], routeVariants: [entry] };
+      fixture.harness.loadModelCatalog = vi.fn(async () => [entry]);
+      registerAgentHarness(fixture.harness);
+      const loadNativeModelCatalog = vi.fn(async () => catalog);
+      await expect(
+        fixture.resolve(undefined, {
+          ...fixture.generation.preparedModelRuntime,
+          modelCatalog: source === "renewal" ? { entries: [], routeVariants: [] } : catalog,
+          loadNativeModelCatalog,
+        }),
+      ).rejects.toMatchObject({
+        code: "model_chat_unsupported",
+        reason: "format",
+        provider: entry.provider,
+        model: entry.id,
+      });
+      expect(loadNativeModelCatalog).toHaveBeenCalledTimes(source === "renewal" ? 1 : 0);
+      expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
+    },
+  );
+  it("applies a late native recording restriction without replacing the admitted catalog", async () => {
+    const fixture = await createFixture();
+    const { provider, modelId, preparedModelRuntime } = fixture.generation;
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const row = {
+      provider,
+      id: modelId,
+      name: "Native fixture",
+      nativeRuntime: fixture.harness.id,
+      input: ["text" as const],
+    };
+    fixture.harness.loadModelCatalog = async () => [row];
+    registerAgentHarness(fixture.harness);
+    const profileId = "openai:chat";
+    const admitted = {
+      entries: [],
+      routeVariants: [],
+      providerOutcomes: [
+        {
+          provider,
+          profileId,
+          status: "ready" as const,
+          modelAudioInput: { ...route, byModel: { [modelId]: true } },
+        },
+      ],
+    };
+    const setup = await fixture.resolve(undefined, {
+      ...preparedModelRuntime,
+      modelCatalog: admitted,
+      capturedModelCatalog: { admitted, published: admitted },
+      loadNativeModelCatalog: async () => ({ entries: [row], routeVariants: [row] }),
+    });
+    const { resolveAttemptProviderInput } = await import("../../model-input.js");
+    const attempt = (runtime: string) =>
+      resolveAttemptProviderInput(
+        { ...setup.model, ...route },
+        undefined,
+        admitted,
+        undefined,
+        profileId,
+        undefined,
+        runtime,
+      );
+    expect(attempt("codex")).toBeUndefined();
+    expect(attempt("openclaw")).toContain("audio");
+    expect(admitted.routeVariants).toEqual([]);
+  });
+
   it("preserves native catalog capabilities for a turn", async () => {
     const fixture = await createFixture();
     const row = {
@@ -280,8 +356,6 @@ describe("model chat and native model ownership", () => {
   );
 
   it("retains admitted account routes when projecting native model capabilities", async () => {
-    // First prove the admitted route without authored transport; then prove configured policy
-    // through the same runtime owner using a subscription-compatible authored endpoint.
     for (const authoredContextTokenCap of [undefined, 500_000]) {
       const config: OpenClawConfig = {};
       if (authoredContextTokenCap !== undefined) {
@@ -325,7 +399,6 @@ describe("model chat and native model ownership", () => {
         }),
       };
       const admitted = capturePreparedModelRuntimeCatalog(source, source);
-      // The orchestrator adds project facts without retaining the capture's object identity.
       const projected = Object.freeze({ ...admitted, projectKey: null });
       expect(projected.modelCatalog.entries).toEqual([{ ...model, nativeRuntime: "codex" }]);
       expect(projected.modelCatalog.routeVariants).toEqual([]);
@@ -440,58 +513,6 @@ describe("model chat and native model ownership", () => {
     }
   });
 
-  it("preserves authored Responses controls through the declared prepared-route fallback", async () => {
-    const fixture = await createFixture({
-      agents: {
-        defaults: {
-          models: {
-            "openai/fixture-model": {
-              params: { responsesServerCompaction: true, responsesCompactThreshold: 42_000 },
-            },
-          },
-        },
-      },
-    });
-    fixture.generation.resolveDynamicModel.mockReturnValue({
-      ...fixture.generation.resolveDynamicModel(),
-      contextWindow: 65_536,
-    });
-    await fixture.state.writeAuthProfiles({
-      version: 1,
-      profiles: { "openai:fixture": { type: "api_key", provider: "openai", key: "fixture-key" } },
-    });
-    await fixture.withRuntime(
-      {
-        authProfileId: "openai:fixture",
-        authProfileIdSource: "user",
-      },
-      (runtime) => {
-        const snapshot = runtime.snapshot();
-        expect(runtime.nativeModelOwned).toBe(false);
-        expect(snapshot.agentHarness.id).toBe("openclaw");
-        expect(snapshot.lastProfileId).toBe("openai:fixture");
-        expect(snapshot.contextTokenBudget).toBe(65_536);
-        expect(snapshot.modelContextWindow).toBe(65_536);
-        expect(snapshot.effectiveModel.baseUrl).toBe("https://api.openai.com/v1");
-        const payload: Record<string, unknown> = {};
-        applyOpenAIResponsesPayloadPolicy(
-          payload,
-          resolveOpenAIResponsesPayloadPolicy(snapshot.effectiveModel, {
-            enableServerCompaction: true,
-            extraParams: resolveExtraParams({
-              cfg: fixture.runParams.config,
-              provider: runtime.provider,
-              modelId: runtime.modelId,
-            }),
-          }),
-        );
-        expect(payload.context_management).toEqual([
-          { type: "compaction", compact_threshold: 42_000 },
-        ]);
-      },
-    );
-  });
-
   it.each(["openai", "anthropic"])(
     "keeps a supervised connection independent of outer %s model/auth config on both turns",
     async (provider) => {
@@ -500,10 +521,7 @@ describe("model chat and native model ownership", () => {
           defaults: {
             models: {
               [`${provider}/fixture-model`]: {
-                params: {
-                  responsesServerCompaction: true,
-                  responsesCompactThreshold: 42_000,
-                },
+                params: { fastMode: true },
               },
             },
           },
@@ -534,6 +552,120 @@ describe("model chat and native model ownership", () => {
           },
         );
       }
+    },
+  );
+
+  it.each(["pending", "materialized"] as const)(
+    "defers explicit profile validation for a %s supervised native identity",
+    async (identity) => {
+      const config: OpenClawConfig = {
+        agents: {
+          defaults: {
+            model: { primary: "anthropic/claude-sonnet-4-6" },
+            modelProfile: "openclaw/openai-gpt-5",
+          },
+        },
+      };
+      const nativeModelRef = { provider: "openai", model: "gpt-5.4" };
+      const fixture = await createFixture(config, () => ({
+        model: "native",
+        auth: "native",
+        ...(identity === "materialized" ? { modelRef: nativeModelRef } : {}),
+      }));
+      const runAttempt = vi.spyOn(fixture.harness, "runAttempt");
+      await fixture.withRuntime(
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          authProfileId: "openai:unrelated-host-profile",
+          authProfileIdSource: "user",
+        },
+        (runtime) => {
+          const snapshot = runtime.snapshot();
+          expect(runtime.provider).toBe("anthropic");
+          expect(runtime.modelId).toBe("claude-sonnet-4-6");
+          expect(runtime.nativeModelOwned).toBe(true);
+          expect(runtime.nativeSessionRuntime?.auth).toBe("native");
+          expect(runtime.nativeSessionRuntime?.modelRef).toEqual(
+            identity === "materialized" ? nativeModelRef : undefined,
+          );
+          expect(snapshot.preparedModelProfile).toBeUndefined();
+          expect(snapshot.agentHarness.id).toBe("codex");
+          expect(snapshot.activePreparedAuthPlan.modelRoute).toBeUndefined();
+          expect(snapshot.activePreparedAuthPlan.forwardedAuthProfileId).toBeUndefined();
+          expect(snapshot.activePreparedAuthPlan.selectedAuthMode).toBeUndefined();
+          expect(snapshot.apiKeyInfo).toBeNull();
+          expect(snapshot.contextTokenBudget).toBeUndefined();
+          expect(snapshot.authoredContextTokenCap).toBeUndefined();
+        },
+      );
+      expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
+      expect(runAttempt).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["openclaw/openai-gpt-5", true],
+    ["openclaw/anthropic-sonnet-5-5", false],
+  ] as const)(
+    "validates %s against the host-auth native identity",
+    async (modelProfile, applies) => {
+      const config: OpenClawConfig = {
+        agents: {
+          defaults: {
+            model: { primary: "anthropic/claude-sonnet-4-6" },
+            modelProfile,
+          },
+        },
+      };
+      const fixture = await createFixture(config, () => ({
+        model: "native",
+        auth: "host",
+        modelRef: { provider: "openai", model: "gpt-5.4" },
+      }));
+      const runAttempt = vi.spyOn(fixture.harness, "runAttempt");
+      await fixture.state.writeAuthProfiles({
+        version: 1,
+        profiles: { "openai:fixture": { type: "api_key", provider: "openai", key: "fixture-key" } },
+      });
+      const use = vi.fn<Parameters<typeof fixture.withRuntime>[1]>((runtime) => {
+        const snapshot = runtime.snapshot();
+        expect(runtime.nativeSessionRuntime?.auth).toBe("host");
+        expect(runtime.nativeModelOwned).toBe(true);
+        expect(runtime.provider).toBe("openai");
+        expect(runtime.modelId).toBe("gpt-5.4");
+        expect(snapshot.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+          profileId: modelProfile,
+          context: {
+            providerId: "openai",
+            canonicalModelId: "gpt-5.4",
+            wireModelId: "gpt-5.4",
+            runtime: "codex",
+          },
+          selection: { source: "defaults-explicit" },
+        });
+      });
+      const preparing = fixture.withRuntime(
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          authProfileId: "openai:fixture",
+          authProfileIdSource: "user",
+        },
+        use,
+      );
+      if (applies) {
+        await preparing;
+        expect(use).toHaveBeenCalledOnce();
+      } else {
+        await expect(preparing).rejects.toBeInstanceOf(AgentProfilesError);
+        await expect(preparing).rejects.toMatchObject({
+          issues: [`${modelProfile}:mismatch:providerId`],
+        });
+        expect(use).not.toHaveBeenCalled();
+      }
+      expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
+      expect(runAttempt).not.toHaveBeenCalled();
     },
   );
 
@@ -714,7 +846,6 @@ describe("model chat and native model ownership", () => {
   it("rereads native ownership when the writer claim follows run admission", async () => {
     const fixture = await createFixture({}, () => ({ model: "native", auth: "native" }));
     const admission = await assertAgentHarnessRunAdmission(fixture.runParams);
-    // The lane claims the writer after admission, as the run orchestrator does.
     await patchSessionEntryCore(fixture.target, () => ({ activeWriterRunId: "claimed-writer" }));
     fixture.runParams.sessionTarget = {
       ...fixture.target,

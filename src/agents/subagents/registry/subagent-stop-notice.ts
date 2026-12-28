@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { withSystemEventOwner } from "../../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../../infra/system-events.js";
 import type { ExplicitRunStopSource } from "../../../sessions/session-run-stopped.js";
@@ -9,22 +10,32 @@ const STOP_NOTICE_SOURCES: Record<ExplicitRunStopSource, string> = {
 };
 const STOP_NOTICE_MAX_LABELS = 10;
 
-/**
- * An explicit Stop retires the canceled children's completions, so the requester would never
- * learn they ended. Queue one notice for its next turn; the notice never starts a turn itself.
- */
 export function enqueueStoppedSubagentsNotice(params: {
   source: ExplicitRunStopSource;
   requesterSessionKey: string;
   requesterAgentId: string;
   killed: number;
   labels: readonly string[];
+  unaddedResults?: number;
 }): void {
+  const owner = withSystemEventOwner(
+    { sessionKey: params.requesterSessionKey },
+    params.requesterAgentId,
+  );
+  if (params.unaddedResults) {
+    enqueueSystemEvent(
+      `${STOP_NOTICE_SOURCES[params.source]} left out results of ` +
+        `${params.unaddedResults} finished ${params.unaddedResults === 1 ? "sub-agent" : "sub-agents"}. ` +
+        "Tell the user. Each result is still in that sub-agent's session. " +
+        "Don't continue that work unless the user asks.",
+      owner,
+    );
+  }
   if (params.killed <= 0) {
     return;
   }
   const shown = params.labels
-    .map((label) => label.replace(/\s+/g, " ").trim().slice(0, 80))
+    .map((label) => truncateUtf16Safe(label.replace(/\s+/g, " ").trim(), 80))
     .filter(Boolean)
     .slice(0, STOP_NOTICE_MAX_LABELS);
   const more = params.killed - shown.length;
@@ -41,6 +52,6 @@ export function enqueueStoppedSubagentsNotice(params: {
           "and don't restart it unless the user asks."
         : "They won't report back. Check their sessions before relying on any partial work, " +
           "and don't restart them unless the user asks."),
-    withSystemEventOwner({ sessionKey: params.requesterSessionKey }, params.requesterAgentId),
+    owner,
   );
 }

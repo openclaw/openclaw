@@ -21,7 +21,6 @@ export async function resolveGroupMetadata(params: {
         return { name: chatInfo.name?.trim() || undefined, chatMode: chatInfo.chat_mode };
       } catch (err) {
         log(`feishu[${account.accountId}]: getChatInfo failed for ${chatId}: ${String(err)}`);
-        // A failed refresh keeps a verified chat mode so an active topic chat does not split.
         return { chatMode: previous?.chatMode };
       }
     },

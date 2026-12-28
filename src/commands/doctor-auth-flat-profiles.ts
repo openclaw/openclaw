@@ -195,7 +195,6 @@ type LegacyFlatAuthProfileRepairResult = {
   detected: string[];
   changes: string[];
   configChanged?: boolean;
-  /** Source and target IDs from verified imports whose archival completed. */
   migratedProfileIds: Set<string>;
   blockedProfileIds: Set<string>;
   warnings: string[];
@@ -276,7 +275,6 @@ function mergeImportedAuthProfileState(params: {
   state: AuthProfileState;
   existingState: AuthProfileState;
 }): AuthProfileStore {
-  // Preserve current SQLite state over imported JSON state; old files are backup-only after import.
   const next = { ...params.store };
   for (const field of ["order", "lastGood", "usageStats"] as const) {
     const incoming = params.state[field];
@@ -367,13 +365,6 @@ function loadAuthProfileMigrationTargetStore(
   };
 }
 
-/**
- * Imports legacy auth profile JSON and state files into the per-agent SQLite store.
- *
- * JSON files are verified and atomically renamed to timestamped archives only after import.
- * Referenced OAuth sidecars are decoded only here; unavailable secrets retain ref-only rows.
- * Sources are archived after verification, with re-authentication guidance for gaps.
- */
 export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
   cfg: OpenClawConfig;
   prompter: Pick<DoctorPrompter, "confirmAutoFix">;
@@ -401,9 +392,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
     if (!imported || !Object.values(imported.profiles).some(hasUsableAuthProfileCredential)) {
       return false;
     }
-    // Current ownership wins over the receipt's historical database path.
-    // Legacy provider aliases are ambiguous without fingerprints; any surviving
-    // credential for that provider prevents replay under a newly allocated id.
     const inspection = candidate.agentDir
       ? inspectPersistedAuthProfileStoreRaw(candidate.agentDir)
       : inspectPersistedSharedAuthProfileStoreRaw(env);
@@ -481,8 +469,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
     aliasFindings: [],
   };
   if (warnings.length > 0) {
-    // A pending imported receipt owns its source until recovery succeeds.
-    // Starting a new hash-based run would orphan that crash-recovery record.
     return result;
   }
   if (detected.length === 0) {
@@ -523,7 +509,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
     }
   }
 
-  // Validate the same collision decision before either source family can lose its old IDs.
   const requestedProfileIdMap =
     params.openAICodexAuthProfileIdMap ??
     collectOpenAICodexAuthProfileStoreIdMap({ cfg: params.cfg, env });
@@ -568,9 +553,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
       const sharedStateTarget =
         candidate.agentDir === undefined &&
         resolveSharedAuthStoreOwnership(env).location === "state-db";
-      // A shared candidate on a legacy root names the main agent dir explicitly: it resolves to the
-      // same database, but an undefined agent dir would enter the shared-write bootstrap and could
-      // record state-db ownership midway through this import. Doctor stays the only owner of that flip.
       const transactionAgentDir =
         sharedStateTarget || candidate.agentDir !== undefined
           ? candidate.agentDir
@@ -737,8 +719,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
         }
         Object.keys(imported.profiles).forEach((id) => importedProfileIds.add(id));
         const fromConfig = imported === configCanonicalStore;
-        // Config fills missing credentials; canonical JSON overrides auth.json,
-        // but neither replaces credentials already held by SQLite.
         next = mergeImportedAuthProfiles({
           store: next,
           profiles: imported.profiles,
@@ -784,8 +764,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
                   candidate.agentDir,
                   database,
                 );
-                // This store includes the separately persisted auth_profile_state row,
-                // so state-only concurrent changes abort before either table is written.
                 if (!isDeepStrictEqual(authoritative, existing)) {
                   throw new Error("current auth profile store changed during legacy migration");
                 }
@@ -794,7 +772,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
                   candidate.agentDir,
                   {
                     filterExternalAuthProfiles: false,
-                    // Imported state may reference external profiles absent from this store.
                     preserveStateProfileIds: stateProfileIds,
                     syncExternalCli: false,
                   },
@@ -810,10 +787,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
                   localStore: loaded,
                   mainStore: isMainStore ? loaded : loadPersistedSharedAuthProfileStore(env),
                 };
-                // A non-main store drops an OAuth credential the main store already
-                // owns at the same or newer expiry. That dedup is intentional, so
-                // verifying it as missing would abort a migration that lost nothing
-                // and leave the legacy JSON in place, which blocks gateway startup.
                 const verifiableProfileIds = new Set(
                   [...importedProfileIds].filter((profileId) => {
                     const credential = next.profiles[profileId];
@@ -966,7 +939,6 @@ export async function maybeMigrateAuthProfileJsonStoresToSqlite(params: {
         );
       }
     } catch (err) {
-      // An unreadable source cannot authorize any planned reference substitution.
       if (candidateProfileIds.size === 0) {
         openAIProfileIdMap.forEach((_target, id) => blockedProfileIds.add(id));
       }
@@ -1076,12 +1048,6 @@ function rewriteMappedAuthProfileRefs(
   return changed;
 }
 
-/**
- * Canonicalizes config references for retired provider and profile identifiers.
- *
- * The optional map lets config and store repairs share deterministic profile ids when both surfaces
- * contain the same legacy profile.
- */
 export function maybeRepairOpenAICodexAuthConfig(
   cfg: OpenClawConfig,
   options?: { profileIdMap?: ReadonlyMap<string, string> },
@@ -1129,7 +1095,6 @@ export function maybeRepairOpenAICodexAuthConfig(
   };
 }
 
-/** Normalize already-SQLite stores under their current owners after legacy import. */
 export async function maybeRepairLegacyAuthProfileStores(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -1458,8 +1423,6 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
       throw new Error("auth profile store or rotation state changed during alias migration");
     }
   };
-  // Receipt preimages are checked under their owners before being recorded.
-  // Keep the receipt durable before independently committed database rewrites.
   for (const target of migrated) {
     runAuthProfileWriteTransaction(
       target.agentDir,
@@ -1490,7 +1453,6 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
       return;
     }
     maintenance?.assertOwnerCurrent();
-    // Every participating owner is locked and revalidated before the first write.
     const renamedLinks = renameUserProfileAuthLinks(migrationMap, {
       env,
       database: sharedDatabase,
@@ -1646,16 +1608,12 @@ function recoverArchivedAuthProfileMappings(params: {
             });
           }
         }
-      } catch {
-        // Archives without a matching verified receipt or parseable identity
-        // cannot prove account ownership; leave their session pins untouched.
-      }
+      } catch {}
     }
   }
   return recovered;
 }
 
-/** Collects collision-safe retired profile ids across config, SQLite, and legacy agent stores. */
 export function collectOpenAICodexAuthProfileStoreIdMap(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -1724,7 +1682,6 @@ export function collectOpenAICodexAuthProfileStoreIdMap(params: {
     return true;
   };
   collectProfiles({ profiles: params.cfg.auth?.profiles ?? {}, order: params.cfg.auth?.order });
-  // Legacy JSON has one shared-main import owner; relocated SQLite can also contain local main state.
   for (const [databasePath, agentDir] of listAuthProfileMigrationTargets(candidates, env)) {
     if (agentDir && inspectAuthDatabaseFiles(agentDir) === "unreadable") {
       return profileIdMap;
@@ -1837,5 +1794,3 @@ export function collectOpenAICodexAuthProfileStoreIdMap(params: {
   }
   return profileIdMap;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

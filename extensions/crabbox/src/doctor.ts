@@ -16,7 +16,7 @@ import {
 } from "./crabbox-worker-profile.js";
 import {
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
   WARM_IMAGE_MAX_ENTRIES,
   crabboxWarmImageHoldingLeaseIds,
   type WarmProfileRecord,
@@ -286,7 +286,6 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
 export function registerCrabboxWorkerProviderDoctorChecks(
   host: CrabboxDoctorRegistrationHost,
 ): void {
-  // Lookup and registration must use the same host registry across artifact loaders.
   if (!host.getHealthCheck(CRABBOX_SETUP_SECRETS_CHECK_ID)) {
     host.registerHealthCheck(createCrabboxSetupSecretsCheck(host));
   }
@@ -344,7 +343,7 @@ export function registerCrabboxWorkerProviderDoctorChecks(
                   : `Warm-image capture ${image.capture.selector}${display} is in progress.`,
               fixHint: uncertain
                 ? crabboxWarmImageRecoveryHint(image.capture.selector, image.capture.checkpointIds)
-                : CRABBOX_WARM_IMAGE_WAIT_HINT,
+                : crabboxWarmImageWaitHint(image.capture, image.allocations),
             });
           }
           if (image.retirement) {

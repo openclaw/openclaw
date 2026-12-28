@@ -14,7 +14,6 @@ import type {
 import type { WizardProgress } from "../../wizard/prompts.js";
 import type { GatewayRequestContext } from "./types.js";
 
-// Hosted setup must reject a failing sub-step without exiting the Gateway.
 export function createSystemAgentGatewayRuntime(): RuntimeEnv {
   return {
     ...defaultRuntime,
@@ -27,15 +26,8 @@ export function createSystemAgentGatewayRuntime(): RuntimeEnv {
 const withSystemAgentExecution = createAsyncLock();
 
 export async function runSystemAgentGatewayTask<T>(task: () => Promise<T>): Promise<T> {
-  // Track every accepted RPC as active, never queued: restart draining snapshots
-  // active ids, so a queued OpenClaw request could otherwise outlive its socket.
   setCommandLaneConcurrency(CommandLane.SystemAgent, Number.MAX_SAFE_INTEGER);
-  return await enqueueCommandInLane(CommandLane.SystemAgent, () =>
-    // Bound expensive detection, activation, and agent turns without hiding
-    // accepted work from restart draining. This also makes session eviction and
-    // setup writes atomic with respect to other OpenClaw gateway requests.
-    withSystemAgentExecution(task),
-  );
+  return await enqueueCommandInLane(CommandLane.SystemAgent, () => withSystemAgentExecution(task));
 }
 
 export async function verifyGatewaySetupInference(params: {
@@ -73,8 +65,6 @@ export async function verifyGatewaySetupInference(params: {
     error:
       "Gateway settings are saved but not active yet. Wait for application or restart to finish, then retry verification.",
   };
-  // The standalone verifier tests saved settings. Gateway readiness additionally
-  // requires the same applied runtime before and after that asynchronous probe.
   if (!(await isApplied())) {
     return unavailable;
   }
@@ -112,7 +102,6 @@ export async function activateGatewaySetupInference(
       });
     });
   } finally {
-    // Reload drains setup's queue. Keep the admitted request through application and recovery.
     try {
       restartRequired = await complete?.();
     } finally {

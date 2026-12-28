@@ -1,11 +1,3 @@
-/**
- * Missing models.json cost lookup: the owner of measured periodic main-thread lstat.
- * Run with Node 26, --expose-gc and the repository scripts/tsx.mjs loader.
- * --owner selects an intact checkout; --fixture-root must be a scratch directory.
- * Keep counts separate from timing. Run A1/B/A2 serially five times.
- * Acceptance: 66 periodic main-thread sync calls -> 0; retained prices unchanged.
- * This measures pricing-owner work, not Gateway latency or kernel syscall totals.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

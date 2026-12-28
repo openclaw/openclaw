@@ -1,8 +1,3 @@
-/**
- * Sandbox registry pruning.
- *
- * Removes stale runtime containers and browser bridges on a best-effort schedule.
- */
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -51,7 +46,6 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
   );
 }
 
-/** Removes expired registry entries and their backing runtime resources. */
 async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
@@ -72,7 +66,6 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   const now = Date.now();
   params.assertCurrent?.();
   const startAfter = params.startAfter;
-  // Registry rows are name-ordered; resume even if the last attempted row was removed.
   const start = startAfter
     ? Math.max(
         0,
@@ -117,7 +110,6 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   }
 }
 
-/** Prunes ordinary sandbox runtime containers from the configured backend manager. */
 async function pruneSandboxContainers(
   config: OpenClawConfig,
   guard: WorkspaceStateGuard,
@@ -165,7 +157,6 @@ async function pruneSandboxContainers(
             current.backendId === "podman"
               ? podmanSandboxBackendManager
               : dockerSandboxBackendManager;
-          // Charge attempts, including failures, but not active/protected runtimes.
           idleStops++;
           cursor.afterContainerName = current.containerName;
           await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost);
@@ -234,7 +225,6 @@ async function pruneSandboxContainers(
   cursor.dockerCleanupDeferred = dockerMissing;
 }
 
-/** Prunes browser bridge containers and closes matching in-process bridge servers. */
 async function pruneSandboxBrowsers(
   config: OpenClawConfig,
   assertCurrent?: () => void,
@@ -293,7 +283,6 @@ async function pruneSandboxBrowsers(
   });
 }
 
-/** Coalesced housekeeping belongs to the state owner, not the requesting turn. */
 export async function runSandboxPrune(
   assertHost: () => void,
   cursor: SandboxPruneCursor,

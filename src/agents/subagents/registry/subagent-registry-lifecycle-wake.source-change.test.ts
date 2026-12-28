@@ -50,7 +50,6 @@ it.each([true, false])(
       const manager = new SubagentRecoveryManager(
         createSubagentManagerTestOptions(subagentRuns, vi.fn()),
       );
-      // Execution I/O is held; replacement and cohort publication remain real.
       vi.spyOn(manager, "waitForSubagentCompletion").mockResolvedValue(undefined);
       const transport = vi.fn();
       driver.wake.mockImplementation(async (params) => {

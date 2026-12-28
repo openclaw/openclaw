@@ -33,13 +33,6 @@ struct OpenClawActivityAttributes: ActivityAttributes {
             case muted
         }
 
-        /// Where the line sits in a plan or in the run's steps.
-        enum StepMark: String, Codable, Hashable {
-            case done
-            case current
-            case next
-        }
-
         var phase: Phase
         /// The session's title, or the agent's name in voice chat.
         var caption: String

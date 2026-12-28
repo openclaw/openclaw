@@ -55,8 +55,6 @@ async function withChromeCdpClock(wsUrl: string, timeoutMs: number, run: () => P
   const request = http.request;
   let closed = false;
 
-  // Node's HTTP socket deadline is native. Keep it on the command's virtual
-  // clock so PID proof measures the CDP reply rather than host scheduling.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const requestTimer = vi.spyOn(http, "request").mockImplementation((...args) => {
     const pending = request(...args);
@@ -258,8 +256,6 @@ describe("browser chrome helpers", () => {
   );
 
   it("surfaces Windows listener checks from a real empty-reply CDP probe", async () => {
-    // A broken portproxy accepts the WSL-side socket and closes it without an
-    // HTTP body. The host checks must survive the full probe/format path.
     const portproxy = createTcpServer((socket) => socket.destroy());
     const port = await listenOnLoopback(portproxy);
     try {
@@ -330,7 +326,6 @@ describe("browser chrome helpers", () => {
   it("reports unreachable when a bare ws:// CDP URL points at a server with no /json/version and refuses WS", async () => {
     const fetchSpy = vi.fn().mockRejectedValue(new Error("connection refused"));
     vi.stubGlobal("fetch", fetchSpy);
-    // Port 19998 is not listening; the WS fallback probe will also fail.
     await expect(isChromeReachable("ws://127.0.0.1:19998", 50)).resolves.toBe(false);
     expect(fetchSpy).toHaveBeenCalled();
   });

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   AgentSharedStoreOwnerError,
   assertAgentSessionStoreDeletionSafe,
@@ -14,6 +15,7 @@ import {
   formatSharedAuthStoreOwnerDeleteError,
   isInheritedAuthStoreOwner,
   isSharedAuthStoreOwner,
+  resolveAgentIdForDeletion,
 } from "../agents/agent-delete-safety.js";
 import { normalizeAgentDirRegistryPath } from "../agents/agent-dir-registry.js";
 import {
@@ -48,7 +50,6 @@ import {
   purgeAgentSessionStoreEntries,
   resolveSessionTranscriptsDirForAgent,
 } from "../config/sessions.js";
-import { withLocalAgentCronJobsRemoved } from "../cron/local-service.js";
 import { resolveGatewayMutationFallback } from "../gateway/call-mutation-fallback.js";
 import {
   buildGatewayConnectionDetails,
@@ -58,7 +59,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { withAgentExecApprovalsRemoved } from "../infra/exec-approvals.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -77,7 +77,6 @@ type AgentsDeleteOptions = {
 type AgentDeleteRemovedPath = NonNullable<AgentsDeleteResult["removed"]>[number];
 type AgentDeleteFailedPath = NonNullable<AgentsDeleteResult["failed"]>[number];
 
-/** A retired agent's prompt names every path still on disk before anything moves to Trash. */
 function formatRetiredAgentDeletePrompt(agentId: string, paths: string[]): string {
   const existing = [...new Set(paths)].filter((pathname) => fs.existsSync(pathname));
   return existing.length === 0
@@ -114,19 +113,17 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     return;
   }
 
-  const normalized = normalizeAgentIdStrict(input);
-  if (!normalized.ok) {
+  const agentId = resolveAgentIdForDeletion(input);
+  if (!agentId) {
     failAgentsDelete(
       `Agent "${input}" not found. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
     );
     return;
   }
-  const agentId = normalized.value;
   if (!opts.json && agentId !== input) {
     runtime.log(`Normalized agent id to "${agentId}".`);
   }
   const configured = findAgentEntryIndex(listAgentEntries(cfg), agentId) >= 0;
-  // A retired agent (removed from config, still registered) is deleted like a configured one.
   const registeredDatabasePaths = await readRegisteredAgentDatabasePaths(agentId);
   const retired = !configured && registeredDatabasePaths.length > 0;
   let existingJournal = configured ? undefined : await readAgentDeletionJournalAsync(agentId);
@@ -173,7 +170,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     return;
   }
 
-  // A retired agent is no longer in config; only its completed deletion records its paths.
   let recorded: typeof existingJournal;
   if (configured || retired) {
     existingJournal = await readAgentDeletionJournalAsync(agentId);
@@ -189,8 +185,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
   }
   const workspaceDir = paths?.workspaceDir ?? resolveAgentWorkspaceDir(cfg, agentId);
   const sessionsDir = paths?.sessionsDir ?? resolveSessionTranscriptsDirForAgent(agentId);
-  // Doctor holds these stores back after deletion history was lost; its restore-first
-  // guidance is shown before the user confirms, and printed when --force skips the prompt.
   const heldGuidance = await describeHeldAgentStores(cfg, agentId, process.env);
   const heldNotice =
     heldGuidance.length > 0
@@ -199,6 +193,8 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           ...heldGuidance.map((line) => `  ${line}`),
         ].join("\n")
       : undefined;
+
+  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
 
   if (opts.force) {
     if (heldNotice) {
@@ -219,7 +215,16 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           sessionsDir,
           ...registeredDatabasePaths,
         ])
-      : `Delete agent "${agentId}" and prune workspace/state?`;
+      : configured
+        ? [
+            `Delete agent "${agentId}"? Its state and transcripts will move to Trash, and so will its workspace unless another agent uses it.`,
+            ...(localTarget
+              ? [
+                  terminalText`Workspace in this machine's config: ${resolveAgentWorkspaceDir(cfg, agentId)}`,
+                ]
+              : []),
+          ].join("\n")
+        : `Delete agent "${agentId}" and prune workspace/state?`;
     const confirmed = await prompter.confirm({
       message: heldNotice ? `${heldNotice}\n${question}` : question,
       initialValue: false,
@@ -276,12 +281,12 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
 
   let gatewayAttempt: AgentsDeleteResult | "unreachable" | "credentials-required";
   const { url } = buildGatewayConnectionDetails({ config: cfg });
-  const localTarget = await isImplicitLocalGatewayTarget({ config: cfg });
   try {
     gatewayAttempt = await callGateway<AgentsDeleteResult>({
       config: cfg,
       expectUrl: url,
       method: "agents.delete",
+      timeoutMs: null,
       params: { agentId, deleteFiles: true },
       mode: GATEWAY_CLIENT_MODES.CLI,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
@@ -331,7 +336,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     let rosterCommitted = !configured;
     try {
       if (deletion.entry.phase === "draining") {
-        // Offline recovery cannot cancel a serving process; its leases must already be gone.
         await deletion.runWithWorker((scope, guard) =>
           scope.execute({ type: "agentDeletion.assertNoDatabaseLeases", input: { guard } }),
         );
@@ -371,9 +375,9 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           deletion,
         );
       if (gatewayAttempt === "unreachable") {
+        const { withLocalAgentCronJobsRemoved } = await import("../cron/local-service.js");
         await withLocalAgentCronJobsRemoved(agentId, () => cfg, commitRoster);
       } else {
-        // Credential resolution fails before transport, so a live scheduler may still own the store.
         await commitRoster();
       }
       await deletion.assertCurrentAsync();
@@ -389,12 +393,10 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       throw error;
     }
 
-    // Purge session store entries for this agent so orphaned sessions cannot be targeted (#65524).
     const purgeFailed = await purgeAgentSessionStoreEntries(cfg, agentId, {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
     await deletion.assertCurrentAsync();
-    // Directory ownership is process-local; resolve survivors before the destructive recheck.
     for (const survivingAgentId of listAgentIds(result.config)) {
       resolveAgentDir(result.config, survivingAgentId);
     }
@@ -407,7 +409,6 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     const workspaceRetained = sharedWithSurvivor(workspaceDir);
 
     const quietRuntime = opts.json ? { ...runtime, log: () => {} } : runtime;
-    // Only trash the workspace if no other agent can depend on that path (#70890).
     let workspaceCleanupError: Error | undefined;
     const removed: AgentDeleteRemovedPath[] = [];
     const failed: AgentDeleteFailedPath[] = [];

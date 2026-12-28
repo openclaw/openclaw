@@ -26,9 +26,9 @@ struct ChatPeopleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text("People").font(.headline)
+                        Text("People").font(OpenClawChatTypography.headline)
                         Text(verbatim: String(format: String(localized: "%lld people"), people.count))
-                            .font(.caption)
+                            .font(OpenClawChatTypography.caption)
                             .foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)

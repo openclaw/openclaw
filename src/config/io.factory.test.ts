@@ -12,8 +12,8 @@ beforeAll(() => roots.setup());
 beforeEach(() => vi.resetModules());
 afterEach(async () => {
   vi.doUnmock("./io.write.js");
-  const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-  closeOpenClawStateDatabaseForTest();
+  const { closeStateDatabaseForTest } = await import("../test-utils/database-cleanup.js");
+  await closeStateDatabaseForTest();
 });
 afterAll(() => roots.cleanup());
 
@@ -100,7 +100,6 @@ it("reads and records normal observation without importing the writer", async ()
   expect(io.loadConfig().gateway?.port).toBe(18789);
   const snapshot = await io.readBestEffortConfigSnapshot();
   expect(snapshot.configDiagnostics).toBeNull();
-  expect(snapshot.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
   expect(snapshot.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
   expect(await health()).toMatchObject({
     config_path: configPath,

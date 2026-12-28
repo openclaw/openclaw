@@ -1,5 +1,3 @@
-// Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
-// lazy-loaded so the base CLI can start without activating the plugin registry.
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
@@ -26,6 +24,7 @@ import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { tracePluginLifecyclePhaseAsync } from "../plugins/plugin-lifecycle-trace.js";
 import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
@@ -161,6 +160,7 @@ export async function runPluginsInstallAction(
 
 export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Promise<void> {
   const { inspectPluginRegistry } = await import("../plugins/plugin-registry.js");
+  const refreshCommand = formatRecoveryCommand("openclaw plugins registry --refresh");
 
   const formatDifferences = (
     differences: Awaited<ReturnType<typeof inspectPluginRegistry>>["differences"],
@@ -187,7 +187,7 @@ export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Pr
           const message = [
             "Plugin registry refresh could not verify the persisted replacement.",
             ...differenceLines.map((difference) => `- ${difference}`),
-            "Stop plugin package changes, then run `openclaw plugins registry --refresh` again.",
+            `Stop plugin package changes, then run \`${refreshCommand}\` again.`,
           ].join("\n");
           if (opts.json) {
             defaultRuntime.writeJson({
@@ -236,21 +236,21 @@ export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Pr
 
   const currentTotal = inspection.current.plugins.length;
   const currentEnabled = countEnabledPlugins(inspection.current.plugins);
-  const persistedTotal = inspection.persisted?.plugins.length ?? 0;
-  const persistedEnabled = inspection.persisted
-    ? countEnabledPlugins(inspection.persisted.plugins)
-    : 0;
+  const persisted = inspection.persisted?.plugins;
+  const persistedCount = persisted
+    ? `${countEnabledPlugins(persisted)}/${persisted.length} enabled plugins`
+    : "unavailable";
   const lines = [
     `${theme.muted("State:")} ${inspection.state === "fresh" ? theme.success(inspection.state) : theme.warn(inspection.state)}`,
     `${theme.muted("Current:")} ${currentEnabled}/${currentTotal} enabled plugins`,
-    `${theme.muted("Persisted:")} ${persistedEnabled}/${persistedTotal} enabled plugins`,
+    `${theme.muted("Persisted:")} ${persistedCount}`,
   ];
   if (inspection.refreshReasons.length > 0) {
     lines.push(
       `${theme.muted("Refresh reasons:")} ${terminalText`${inspection.refreshReasons.join(", ")}`}`,
     );
     lines.push(...formatDifferences(inspection.differences).map((difference) => `- ${difference}`));
-    lines.push(`${theme.muted("Repair:")} ${theme.command("openclaw plugins registry --refresh")}`);
+    lines.push(`${theme.muted("Repair:")} ${theme.command(refreshCommand)}`);
   }
   defaultRuntime.log(lines.join("\n"));
 }
@@ -266,6 +266,8 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
     isStalePluginAutoRepairBlocked,
     scanStalePluginConfig,
   } = await import("../commands/doctor/shared/stale-plugin-config.js");
+  const pluginsCommand = formatRecoveryCommand("openclaw plugins");
+  const doctorFixCommand = formatRecoveryCommand("openclaw doctor --fix");
   const cfg = await captureRuntimeConfigAsyncReader()();
   const configSnapshot = await readConfigFileSnapshot().catch(() => null);
   const sourceCfg = configSnapshot?.sourceConfig ?? configSnapshot?.config ?? cfg;
@@ -295,7 +297,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         ),
         ...collectStalePluginConfigWarnings({
           hits: scanStalePluginConfig(sourceCfg, process.env),
-          doctorFixCommand: "openclaw doctor --fix",
+          doctorFixCommand,
           autoRepairBlocked: isStalePluginAutoRepairBlocked(sourceCfg, process.env),
         }),
       ]);
@@ -346,7 +348,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         const installSpec = installSource?.spec ?? candidate.pluginId;
         const installTarget = installSource?.source === "npm" ? `npm:${installSpec}` : installSpec;
         return [
-          `${prefix}, but no enabled "${pluginId}" plugin was found. Run "openclaw doctor --fix" to install ${installSpec}, or install it manually with "openclaw plugins install ${installTarget}".`,
+          `${prefix}, but no enabled "${pluginId}" plugin was found. Run "${doctorFixCommand}" to install ${installSpec}, or install it manually with "${pluginsCommand} install ${installTarget}".`,
         ];
       })) {
         pluginConfigWarnings.add(warning);
@@ -389,10 +391,10 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
                   : {}),
                 ...(entry.source ? { shadowedSource: shortenHomePath(entry.source) } : {}),
                 repair: [
-                  `openclaw plugins inspect ${entry.pluginId ?? "<plugin-id>"}`,
+                  `${pluginsCommand} inspect ${entry.pluginId ?? "<plugin-id>"}`,
                   "edit or remove the config-selected plugin source",
-                  "openclaw plugins registry --refresh",
-                  `openclaw plugins reload ${entry.pluginId ?? "<plugin-id>"}`,
+                  `${pluginsCommand} registry --refresh`,
+                  `${pluginsCommand} reload ${entry.pluginId ?? "<plugin-id>"}`,
                 ],
               };
             }),
@@ -456,10 +458,10 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
           }
           details.push(
             "  repair:",
-            terminalText`    openclaw plugins inspect ${diag.pluginId ?? "<plugin-id>"}`,
+            terminalText`    ${pluginsCommand} inspect ${diag.pluginId ?? "<plugin-id>"}`,
             "    edit or remove the config-selected plugin source",
-            "    openclaw plugins registry --refresh",
-            terminalText`    openclaw plugins reload ${diag.pluginId ?? "<plugin-id>"}`,
+            `    ${pluginsCommand} registry --refresh`,
+            terminalText`    ${pluginsCommand} reload ${diag.pluginId ?? "<plugin-id>"}`,
           );
           return details;
         }),
@@ -481,7 +483,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
           : healthyMessage;
         lines.push("", summary);
       }
-      const docs = formatDocsLink("/plugin", "docs.openclaw.ai/plugin");
+      const docs = formatDocsLink("/tools/plugin", "docs.openclaw.ai/tools/plugin");
       lines.push("");
       lines.push(`${theme.muted("Docs:")} ${docs}`);
       return lines.join("\n");
@@ -829,5 +831,3 @@ export async function runPluginMarketplaceRefreshCommand(
     }
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

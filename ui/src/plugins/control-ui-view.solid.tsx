@@ -1,9 +1,11 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
 import { insert, type JSX } from "@solidjs/web";
 import {
+  createContext,
   createRoot,
   createSignal,
   getOwner,
+  lazyModule,
   onSettled,
   runWithOwner,
   Show,
@@ -25,9 +27,20 @@ import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
-import { scopeControlUiHost } from "./control-ui-scope.ts";
+import type { PluginViewNavigation } from "./control-ui-scope.ts";
 
-type ViewKind = "pages" | "panels" | "accessories" | "widgets" | "inlineViews" | "replacements";
+export const loadViewScope = lazyModule(() => import("./control-ui-scope.ts"));
+
+export const PluginNavigation = createContext<PluginViewNavigation | null>(null);
+
+type ViewKind =
+  | "pages"
+  | "panels"
+  | "accessories"
+  | "widgets"
+  | "inlineViews"
+  | "noticeViews"
+  | "replacements";
 
 type ViewRegistration = ControlUiRegistration<{ mount: ControlUiView<unknown> }>;
 type PluginViewProps = {
@@ -35,7 +48,6 @@ type PluginViewProps = {
   contributionKey: string;
   surface: ControlUiSurface;
   props: unknown;
-  fallback?: () => JSX.Element;
   mountDefaultView: ((target: HTMLElement) => () => void) | undefined;
   mountReplacementCompanion: ((target: HTMLElement) => () => void) | undefined;
   presented: boolean;
@@ -64,6 +76,7 @@ const views = new WeakMap<
 
 function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   const context = useOptionalApplication();
+  const navigation = useContext(PluginNavigation) ?? undefined;
   const [error, setError] = createSignal("", { ownedWrite: true });
   const [mountGeneration, setMountGeneration] = createSignal(0, { ownedWrite: true });
   const [delegated, setDelegated] = createSignal(false, { ownedWrite: true });
@@ -142,7 +155,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     },
     sync,
   );
-  // Registration replacement must abort the outgoing mount before Solid renders its successor.
   onSettled(() =>
     context?.plugins.subscribe(() => {
       const next = resolveRegistration();
@@ -194,9 +206,14 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   };
   const fail = (failure: unknown) => {
     const pluginId = registration?.pluginId ?? "host";
+    const page = host.kind === "pages" ? registration?.signal : undefined;
     unmount();
     setError(formatUiError(failure));
-    context?.plugins.reportError(pluginId, failure);
+    if (page) {
+      context?.plugins.reportError(pluginId, failure, page);
+    } else {
+      context?.plugins.reportError(pluginId, failure);
+    }
   };
   const update = () => {
     if (!mountAbort || !viewContext || !registration) {
@@ -214,7 +231,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }
   };
   function sync() {
-    // A retired host can remain queued until its owner commits the replacement.
     if (!host.isConnected) {
       return;
     }
@@ -240,13 +256,22 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     mountAbort = abort;
     listen(registration.signal, "abort", unmount, { once: true, signal: abort.signal });
     try {
+      const scope = loadViewScope.peek();
+      if (!scope) {
+        throw new Error("Plugin UI activation has not loaded the view host.");
+      }
       viewContext = {
         reportError: (failure) => {
           if (mountAbort === abort && !abort.signal.aborted && host.isConnected && !disposed) {
             fail(failure);
           }
         },
-        host: scopeControlUiHost(registration.host, abort.signal, () => host.isConnected),
+        host: scope.scopeControlUiHost(
+          registration.host,
+          abort.signal,
+          () => host.isConnected,
+          navigation,
+        ),
         signal: abort.signal,
         props: scopedProps(abort.signal),
         presented: host.presented,
@@ -271,7 +296,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         },
       };
       const mounted = registration.value.mount(container, viewContext);
-      // A plugin can report a synchronous failure before returning its disposer.
       if (abort.signal.aborted) {
         mounted?.dispose?.();
       } else {
@@ -282,11 +306,9 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }
   };
   function ViewRoot() {
-    // Plugins may mount host Solid content, which must inherit this retained root.
     const viewOwner = getOwner();
     let container!: HTMLDivElement;
     onSettled(() => {
-      // A routed page can settle inside a workspace that its replacement inserts later.
       pendingMount = () => {
         pendingMount = undefined;
         runWithOwner(viewOwner, () => mount(container));
@@ -312,7 +334,6 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         if (handle?.focus) {
           handle.focus();
         } else {
-          // The plugin owns its markup; focus falls back to its first editable control.
           const input = host.querySelector<HTMLElement>("textarea, input, [contenteditable=true]");
           if (input) {
             input.focus(options);
@@ -340,12 +361,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
       </Show>
       <Show
         when={available() && !error()}
-        fallback={
-          <>
-            {props.fallback?.()}
-            <MountedContent mount={props.mountDefaultView} />
-          </>
-        }
+        fallback={<MountedContent mount={props.mountDefaultView} />}
       >
         <Show when={!delegated()}>
           <MountedContent mount={props.mountReplacementCompanion} />
@@ -367,7 +383,6 @@ export const PluginView = defineSolidBridge<
     contributionKey: { default: "", attribute: false },
     surface: { default: "workspace", attribute: false },
     props: { default: {}, attribute: false },
-    fallback: { default: undefined, attribute: false },
     mountDefaultView: { default: undefined, attribute: false },
     mountReplacementCompanion: { default: undefined, attribute: false },
     presented: { default: true, type: Boolean },
@@ -376,7 +391,6 @@ export const PluginView = defineSolidBridge<
   methods: { focus: (host, options) => views.get(host)?.focus(options) },
 });
 
-/** Native callers keep built-in views in their Solid owner, including plugin delegation. */
 export function PluginSurface<S extends ControlUiSurface>(props: {
   surface: S;
   props: ControlUiSurfaceProps[S];
@@ -386,7 +400,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
   enabled?: boolean;
   replacementRef?: (element: HTMLElement) => void | (() => void);
 }) {
-  // Delegated mounts run later inside a foreign plugin and retain the host's owner.
   const owner = getOwner();
   const context = useOptionalApplication();
   const runtime = context && projectOwner(context.plugins, (source) => source);
@@ -400,7 +413,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
   const mount = (target: HTMLElement, view: () => JSX.Element) =>
     runWithOwner(owner, () =>
       createRoot((dispose) => {
-        // The plugin owns the target and may keep controls beside this delegated view.
         const start = document.createComment("plugin-default-start");
         const end = document.createComment("plugin-default-end");
         target.append(start, end);
@@ -416,7 +428,6 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
       }),
     );
   function DefaultView() {
-    // Preserve the transparent legacy host: direct-child CSS selectors depend on it.
     return <span style={{ display: "contents" }}>{props.renderDefault()}</span>;
   }
   const mountDefault = (target: HTMLElement) => mount(target, DefaultView);
@@ -451,12 +462,10 @@ export function PluginContribution(props: {
   contributionKey: string;
   props: unknown;
   presented?: boolean;
-  fallback?: () => JSX.Element;
 }) {
   return (
     <PluginView
       kind={props.kind}
-      fallback={props.fallback}
       contributionKey={props.contributionKey}
       props={props.props}
       presented={props.presented ?? true}

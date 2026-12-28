@@ -38,7 +38,6 @@ import {
 } from "./sessions-lifecycle-drain.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** The deletion journal already owns ingress; session owners retain cancellation writes. */
 export async function drainAgentDeletionRuns(
   agentId: string,
   cfg: OpenClawConfig,
@@ -113,7 +112,6 @@ export async function drainAgentDeletionRuns(
   };
   const drains: SessionLifecycleDrain[] = [];
   try {
-    // Capture runtime owners before any asynchronous inventory or cancellation can settle them.
     for (const attachment of nativeAttemptAttachments()) {
       if (attachment.operation || attachment.sessionKey) {
         continue;
@@ -144,6 +142,7 @@ export async function drainAgentDeletionRuns(
     for (const { sessionKey, entry } of await readSessionEntrySummariesInWorker({
       agentId,
       storePath,
+      fields: ["lifecycleRevision"],
     })) {
       const owner = resolvePersistedSessionStoreOwnerForKey(cfg, sessionKey);
       if (
@@ -153,7 +152,6 @@ export async function drainAgentDeletionRuns(
         add(sessionKey, entry.sessionId, storePath, entry);
       }
     }
-    // Inventory resolves key-only admissions into their physical session drains.
     const physical = [...targets.values()].filter((target) => target.sessionId);
     for (const [key, target] of targets) {
       if (target.sessionId) {
@@ -185,7 +183,6 @@ export async function drainAgentDeletionRuns(
     const preparing = new Set(targets.values());
     const failures: unknown[] = [];
     const sessions = runTasksWithConcurrency({
-      // Idle stored sessions still check durable placement; do not flood the shared worker pool.
       limit: 4,
       onTaskError: (error) => failures.push(error),
       tasks: [...preparing].map((target) => async () => {

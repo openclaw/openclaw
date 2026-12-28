@@ -9,12 +9,10 @@ import {
 } from "../infra/sqlite-transaction.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Native and transformed SDK graphs may share the same transaction owner.
 const managedStateTransactions = resolveGlobalSingleton(
   Symbol.for("openclaw.managedStateTransactions"),
   () => new WeakSet<EngineConnection>(),
 );
-/** Only the synchronous transaction owner may lend its uncommitted authority rows. */
 export function isManagedStateTransaction(database: EngineConnection): boolean {
   return database.isTransaction && managedStateTransactions.has(database);
 }

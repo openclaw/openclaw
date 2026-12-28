@@ -272,9 +272,6 @@ export const POLICY_RULE_METADATA: readonly PolicyRuleMetadata[] = [
     },
   ),
   {
-    // Redaction is unconditional in src/logging/redact.ts, so no doctor check can fail for
-    // this rule. The key stays a policy contract: `openclaw policy compare` still enforces
-    // baseline strictness, and policy state records redaction as satisfied.
     policyPath: ["dataHandling", "sensitiveLogging", "requireRedaction"],
     strictness: "requires-true",
     valueType: "boolean",

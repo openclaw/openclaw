@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { runOwnedReadSnapshotSync } from "../infra/database-engine/owned-read-snapshot.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
@@ -6,7 +7,7 @@ import {
   throwSqliteLifecycleErrors,
 } from "../infra/sqlite-lifecycle-errors.js";
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
-import { assertTransactionUsable, runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { assertTransactionUsable } from "../infra/sqlite-transaction.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import {
@@ -39,7 +40,6 @@ import type { OpenClawStateReadOnlyDatabase } from "./openclaw-state-read.types.
 
 type CurrentWarmReadResult<T> = { available: false } | { available: true; value: T };
 
-/** Mutating maintenance can retain an independent current reader under its exact source lifetime. */
 export function createOpenClawStateCurrentWarmReader<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   options: OpenClawStateDatabaseOptions,
@@ -58,8 +58,6 @@ export function createOpenClawStateCurrentWarmReader<T>(
       if (!scope?.ownsSchemaMaintenance || (bound && bound.scope !== scope)) {
         return { available: false };
       }
-      // Captured SQLite migrations retain native exclusion across commits. An idle
-      // independent WAL reader would block that exclusion; use fresh private reads.
       if (!isStatePostgres() && hasUpdateDoctorMigrationCapture()) {
         return { available: false };
       }
@@ -89,8 +87,6 @@ export function createOpenClawStateCurrentWarmReader<T>(
         ) {
           return { available: false };
         }
-        // Doctor's post-backup live source belongs to this scope even without a
-        // cached writer; private pre-backup inspection still needs source retention.
         const retained = native
           ? retainOpenClawStateDatabaseForIndependentRead(pathname, "cached-read")
           : undefined;
@@ -124,7 +120,6 @@ export function createOpenClawStateCurrentWarmReader<T>(
             if (!isStateDatabaseReadAdmissionInvalidatedError(error)) {
               throw error;
             }
-            // Maintenance revoked this generation; the fallback owns fresh admission.
             close();
             return false;
           }
@@ -188,7 +183,6 @@ export function createOpenClawStateCurrentWarmReader<T>(
   };
 }
 
-/** An independent current reader keeps composite policy rows in one bounded snapshot. */
 function runOpenClawStateCurrentReadConnection<T>(
   connection: OpenClawStateReadConnection,
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
@@ -202,15 +196,13 @@ function runOpenClawStateCurrentReadConnection<T>(
     if (isPostgresSqlConnection(db)) {
       requireNativeDatabaseFile("postgres", "repair");
     }
-    // Explicit Doctor inspection retains its checks; ordinary runtime reads have no callback.
     closeAdmission = openStateSchemaReadAdmission?.(db);
     const context = openStateSchemaReadAdmission ? "doctor-maintenance" : "runtime";
     runSqliteReadOperationSync(db, () => {
-      // The schema owner already retains validation for this physical database.
       admitStateSchemaFacts(db, pathname, context);
       assertStateReadSchema(db, pathname, undefined, context);
     });
-    result = runSqliteReadSnapshotSync(db, () => {
+    result = runOwnedReadSnapshotSync(db, () => {
       const value = operation(connection.database);
       if (isPromiseLike(value)) {
         throw new SqliteCoordinatorError("SQLite current-authority read must remain synchronous");

@@ -16,8 +16,6 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 vi.unmock("node:child_process");
 
-// This fixture replaces only model responses. Native turn processing, approvals,
-// process execution, and the platform sandbox are not mocked.
 describe.skipIf(process.platform !== "darwin")("native Codex turn sandbox", () => {
   it.for([
     {
@@ -64,7 +62,6 @@ describe.skipIf(process.platform !== "darwin")("native Codex turn sandbox", () =
         path.join(slashTmp, "slash-tmp.txt"),
         path.join(tmp, "tmpdir.txt"),
       ] as const;
-      // All targets are writable by this account before native containment.
       for (const target of targets) {
         await fs.writeFile(target, "control");
         await fs.unlink(target);
@@ -122,8 +119,6 @@ describe.skipIf(process.platform !== "darwin")("native Codex turn sandbox", () =
           );
         });
       });
-      // Vitest deadlines do not unwind a stalled callback. Finish hooks own teardown
-      // in reverse order: native child, provider server, then temporary directories.
       context.onTestFinished(async () => {
         server.closeAllConnections();
         if (server.listening) {

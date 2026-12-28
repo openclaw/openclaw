@@ -5,6 +5,7 @@ import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.j
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
@@ -27,12 +28,11 @@ import {
   prepareClaudeNoPrefillRequestContext,
   supportsClaudeAdaptiveThinking,
 } from "./anthropic-model-contract.js";
-import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 
-type AnthropicCompactionOptions = AnthropicOptions & {
+type AnthropicStreamOptions = AnthropicOptions & {
   authProfileId?: string;
 };
 
@@ -95,20 +95,18 @@ async function* iterateAnthropicEvents(
   }
 }
 
-export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicCompactionOptions> = (
+export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
-  const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+  const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
     const maxTokens = options.maxTokens ?? model.maxTokens;
     if (!(budgetTokens >= ANTHROPIC_MIN_THINKING_BUDGET_TOKENS && budgetTokens < maxTokens)) {
-      // Manual thinking is one request-wide mode: replay, sampling, tool choice,
-      // headers, and payload construction must all observe the disabled state.
       requestOptions = { ...options, thinkingEnabled: false, thinkingBudgetTokens: undefined };
     }
   }
@@ -124,23 +122,28 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
-      // Injected clients own their headers, so they cannot opt into beta-gated fallbacks.
+      if (!client && requestOptions?.createClient) {
+        const modelFetch = getAiTransportHost().buildModelFetch(model);
+        client = await requestOptions.createClient({
+          baseURL: model.baseUrl,
+          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          maxRetries: 0,
+        });
+        // Payload policy reads the built client (for example the Vertex region for cache TTLs).
+        requestOptions = { ...requestOptions, client };
+      }
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =
           model.provider === "github-copilot"
             ? buildCopilotDynamicHeaders(requestContext.messages)
             : undefined;
-        const cacheRetention = requestOptions?.cacheRetention ?? resolveCacheRetention();
-        const sessionId = cacheRetention === "none" ? undefined : requestOptions?.sessionId;
         const thinkingEnabled = requestOptions?.thinkingEnabled === true;
         const interleavedThinking = requestOptions?.interleavedThinking ?? true;
         const useFineGrainedToolStreamingBeta =
           Boolean(requestContext.tools?.length) &&
           !getAnthropicCompat(model).supportsEagerToolInputStreaming;
         const optionsHeaders = resolveOpencodeSessionHeaders(model, requestOptions);
-        // Adaptive thinking models (Opus 4.6, Sonnet 4.6) have interleaved thinking built-in.
-        // The beta header is deprecated on Opus 4.6 and redundant on Sonnet 4.6, so skip it.
         const needsInterleavedBeta = interleavedThinking && !supportsClaudeAdaptiveThinking(model);
         const betaFeatures: string[] = [];
         if (useFineGrainedToolStreamingBeta) {
@@ -153,7 +156,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           /^kimi(?:-|$)/.test(model.provider) && thinkingEnabled
             ? { sanitizeSse: false as const }
             : undefined;
-        // Anthropic supports custom fetch, so sentinels stay opaque until guarded egress.
         const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, fetchOptions);
         const clientOptions = {
           baseURL: model.baseUrl,
@@ -212,13 +214,14 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           defaultHeaders = Object.assign(
             {},
             baseHeaders,
-            sessionId && getAnthropicCompat(model).sendSessionAffinityHeaders
-              ? { "x-session-affinity": sessionId }
+            requestOptions?.sessionId &&
+              getAnthropicCompat(model).sendSessionAffinityHeaders &&
+              resolveAnthropicRequestCache(model, requestOptions, "provider").cacheControl
+              ? { "x-session-affinity": requestOptions.sessionId }
               : {},
             model.headers,
             optionsHeaders,
           );
-          // Binding controls are verified only on direct API-key requests, not OAuth or proxies.
           if (isDirectAnthropicModel(model)) {
             directApiKeyBetaHeader =
               Object.entries(defaultHeaders).findLast(
@@ -234,8 +237,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           defaultHeaders,
         });
       }
-      // Provider discovery needs no SSE reader. Resolve it before opening a response,
-      // including when the caller supplies its own client.
       const { Stream } = await import("@anthropic-ai/sdk/core/streaming.js");
       return {
         isOAuthToken,
@@ -272,7 +273,7 @@ export const streamSimpleAnthropic: StreamFunction<
   SimpleStreamOptions &
     AnthropicContextManagementOptions & {
       authProfileId?: string;
-      toolChoice?: AnthropicCompactionOptions["toolChoice"];
+      toolChoice?: AnthropicStreamOptions["toolChoice"];
       thinkingDisplay?: AnthropicOptions["thinkingDisplay"];
       onClaudeCodeVersionRequired?: AnthropicOptions["onClaudeCodeVersionRequired"];
       onFastModeUnsupported?: AnthropicOptions["onFastModeUnsupported"];
@@ -282,10 +283,7 @@ export const streamSimpleAnthropic: StreamFunction<
 
   const base = {
     ...buildBaseOptions(model, options, apiKey),
-    anthropicServerCompaction: options?.anthropicServerCompaction,
-    anthropicCompactThreshold: options?.anthropicCompactThreshold,
     cacheTtlPruning: options?.cacheTtlPruning,
-    onCompactionRejected: options?.onCompactionRejected,
     onClaudeCodeVersionRequired: options?.onClaudeCodeVersionRequired,
     onFastModeUnsupported: options?.onFastModeUnsupported,
     authProfileId: options?.authProfileId,

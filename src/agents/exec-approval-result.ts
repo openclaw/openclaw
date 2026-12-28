@@ -11,12 +11,6 @@ const EXEC_METADATA_PREFIX_MAX_LENGTH = Math.max(
   ...EXEC_METADATA_PREFIXES.map(([, prefix]) => prefix.length),
 );
 
-// Approval-system-generated wrappers always start with either `gateway id=` or
-// `node=` inside the parenthesized metadata (see bash-tools.exec-host-gateway.ts,
-// bash-tools.exec-host-node.ts, and gateway/server-node-events.ts). Untrusted
-// command stdout that happens to start with "Exec denied (...)" or
-// "Exec finished (...)" should be rejected by the parser to prevent CWE-841
-// spoofed approval events from arbitrary tool output.
 const APPROVAL_METADATA_SOURCE_RE = /^(?:gateway\s+id=|node=)/i;
 
 function parseExecApprovalResultWithMetadata(
@@ -67,7 +61,6 @@ export function parseExecApprovalResultText(resultText: string) {
     return { kind: "other" as const, raw };
   }
 
-  // Only the fixed wrapper prefix is case-insensitive, never the command output.
   const normalizedPrefix = raw.slice(0, EXEC_METADATA_PREFIX_MAX_LENGTH).toLowerCase();
   for (const [kind, prefix, separator] of EXEC_METADATA_PREFIXES) {
     if (normalizedPrefix.startsWith(prefix)) {
@@ -117,6 +110,9 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
   }
   if (reason.includes("approval-request-failed") || reason === "request-failed") {
     return "Command did not run: approval request failed.";
+  }
+  if (reason.includes("ssh-access-changed")) {
+    return "Command did not run: an operator updated the SSH machine or this agent's access to it while the command waited. Check the machine and allowMachines settings.";
   }
   return "Command did not run.";
 }

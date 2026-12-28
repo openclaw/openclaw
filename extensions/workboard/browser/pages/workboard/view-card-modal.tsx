@@ -2,7 +2,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { AgentPicker, Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -26,7 +25,6 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -37,6 +35,7 @@ import {
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import { LabelChoices } from "./view-label-choices.tsx";
+import { SessionDirectoryError } from "./view-sessions-scope.tsx";
 
 const workboardCardModalTitleId = "workboard-card-modal-title";
 const workboardCardModalDescriptionId = "workboard-card-modal-description";
@@ -48,8 +47,6 @@ function draftFingerprint(state: WorkboardUiState): string {
   return JSON.stringify({ ...payload, title: payload.title.trim(), notes: payload.notes.trim() });
 }
 
-// Keep keystrokes in the form's presentation scope while updating the draft owner
-// synchronously for dismissal and submission.
 function syncDraftTextInput(
   state: WorkboardUiState,
   input: HTMLInputElement | HTMLTextAreaElement,
@@ -173,7 +170,6 @@ function CardModalContent(props: WorkboardProps) {
   const titleValue = liveInputValue(draftTitle);
   const notesValue = liveInputValue(() => state().draftNotes);
   const commentValue = liveInputValue(commentBody);
-  const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const statusOptions = () =>
     state().statuses.map((status) => ({
       value: status,
@@ -196,6 +192,9 @@ function CardModalContent(props: WorkboardProps) {
       resolution?.status === "resolved" ? [resolution.session] : (resolution?.candidates ?? []);
     const rows = new Map(roster());
     const normalizeKey = workboardHost().sessions.normalizeKey;
+    for (const session of props.draftSessions ?? []) {
+      rows.set(normalizeKey(session.key), session);
+    }
     for (const session of candidates) {
       rows.set(normalizeKey(session.key), session);
     }
@@ -239,8 +238,6 @@ function CardModalContent(props: WorkboardProps) {
     state().draftSaving ||
     draftCommentBusy();
   const draftWriteBusy = () => state().dispatching || draftFieldsBusy();
-  // Save completion resets this shared draft. Lock every edit and dismissal path
-  // only for that write so stale drafts can still use Cancel to recover readiness.
   const draftDismissalBusy = () => state().draftSaving;
   const dismissDraft = () => {
     if (draftDismissalBusy()) {
@@ -404,6 +401,11 @@ function CardModalContent(props: WorkboardProps) {
                   }}
                   class="workboard-session-select"
                 />
+                <SessionDirectoryError
+                  error={props.directoryError}
+                  disabled={draftFieldsBusy() || !props.client}
+                  onRetry={props.onRetryDirectory}
+                />
               </div>
               <DraftChoices<WorkboardPriority>
                 {...{
@@ -486,13 +488,6 @@ function CardModalContent(props: WorkboardProps) {
             </button>
           </openclaw-modal-actions>
         </form>
-        <WorkboardErrorToast
-          owner={state()}
-          error={visibleError()}
-          {...{
-            hidden: state().draftDiscardOpen,
-          }}
-        />
       </>
     </Dialog>
   );
@@ -517,7 +512,6 @@ function CardModalContent(props: WorkboardProps) {
               resetDraftState(state());
               props.onRequestUpdate?.();
             },
-            error: <WorkboardErrorToast owner={state()} error={visibleError()} />,
           }}
         />
       ) : undefined}
@@ -529,7 +523,6 @@ export function CardDiscardDialog(props: {
   title: string;
   onKeepEditing: () => void;
   onDiscard: () => void;
-  error?: import("@solidjs/web").JSX.Element;
 }) {
   return (
     <Dialog
@@ -557,7 +550,6 @@ export function CardDiscardDialog(props: {
             </button>
           </openclaw-modal-actions>
         </section>
-        {props.error ?? undefined}
       </>
     </Dialog>
   );

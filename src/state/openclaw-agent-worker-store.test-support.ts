@@ -21,7 +21,6 @@ function check(condition: unknown, message: string): asserts condition {
 }
 
 function waitForPreparation(gate: string) {
-  // Host test signals cannot cross the worker's structured-clone API.
   return waitForFile(gate, AbortSignal.timeout(PREPARATION_CLEANUP_GUARD_MS));
 }
 
@@ -69,7 +68,6 @@ export function bindSqliteWorkerBackend(
   receipts?.unref();
   const enter = (marker: string, text: string) => {
     writeFileSync(marker, text);
-    // Enqueue before native waits block this thread; the marker also precedes any result.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node BroadcastChannel has no targetOrigin.
     receipts?.postMessage({ source: marker, line: "entered" });
   };
