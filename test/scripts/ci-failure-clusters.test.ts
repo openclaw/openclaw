@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import JSZip from "jszip";
 import { expect, it, vi } from "vitest";
 import { scan } from "../../scripts/ci-failure-clusters.mjs";
@@ -36,13 +37,15 @@ async function report(runs: ReturnType<typeof run>[], replies: Reply[]) {
     [listing, { workflow_runs: runs, total_count: runs.length }],
     ...replies,
   ];
-  const routes: string[] = [];
   const delays: number[] = [];
   const output: string[] = [];
   const alerts = await scan("start", "end", {
     request(route) {
-      const [, body, code, headers] = responses[routes.length];
-      routes.push(route);
+      const [expected, body, code, headers] = expectDefined(
+        responses.shift(),
+        `response for ${route}`,
+      );
+      expect(route).toBe(expected);
       return response(body, code, headers);
     },
     async wait(ms) {
@@ -53,7 +56,7 @@ async function report(runs: ReturnType<typeof run>[], replies: Reply[]) {
     },
     warn() {},
   });
-  expect(routes).toEqual(responses.map(([route]) => route));
+  expect(responses).toHaveLength(0);
   return { alerts, delays, output: output.join("\n") };
 }
 

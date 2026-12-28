@@ -107,7 +107,7 @@ function proofRecord(value) {
 
 function readProof(bytes) {
   if (bytes.length > artifactLimit) {
-    return;
+    return null;
   }
   const dir = mkdtempSync(join(tmpdir(), "ci-failure-clusters-"));
   try {
@@ -127,7 +127,7 @@ function readProof(bytes) {
     };
     const listing = unzip("-lqq");
     if (listing.status === 11) {
-      return;
+      return null;
     }
     const row = listing.stdout?.toString().trim().split(/\s+/u);
     if (listing.status !== 0 || row?.length !== 4 || row[3] !== member || !/^\d+$/u.test(row[0])) {
@@ -135,7 +135,7 @@ function readProof(bytes) {
     }
     const size = Number(row[0]);
     if (size > memberLimit) {
-      return;
+      return null;
     }
     const content = unzip("-p");
     if (content.status !== 0 || content.stdout.length !== size) {
@@ -273,9 +273,13 @@ function escapeHtml(s) {
     .replaceAll("'", "&#x27;");
 }
 
+function compareText(left, right) {
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+}
+
 function sortSignatures([left], [right]) {
   for (let i = 0; i < left.length; i++) {
-    const order = Buffer.compare(Buffer.from(left[i]), Buffer.from(right[i]));
+    const order = compareText(left[i], right[i]);
     if (order) {
       return order;
     }
@@ -352,7 +356,9 @@ export async function scan(
   }
   let main;
   let alerts = 0;
-  const entries = [...groups].map(([key, hits]) => [JSON.parse(key), hits]).sort(sortSignatures);
+  const entries = [...groups]
+    .map(([key, hits]) => [JSON.parse(key), hits])
+    .toSorted(sortSignatures);
   for (const [key, hits] of entries) {
     const independent = new Map();
     for (const [i, hit] of hits.entries()) {
@@ -365,7 +371,7 @@ export async function scan(
         ) {
           continue;
         }
-        const [left, right] = [hit.sha, other.sha].sort();
+        const [left, right] = [hit.sha, other.sha].toSorted(compareText);
         const pair = await compare(left, right);
         if (pair?.status !== "diverged") {
           continue;
@@ -384,7 +390,7 @@ export async function scan(
     if (independent.size) {
       alerts++;
       const links = [...independent.values()]
-        .sort((a, b) => a.pr - b.pr)
+        .toSorted((a, b) => a.pr - b.pr)
         .map(
           ({ pr, run, job }) =>
             `[PR ${pr}, job ${job}](https://github.com/${repo}/actions/runs/${run}/job/${job})`,
@@ -402,7 +408,7 @@ export async function scan(
         : "No matching assertions on independent PR heads.",
     );
   }
-  const labels = [...counts.keys()].sort();
+  const labels = [...counts.keys()].toSorted(compareText);
   print("\n" + labels.map((label) => `${counts.get(label)} ${label}`).join("; ") + ".");
   return alerts;
 }
