@@ -12,6 +12,7 @@ import {
 } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime as acquire,
+  acquirePublishedPreparedModelRuntime as acquirePublished,
   beginPreparedModelRuntimePluginDrain as beginDrain,
   loadPublishedGatewayReplyDispatchRuntime as loadDispatch,
   markPreparedModelRuntimeSnapshotsStale as invalidate,
@@ -147,6 +148,40 @@ it("retains callable authority only for the opted-in plugin in a mixed generatio
       expect(instance.hasRetainedConsumers).toBe(false);
       await instance.dispose();
     }
+  }
+});
+
+it.each([
+  { work: "chat turn", pinned: false },
+  { work: "Side chat question", pinned: true },
+])("makes an automatic reload wait for a $work: $pinned", async ({ work, pinned }) => {
+  const { registry } = createTestPluginRegistry();
+  const record = createPluginRecord({ id: "handover-plugin", status: "loaded" });
+  registry.plugins.push(record);
+  const instance = new PluginInstance(record.id, { record, registry });
+  fixture.mocks.loadAgentRuntimePluginRegistryHandle.mockReturnValue(registry);
+  const input = await publishConfigured();
+  const finish = createDeferred();
+  await using leases = new AsyncDisposableStack();
+  let call: Promise<void> | undefined;
+  try {
+    if (work === "chat turn") {
+      await loadDispatch({
+        agentId: input.agentId!,
+        onRuntimeLease: (lease) => {
+          call = leases.use(lease).run(() => instance.run(() => finish.promise));
+        },
+      });
+    } else {
+      const lease = leases.use(await acquirePublished(input));
+      call = lease.run(() => instance.run(() => finish.promise));
+    }
+    expect(call).toBeDefined();
+    expect(instance.retainedWorkCount).toBeGreaterThan(0);
+    expect(instance.pinnedWorkCount > 0).toBe(pinned);
+  } finally {
+    finish.resolve();
+    await call;
   }
 });
 
