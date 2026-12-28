@@ -21,6 +21,7 @@ export type OpenShellMirrorBackend = {
    * publication cleared the root and no skills publication has settled since.
    */
   skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
+  resolveLegacySkillsWorkspacePublication?: (signal?: AbortSignal) => Promise<void>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

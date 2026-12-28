@@ -51,6 +51,7 @@ import {
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
   isMirrorWorkdir,
+  isOwnedMirrorStage,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -90,6 +91,7 @@ type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
+const openShellLegacySkillsInspectionPending = new Set<string>();
 
 function openShellSkillsPublicationStoreKey(execContext: OpenShellExecContext): string {
   return createHash("sha256")
@@ -109,8 +111,14 @@ async function writeOpenShellSkillsPublicationState(
   value: OpenShellSkillsWorkspacePublication,
 ): Promise<void> {
   const key = openShellRuntimeIdentityKey(execContext);
+  openShellLegacySkillsInspectionPending.delete(key);
   if (publicationStore) {
-    await publicationStore.register(openShellSkillsPublicationStoreKey(execContext), value);
+    try {
+      await publicationStore.register(openShellSkillsPublicationStoreKey(execContext), value);
+    } catch {
+      openShellSkillsPublicationStates.set(key, "incomplete");
+      return;
+    }
   }
   openShellSkillsPublicationStates.set(key, value);
 }
@@ -121,6 +129,7 @@ async function deleteOpenShellSkillsPublicationState(
 ): Promise<void> {
   const key = openShellRuntimeIdentityKey(execContext);
   openShellSkillsPublicationStates.delete(key);
+  openShellLegacySkillsInspectionPending.delete(key);
   if (publicationStore) {
     await publicationStore.delete(openShellSkillsPublicationStoreKey(execContext));
   }
@@ -170,6 +179,20 @@ def walk(directory, relative, top):
         if stat.S_ISLNK(entry_stat.st_mode):
             continue
         if stat.S_ISDIR(entry_stat.st_mode):
+            owner = os.path.join(full, ".openclaw-mirror-owner")
+            marker = os.path.join(owner, ".git")
+            try:
+                owner_is_dir = os.path.isdir(owner) and not os.path.islink(owner)
+                marker_stat = os.lstat(marker) if owner_is_dir else None
+            except OSError:
+                sys.exit(1)
+            if (
+                owner_is_dir
+                and marker_stat is not None
+                and stat.S_ISREG(marker_stat.st_mode)
+                and marker_stat.st_size == 0
+            ):
+                continue
             lines.append("d:" + rel)
             walk(full, rel, False)
         elif stat.S_ISREG(entry_stat.st_mode):
@@ -209,6 +232,9 @@ async function hostSkillsContentManifest(root: string): Promise<string | undefin
         continue;
       }
       if (stats.isDirectory()) {
+        if (await isOwnedMirrorStage(full)) {
+          continue;
+        }
         lines.push(`d:${rel}`);
         await walk(full, rel, false);
       } else if (stats.isFile()) {
@@ -328,11 +354,10 @@ export function createOpenShellSandboxBackendFactory(
     }
     const storeKey = openShellSkillsPublicationStoreKey(execContext);
     const registeredRuntime = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
-    let reconcileLegacyPublication = false;
     if (canPublishSkills) {
       if (!publicationStore) {
-        if (hasPublicationStoreProvider && !openShellSkillsPublicationStates.has(runtimeKey)) {
-          openShellSkillsPublicationStates.set(runtimeKey, "absent");
+        if (hasPublicationStoreProvider) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
         }
       } else {
         let lookupFailed = false;
@@ -343,18 +368,17 @@ export function createOpenShellSandboxBackendFactory(
           lookupFailed = true;
         }
         if (lookupFailed) {
-          if (!openShellSkillsPublicationStates.has(runtimeKey)) {
-            openShellSkillsPublicationStates.set(runtimeKey, "absent");
-          }
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
         } else if (stored === undefined) {
           if (registeredRuntime) {
-            reconcileLegacyPublication = true;
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+            openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
           } else {
             openShellSkillsPublicationStates.set(runtimeKey, "absent");
             try {
               await publicationStore.register(storeKey, "absent");
             } catch {
-              // Ordinary attachment remains available with the in-memory pre-publication view.
+              openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
             }
           }
         } else if (
@@ -362,13 +386,15 @@ export function createOpenShellSandboxBackendFactory(
           (registeredRuntime || stored === "absent")
         ) {
           openShellSkillsPublicationStates.set(runtimeKey, stored);
+          openShellLegacySkillsInspectionPending.delete(runtimeKey);
         } else {
           openShellSkillsPublicationStates.set(runtimeKey, "absent");
+          openShellLegacySkillsInspectionPending.delete(runtimeKey);
           try {
             await publicationStore.delete(storeKey);
             await publicationStore.register(storeKey, "absent");
           } catch {
-            // Stale or invalid metadata cleanup can be retried on the next runtime creation.
+            openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
           }
         }
       }
@@ -382,24 +408,6 @@ export function createOpenShellSandboxBackendFactory(
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
       ...(publicationStore === undefined ? {} : { publicationStore }),
     });
-    if (reconcileLegacyPublication && publicationStore) {
-      let legacyState: OpenShellSkillsWorkspacePublication | undefined;
-      try {
-        legacyState = await impl.inspectLegacySkillsWorkspacePublication();
-      } catch {
-        legacyState = undefined;
-      }
-      if (legacyState !== undefined) {
-        openShellSkillsPublicationStates.set(runtimeKey, legacyState);
-        try {
-          await publicationStore.register(storeKey, legacyState);
-        } catch {
-          // Keep the verified in-memory view for this handle; a later attachment retries registration.
-        }
-      } else {
-        openShellSkillsPublicationStates.delete(runtimeKey);
-      }
-    }
     return impl.asHandle();
   };
 }
@@ -481,74 +489,115 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  async inspectLegacySkillsWorkspacePublication(): Promise<
-    OpenShellSkillsWorkspacePublication | undefined
-  > {
-    return await this.runWorkspaceOperation(async () => {
-      const getResult = await this.runCli([
-        "sandbox",
-        "get",
-        this.params.execContext.sandboxName,
-        "--output",
-        "json",
-      ]);
-      if (getResult.code !== 0) {
-        if (this.params.legacyRuntimeAdopted) {
-          throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
-        }
-        if (/\bsandbox not found\b/iu.test(getResult.stderr)) {
-          return "absent";
-        }
-        throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
-      }
-      if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
-        throw new Error(
-          `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance.`,
-        );
-      }
-      if (this.params.legacyRuntimeAdopted) {
-        const phase = parseOpenShellSandboxPhase(getResult.stdout);
-        if (!phase) {
-          throw this.buildLegacyRuntimeUnavailableError(
-            "OpenShell did not report a lifecycle phase for this sandbox.",
-          );
-        }
-        if (phase !== "Ready") {
-          throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
-        }
-      }
-      const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
-        this.params.remoteWorkspaceDir,
+  private legacySkillsInspectionSignal(signal?: AbortSignal): AbortSignal {
+    const timeoutMs = this.params.execContext.config.timeoutMs;
+    if (timeoutMs <= 0) {
+      return signal ?? new AbortController().signal;
+    }
+    const deadline = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  }
+
+  async resolveLegacySkillsWorkspacePublication(signal?: AbortSignal): Promise<void> {
+    const runtimeKey = openShellRuntimeIdentityKey(this.params.execContext);
+    if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
+      return;
+    }
+    let state: OpenShellSkillsWorkspacePublication;
+    try {
+      state = await this.inspectLegacySkillsWorkspacePublication(
+        this.legacySkillsInspectionSignal(signal),
       );
-      const result = await this.runRemoteShellScriptInternal({
-        script: 'python_script="$1"; shift; python3 -c "$python_script" "$@"',
-        args: [LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON, remoteSkillsWorkspaceDir],
-        allowFailure: true,
-      });
-      if (result.code !== 0) {
-        throw new Error("legacy skills publication probe failed");
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
       }
-      const output = result.stdout.toString("utf8").trim();
-      if (output === "absent") {
+      openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+      return;
+    }
+    openShellLegacySkillsInspectionPending.delete(runtimeKey);
+    openShellSkillsPublicationStates.set(runtimeKey, state);
+    if (this.params.publicationStore) {
+      try {
+        await this.params.publicationStore.register(
+          openShellSkillsPublicationStoreKey(this.params.execContext),
+          state,
+        );
+      } catch {
+        openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+      }
+    }
+  }
+
+  private async inspectLegacySkillsWorkspacePublication(
+    signal?: AbortSignal,
+  ): Promise<OpenShellSkillsWorkspacePublication> {
+    signal?.throwIfAborted();
+    const getResult = await this.runCli([
+      "sandbox",
+      "get",
+      this.params.execContext.sandboxName,
+      "--output",
+      "json",
+    ]);
+    signal?.throwIfAborted();
+    if (getResult.code !== 0) {
+      if (this.params.legacyRuntimeAdopted) {
+        throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
+      }
+      if (/\bsandbox not found\b/iu.test(getResult.stderr)) {
         return "absent";
       }
-      if (!output.startsWith("manifest:")) {
-        throw new Error("legacy skills publication probe returned an invalid result");
+      throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
+    }
+    if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
+      throw new Error(
+        `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance.`,
+      );
+    }
+    if (this.params.legacyRuntimeAdopted) {
+      const phase = parseOpenShellSandboxPhase(getResult.stdout);
+      if (!phase) {
+        throw this.buildLegacyRuntimeUnavailableError(
+          "OpenShell did not report a lifecycle phase for this sandbox.",
+        );
       }
-      const guestManifest = output.slice("manifest:".length);
-      const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
-      if (!skillsWorkspaceDir) {
-        return "incomplete";
+      if (phase !== "Ready") {
+        throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
       }
-      const hostManifest = await hostSkillsContentManifest(skillsWorkspaceDir);
-      if (hostManifest !== undefined && hostManifest === guestManifest) {
-        return "uploaded";
-      }
-      if (hostManifest === undefined && guestManifest === EMPTY_SKILLS_MANIFEST) {
-        return "empty";
-      }
-      return "incomplete";
+    }
+    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
+      this.params.remoteWorkspaceDir,
+    );
+    const result = await this.runRemoteShellScriptInternal({
+      script: 'python_script="$1"; shift; python3 -c "$python_script" "$@"',
+      args: [LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON, remoteSkillsWorkspaceDir],
+      allowFailure: true,
+      signal,
     });
+    if (result.code !== 0) {
+      throw new Error("legacy skills publication probe failed");
+    }
+    const output = result.stdout.toString("utf8").trim();
+    if (output === "absent") {
+      return "absent";
+    }
+    if (!output.startsWith("manifest:")) {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    const guestManifest = output.slice("manifest:".length);
+    const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
+    if (!skillsWorkspaceDir) {
+      return "incomplete";
+    }
+    const hostManifest = await hostSkillsContentManifest(skillsWorkspaceDir);
+    if (hostManifest !== undefined && hostManifest === guestManifest) {
+      return "uploaded";
+    }
+    if (hostManifest === undefined && guestManifest === EMPTY_SKILLS_MANIFEST) {
+      return "empty";
+    }
+    return "incomplete";
   }
 
   constructor(
@@ -615,6 +664,8 @@ class OpenShellSandboxBackendImpl {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
+      resolveLegacySkillsWorkspacePublication: (signal) =>
+        this.resolveLegacySkillsWorkspacePublication(signal),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),

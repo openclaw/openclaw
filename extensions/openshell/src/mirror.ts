@@ -18,7 +18,7 @@ const NESTED_GIT_EXCLUDE_DIRS = [".git"] as const;
 const COPY_TREE_FS_CONCURRENCY = 16;
 type PreservedEntry = "none" | "other" | "metadata";
 
-async function isOwnedMirrorStage(directory: string): Promise<boolean> {
+export async function isOwnedMirrorStage(directory: string): Promise<boolean> {
   const owner = path.join(directory, MIRROR_OWNER_DIR);
   if (!(await lstatIfExists(owner, "ENOENT"))?.isDirectory()) {
     return false;

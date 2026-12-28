@@ -647,6 +647,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (!policyPaths.includes(expectedPolicyPath)) {
       throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
     }
+    if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
+      await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
+    }
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
@@ -740,6 +743,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       const policyPaths = await this.resolveCopySourcePolicyPaths(params);
       if (!policyPaths.includes(expectedPolicyPath)) {
         throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+      }
+      if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
+        await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
       }
       if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
         throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
