@@ -614,6 +614,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const containerMounts = this.containerMounts();
     const currentRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
     const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
+    const applyPublicationExclusions = Boolean(publishedRoot);
     let listingRemote: string;
     let listingHostRoot: string;
     if (publishedRoot) {
@@ -634,19 +635,24 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ? path.resolve(listingHostRoot, ...relativeDir.split("/"))
         : listingHostRoot;
     try {
-      const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
-      const shadowPaths = this.mirrorShadowPathsForRoot(listingHostRoot);
+      const hasNestedPublishedRoot =
+        applyPublicationExclusions && this.hasNestedPublishedRoot(target.containerPath);
+      const shadowPaths = applyPublicationExclusions
+        ? this.mirrorShadowPathsForRoot(listingHostRoot)
+        : undefined;
       const hostDirectoryExists = await this.mirrorHostDirectoryExistsForListing(
         listingHostRoot,
         directoryPath,
       );
       let hostDirectoryVisible = false;
       if (hostDirectoryExists) {
-        hostDirectoryVisible = await isMirrorPublishedPath({
-          hostRoot: listingHostRoot,
-          hostPath: directoryPath,
-          shadowPaths,
-        });
+        hostDirectoryVisible = applyPublicationExclusions
+          ? await isMirrorPublishedPath({
+              hostRoot: listingHostRoot,
+              hostPath: directoryPath,
+              shadowPaths,
+            })
+          : true;
       }
       if (!hostDirectoryVisible && !hasNestedPublishedRoot) {
         throw new Error(
@@ -659,9 +665,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         rootDirectory,
         directoryPath,
         directoryRemotePath: target.containerPath,
-        publishedRoots: this.mirrorPublishRoots().map((mount) => mount.remote),
+        publishedRoots: applyPublicationExclusions
+          ? this.mirrorPublishRoots().map((mount) => mount.remote)
+          : [],
         shadowPaths,
         hostDirectoryMissing: !hostDirectoryVisible,
+        applyPublicationExclusions,
       });
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Sandbox copy listing failed")) {
@@ -696,6 +705,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
       if (
         params.expectedPolicyPath !== undefined &&
+        this.mirrorPublishedRootFor(readTarget.containerPath) !== undefined &&
         !this.hasNestedPublishedRoot(readTarget.containerPath) &&
         !(await isMirrorPublishedPath({
           hostRoot: readTarget.mountHostRoot,
@@ -856,15 +866,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (this.hasNestedPublishedRoot(target.containerPath)) {
       return { type: "directory", size: 0, mtimeMs: 0 };
     }
-    let published: boolean;
-    try {
-      published = await isMirrorPublishedPath({
-        hostRoot: target.mountHostRoot,
-        hostPath: target.hostPath,
-        shadowPaths: this.mirrorShadowPathsForRoot(target.mountHostRoot),
-      });
-    } catch (error) {
-      throw this.mirrorCopySourceProbeError(target.containerPath, error);
+    let published = true;
+    if (this.mirrorPublishedRootFor(target.containerPath) !== undefined) {
+      try {
+        published = await isMirrorPublishedPath({
+          hostRoot: target.mountHostRoot,
+          hostPath: target.hostPath,
+          shadowPaths: this.mirrorShadowPathsForRoot(target.mountHostRoot),
+        });
+      } catch (error) {
+        throw this.mirrorCopySourceProbeError(target.containerPath, error);
+      }
     }
     if (!published) {
       return null;

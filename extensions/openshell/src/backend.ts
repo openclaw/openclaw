@@ -922,6 +922,16 @@ class OpenShellSandboxBackendImpl {
       script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
       args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
     });
+    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
+      this.params.remoteWorkspaceDir,
+    );
+    if (
+      this.params.createParams.cfg.workspaceAccess === "rw" &&
+      this.params.createParams.skillsWorkspaceDir &&
+      isOpenShellRemotePathInside(remote, remoteSkillsWorkspaceDir)
+    ) {
+      this.skillsWorkspaceUploaded = false;
+    }
   }
 
   private async withStagedSkillsUpload(

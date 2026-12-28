@@ -743,8 +743,9 @@ it("does not probe host backing for synthetic mirror directories", async () => {
 });
 
 it("excludes read-only skill mounts from published workspace listings", async () => {
-  await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
+  await fs.mkdir(path.join(agentDir(), "skills", "hooks"), { recursive: true });
   await fs.writeFile(path.join(agentDir(), "skills", "SKILL.md"), "agent skill");
+  await fs.writeFile(path.join(agentDir(), "skills", "hooks", "check.txt"), "agent hook");
   await seedLocal("readme.txt", "ok");
   bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
   await expect(
@@ -763,6 +764,27 @@ it("excludes read-only skill mounts from published workspace listings", async ()
   await expect(
     bridge.readFile({ filePath: toolPath, expectedPolicyPath: toolPath }),
   ).resolves.toEqual(Buffer.from("agent skill"));
+  const hookPath = "/sandbox/skills/hooks/check.txt";
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: hookPath }),
+  ).resolves.toContain(hookPath);
+  await expect(bridge.statCopySource({ filePath: hookPath })).resolves.toMatchObject({
+    type: "file",
+  });
+  await expect(
+    bridge.readFile({ filePath: hookPath, expectedPolicyPath: hookPath }),
+  ).resolves.toEqual(Buffer.from("agent hook"));
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/skills",
+      expectedPolicyPath: "/sandbox/skills",
+    }),
+  ).resolves.toEqual(
+    expect.arrayContaining([
+      { name: "SKILL.md", isDirectory: false, isFile: true },
+      { name: "hooks", isDirectory: true, isFile: false },
+    ]),
+  );
 });
 
 it("includes published materialized skills in mirror copy listings over workspace shadows", async () => {

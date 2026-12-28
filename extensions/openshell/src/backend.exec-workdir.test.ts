@@ -757,9 +757,13 @@ it("keeps the last settled skills publication through failed staging and upload"
 
   const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
   let failSkillsUpload = true;
+  let failWorkspaceUpload = false;
   cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
     if (failSkillsUpload && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
       throw new Error("skills upload failed");
+    }
+    if (failWorkspaceUpload && args.some((arg) => arg.endsWith("workspace-note.txt"))) {
+      throw new Error("workspace upload failed");
     }
     return cliResult();
   });
@@ -769,6 +773,17 @@ it("keeps the last settled skills publication through failed staging and upload"
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).resolves.toEqual([]);
     failSkillsUpload = false;
+    await withExec(backend);
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+    await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
+    failWorkspaceUpload = true;
+    await expect(prepare(backend)).rejects.toThrow("workspace upload failed");
+    failWorkspaceUpload = false;
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([]);
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
