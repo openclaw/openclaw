@@ -6810,6 +6810,23 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  @Config(qualifiers = "w800dp-h800dp-mdpi")
+  fun shortComposerShowsRetryWithDetailsClosedAndKeepsDraftAndSendVisible() {
+    val height = mutableStateOf(720.dp)
+    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, useChatShell = true, shellOfflineNotice = ChatOfflineNoticeKind.Reconnecting)
+    val editor = composerEditor()
+    editor.performClick().performTextReplacement("Draft during retry")
+    applyChatImeInsets()
+    composeRule.runOnIdle { height.value = 360.dp }
+    composeRule.runOnUiThread { model.disconnect() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
+    composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertIsDisplayed()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+  }
+
+  @Test
   fun connectedEmptyChatDoesNotClaimGatewayOfflineWhileHealthIsPending() =
     withConnectedUnreadyEmptyChat(rejectHealth = false) { _, _, _ ->
       composeRule.onNodeWithText(nativeString("Gateway offline")).assertDoesNotExist()
@@ -7561,6 +7578,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    shellOfflineNotice: ChatOfflineNoticeKind? = null,
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -7622,6 +7640,7 @@ class ChatComposerLayoutTest {
                       onOpenProvidersModels = onOpenProvidersModels,
                       allowDesktopHandoffPresentation = true,
                       tabletopPanes = panes,
+                      offlineNotice = shellOfflineNotice,
                       features = features,
                     )
                   }

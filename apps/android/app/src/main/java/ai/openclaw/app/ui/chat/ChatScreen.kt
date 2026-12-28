@@ -3816,22 +3816,34 @@ private fun ChatComposer(
               Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              ChatComposerModelPicker(
-                label = selectedModelLabel,
-                enabled = ownerReady && modelPickerEnabled,
-                onClick = onOpenModelPicker,
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
-              )
-              if (showEffort) {
-                ChatThinkingLevelPicker(
-                  options = thinkingOptions,
-                  selectedId = thinkingLevel,
-                  thinkingSupported = thinkingSupported,
-                  thinkingLevelEnabled = thinkingLevelEnabled,
-                  fastMode = fastMode,
-                  fastModeEnabled = fastModeEnabled,
-                  onOpen = onOpenEffortPicker,
+              // Details hides the notices on short screens. Reuse the picker space so the
+              // retry hint cannot squeeze the draft field or the primary actions above the IME.
+              if (compactHeight && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+                Text(
+                  text = nativeString("Reconnecting…"),
+                  style = ClawTheme.type.caption,
+                  color = ClawTheme.colors.textMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
+              } else {
+                ChatComposerModelPicker(
+                  label = selectedModelLabel,
+                  enabled = ownerReady && modelPickerEnabled,
+                  onClick = onOpenModelPicker,
+                  modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
+                )
+                if (showEffort) {
+                  ChatThinkingLevelPicker(
+                    options = thinkingOptions,
+                    selectedId = thinkingLevel,
+                    thinkingSupported = thinkingSupported,
+                    thinkingLevelEnabled = thinkingLevelEnabled,
+                    fastMode = fastMode,
+                    fastModeEnabled = fastModeEnabled,
+                    onOpen = onOpenEffortPicker,
+                  )
+                }
               }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
