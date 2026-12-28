@@ -5,6 +5,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 import { resolveAgentIdFromSqliteDatabasePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { captureSqliteWorkerClosePolicy } from "../infra/bun-sqlite-library.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import {
@@ -89,13 +90,14 @@ function acquireAgentDatabaseWriter<T, Prepared>(
 }
 
 async function withAvailableWriter<T>(
+  storePath: string,
   run: () => T | Promise<T>,
   signal?: AbortSignal,
   required?: number,
   chatKey?: string,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const { available, waiting, writer } = admission;
+  const { writer } = admission;
   if (required !== undefined && !postgresWriterIndices.some((index) => index === required)) {
     throw new Error("Unknown PostgreSQL writer");
   }
@@ -106,6 +108,12 @@ async function withAvailableWriter<T>(
     }
     return run();
   }
+  const { available, waiting } = captureSqliteWorkerClosePolicy()
+    ? admission
+    : (admission.queues.get(storePath)!.postgresWriters ??= {
+        available: [...postgresWriterIndices],
+        waiting: [],
+      });
   const preferred = chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined;
   const position =
     required !== undefined
@@ -530,6 +538,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 ((worker && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
                 ? await withAvailableWriter(
+                    storePath,
                     dispatch,
                     signal,
                     typeof readWriter === "function" ? readWriter() : readWriter,
@@ -838,7 +847,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   reentrant: true,
                   fn:
                     typeof readWriter === "number"
-                      ? () => withAvailableWriter(next, signal, readWriter)
+                      ? () => withAvailableWriter(pathname, next, signal, readWriter)
                       : next,
                   timing,
                   signal,

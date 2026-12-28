@@ -19,19 +19,23 @@ export type AgentDatabaseWriteTiming = StoreWriterTiming & {
 
 export const postgresWriterIndices = [0, 1, 2] as const;
 
+type PostgresWriterPool = {
+  available: number[];
+  waiting: Array<{ required?: number; grant: (index: number) => void }>;
+};
+
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseWriteAdmission"),
-  (): {
+  (): PostgresWriterPool & {
     queues: Map<
       string,
       StoreWriterQueue & {
+        postgresWriters?: PostgresWriterPool;
         holders?: { timing: AgentDatabaseWriteTiming; keys?: readonly string[] }[];
       }
     >;
     acquisition?: Promise<void>;
     writer: AsyncLocalStorage<{ index: number; active: boolean }>;
-    available: number[];
-    waiting: Array<{ required?: number; grant: (index: number) => void }>;
   } => ({
     queues: new Map(),
     writer: new AsyncLocalStorage(),

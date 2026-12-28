@@ -70,19 +70,6 @@ function capacityFixture() {
   return { options, client, retirement, reservations, reserve, reclaim };
 }
 
-it("charges PostgreSQL peers once per live store and releases only the last handle", () => {
-  const clients = new Set<object>();
-  const reserve = (postgresStore: object) =>
-    reserveSqliteWorkerClient(clients, [], 1, { postgresStore });
-  const store = {};
-  expect(reserve(store)).toBe(true);
-  expect(reserve(store)).toBe(true);
-  clients.delete([...clients][0]!);
-  expect(() => reserve({})).toThrow("capacity reached");
-  clients.clear();
-  expect(reserve({})).toBe(true);
-});
-
 it("waits for retirement and atomically reserves the released capacity", async () => {
   const f = capacityFixture();
   const admitted = vi.fn();
@@ -237,33 +224,35 @@ it.each(["shared-state", "agent", "external"] as const)(
 
 await initializeSqliteRuntimeCapabilities();
 const { databasePath } = useSqliteWorkerStoreFixture("sqlite-capacity-drain-");
-it("counts dedicated PostgreSQL writer slots by store", async () => {
+it("charges PostgreSQL clients and dedicated slots by store", async ({ onTestFinished }) => {
+  const live = new Set<object>();
+  const take = (postgresStore: object) => reserveSqliteWorkerClient(live, [], 1, { postgresStore });
+  const store = {};
+  expect([take(store), take(store)]).toEqual([true, true]);
+  live.delete([...live][0]!);
+  expect(() => take({})).toThrow("capacity reached");
+  live.clear();
+  expect(take({})).toBe(true);
   const create = workerLifecycle.createSqliteWorkerLifecycle;
-  using _ = vi
-    .spyOn(workerLifecycle, "createSqliteWorkerLifecycle")
-    .mockImplementation((options) => {
-      const lifecycle = create({ ...options, explicitSqliteCloseReleasesNativeResources: false });
-      const acquire = lifecycle.acquireSlot;
-      lifecycle.acquireSlot = (o, limits, owner) => acquire(o, { ...limits, maxStores: 1 }, owner);
-      return lifecycle;
-    });
+  using spy = vi.spyOn(workerLifecycle, "createSqliteWorkerLifecycle");
+  spy.mockImplementation((options) => {
+    const lifecycle = create({ ...options, explicitSqliteCloseReleasesNativeResources: false });
+    const acquire = lifecycle.acquireSlot;
+    lifecycle.acquireSlot = (o, limits, owner) => acquire(o, { ...limits, maxStores: 1 }, owner);
+    return lifecycle;
+  });
   const broker = new SqliteWorkerBroker();
   const moduleUrl = new URL("./sqlite-worker-store.test-support.ts", import.meta.url);
   const open = (postgresStore: object, postgresWriter: number) => {
     const input = { moduleUrl, databasePath: databasePath(), input: undefined };
     return broker.open(input, undefined, undefined, { postgresStore, postgresWriter });
   };
-  try {
-    const store = {};
-    for (const index of [0, 1, 2]) {
-      expect(await open(store, index)).toBeDefined();
-    }
-    await expect(open({}, 0)).rejects.toMatchObject({ code: "overloaded" });
-  } finally {
-    await broker.close();
+  onTestFinished(() => broker.close());
+  for (const index of [0, 1, 2]) {
+    expect(await open(store, index)).toBeDefined();
   }
+  await expect(open({}, 0)).rejects.toMatchObject({ code: "overloaded" });
 });
-
 it("settles cold admission filesystem failures before draining the broker", async () => {
   const pathname = databasePath();
   const failure = Object.assign(new Error("cold database permission denied"), { code: "EACCES" });

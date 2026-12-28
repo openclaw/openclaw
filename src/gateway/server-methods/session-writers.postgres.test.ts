@@ -19,6 +19,7 @@ import { createUserPendingInput as userInput } from "../../config/sessions/sessi
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
+import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
 import { useMixedAgentPair } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
@@ -220,8 +221,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const request = [{ ...scope, sessionKeys: [scope.sessionKey] }];
     return readEntries(request, ([r]) => r!.result.entries[0]?.entry, { ordered: true });
   }
-  it("reads exact entries, prompts and transcripts with all writers occupied", async () => {
-    const a = chat();
+  it.each([true, false])("occupied writers, dedicated: %s", async (dedicated) => {
+    using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(!dedicated);
+    const [a, b] = pair("secondary");
+    const seed = await send(b, "seed");
     await using owner = await claimFor(a.scope);
     const { sessionId } = a.scope;
     using x = await reserve(),
@@ -232,6 +235,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const entry = owner.reader.readEntry(owner.check, "list").then((r) => r.entry.sessionId);
     const reads = Promise.all([requested, entry, history(a, async () => sessionId, owner.check)]);
     expect(await inTime(reads)).toEqual([sessionId, sessionId, sessionId]);
+    if (dedicated) {
+      const id = await inTime(send(b, "progress"));
+      expect([id, await ids(b)]).toEqual([expect.not.stringMatching(/^blocked$/), [seed, id]]);
+    }
   });
   it("opens only the selected writer for a cold agent", async () => {
     const { scope } = chat(undefined, "cold");
@@ -270,11 +277,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(prepared).toBeDefined();
     expect(committed).toBe(prepared);
   });
-  it.each(["compaction", "reads and appends", "exact"])("move before %s", async (mode) => {
+  it.each(["compaction", "reads", "exact", "initialize"])("orders %s", async (mode) => {
     const [a, b] = pair();
     const kept = await send(a, "seed");
     const { storePath: path, sessionId } = a.scope;
-    using held = await reserve(a);
+    using held = await reserve(mode === "initialize" ? b : a);
+    const count = pending(path);
+    if (mode === "initialize") {
+      const result = track(boundary(a, kept, true));
+      await poll(count).toBe(1);
+      held.release();
+      return expect((await result).result.type).toBe("compaction");
+    }
     const sessionKey = "agent:main:old";
     const keyFormat = "agent-qualified" as const;
     const target = { expectedSessionId: sessionId, sessionFile: sessionKey, keyFormat };
@@ -283,7 +297,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const resolved = { ...target, messages, resolveRuntimeTarget: true as const };
     const fail = async () => expect.fail("Unexpected native append");
     const append = track(appendSessionTurnInWorker(input, resolved, {}, fail));
-    const count = pending(path);
     await poll(count).toBe(1);
     expect(await ids(a)).toHaveLength(1);
     held.release();
@@ -295,7 +308,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const options = { ...resolved, touchSessionEntry: mode === "exact" };
     const earlier = track(appendSessionTurnInWorker(input, options, {}, fail));
     await poll(count).toBe(1);
-    if (mode !== "reads and appends") {
+    if (mode !== "reads") {
       const read = mode === "exact";
       const next: Promise<"compaction" | number | undefined> = read
         ? exact(a).then((r) => r?.updatedAt)
@@ -303,8 +316,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       await (read ? Promise.race([track(next), poll(count).toBe(2)]) : poll(count).toBe(2));
       source.release();
       const after = (await earlier).sessionEntry!;
-      expect(await next).toBe(read ? after.updatedAt : "compaction");
-      return;
+      return expect(await next).toBe(read ? after.updatedAt : "compaction");
     }
     expect(await inTime(send(b, "independent"))).not.toBe("blocked");
     const pendingRead = track(history(a, () => ids(a), checkCurrent));
@@ -383,23 +395,21 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
   it("orders board and cohort reads after an earlier write to a selected chat", async () => {
     const [a, b] = pair();
-    await using owner = await claimFor(a.scope);
+    await using c = await claimFor(a.scope);
     using held = await reserve(b);
-    const events: string[] = [];
+    const log: string[] = [];
     const options = { ...dbFor(b), sessionKey: b.scope.sessionKey };
-    const board = readBoard(options, async () => events.push("board"));
+    const board = readBoard(options, async () => log.push("board"));
     const keys = { sessionKeys: [a.scope.sessionKey, b.scope.sessionKey] };
-    const { reader, check } = owner;
-    const cohort = reader.withRead(keys, check, (r) => events.push("cohort:" + r.entries.length));
+    const cohort = c.reader.withRead(keys, c.check, (r) => log.push("cohort:" + r.entries.length));
     tasks.push(board, cohort);
     const free = { ...options, admissionScope: { chatKeys: ["agent:main:independent"] } };
-    await admission.runOpenClawAgentWorkerWrite(free, async () => events.push("independent"));
-    expect(events).toEqual(["independent"]);
+    await admission.runOpenClawAgentWorkerWrite(free, async () => log.push("independent"));
+    expect(log).toEqual(["independent"]);
     await poll(pending(b.scope.storePath)).toBe(2);
     held.release();
-    await Promise.all([board, cohort]);
-    expect(events.toSorted()).toEqual(["board", "cohort:2", "independent"]);
-    await held.done;
+    await Promise.all([board, cohort, held.done]);
+    expect(log.toSorted()).toEqual(["board", "cohort:2", "independent"]);
   });
   it.each([true, false])("retains the actor version with explicit claim %s", async (explicit) => {
     const [a, b] = pair("secondary");
@@ -456,11 +466,12 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       subs.lifecycleUnsub();
     }
   });
-  function boundary({ scope }: Chat, parentId: string) {
+  function boundary({ scope }: Chat, parentId: string, initializeEntry = false) {
     const base = { id: randomUUID(), parentId, timestamp: new Date().toISOString() };
     const summary = { summary: "summary", firstKeptEntryId: parentId, tokensBefore: 1 };
     const event = { ...base, ...summary, type: "compaction" as const };
-    return compact(scope, { prepared: { scope, event }, transcriptByteCompactionLatch: null });
+    const prepared = { scope, event, initializeEntry };
+    return compact(scope, { prepared, transcriptByteCompactionLatch: null });
   }
   it("orders trajectory aliases by stream", async () => {
     const { scope, schema, key } = chat();
