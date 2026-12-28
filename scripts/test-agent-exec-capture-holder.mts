@@ -13,11 +13,14 @@ async function check() {
   if (process.platform !== "win32") {
     return { status: "unsupported-platform" };
   }
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ocx-holder-")));
-  const observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root));
-  const token = retainPluginSourceCaptureInstance(root, "state");
+  const created = await fs.mkdtemp(path.join(os.tmpdir(), "ocx-holder-"));
+  let observer: ReturnType<typeof observeExecCaptureHolder> | undefined;
+  let token: ReturnType<typeof retainPluginSourceCaptureInstance> | undefined;
   let released = false;
   try {
+    const root = await fs.realpath(created);
+    observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root));
+    token = retainPluginSourceCaptureInstance(root, "state");
     const capture = token.createDirectory();
     const generation = path.dirname(path.dirname(capture));
     const db = path.join(generation, "owner.sqlite");
@@ -57,11 +60,11 @@ async function check() {
     }
     return { status: "complete", busy, holder, generation: "absent" };
   } finally {
-    observer.close();
+    observer?.close();
     if (!released) {
-      await token.releaseAsync();
+      await token?.releaseAsync();
     }
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(created, { recursive: true, force: true });
   }
 }
 
