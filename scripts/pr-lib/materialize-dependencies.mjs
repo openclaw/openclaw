@@ -77,8 +77,6 @@ export function projectDependencyInputs(rows, audit) {
         inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
       );
     });
-    // Sealed recovery compares these rows even when installs use full-tree keys.
-    // A stale audit must keep every patch path, including nonstandard filenames.
     if (
       candidate.length !== inputs.length &&
       createHash("sha256").update(candidate.join("\0")).digest("hex") === audit.auditSha256

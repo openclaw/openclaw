@@ -1,5 +1,6 @@
 {
   "files": [
+    "openclaw.mjs",
     "node-version.mjs",
     "cli-root-options.mjs",
     "runtime-process-scripts.generated.mjs",
@@ -39,6 +40,7 @@
     "scripts/protocol-gen-swift.ts",
     "scripts/protocol-gen-kotlin.ts",
     "scripts/runtime-postbuild-shared.mjs",
+    "scripts/runtime-postbuild-shared.mts",
     "scripts/lib/protocol-codegen-schema.ts",
     "scripts/lib/protocol-codegen-names.mts",
     "scripts/lib/record-shared.mjs",
@@ -83,7 +85,7 @@
     "extensions",
     "git-hooks"
   ],
-  "auditSha256": "b479c42d6e16317334b0e3046787bf07f0633ddcedae6176a8af761a3c308e34",
+  "auditSha256": "d7cd7171e5285f2c55368cb2e31478a78ae6edcef2853bc14d47ddcfb87e0978",
   "runtime": {
     "platform": "darwin",
     "arch": "arm64",

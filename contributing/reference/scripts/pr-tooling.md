@@ -155,7 +155,10 @@ workspace and package manager configuration, patches, lifecycle hooks (including
 the native protocol and validator generators, the TypeScript loader, UI metadata,
 formatter settings, and TypeScript configurations. Adding a JavaScript file
 beside a TypeScript generator can change which source a `.js` import loads.
-Both names participate in the audit. Git-hook setup checks whether
+Both names participate in the audit. pnpm reads `openclaw.mjs` when linking the
+workspace CLI. During validator generation, TSX can resolve an import of
+`scripts/runtime-postbuild-shared.mjs` to a sibling `.mts` file if one appears.
+The audit covers both paths. Git-hook setup checks whether
 the hooks directory exists. The export must start without generated outputs,
 stamps, the lifecycle marker, or the temporary Git launcher and dependency
 validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or

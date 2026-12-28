@@ -36,7 +36,8 @@ const wrapperRoots = [
 ];
 
 it("includes the source install hooks and protocol generators in frozen PR inputs", () => {
-  const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
+  const { bin, scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
+    bin: { openclaw: string };
     scripts: Record<string, string>;
   };
   const native = JSON.parse(readFileSync("scripts/native-protocol-inputs.json", "utf8")) as {
@@ -59,6 +60,8 @@ it("includes the source install hooks and protocol generators in frozen PR input
   const files = new Set([
     ...sources,
     ...native.files,
+    bin.openclaw,
+    "scripts/runtime-postbuild-shared.mts",
     "scripts/protocol-gen-swift.js",
     "scripts/protocol-gen-kotlin.js",
     "scripts/lib/protocol-codegen-schema.js",
@@ -101,6 +104,7 @@ it("includes the source install hooks and protocol generators in frozen PR input
       "100644 blob fixture\t.pr-dependency-check-sibling",
       "100644 blob fixture\tui/node_modules-extra",
       "100644 blob fixture\tscripts/protocol-gen-swift.extra.js",
+      "100644 blob fixture\tscripts/runtime-postbuild-shared.extra.mts",
       "100644 blob fixture\tpackages/gateway-protocol/src/schema.test.ts",
       "100644 blob fixture\tsrc/gateway/methods/native.spec.ts",
       "100644 blob fixture\tsrc/gateway/methods/ignored.spec.ts/README.md",
