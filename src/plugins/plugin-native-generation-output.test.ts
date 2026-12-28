@@ -21,6 +21,16 @@ import { SourceAdmissionReceiptSchema } from "./plugin-source-admission.types.js
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
 
+function denyCanonicalCaptureParent(configured: string) {
+  const original = fs.realpathSync.native;
+  return vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
+    if (args[0] === configured) {
+      throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+    }
+    return Reflect.apply(original, fs.realpathSync, args);
+  });
+}
+
 it.each([
   "verified",
   "selective sibling",
@@ -430,6 +440,14 @@ it("checks cold source and native walks between token acquisition and payload cr
           const recovery = "Reinstall the plugin from a clean source directory";
           expect(() => cold(() => createPluginGenerationArtifact(root, token))).toThrow(recovery);
           expect(() => cold(() => capturePluginSourceSnapshot(root))).toThrow(recovery);
+          const denied = denyCanonicalCaptureParent(
+            path.join(fixture.stateDir, "tmp", "plugin-captures"),
+          );
+          try {
+            expect(() => cold(() => capturePluginSourceSnapshot(root))).toThrow(recovery);
+          } finally {
+            denied.mockRestore();
+          }
           expect(() =>
             cold(() =>
               createPluginNativeAdmission(root, target).materialize(
@@ -463,23 +481,40 @@ it("checks cold source and native walks between token acquisition and payload cr
   });
 });
 
-it.each(["outside", "inside", "denied state lookup", "denied state lookup with only a database"])(
-  "preserves a similar-looking operator directory %s storage",
-  async (location) => {
+it.each([
+  ["outside", "captures", "readable", true],
+  ["outside", "captures", "missing", true],
+  ["inside", undefined, "readable", true],
+  ["outside", undefined, "denied path", true],
+  ["outside", undefined, "denied path", false],
+  ["outside", "native", "denied path", false],
+  ["outside", "captures", "denied path", false],
+  ["inside", "native", "denied path", false],
+  ["outside", "native", "denied metadata", false],
+  ["outside", "captures", "zero inode", false],
+  ["inside", "native", "zero device", false],
+] as const)(
+  "checks operator data %s capture storage with %s payload, %s lookup and notice=%s",
+  async (location, payload, lookupMode, hasNote) => {
     await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
       await using resources = new AsyncDisposableStack();
       const root = fixture.path("package");
       const parent = path.join(root, "data");
       const ordinary = path.join(parent, "37c7ca9f-1e39-4a14-ab73-9c354bc4fd4a");
       fs.mkdirSync(ordinary, { recursive: true });
+      const configured = path.join(fixture.stateDir, "tmp", "plugin-captures");
+      fs.mkdirSync(path.dirname(configured), { recursive: true });
       if (location === "inside") {
-        fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
-        fs.symlinkSync(parent, path.join(fixture.stateDir, "tmp", "plugin-captures"), "junction");
-      } else if (location === "outside") {
-        fs.mkdirSync(path.join(ordinary, "captures"));
+        fs.symlinkSync(parent, configured, "junction");
+      } else if (lookupMode !== "missing") {
+        fs.mkdirSync(configured);
+      }
+      const companion = payload && path.join(ordinary, payload, "companion.txt");
+      if (companion) {
+        fs.mkdirSync(path.dirname(companion));
+        fs.writeFileSync(companion, "ordinary package payload");
       }
       const note = path.join(ordinary, "notice.txt");
-      const hasNote = location !== "denied state lookup with only a database";
       if (hasNote) {
         fs.writeFileSync(note, "durable companion");
       }
@@ -495,34 +530,64 @@ it.each(["outside", "inside", "denied state lookup", "denied state lookup with o
         database.close();
       }
       const bytes = fs.readFileSync(member);
-      let denied = 0;
-      if (location.startsWith("denied state lookup")) {
-        const configured = path.join(fixture.stateDir, "tmp", "plugin-captures");
-        const original = fs.realpathSync.native;
-        const lookup = vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
+      const denied =
+        lookupMode === "readable" || lookupMode === "missing"
+          ? undefined
+          : denyCanonicalCaptureParent(configured);
+      if (denied) {
+        resources.defer(() => denied.mockRestore());
+      }
+      const unknownParent =
+        lookupMode === "denied metadata" ||
+        lookupMode === "zero inode" ||
+        lookupMode === "zero device";
+      if (unknownParent) {
+        const original = fs.statSync;
+        const lookup = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
           if (args[0] === configured) {
-            denied++;
-            throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+            if (lookupMode === "denied metadata") {
+              throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+            }
+            const actual = Reflect.apply(original, fs, args);
+            if (typeof actual?.ino === "bigint") {
+              Object.defineProperty(actual, lookupMode === "zero inode" ? "ino" : "dev", {
+                value: 0n,
+              });
+            }
+            return actual;
           }
-          return Reflect.apply(original, fs.realpathSync, args);
+          return Reflect.apply(original, fs, args);
         });
-        resources.defer(() => {
-          lookup.mockRestore();
-        });
+        resources.defer(() => lookup.mockRestore());
       }
       const cache = resources.use(createPluginCache());
-      const artifact = withPluginSourceCaptureStorage(
-        { stateDir: fixture.stateDir, placement: "temporary" },
-        () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
-      );
-      resources.defer(() => artifact.disposeAsync());
-      expect(fs.readFileSync(artifact.resolve(member))).toEqual(bytes);
-      expect(fs.readFileSync(member)).toEqual(bytes);
-      if (hasNote) {
-        expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
+      const capture = () =>
+        withPluginSourceCaptureStorage({ stateDir: fixture.stateDir, placement: "temporary" }, () =>
+          withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
+        );
+      if (unknownParent) {
+        expect(capture).toThrow("could not compare the configured capture storage");
+      } else if (location === "inside" && payload) {
+        expect(capture).toThrow("Reinstall the plugin from a clean source directory");
+      } else {
+        const artifact = capture();
+        resources.defer(() => artifact.disposeAsync());
+        expect(fs.readFileSync(artifact.resolve(member))).toEqual(bytes);
+        if (hasNote) {
+          expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
+        }
+        if (companion) {
+          expect(fs.readFileSync(artifact.resolve(companion), "utf8")).toBe(
+            "ordinary package payload",
+          );
+        }
       }
-      if (location.startsWith("denied state lookup")) {
-        expect(denied).toBeGreaterThan(0);
+      expect(fs.readFileSync(member)).toEqual(bytes);
+      if (companion) {
+        expect(fs.readFileSync(companion, "utf8")).toBe("ordinary package payload");
+      }
+      if (denied) {
+        expect(denied.mock.calls.some(([file]) => file === configured)).toBe(true);
       }
     });
   },

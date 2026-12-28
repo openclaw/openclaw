@@ -12,6 +12,8 @@ import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-pa
 
 const relocation =
   "OpenClaw could not verify earlier capture storage inside this plugin. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
+const unobservableParent =
+  "OpenClaw could not compare the configured capture storage with this plugin directory. Retry when the storage location is readable, or reinstall the plugin from a clean source directory outside capture storage.";
 
 const generationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const stagingFiles = new Set<string>(SQLITE_STAGING_TOKEN_FILES);
@@ -43,7 +45,7 @@ export function collectedPluginGenerationOutputs(
         collected[id] = witness;
       }
     } catch {
-      // Only an observed absence retires the allocator's evidence.
+      continue;
     }
   }
   return Object.keys(collected).length ? collected : undefined;
@@ -60,6 +62,37 @@ function containsOnlyStagingFiles(root: string): boolean {
     return true;
   } finally {
     directory.closeSync();
+  }
+}
+
+function isConfiguredCaptureParent(configured: string, reached: string): boolean | undefined {
+  try {
+    return path.relative(fs.realpathSync.native(configured), reached) === "";
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return false;
+    }
+  }
+  // A denied canonical name does not establish placement. Compare both physical
+  // directories before treating ordinary package files as unverified storage.
+  try {
+    const expected = fs.statSync(configured, { bigint: true, throwIfNoEntry: false });
+    if (!expected || !expected.isDirectory()) {
+      return false;
+    }
+    const actual = fs.statSync(reached, { bigint: true });
+    if (
+      !actual.isDirectory() ||
+      expected.dev <= 0n ||
+      expected.ino <= 0n ||
+      actual.dev <= 0n ||
+      actual.ino <= 0n
+    ) {
+      return undefined;
+    }
+    return expected.dev === actual.dev && expected.ino === actual.ino;
+  } catch {
+    return undefined;
   }
 }
 
@@ -125,22 +158,15 @@ export function retainedPluginGenerationOutputs(
       ) {
         continue;
       }
-      let lookupFailure: unknown;
-      try {
-        if (path.relative(fs.realpathSync.native(configured), path.dirname(root))) {
-          continue;
-        }
-      } catch (cause) {
-        if (isMissingPathError(cause)) {
-          continue;
-        }
-        lookupFailure = cause;
+      const matches = isConfiguredCaptureParent(configured, path.dirname(root));
+      if (matches === false) {
+        continue;
       }
       const hasPayload = ["native", "captures"].some((name) =>
         fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
       );
-      if (hasPayload || (lookupFailure === undefined && containsOnlyStagingFiles(root))) {
-        throw new Error(relocation, { cause: lookupFailure });
+      if (hasPayload || containsOnlyStagingFiles(root)) {
+        throw new Error(matches ? relocation : unobservableParent);
       }
     }
     return false;
