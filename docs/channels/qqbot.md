@@ -208,6 +208,15 @@ If one account's secret cannot be resolved at startup, only that account is
 unavailable. Malformed references and unknown secret providers stop startup. See
 [Secrets runtime model](/gateway/secrets/runtime-model).
 
+`channels.qqbot.enabled: false` turns off every account. To run only named
+accounts:
+
+1. If `QQBOT_APP_ID` is set for the Gateway, remove it. Otherwise the top-level
+   account can start again.
+2. Save the top-level `appId` and `clientSecret` somewhere safe, then remove both
+   from `channels.qqbot`.
+3. Set `channels.qqbot.enabled` to `true` and restart the Gateway.
+
 Add a second bot via CLI:
 
 ```bash
