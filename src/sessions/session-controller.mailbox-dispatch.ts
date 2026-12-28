@@ -286,6 +286,7 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     retireSessionControllerInput(first);
     return;
   }
+  mailbox.stalled = false;
   if (selection.prepareDelivery) {
     void prepareSessionControllerMailboxSelection(mailbox, selection);
   } else {
@@ -447,6 +448,9 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
       ),
     );
     mailbox.timer.unref?.();
+    return;
+  }
+  if (mailbox.replyTakeovers?.size) {
     return;
   }
   if (mailbox.owner.mailbox === mailbox) {

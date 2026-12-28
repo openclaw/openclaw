@@ -461,8 +461,11 @@ export function* loadRuntimePluginCandidate(params: {
     rootDir: candidate.rootDir,
     env: context.env,
   });
-  let safeSource = moduleLoadSource;
-  if (!recovery) {
+  const staged = params.options.stagedArtifacts;
+  const sourceKey = JSON.stringify([record.id, loadEntry]);
+  const checkedSource = staged?.sources.get(sourceKey);
+  let safeSource = checkedSource ?? moduleLoadSource;
+  if (!recovery && !checkedSource) {
     const opened = openPluginRootFileSync({
       filePath: moduleLoadSource,
       rootPath: moduleRoot,
@@ -532,7 +535,9 @@ export function* loadRuntimePluginCandidate(params: {
         yield async () => {
           const started = performance.now();
           try {
-            await traceRun(() => params.loadPluginModule.prepare(safeSource, moduleOwner));
+            if (await traceRun(() => params.loadPluginModule.prepare(safeSource, moduleOwner))) {
+              staged?.sources.set(sourceKey, safeSource);
+            }
           } finally {
             modulePreparationMs = performance.now() - started;
           }
@@ -542,11 +547,15 @@ export function* loadRuntimePluginCandidate(params: {
       // The sync loader can resume this candidate before its worker returns.
       // Stop late results binding to a record even if module creation fails.
       moduleOwner.preparationClosed = true;
-      if (!cliMetadata) {
+      if (!cliMetadata && !staged?.capturing) {
         recordImportedPluginId(record.id);
       }
       state.pluginLoadAttemptCount++;
       params.logger.debug?.(`[plugins] loading ${record.id} from ${safeSource}`);
+    }
+    if (staged?.capturing) {
+      finish();
+      return;
     }
     const loadPluginModule = (source: string) =>
       restored ? restored.loadModule(source) : params.loadPluginModule(source, moduleOwner);

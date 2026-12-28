@@ -353,21 +353,40 @@ function collectTelegramMissingEnvTokenWarnings(params: {
   ];
 }
 
+function repairTelegramTextAllowFrom(source: OpenClawConfig) {
+  const cfg = structuredClone(source);
+  const changes: string[] = [];
+  for (const { prefix, account } of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
+    for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(prefix, account)) {
+      const entry = normalizeTelegramAllowFromEntry(holder[key]);
+      if (isNumericTelegramSenderUserId(entry)) {
+        holder[key] = [entry];
+        changes.push(
+          `- ${sanitizeForLog(pathLabel)}: changed a single value to a list with one entry.`,
+        );
+      }
+    }
+  }
+  return { config: changes.length > 0 ? cfg : source, changes };
+}
+
 async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
 }> {
   const apiRootRepair = maybeRepairTelegramApiRoots(params.cfg);
-  const hits = scanTelegramInvalidAllowFromEntries(apiRootRepair.config);
+  const textRepair = repairTelegramTextAllowFrom(apiRootRepair.config);
+  const hits = scanTelegramInvalidAllowFromEntries(textRepair.config);
   const warnings = collectTelegramGroupWarnings(hits);
   const allowFromRepair = await maybeRepairTelegramAllowFromUsernames(
-    apiRootRepair.config,
+    textRepair.config,
     hits.filter((hit) => hit.kind === "sender"),
+    warnings,
   );
   return {
     config: allowFromRepair.config,
-    changes: [...apiRootRepair.changes, ...allowFromRepair.changes],
+    changes: [...apiRootRepair.changes, ...textRepair.changes, ...allowFromRepair.changes],
     ...(warnings.length ? { warnings } : {}),
   };
 }
@@ -375,6 +394,7 @@ async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
 async function maybeRepairTelegramAllowFromUsernames(
   cfg: OpenClawConfig,
   hits: TelegramAllowFromInvalidHit[],
+  warnings: string[],
 ): Promise<{
   config: OpenClawConfig;
   changes: string[];
@@ -488,9 +508,15 @@ async function maybeRepairTelegramAllowFromUsernames(
       if (!normalized) {
         continue;
       }
-      let output = normalized;
+      let output = normalized === "*" ? String(entry).trim() : normalized;
       if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
-        const resolved = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
+        const id = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
+        const resolved = id && isNumericTelegramSenderUserId(id) ? id : null;
+        if (!resolved && !isTelegramGroupReference(entry)) {
+          warnings.push(
+            `- ${sanitizeForLog(pathLabel)}: left ${sanitizeForLog(String(entry))} unchanged; Doctor couldn't confirm a person for it. Use a numeric user ID, or run Doctor again if Telegram wasn't reachable.`,
+          );
+        }
         output = resolved || (normalizeOptionalString(String(entry)) ?? "");
         if (resolved) {
           replaced.push({ from: normalizeOptionalString(String(entry)) ?? "", to: resolved });

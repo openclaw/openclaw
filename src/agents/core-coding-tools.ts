@@ -46,7 +46,11 @@ import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.
 import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
-import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
+import {
+  readOwnSpillExpiry,
+  resolveOwnSpillFile,
+  type SpillOwner,
+} from "./sessions/tools/private-temp-file.js";
 import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
@@ -361,7 +365,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
                 ownFile: spillOwner
-                  ? (filePath) => resolveOwnSpillFile(spillOwner, filePath)
+                  ? async (filePath) => {
+                      const expired = await readOwnSpillExpiry(spillOwner, filePath);
+                      if (expired) {
+                        throw new Error(expired);
+                      }
+                      return resolveOwnSpillFile(spillOwner, filePath);
+                    }
                   : undefined,
               },
         )

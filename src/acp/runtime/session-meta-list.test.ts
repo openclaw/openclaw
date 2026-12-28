@@ -10,7 +10,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
-import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { seedCanonicalAcpSessionMeta } from "./session-meta-fixture.test-support.js";
 import { createAcpMeta } from "./session-meta-lifecycle.test-support.js";
@@ -25,17 +25,6 @@ type Scope = Parameters<typeof listAcpSessionEntries>[0] & { storePath?: string 
 async function seed(scope: Scope, key: string, entry: SessionEntry, acp: SessionAcpMeta) {
   await replaceSessionEntry({ ...scope, agentId: "codex", sessionKey: key }, entry);
   await upsertAcpSessionMeta({ ...scope, sessionKey: key, mutate: () => acp });
-}
-
-async function listWithoutHostSql(scope: Parameters<typeof listAcpSessionEntries>[0]) {
-  const sql = observeMainThreadSql();
-  try {
-    const entries = await listAcpSessionEntries(scope);
-    sql.expectIdle();
-    return entries;
-  } finally {
-    sql.restore();
-  }
 }
 
 it("lists SQLite ACP rows while joining current session-store entries", () =>
@@ -55,7 +44,7 @@ it("lists SQLite ACP rows while joining current session-store entries", () =>
 
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
-    const entries = await listWithoutHostSql(scope);
+    const entries = await withoutMainThreadSql(() => listAcpSessionEntries(scope));
     expect(entries).toMatchObject([
       {
         cfg: scope.cfg,
@@ -103,7 +92,7 @@ it("loads cold runtime config and joins entries without main-thread SQL", () =>
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     resetConfigRuntimeState();
-    expect(await listWithoutHostSql({})).toMatchObject([
+    expect(await withoutMainThreadSql(() => listAcpSessionEntries({}))).toMatchObject([
       {
         sessionKey,
         entry: { sessionId: "cold-config" },
@@ -124,7 +113,7 @@ it.each(["state", "agent"] as const)("does not create a missing %s store", (miss
       });
       await closeOpenClawStateDatabaseAsync();
     }
-    expect(await listWithoutHostSql({ cfg: {}, env })).toEqual([]);
+    expect(await withoutMainThreadSql(() => listAcpSessionEntries({ cfg: {}, env }))).toEqual([]);
     expect(fs.existsSync(path.join(env.OPENCLAW_STATE_DIR, "agents"))).toBe(false);
     if (missing === "state") {
       expect(fs.existsSync(env.OPENCLAW_STATE_DIR)).toBe(false);

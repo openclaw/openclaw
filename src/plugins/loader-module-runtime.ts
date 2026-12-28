@@ -8,6 +8,7 @@ import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
 import { createDeferredObjectProxy } from "./deferred-object-proxy.js";
+import type { PluginLoadOptions } from "./loader-types.js";
 import { tryNativeRequireModule } from "./native-module-require.js";
 import { getPluginCache, withPluginCache } from "./plugin-cache.js";
 import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
@@ -195,6 +196,7 @@ export function createPluginModuleLoader(options: {
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   bundledCodeReloadPluginIds?: readonly string[];
+  stagedArtifacts?: PluginLoadOptions["stagedArtifacts"];
 }) {
   const cache = getPluginCache();
   const captured = {
@@ -257,6 +259,12 @@ export function createPluginModuleLoader(options: {
     pluginSdkResolution: captured.pluginSdkResolution,
     createHostModuleLoader: () => createLoaderForModule(modulePath),
   });
+  const assertExpectedDigest = (owner: Owner, digest: string | undefined) => {
+    const expected = captured.expectedSourceDigests?.[owner.record.id];
+    if (expected !== undefined && digest !== expected) {
+      throw new Error(`Plugin ${owner.record.id} source changed; inspect it before reloading.`);
+    }
+  };
   const load = (modulePath: string, owner?: Owner): unknown =>
     withPluginCache(cache, () => {
       if (!owner) {
@@ -267,14 +275,11 @@ export function createPluginModuleLoader(options: {
         instance = new PluginInstance(owner.record.id, owner);
         bindPluginInstanceModuleLoader(binding(modulePath, owner, instance));
       }
-      const expected = captured.expectedSourceDigests?.[owner.record.id];
-      if (expected !== undefined && instance.sourceDigest !== expected) {
-        throw new Error(`Plugin ${owner.record.id} captured source changed after installation`);
-      }
+      assertExpectedDigest(owner, instance.sourceDigest);
       return instance.loadModule(modulePath);
     });
   return Object.assign(load, {
-    async prepare(modulePath: string, owner: Owner): Promise<void> {
+    async prepare(modulePath: string, owner: Owner): Promise<boolean> {
       const retained = () =>
         hasRetainedNativeEsmArtifact({
           origin: owner.record.origin,
@@ -290,11 +295,15 @@ export function createPluginModuleLoader(options: {
         getPluginInstance(owner.record) ||
         retained()
       ) {
-        return;
+        return false;
       }
-      await withPluginCache(cache, async () => {
+      return await withPluginCache(cache, async () => {
         const bundledCodeReload = reloadsBundledCode(owner);
         const sharedBundled = owner.record.origin === "bundled" && !bundledCodeReload;
+        const staged = captured.stagedArtifacts;
+        if (staged?.capturing && sharedBundled) {
+          return false;
+        }
         const capture = sharedBundled
           ? await resolveBundledPluginStateOperationCaptureAsync({
               rootDir: owner.rootDir,
@@ -311,23 +320,32 @@ export function createPluginModuleLoader(options: {
             ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
             : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
           : undefined;
-        const preparedArtifact = capture
-          ? await (
+        const input = capture && {
+          ...capture,
+          hostRoot:
+            preparePluginLoaderAliases({
+              modulePath,
+              moduleUrl: import.meta.url,
+              devSourceRoot: captured.devSourceRoot,
+              pluginSdkResolution: captured.pluginSdkResolution,
+            }).packageRoot ?? undefined,
+        };
+        const stageKey = JSON.stringify([owner.record.id, input]);
+        const preparedArtifact = input
+          ? (staged?.entries.get(stageKey) ??
+            (await (
               await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact({
-              ...capture,
-              hostRoot:
-                preparePluginLoaderAliases({
-                  modulePath,
-                  moduleUrl: import.meta.url,
-                  devSourceRoot: captured.devSourceRoot,
-                  pluginSdkResolution: captured.pluginSdkResolution,
-                }).packageRoot ?? undefined,
-            })
+            ).preparePluginGenerationArtifact(input)))
           : undefined;
+        staged?.entries.delete(stageKey);
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
             throw new PluginInventoryRetiredError();
+          }
+          if (staged?.capturing && preparedArtifact) {
+            assertExpectedDigest(owner, preparedArtifact.artifact.sourceDigest);
+            staged.entries.set(stageKey, preparedArtifact);
+            return true;
           }
           if (!owner.preparationClosed && !getPluginInstance(owner.record) && !retained()) {
             const instance = new PluginInstance(owner.record.id, owner);
@@ -342,13 +360,14 @@ export function createPluginModuleLoader(options: {
                     : undefined,
               }),
             );
-            return;
+            return false;
           }
         } catch (error) {
           await preparedArtifact?.artifact.disposeAsync();
           throw error;
         }
         await preparedArtifact?.artifact.disposeAsync();
+        return false;
       });
     },
   });

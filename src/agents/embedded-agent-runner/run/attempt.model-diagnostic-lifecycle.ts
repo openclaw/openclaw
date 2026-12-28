@@ -85,6 +85,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   suppressRunStatusEvents?: boolean;
   suppressSessionActivity?: boolean;
   requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
   maxRetryDelayMs?: number;
@@ -219,6 +220,17 @@ export function createModelLifecycle(params: {
     priority: params.ctx.priority,
     maxRetryDelayMs: params.options?.maxRetryDelayMs ?? params.ctx.maxRetryDelayMs,
     timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.timeoutMs),
+    headersTimeoutMs:
+      params.ctx.headersTimeoutMs !== undefined &&
+      [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-interactions",
+      ].includes(params.ctx.api ?? "")
+        ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
+        : undefined,
   };
   if (!suppressRunStatusEvents) {
     transportContext.onRateLimitWait = (retryAt) => {

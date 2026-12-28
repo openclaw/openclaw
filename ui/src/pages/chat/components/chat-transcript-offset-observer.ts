@@ -201,7 +201,6 @@ type OffsetOwner = {
   onLayoutCorrection(before: number, after: number): void;
   invalidate(): void;
   onOffset(readerDelta: number): void;
-  onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
@@ -422,8 +421,9 @@ export function observeTranscriptOffset(
     }
     owner.motionSettled();
   };
-  const finishScroll = () => {
-    if (!owner.state.inputAwaitingScroll) {
+  const finishScroll = (event?: Event) => {
+    const homeInProgress = event && owner.state.inputTargetsStart && nativeOffset > 0;
+    if (!owner.state.inputAwaitingScroll && !homeInProgress) {
       owner.state.nativeInputActive = false;
     }
     if (!owner.state.touching && owner.state.touchScrolling) {
@@ -485,7 +485,6 @@ export function observeTranscriptOffset(
     ) {
       owner.cancelScroll();
     }
-    const beforeSync = nativeOffset;
     syncOffset();
     if (
       event instanceof KeyboardEvent &&
@@ -509,19 +508,6 @@ export function observeTranscriptOffset(
             (event.key === " " && !event.shiftKey)
           : undefined;
     publishReaderIntent(towardEnd);
-    if (
-      event instanceof WheelEvent &&
-      event.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
-      owner.onWheel
-    ) {
-      const wheelDelta = event.deltaY;
-      const observed = nativeOffset - beforeSync;
-      const remaining =
-        Math.sign(observed) === Math.sign(wheelDelta)
-          ? Math.sign(wheelDelta) * Math.max(0, Math.abs(wheelDelta) - Math.abs(observed))
-          : wheelDelta;
-      owner.onWheel(remaining);
-    }
   };
   const moveTouch = (event: TouchEvent) => {
     const nextY = localTouchY(event);

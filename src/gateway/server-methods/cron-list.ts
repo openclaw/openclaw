@@ -16,7 +16,7 @@ import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js
 import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
-import { projectCronListJobs } from "./cron-list-projection.js";
+import { projectCronListPage } from "./cron-list-projection.js";
 import { createCronSessionVisibility, cronJobIsVisible } from "./cron-visibility.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import { assertValidParams } from "./validation.js";
@@ -168,11 +168,24 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         await visibilityRead.prepare();
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
-        const selectedJobIds = new Set<string>();
+        const matchesJob =
+          callerScope || cronVisibility || p.sessionKey ? matchesCurrentJob : undefined;
+        if (matchesJob) {
+          diagnostics?.startScopeAttempt();
+        }
+        let page: CronListPageResult;
+        const finishPage = diagnostics?.startSourcePage();
+        try {
+          page = await context.cron.listPage(listOptions, matchesJob);
+        } finally {
+          finishPage?.();
+        }
+        const selectedJobIds = page.selectedJobIds ?? new Set<string>();
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);
           const currentScope = readCronCallerScope(client);
           if (
+            (matchesJob && selectedJobIds.size !== page.total) ||
             Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
             Boolean(visibilityRead.resolve()) !== Boolean(cronVisibility)
           ) {
@@ -200,30 +213,12 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           }
           throw new Error("Cron list visibility changed; refresh the page");
         };
-        let matchesJob: ((job: CronJob) => boolean) | undefined;
-        if (callerScope || cronVisibility || p.sessionKey) {
-          diagnostics?.startScopeAttempt();
-          matchesJob = (job) => {
-            const matched = matchesCurrentJob(job);
-            if (matched) {
-              selectedJobIds.add(job.id);
-            }
-            return matched;
-          };
-        }
-        let page: CronListPageResult;
-        const finishPage = diagnostics?.startSourcePage();
-        try {
-          page = await context.cron.listPage(listOptions, matchesJob);
-        } finally {
-          finishPage?.();
-        }
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
-        const jobs = projectCronListJobs(context.cron, page, p.compact === true);
+        const projected = projectCronListPage(context.cron, page, p.compact === true);
         if (p.compact === true || p.includeDeliveryPreviews === false) {
           assertPageCurrent();
-          respond(true, { ...page, jobs }, undefined);
+          respond(true, projected, undefined);
           return;
         }
         diagnostics?.mark("previews");
@@ -233,7 +228,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           jobs: page.jobs,
         });
         assertPageCurrent();
-        respond(true, { ...page, jobs, deliveryPreviews }, undefined);
+        respond(true, { ...projected, deliveryPreviews }, undefined);
       },
     };
   } catch (error) {

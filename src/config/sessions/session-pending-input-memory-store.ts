@@ -6,6 +6,7 @@ import { readSessionActorStorageResult } from "./session-actor-storage-result.js
 import type {
   PendingInputCustodyGrant,
   PendingInputMutation,
+  PendingInputMutationGuard,
   PendingInputRead,
 } from "./session-pending-input-operations.types.js";
 
@@ -103,7 +104,7 @@ export function prepareMemoryPendingInputStore(
     },
     mutate(
       input: PendingInputMutation,
-      guard: (stage: "transaction" | "commit", facts?: PendingInputCustodyGrant) => void,
+      guard: PendingInputMutationGuard,
       publish?: (
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
@@ -127,7 +128,7 @@ export function prepareMemoryPendingInputStore(
                 ) {
                   // SAFETY: The memory pending owner publishes its typed custody grant under this kind.
                   committedFacts = publication as PendingInputCustodyGrant;
-                  guard(stage, committedFacts);
+                  guard(stage, committedFacts, assertOpen);
                 }
               },
             },
