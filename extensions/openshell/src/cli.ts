@@ -1,5 +1,6 @@
 import {
   createSshSandboxSessionFromConfigText,
+  disposeSshSandboxSession,
   runPluginCommandWithTimeout,
   shellEscape,
   type SshSandboxSession,
@@ -82,6 +83,13 @@ export async function createOpenShellSshSession(params: {
       gatewayEndpoint: params.context.config.gatewayEndpoint,
     }),
   });
-  params.signal?.throwIfAborted();
-  return session;
+  try {
+    params.signal?.throwIfAborted();
+    return session;
+  } catch (error) {
+    try {
+      await disposeSshSandboxSession(session);
+    } catch {}
+    throw error;
+  }
 }

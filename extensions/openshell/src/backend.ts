@@ -173,7 +173,7 @@ def walk(directory, relative, top):
     except OSError:
         sys.exit(1)
     for name in names:
-        lower = name.strip().lower()
+        lower = name.strip().lower() if top else name.lower()
         if (top and lower in exclude_top) or (not top and lower == ".git"):
             continue
         full = os.path.join(directory, name)
@@ -244,7 +244,7 @@ async function hostSkillsContentManifest(
     );
     for (const name of names) {
       signal?.throwIfAborted();
-      const lower = normalizeLowercaseStringOrEmpty(name);
+      const lower = top ? normalizeLowercaseStringOrEmpty(name) : name.toLowerCase();
       if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
         continue;
       }
@@ -415,7 +415,7 @@ export function createOpenShellSandboxBackendFactory(
           (registeredRuntime || stored === "absent")
         ) {
           openShellSkillsPublicationStates.set(runtimeKey, stored);
-          if (registeredRuntime && stored !== "incomplete") {
+          if (registeredRuntime) {
             openShellLegacySkillsInspectionPending.add(runtimeKey);
           } else {
             openShellLegacySkillsInspectionPending.delete(runtimeKey);

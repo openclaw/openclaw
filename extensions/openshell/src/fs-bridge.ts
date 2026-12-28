@@ -97,9 +97,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     (target) => this.resolveTarget(target),
     (target, action) => this.ensureWritable(target, action, true),
   );
+  private readonly admittedCopyPolicyPaths = new Map<string, readonly string[]>();
 
   readonly copySourceAdmission: CopySourceAdmissionContract = {
-    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params),
+    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params, true),
     readDirectory: (params) => this.readAdmittedDirectory(params),
   };
 
@@ -205,19 +206,67 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
+  private finalizeCopySourcePolicyPaths(params: {
+    containerPath: string;
+    policyPaths: [string, ...string[]];
+    expectedPolicyPath?: string;
+    recordAdmission: boolean;
+  }): [string, ...string[]] {
+    if (params.recordAdmission) {
+      const key = `${params.containerPath}\0${params.policyPaths[0]}`;
+      if (this.admittedCopyPolicyPaths.size >= 256) {
+        const oldest = this.admittedCopyPolicyPaths.keys().next().value;
+        if (oldest !== undefined) {
+          this.admittedCopyPolicyPaths.delete(oldest);
+        }
+      }
+      this.admittedCopyPolicyPaths.set(key, params.policyPaths);
+      return params.policyPaths;
+    }
+    const expected = params.expectedPolicyPath
+      ? normalizeMirrorContainerPath(params.expectedPolicyPath)
+      : undefined;
+    if (expected !== undefined) {
+      const key = `${params.containerPath}\0${expected}`;
+      const admitted = this.admittedCopyPolicyPaths.get(key);
+      if (
+        admitted &&
+        (admitted.length !== params.policyPaths.length ||
+          admitted.some((admittedPath, index) => admittedPath !== params.policyPaths[index]))
+      ) {
+        throw new Error(`Sandbox copy source changed after authorization: ${params.containerPath}`);
+      }
+      if (admitted) {
+        this.admittedCopyPolicyPaths.delete(key);
+      }
+    }
+    return params.policyPaths;
+  }
+
   async resolveCopySourcePolicyPaths(
-    params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
+    params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0] & {
+      expectedPolicyPath?: string;
+    },
+    recordAdmission = false,
   ): Promise<[string, ...string[]]> {
     const rawTarget = this.resolveTarget(params);
     if (this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)) {
       await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
     }
     const target = this.resolveCopySourceTarget(params);
-    if (
-      this.mirrorSkillsPublicationAffectsPath(target.containerPath) &&
-      this.mirrorSkillsWorkspacePublicationState() !== "uploaded"
-    ) {
-      return [normalizeMirrorContainerPath(target.containerPath)];
+    if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
+      const publicationState = this.mirrorSkillsWorkspacePublicationState();
+      if (publicationState === "incomplete") {
+        throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+      }
+      if (publicationState !== "uploaded") {
+        return this.finalizeCopySourcePolicyPaths({
+          containerPath: rawTarget.containerPath,
+          policyPaths: [normalizeMirrorContainerPath(target.containerPath)],
+          expectedPolicyPath: params.expectedPolicyPath,
+          recordAdmission,
+        });
+      }
     }
     const containerMounts = this.containerMounts();
     const policyRoots = await this.expandMirrorPolicyMounts(
@@ -238,7 +287,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           mount.owner === requestedRoot?.owner,
       );
     if (this.hasNestedPublishedRoot(target.containerPath)) {
-      return [normalizeMirrorContainerPath(target.containerPath)];
+      return this.finalizeCopySourcePolicyPaths({
+        containerPath: rawTarget.containerPath,
+        policyPaths: [normalizeMirrorContainerPath(target.containerPath)],
+        expectedPolicyPath: params.expectedPolicyPath,
+        recordAdmission,
+      });
     }
     const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
     const selectedMount =
@@ -387,7 +441,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         paths.push(policyPath);
       }
     }
-    return paths;
+    return this.finalizeCopySourcePolicyPaths({
+      containerPath: rawTarget.containerPath,
+      policyPaths: paths,
+      expectedPolicyPath: params.expectedPolicyPath,
+      recordAdmission,
+    });
   }
 
   private resolveMirrorPublishedEffectiveMount(
