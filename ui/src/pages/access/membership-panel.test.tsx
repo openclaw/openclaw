@@ -1174,3 +1174,22 @@ it("expires a new link even if the list couldn't be refreshed", async () => {
     { timeout: 4_000 },
   );
 });
+
+it("retires a link when the claw shortens its deadline, even if the next refresh fails", async () => {
+  const view = setup(false, { view: "invite" });
+  const { container, inventory, emit, list } = view;
+  await createInvite(view);
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("https://claw.example.test/invite"),
+  );
+  inventory.invites.find((invite) => invite.inviteId === "inv-new")!.expiresAtMs =
+    Date.now() + 1_500;
+  emit();
+  await waitForSolid(() => expect(list).toHaveBeenCalledTimes(3));
+  expect(container.textContent).toContain("https://claw.example.test/invite");
+  list.mockRejectedValue(new Error("unavailable"));
+  await vi.waitFor(
+    () => expect(container.textContent).not.toContain("https://claw.example.test/invite"),
+    { timeout: 4_000 },
+  );
+});

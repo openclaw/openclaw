@@ -345,7 +345,7 @@ export function MembershipPanel(props: {
       made.connection === props.host.connection.revision &&
       made.invite.expiresAt * 1000 > now() &&
       (props.read <= made.reads ||
-        props.inventory.invites.some((invite) => invite.inviteId === made.invite.inviteId));
+        invites().some((invite) => invite.inviteId === made.invite.inviteId));
     if (
       previous &&
       !usable &&
