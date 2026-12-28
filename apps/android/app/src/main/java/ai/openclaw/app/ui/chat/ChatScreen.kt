@@ -1886,7 +1886,7 @@ private fun ChatMessageList(
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
       olderRestoreFailed = historyPaging.failed && !historyPaging.loading,
       onRevealReadingItem = { state ->
-        val folded = history.foldedReadingItem(state)
+        val folded = history.foldedReadingItem(state, hasOlder = historyPaging.hasOlder)
         if (folded != null && folded !in expandedWorkKeys) {
           expandedWorkKeys = expandedWorkKeys + folded
           true

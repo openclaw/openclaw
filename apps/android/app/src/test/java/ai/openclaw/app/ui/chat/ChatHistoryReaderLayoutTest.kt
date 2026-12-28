@@ -926,6 +926,40 @@ class ChatHistoryReaderLayoutTest {
     assertEquals(0, timeline(live).readingIndex(state))
   }
 
+  @Test
+  fun aClippedReplyCannotUseTheLocalIdAdoptedByANewerTurn() = checkClippedReplies(withImage = false)
+
+  @Test
+  fun aClippedReplyCannotUseTheImageProjectionOfANewerTurn() = checkClippedReplies(withImage = true)
+
+  @Test
+  fun aLaterSavedPromptIdentifiesTheOlderClippedReply() = checkClippedReplies(withImage = false, laterPrompt = true)
+
+  @Test
+  fun aLaterSavedPromptIdentifiesTheOlderClippedImageReply() = checkClippedReplies(withImage = true, laterPrompt = true)
+
+  private fun checkClippedReplies(
+    withImage: Boolean,
+    laterPrompt: Boolean = false,
+  ) {
+    fun message(index: Int): ChatMessage {
+      if (index == 49 || (index == 29 && laterPrompt)) return row(index, "user")
+      if (index != 20 && index != 50) return row(index)
+      val text = ChatMessageContent(text = "Done")
+      val content = if (withImage) listOf(text, ChatMessageContent(type = "image", base64 = "YQ==")) else listOf(text)
+      return row(index).copy(timestampMs = null, content = content)
+    }
+    val cache =
+      (1..30).map { index ->
+        val entry = message(index)
+        entry.copy(entryId = null, content = entry.content.filter { it.type == "text" })
+      }
+    val tail = reconcileMessageIds(cache, (31..60).map(::message))
+    assertEquals(!withImage, cache[19].id == tail[19].id)
+    val older = listOf(row(0, "user")) + (1..30).map { message(it).copy(id = "live-$it") }
+    checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = if (laterPrompt) "message:live-20" else "message:row-60")
+  }
+
   private fun checkRepeatedReply(timedPrompt: Boolean) {
     fun message(i: Int) =
       when (i) {

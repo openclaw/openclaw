@@ -326,6 +326,29 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun savingAgainWhilePagingDoesNotAdoptAnotherReplyEntry() {
+    val saved = timeline(assistant("cached", "Done")).restoreAt("cached")
+    val newer = timeline(user("new-prompt"), assistant("cached", "Done").copy(entryId = "new-entry"))
+    assertEquals(saved, newer.recreateReader(saved))
+  }
+
+  @Test
+  fun foldedRepliesCountWhenCheckingForAnAmbiguousClippedReply() {
+    val saved = timeline(assistant("cached", "Done")).restoreAt("cached")
+    val loaded =
+      timeline(
+        user("old-prompt"),
+        assistant("older", "Done").copy(phase = "commentary", entryId = "old-entry"),
+        assistant("report").copy(phase = "final_answer"),
+        user("new-prompt"),
+        assistant("newer", "Done").copy(entryId = "new-entry"),
+      )
+    assertTrue(loaded.items.any { it is ChatTimelineItem.WorkedSummary })
+    assertFalse(loaded.items.any { chatTimelineItemKey(it) == "message:older" })
+    assertEquals(-1, loaded.readingIndex(saved))
+  }
+
+  @Test
   fun aStandaloneToolRowKeepsItsPlaceWhenTheCachedKeyIsReplaced() {
     fun toolHistory(
       id: String,

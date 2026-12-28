@@ -69,7 +69,12 @@ internal fun createChatReaderStateSaver(
 ) = listSaver<ChatReaderState, Any>(
   save = { state ->
     val history = state.readingItemKey?.let { timeline() }
-    val item = history?.items?.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
+    val item =
+      if (state.readingItemVersion == null && state.readingItemCanonicalVersion == null) {
+        history?.items?.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
+      } else {
+        null
+      }
     listOf(
       state.ownerSessionKey != null,
       state.ownerSessionKey.orEmpty(),
@@ -351,13 +356,14 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  val readingIndex = if (restoring) remember(timeline, readerState) { timeline.readingIndex(readerState) } else -1
+  val hasOlder = onRestoreOlderHistory != null
+  val readingIndex = if (restoring) remember(timeline, readerState, hasOlder) { timeline.readingIndex(readerState, hasOlder) } else -1
   val reopenTools =
     (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
       val limit = group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
       if (limit > 0 && expandedTools[group]?.limit != limit) group to limit else null
     }
-  LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, onRestoreOlderHistory != null, olderRestoreFailed, reopenTools) {
+  LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, hasOlder, olderRestoreFailed, reopenTools) {
     if (historyFromCache) {
       lastRestoreMessageCount = -1
       lastRestorePage = olderPagesLoaded
@@ -555,16 +561,26 @@ internal fun rememberChatReaderScrollController(
   )
 }
 
-internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int = items.readingIndex(state)
+internal fun ChatTimeline.readingIndex(
+  state: ChatReaderState,
+  hasOlder: Boolean = false,
+): Int = items.readingIndex(state, hasOlder, historyRows)
 
-internal fun PreparedChatHistory.foldedReadingItem(state: ChatReaderState): String? {
+internal fun PreparedChatHistory.foldedReadingItem(
+  state: ChatReaderState,
+  hasOlder: Boolean = false,
+): String? {
   if (workSpans.isEmpty()) return null
-  val index = rows.readingIndex(state)
+  val index = rows.readingIndex(state, hasOlder, rows)
   val span = workSpans.firstOrNull { index in it.workRowIndexes } ?: return null
   return workDisclosureKey(span)
 }
 
-private fun List<ChatTimelineItem>.readingIndex(state: ChatReaderState): Int {
+private fun List<ChatTimelineItem>.readingIndex(
+  state: ChatReaderState,
+  hasOlder: Boolean,
+  historyRows: List<ChatTimelineItem>,
+): Int {
   val items = this
   val index = items.indexOfFirst { chatTimelineItemKey(it) == state.readingItemKey }
   if (state.readingItemVersion == null && state.readingItemCanonicalVersion == null) {
@@ -586,12 +602,15 @@ private fun List<ChatTimelineItem>.readingIndex(state: ChatReaderState): Int {
     if (canonicalIndex >= 0) return canonicalIndex
   }
   val version = state.readingItemVersion ?: return -1
-  return items.indices.singleOrNull { index ->
-    val item = items[index]
-    if (state.readingItemCanonicalVersion != null && chatTimelineItemCanonicalVersion(item) != null) return@singleOrNull false
-    if (item is ChatTimelineItem.ToolActivity) return@singleOrNull item.containsSourceVersion(version, canonical = false)
-    if (item is ChatTimelineItem.Message) item.matchesReadingVersion(state) else chatTimelineItemVersion(item) == version
-  } ?: -1
+  items.indices
+    .singleOrNull { index ->
+      val item = items[index]
+      if (state.readingItemCanonicalVersion != null && chatTimelineItemCanonicalVersion(item) != null) return@singleOrNull false
+      if (item is ChatTimelineItem.ToolActivity) return@singleOrNull item.containsSourceVersion(version, canonical = false)
+      if (item is ChatTimelineItem.Message) item.matchesReadingVersion(state) else chatTimelineItemVersion(item) == version
+    }?.let { return it }
+  val reply = historyRows.clippedReply(state, hasOlder) ?: return -1
+  return items.indexOfFirst { it is ChatTimelineItem.Message && it.historyIndex == reply.historyIndex }
 }
 
 internal fun ChatReaderState.onMissingReadingItem(timeline: ChatTimeline): ChatReaderTransition =

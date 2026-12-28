@@ -105,6 +105,7 @@ internal enum class SystemDividerKind {
 
 internal data class ChatTimeline(
   val items: List<ChatTimelineItem>,
+  val historyRows: List<ChatTimelineItem>,
   val historyMessageCount: Int,
   val readAnchorIndex: Int?,
   val latestContentIndex: Int?,
@@ -243,6 +244,7 @@ internal fun PreparedChatHistory.buildTimeline(
 
   return ChatTimeline(
     items = items,
+    historyRows = rows,
     toolHistory = toolGroups,
     historyMessageCount = historyMessageCount,
     readAnchorIndex = readAnchorIndex,
@@ -443,12 +445,13 @@ private fun StringBuilder.appendContentVersion(content: ChatMessageContent) {
 
 internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean = messagesAfterUserVersion(version) != null
 
+private fun ChatTimelineItem.Message.matchesUserVersion(version: String): Boolean =
+  message.role.trim().equals("user", ignoreCase = true) &&
+    (stableMessageVersion(message) == version || (message.entryId != null && chatTimelineItemVersion(this) == version))
+
 internal fun ChatTimeline.messagesAfterUserVersion(version: String): Int? =
   items.firstNotNullOfOrNull { item ->
-    if (item !is ChatTimelineItem.Message) return@firstNotNullOfOrNull null
-    val message = item.message
-    if (!message.role.trim().equals("user", ignoreCase = true)) return@firstNotNullOfOrNull null
-    if (stableMessageVersion(message) != version && (message.entryId == null || chatTimelineItemVersion(item) != version)) return@firstNotNullOfOrNull null
+    if (item !is ChatTimelineItem.Message || !item.matchesUserVersion(version)) return@firstNotNullOfOrNull null
     historyMessageCount - 1 - item.historyIndex
   }
 
@@ -483,11 +486,34 @@ private fun ChatTimelineItem.Message.replyVersion(canonicalSource: Boolean): Str
   return if (prompt == null) reply else "$reply:turn:${prompt.readingVersion()}"
 }
 
+private fun ChatMessage.isUntimedReply(): Boolean = !hasReadingIdentity() && role.equals("assistant", ignoreCase = true)
+
 internal fun ChatTimelineItem.Message.matchesReadingVersion(state: ChatReaderState): Boolean {
   val version = state.readingItemVersion ?: return false
-  if (replyVersion(canonicalSource = state.readingItemCanonicalVersion != null) == version) return true
-  if (state.readingItemCanonicalVersion != null) return false
-  return (readingTurn != null && message.readingVersion() == version) || message.withoutInlineImagesVersion() == version
+  val canonical = state.readingItemCanonicalVersion != null
+  if (!canonical && message.isUntimedReply()) return readingTurn != null && replyVersion(canonicalSource = false) == version
+  return replyVersion(canonicalSource = canonical) == version || (!canonical && message.withoutInlineImagesVersion() == version)
+}
+
+internal fun List<ChatTimelineItem>.clippedReply(
+  state: ChatReaderState,
+  hasOlder: Boolean,
+): ChatTimelineItem.Message? {
+  val version = state.readingItemVersion ?: return null
+  if (state.readingItemCanonicalVersion != null || state.readingItemKey?.startsWith("message:") != true) return null
+  val messages = asSequence().filterIsInstance<ChatTimelineItem.Message>()
+  val laterPrompt = state.latestUserMessageVersion
+  val before =
+    when {
+      laterPrompt != null -> messages.singleOrNull { it.matchesUserVersion(laterPrompt) }?.historyIndex ?: return null
+      hasOlder -> return null
+      else -> Int.MAX_VALUE
+    }
+  return messages.singleOrNull { item ->
+    val reply = item.message
+    item.historyIndex < before && reply.isUntimedReply() &&
+      (reply.readingVersion() == version || reply.withoutInlineImagesVersion() == version)
+  }
 }
 
 internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> = if (expanded) keys - key - disclosureKey - identity.id else keys + disclosureKey
