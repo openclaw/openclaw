@@ -12,6 +12,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 import { collectPluginsTrustFindings } from "./audit-plugins-trust.js";
 import { collectPluginsCodeSafetyFindings } from "./audit.deep.runtime.js";
+import { runSecurityAuditCore } from "./audit.js";
 
 const mockChannelPlugins = vi.hoisted(() => [
   {
@@ -214,6 +215,45 @@ describe("security audit install metadata findings", () => {
     ]);
     expect(await warnings({ plugins, tools: { allow: ["some_plugin_tool"] } })).toEqual([
       "Enabled extension plugins: some-plugin.",
+    ]);
+  });
+
+  it("applies saved copied tool selectors in directory order without hiding linked tools", async () => {
+    const stateDir = await makeTmpDir("saved-selector");
+    const extensions = path.join(stateDir, "extensions");
+    const encoded = "@scope-demo-6b73fbdcaf";
+    const copied = path.join(extensions, encoded);
+    await fs.mkdir(copied, { recursive: true });
+    await fs.mkdir(path.join(extensions, "0-first"));
+    mockPackage.rootDir = await fs.realpath(copied);
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("outside"));
+    await writePluginIndexInstallRecords(stateDir, {
+      pack: { source: "path", installPath: copied },
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const checkId = "plugins.tools_reachable_permissive_policy";
+    const detailIncludes = `Enabled extension plugins: 0-first, ${encoded}.`;
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: {
+        security: {
+          audit: { suppressions: [{ checkId, detailIncludes, reason: "accepted copied tools" }] },
+        },
+      },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(report.suppressedFindings).toContainEqual(
+      expect.objectContaining({
+        checkId,
+        detail: expect.stringContaining(detailIncludes),
+      }),
+    );
+    expect(report.findings.filter((entry) => entry.checkId === checkId)).toEqual([
+      expect.objectContaining({
+        detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
+      }),
     ]);
   });
 

@@ -65,6 +65,7 @@ export async function listInstalledPluginDirs(params: {
     extensionCount++;
     const root = path.join(base, entry.name);
     const record = roots.get(root);
+    roots.delete(root);
     roots.set(root, {
       id: record?.id ?? entry.name,
       recorded: Boolean(record),

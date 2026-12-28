@@ -279,7 +279,7 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
     const toolCandidates = new Set<string>();
-    const copiedIds = new Set<string>();
+    const copiedDirectoryById = new Map<string, string>();
     for (const [root, entry] of roots) {
       const runtimeIds = idsByRoot.get(root);
       // A recorded root can outlive discovery. Keep it in inventory and static scans,
@@ -291,7 +291,7 @@ export async function collectPluginsTrustFindings(params: {
       for (const id of runtimeIds ?? [entry.id]) {
         toolCandidates.add(id);
         if (entry.directoryName) {
-          copiedIds.add(id.toLowerCase());
+          copiedDirectoryById.set(id.toLowerCase(), entry.directoryName.toLowerCase());
         }
       }
     }
@@ -445,10 +445,10 @@ export async function collectPluginsTrustFindings(params: {
         return { label: context.label, policies };
       });
 
-      // Expand policies against all plugins, but keep legacy suppressions
-      // from covering additional tools outside the extensions directory.
       for (const copied of [true, false]) {
-        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
+        const ids = enabledExtensionPluginIds.filter(
+          (id) => copiedDirectoryById.has(id) === copied,
+        );
         const tools = ids.flatMap(
           (id) => pluginGroups.byPlugin.get(normalizePluginId(id).toLowerCase()) ?? [],
         );
@@ -458,12 +458,13 @@ export async function collectPluginsTrustFindings(params: {
         if (!permissiveContexts.length) {
           continue;
         }
+        const labels = new Set(ids.map((id) => copiedDirectoryById.get(id) ?? id));
         findings.push({
           checkId: "plugins.tools_reachable_permissive_policy",
           severity: "warn",
           title: "Extension plugin tools may be reachable under permissive tool policy",
           detail:
-            `Enabled extension plugins: ${ids.join(", ")}.\n` +
+            `Enabled extension plugins: ${[...labels].join(", ")}.\n` +
             `Permissive tool policy contexts:\n${permissiveContexts.map((entry) => `- ${entry}`).join("\n")}`,
           remediation:
             "Use restrictive profiles (`minimal`/`coding`) or explicit tool allowlists that exclude plugin tools for agents handling untrusted input.",

@@ -177,7 +177,10 @@ export async function collectPluginsCodeSafetyFindings(params: {
       findings.push({
         checkId: "plugins.code_safety.scan_failed",
         severity: "warn",
-        title: "Plugin extensions directory scan failed",
+        title:
+          source === "extensions"
+            ? "Plugin extensions directory scan failed"
+            : "Recorded plugin directory inspection failed",
         detail:
           source === "extensions"
             ? `Static code scan could not list extensions directory: ${String(err)}`
@@ -207,7 +210,6 @@ export async function collectPluginsCodeSafetyFindings(params: {
     params.env,
   );
   for (const [pluginPath, { id, recorded, directoryName }] of roots) {
-    // Saved title selectors for copied installs use the on-disk name.
     const pluginName = directoryName ?? (recorded && conflicts.has(id) ? pluginPath : id);
     const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
     const removal =
