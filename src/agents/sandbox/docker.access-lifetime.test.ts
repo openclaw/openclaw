@@ -10,6 +10,7 @@ import {
 } from "./container-lifecycle.js";
 import { createDockerSandboxBackend } from "./docker-backend.js";
 import { DOCKER_SANDBOX_ENGINE, ensureSandboxContainer } from "./docker.js";
+import { SandboxScanUnavailableError } from "./process-cleanup.js";
 import { getSandboxSurvivors } from "./process-survivors.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
 
@@ -506,6 +507,25 @@ it("discards stopped custody when the generation was restarted outside its owner
   await ensure(next);
   await revoke(next, containerName);
   expectProtected(containerName, 1);
+});
+
+it("preserves a missing scanner diagnostic when inspection is unavailable", async () => {
+  const owner = source();
+  const backend = await createDockerSandboxBackend(provision(owner), owner.authority);
+  const cleanup = backend.prepareProcessCleanup!({});
+  const priorInspections = calls("inspect").length;
+  fixture.inspectState = async () => {
+    throw new Error("engine connection refused");
+  };
+  const missing = {
+    code: 69,
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.from("Sandbox process scan requires tr and grep\n"),
+  };
+  vi.mocked(execContainerRaw).mockResolvedValueOnce(missing).mockResolvedValueOnce(missing);
+  await expect(getSandboxSurvivors(cleanup)!.probe()).rejects.toThrow(SandboxScanUnavailableError);
+  await expect(cleanup.terminate()).rejects.toThrow(SandboxScanUnavailableError);
+  expect(calls("inspect")).toHaveLength(priorInspections);
 });
 
 it("returns running then empty survivor probes without inspecting the container", async () => {

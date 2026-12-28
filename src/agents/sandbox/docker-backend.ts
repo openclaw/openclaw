@@ -51,7 +51,7 @@ import {
   bindSandboxPersistentExecCapability,
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
-import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { checkScanCapability, createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
@@ -166,7 +166,7 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
         }
         assertCommandCurrent?.();
         return execContainerRaw(
@@ -317,6 +317,8 @@ async function createContainerSandboxBackend(
                   return settled;
                 }
                 const result = await run(command);
+                // A scanner capability error is already conclusive, even if inspect is unavailable.
+                checkScanCapability(result);
                 if (result.code === 0) {
                   return result;
                 }

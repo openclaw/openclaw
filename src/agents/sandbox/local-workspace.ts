@@ -369,9 +369,11 @@ export function bindLocalSandboxWorkspace(
           ? {
               [sandboxSurvivors]: {
                 probe: async () => {
-                  const running = await (projection.probeCleanup
-                    ? projection.probeCleanup(probe)
-                    : projection.provision(probe));
+                  const running =
+                    !groupFinished &&
+                    (await (projection.probeCleanup
+                      ? projection.probeCleanup(probe)
+                      : projection.provision(probe)));
                   // The launcher checkpoints its own writes. Only adopted children need another checkpoint.
                   if (adopted && !running) {
                     groupFinished = true;

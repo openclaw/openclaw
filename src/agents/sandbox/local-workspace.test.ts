@@ -139,8 +139,9 @@ it.each([
     expect(checkpoint).not.toHaveBeenCalled();
     const finish = exit === "natural" ? survivors.probe() : cleanup.terminate();
     await expect(finish).rejects.toThrow("checkpoint failed");
+    probe.mockRejectedValue(new Error("container offline"));
     await expect(survivors.probe()).rejects.toThrow("still pending");
-    expect(probe).toHaveBeenCalledTimes(exit === "natural" ? 3 : 2);
+    expect(probe).toHaveBeenCalledTimes(exit === "natural" ? 2 : 1);
     expect(release).not.toHaveBeenCalled();
     if (retry === "Stop") {
       await cleanup.terminate();

@@ -17,7 +17,7 @@ export class SandboxScanUnavailableError extends Error {
   }
 }
 
-function checkScanCapability(result: { code: number | null; stderr: Buffer }) {
+export function checkScanCapability(result: { code: number | null; stderr: Buffer }) {
   // A backend exit code alone does not prove the image lacks scanner tools.
   if (
     result.code === SCAN_UNAVAILABLE_EXIT_CODE &&
