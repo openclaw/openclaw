@@ -306,7 +306,7 @@ private fun buildTranscriptTimeline(
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
-        prompt = message.takeIf { it.role.equals("user", ignoreCase = true) }
+        prompt = message.takeIf { it.role.equals("user", ignoreCase = true) || it.isForwardedBoundary() }
       }
       if (message.turnBoundary || message.isForwardedBoundary()) {
         flushToolActivity()
@@ -486,7 +486,7 @@ private fun ChatTimelineItem.Message.replyVersion(canonicalSource: Boolean): Str
   return if (prompt == null) reply else "$reply:turn:${prompt.readingVersion()}"
 }
 
-private fun ChatMessage.isUntimedReply(): Boolean = !hasReadingIdentity() && role.equals("assistant", ignoreCase = true)
+private fun ChatMessage.isUntimedReply(): Boolean = !hasReadingIdentity() && role.equals("assistant", ignoreCase = true) && !isForwardedBoundary()
 
 internal fun ChatTimelineItem.Message.matchesReadingVersion(state: ChatReaderState): Boolean {
   val version = state.readingItemVersion ?: return false
@@ -500,15 +500,12 @@ internal fun List<ChatTimelineItem>.clippedReply(
   hasOlder: Boolean,
 ): ChatTimelineItem.Message? {
   val version = state.readingItemVersion ?: return null
-  if (state.readingItemCanonicalVersion != null || state.readingItemKey?.startsWith("message:") != true) return null
+  if (hasOlder || state.readingItemCanonicalVersion != null || state.readingItemKey?.startsWith("message:") != true) return null
   val messages = asSequence().filterIsInstance<ChatTimelineItem.Message>()
-  val laterPrompt = state.latestUserMessageVersion
   val before =
-    when {
-      laterPrompt != null -> messages.singleOrNull { it.matchesUserVersion(laterPrompt) }?.historyIndex ?: return null
-      hasOlder -> return null
-      else -> Int.MAX_VALUE
-    }
+    state.latestUserMessageVersion?.let { laterPrompt ->
+      messages.singleOrNull { it.matchesUserVersion(laterPrompt) }?.historyIndex ?: return null
+    } ?: Int.MAX_VALUE
   return messages.singleOrNull { item ->
     val reply = item.message
     item.historyIndex < before && reply.isUntimedReply() &&

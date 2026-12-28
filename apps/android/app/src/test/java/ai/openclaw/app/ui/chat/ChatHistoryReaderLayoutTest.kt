@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageProvenance
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.reconcileMessageIds
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -924,6 +925,35 @@ class ChatHistoryReaderLayoutTest {
     val live = reconcileMessageIds(listOf(cached), listOf(row(1, "user"), reply))
     assertTrue(live.last().id != cached.id)
     assertEquals(0, timeline(live).readingIndex(state))
+  }
+
+  @Test
+  fun aLaterPromptCannotProveThatTheFirstPageReachedTheClippedReply() {
+    fun message(index: Int) =
+      when (index) {
+        24, 29, 49 -> row(index, "user")
+        20, 25, 50 -> row(index).copy(timestampMs = null, content = listOf(ChatMessageContent(text = "Done")))
+        else -> row(index)
+      }
+    val cache = (1..30).map { message(it).copy(entryId = null) }
+    val tail = reconcileMessageIds(cache, (21..60).map(::message))
+    val older = listOf(row(0, "user")) + (1..20).map { message(it).copy(id = "live-$it") }
+    checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = "message:row-60")
+  }
+
+  @Test
+  fun anUntimedReplyAfterAForwardedTurnKeepsItsOwnPrompt() {
+    fun message(index: Int) =
+      when (index) {
+        1 -> row(index, "user")
+        19, 49 -> row(index).copy(provenance = ChatMessageProvenance(kind = "inter_session", sourceTool = "sessions_send"))
+        20, 50 -> row(index).copy(timestampMs = null, content = listOf(ChatMessageContent(text = "Done")))
+        else -> row(index)
+      }
+    val cache = (1..30).map { message(it).copy(entryId = null) }
+    val tail = reconcileMessageIds(cache, (31..60).map(::message))
+    val older = (1..30).map { message(it).copy(id = "live-$it") }
+    checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = "message:live-20")
   }
 
   @Test
