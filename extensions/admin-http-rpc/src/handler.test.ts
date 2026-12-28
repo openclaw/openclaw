@@ -90,7 +90,7 @@ describe("admin-http-rpc plugin handler", () => {
   it("allows and dispatches sandbox.recreate over admin HTTP RPC", async () => {
     dispatchGatewayMethod.mockResolvedValueOnce({
       ok: true,
-      payload: { ok: true, matched: 1, removed: ["runtime-1"], errors: [] },
+      payload: { results: [] },
       meta: { requestId: "req-1" },
     });
     const result = await invoke({
@@ -103,7 +103,7 @@ describe("admin-http-rpc plugin handler", () => {
     expect(result.json).toEqual({
       id: "sandbox-1",
       ok: true,
-      payload: { ok: true, matched: 1, removed: ["runtime-1"], errors: [] },
+      payload: { results: [] },
       meta: { requestId: "req-1" },
     });
   });

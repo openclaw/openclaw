@@ -21,7 +21,6 @@ export type SshSandboxSession = {
   host: string;
   assertCurrent?: () => void;
   prepareCurrent?: () => Promise<void>;
-  onBeforeSpawn?: () => void;
 };
 
 export type RunSshSandboxCommandParams = Parameters<RemoteShellSandboxSession["runCommand"]>[0] & {
@@ -149,7 +148,6 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
     }),
     assertCurrent: session.assertCurrent,
     prepareCurrent: session.prepareCurrent,
-    onBeforeSpawn: session.onBeforeSpawn,
     formatFailure: buildSshFailureMessage,
   });
 }

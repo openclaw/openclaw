@@ -282,31 +282,15 @@ export function releaseSandboxContainerSource(
   }
 }
 
-type RemoveSandboxContainerGeneration = {
-  id: string | null;
-  assertCurrent: () => void;
-  signal?: AbortSignal;
-};
-
-type RemoveSandboxContainerRuntimeOptions =
-  | RemoveSandboxContainerGeneration
-  | { id?: never; assertCurrent?: () => void; onBeforeEffect?: () => void; signal?: AbortSignal };
-
-function isRemoveSandboxContainerGeneration(
-  options: RemoveSandboxContainerRuntimeOptions | undefined,
-): options is RemoveSandboxContainerGeneration {
-  return options !== undefined && options.id !== undefined;
-}
+const REMOVE_TIMEOUT_MS = 2 * 60_000;
 
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
-  options?: RemoveSandboxContainerRuntimeOptions,
+  generation?: { id: string | null; assertCurrent: () => void; signal?: AbortSignal },
 ): Promise<void> {
-  const generation = isRemoveSandboxContainerGeneration(options) ? options : undefined;
-  const assertBeforeStart = generation ? generation.assertCurrent : options?.assertCurrent;
   await sandboxContainerLifecycleQueue.enqueue(name, async () => {
-    assertBeforeStart?.();
+    generation?.assertCurrent();
     const key = containerAuthorityKey(engine, name);
     const retained = privateContainers.get(key);
     const target = generation ? generation.id : name;
@@ -326,13 +310,14 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
+    const timeout = generation?.signal ? undefined : AbortSignal.timeout(REMOVE_TIMEOUT_MS);
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
-      signal: options?.signal,
-      assertCurrent: assertBeforeStart,
-      onBeforeSpawn: isRemoveSandboxContainerGeneration(options)
-        ? undefined
-        : options?.onBeforeEffect,
+      signal: generation?.signal ?? timeout,
+    }).catch((error: unknown) => {
+      throw timeout?.aborted
+        ? new Error(`${engine.displayName} did not answer in time while removing ${name}`)
+        : error;
     });
     if (result.code !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;

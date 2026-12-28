@@ -16,7 +16,6 @@ function expected(record: SandboxPersistentExecRecord) {
 export async function prepareSandboxPersistentExecRetirement(params: {
   containerName: string;
   assertCurrent: () => void;
-  onBeforeEffect?: () => void;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ requiresCheckpoint: boolean; finish: () => Promise<void> }> {
   params.assertCurrent();
@@ -44,17 +43,14 @@ export async function prepareSandboxPersistentExecRetirement(params: {
     Awaited<ReturnType<typeof stopDockerPersistentExec>>["extinction"]
   >();
   for (const record of pending.unresolved) {
-    params.assertCurrent();
-    const cleanupTarget = record.receipt ?? {
-      target: record.backendTarget,
-      attemptId: record.attemptId,
-      parentContainerId: record.containerId,
-    };
-    const stopped = params.onBeforeEffect
-      ? await stopDockerPersistentExec(cleanupTarget, params.assertCurrent, {
-          onBeforeEffect: params.onBeforeEffect,
-        })
-      : await stopDockerPersistentExec(cleanupTarget, params.assertCurrent);
+    const stopped = await stopDockerPersistentExec(
+      record.receipt ?? {
+        target: record.backendTarget,
+        attemptId: record.attemptId,
+        parentContainerId: record.containerId,
+      },
+      params.assertCurrent,
+    );
     proofs.set(record.ownerKey, stopped.extinction);
   }
   if (pending.unresolved.length) {

@@ -505,11 +505,6 @@ function createContainerSandboxBackendManager(
     assertCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
   ): Promise<void>;
-  removeLiveRuntime(params: {
-    entry: SandboxRegistryEntry;
-    assertCurrent: () => void;
-    onBeforeEffect?: () => void;
-  }): Promise<void>;
 } {
   const resolveTarget = (entry: SandboxRegistryEntry) => {
     if (engine.id !== "podman") {
@@ -627,17 +622,6 @@ function createContainerSandboxBackendManager(
       await validateSandboxContainerEngineTarget(engine, target);
       const runtimeEngine = bindTarget(target);
       await removeSandboxContainerRuntime(runtimeEngine, entry.containerName);
-    },
-    async removeLiveRuntime({ entry, assertCurrent, onBeforeEffect }) {
-      assertCurrent();
-      const target = resolveTarget(entry);
-      await validateSandboxContainerEngineTarget(engine, target);
-      assertCurrent();
-      const runtimeEngine = bindTarget(target);
-      await removeSandboxContainerRuntime(runtimeEngine, entry.containerName, {
-        assertCurrent,
-        onBeforeEffect,
-      });
     },
   };
 }

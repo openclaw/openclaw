@@ -14,7 +14,6 @@ export type ExecContainerRawOptions = {
   signal?: AbortSignal;
   assertCurrent?: () => void;
   prepareCurrent?: () => Promise<void>;
-  onBeforeSpawn?: () => void;
 };
 
 export type SandboxContainerEngine = {
@@ -103,7 +102,6 @@ export async function execContainerRaw(
     await (opts.prepareCurrent ?? engine.stateGuard?.prepareHost)?.();
     opts.assertCurrent();
   }
-  opts?.onBeforeSpawn?.();
   let result;
   try {
     result = await spawnCommand(buildSandboxContainerEngineArgv(engine, args), {

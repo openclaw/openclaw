@@ -1,125 +1,107 @@
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { removeSandboxBrowserContainer, removeSandboxContainer } from "./manage.js";
-import { readBrowserRegistry, readRegistry, type SandboxRegistryEntry } from "./registry.js";
+import { removeSandboxContainer } from "./manage.js";
+import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import { readRegistry } from "./registry.js";
+import type { SandboxRegistryEntry } from "./registry.types.js";
+import { isSandboxScopeOfSession } from "./shared.js";
 
-export type SandboxRecreateScope =
-  | { all: true; sessionKey?: never; agent?: never }
-  | { all?: false; sessionKey: string; agent?: never }
-  | { all?: false; sessionKey?: never; agent: string };
-
-export type SandboxRecreateError = {
+type SandboxRecreateScope = { sessionKey?: string; agent?: string; all?: boolean };
+type SandboxRecreateResult = {
   containerName: string;
-  message: string;
+  sessionKey: string;
+  status: "removed" | "in-use" | "failed";
+  error?: string;
 };
 
-export type SandboxRecreateResult = {
-  ok: boolean;
-  matched: number;
-  removed: string[];
-  errors: SandboxRecreateError[];
-};
+class SandboxInUseError extends Error {}
 
-export function createSandboxRecreateMatcher(
-  scope: SandboxRecreateScope,
-): ((entry: Pick<SandboxRegistryEntry, "sessionKey">) => boolean) | undefined {
-  if (scope.all) {
-    return undefined;
-  }
-  if (scope.sessionKey) {
-    return (entry) => entry.sessionKey === scope.sessionKey;
-  }
-  const agentPrefix = `agent:${scope.agent}`;
-  return (entry) =>
-    entry.sessionKey === agentPrefix || entry.sessionKey.startsWith(`${agentPrefix}:`);
+export function createSandboxScopeMatcher({ sessionKey, agent }: SandboxRecreateScope) {
+  const agentPrefix = `agent:${agent}`;
+  return (item: Pick<SandboxRegistryEntry, "sessionKey">) =>
+    sessionKey
+      ? item.sessionKey === sessionKey
+      : !agent || item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`);
 }
 
-export async function removeSandboxRuntimes(params: {
-  containerNames: readonly string[];
-  browser?: boolean;
-  config?: OpenClawConfig;
-  assertCurrent?: () => void;
-  beforeEach?: () => void;
-  onRemoved?: (containerName: string) => void;
-  onError?: (containerName: string, message: string) => void;
-}): Promise<SandboxRecreateResult> {
-  const removed: string[] = [];
-  const errors: SandboxRecreateError[] = [];
-  let authorityError: unknown;
-  let hasAuthorityError: boolean;
-  const assertCurrent = params.assertCurrent
-    ? () => {
-        try {
-          params.assertCurrent!();
-        } catch (error) {
-          authorityError = error;
-          hasAuthorityError = true;
-          throw error;
-        }
-      }
-    : undefined;
-  const removeOne = (containerName: string) => {
-    if (params.browser) {
-      return assertCurrent
-        ? removeSandboxBrowserContainer(containerName, { assertCurrent })
-        : removeSandboxBrowserContainer(containerName);
-    }
-    const options =
-      params.config !== undefined || assertCurrent !== undefined
-        ? {
-            ...(params.config !== undefined ? { config: params.config } : {}),
-            ...(assertCurrent !== undefined ? { assertCurrent } : {}),
-          }
-        : undefined;
-    return options
-      ? removeSandboxContainer(containerName, options)
-      : removeSandboxContainer(containerName);
-  };
-
-  for (const containerName of params.containerNames) {
-    hasAuthorityError = false;
-    authorityError = undefined;
-    params.beforeEach?.();
-    assertCurrent?.();
+export async function removeSandboxRuntimes<T>(
+  items: readonly T[],
+  remove: (item: T) => Promise<void>,
+  onSettled: (item: T, failure?: { error: unknown }) => void,
+): Promise<void> {
+  for (const item of items) {
+    let failure: { error: unknown } | undefined;
     try {
-      await removeOne(containerName);
-      removed.push(containerName);
-      params.onRemoved?.(containerName);
+      await remove(item);
     } catch (error) {
-      if (hasAuthorityError) {
-        throw authorityError;
-      }
-      const message = formatErrorMessage(error);
-      errors.push({ containerName, message });
-      params.onError?.(containerName, message);
+      failure = { error };
     }
+    onSettled(item, failure);
   }
-
-  return {
-    ok: errors.length === 0,
-    matched: params.containerNames.length,
-    removed,
-    errors,
-  };
 }
 
-export async function recreateSandboxRuntimes(params: {
-  scope: SandboxRecreateScope;
-  browser?: boolean;
-  config?: OpenClawConfig;
-  assertCurrent?: () => void;
-}): Promise<SandboxRecreateResult> {
-  params.assertCurrent?.();
-  const matches = createSandboxRecreateMatcher(params.scope);
-  const registry = params.browser ? await readBrowserRegistry() : await readRegistry();
-  params.assertCurrent?.();
-  const containerNames = (matches ? registry.entries.filter(matches) : registry.entries).map(
-    (entry) => entry.containerName,
-  );
-  return await removeSandboxRuntimes({
-    containerNames,
-    browser: params.browser,
-    config: params.config,
-    assertCurrent: params.assertCurrent,
+const isDocker = (entry: SandboxRegistryEntry) => (entry.backendId ?? "docker") === "docker";
+
+async function removeIdleDockerSandbox(
+  entry: SandboxRegistryEntry,
+  assertCurrent: () => void,
+): Promise<void> {
+  if (!isDocker(entry)) {
+    throw new Error(
+      `Sandbox backend "${entry.backendId}" is not supported here. Stop the Gateway and run openclaw sandbox recreate.`,
+    );
+  }
+  let idle = false;
+  await withSandboxRuntimePrune(entry, async () => {
+    idle = true;
+    try {
+      await removeSandboxContainer(entry.containerName, assertCurrent);
+    } catch (error) {
+      const detail = isAbortError(error)
+        ? "Docker did not answer in time."
+        : formatErrorMessage(error);
+      throw new Error(
+        `Removal not confirmed: ${detail} Fix the cause, then run this again with this sandbox's full key.`,
+        {
+          cause: error,
+        },
+      );
+    }
   });
+  if (!idle) {
+    throw new SandboxInUseError(
+      "Sandbox is in use. Wait for the running turn to finish, or disable the stream automation that uses it, then run this again. A chat can't recreate its own sandbox.",
+    );
+  }
+}
+
+export async function recreateDockerSandboxes(
+  scope: SandboxRecreateScope,
+  assertCurrent: () => void,
+): Promise<SandboxRecreateResult[] | "unsupported"> {
+  const matches = createSandboxScopeMatcher(scope);
+  const entries = (await readRegistry()).entries.filter(
+    (entry) =>
+      matches(entry) ||
+      (scope.sessionKey && isSandboxScopeOfSession(entry.sessionKey, scope.sessionKey)),
+  );
+  if (entries.length > 0 && !entries.some(isDocker)) {
+    return "unsupported";
+  }
+  const results: SandboxRecreateResult[] = [];
+  const remove = (entry: SandboxRegistryEntry) => removeIdleDockerSandbox(entry, assertCurrent);
+  await removeSandboxRuntimes(entries, remove, (entry, failure) => {
+    const { containerName, sessionKey } = entry;
+    results.push({
+      containerName,
+      sessionKey,
+      status: !failure
+        ? "removed"
+        : failure.error instanceof SandboxInUseError
+          ? "in-use"
+          : "failed",
+      ...(failure?.error instanceof Error ? { error: failure.error.message } : {}),
+    });
+  });
+  return results;
 }

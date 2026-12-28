@@ -32,12 +32,7 @@ type ActiveExecution = {
   containerName: string;
   containerId: string;
   attemptId: string;
-  stop: (options?: SandboxPersistentExecStopOptions) => Promise<void>;
-};
-
-export type SandboxPersistentExecStopOptions = {
-  assertCurrent?: () => void;
-  onBeforeEffect?: () => void;
+  stop: () => Promise<void>;
 };
 
 const active = new Map<string, ActiveExecution>();
@@ -190,7 +185,6 @@ export async function settleSandboxPersistentExecsForRetirement(params: {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
-  onBeforeEffect?: () => void;
 }): Promise<{ unresolved: SandboxPersistentExecRecord[]; localOwnerKeys: string[] }> {
   const store = createSandboxPersistentExecStore({ env: params.env });
   params.assertCurrent?.();
@@ -200,37 +194,20 @@ export async function settleSandboxPersistentExecsForRetirement(params: {
       owner.containerName === params.containerName &&
       (params.containerId === undefined || params.containerId === owner.containerId),
   );
-  const failures: unknown[] = [];
-  if (params.assertCurrent || params.onBeforeEffect) {
-    for (const owner of owners) {
-      params.assertCurrent?.();
-      try {
-        await owner.stop({
-          assertCurrent: params.assertCurrent,
-          onBeforeEffect: params.onBeforeEffect,
-        });
-      } catch (error) {
-        // Re-throw immediately when the caller's request authority has ended;
-        // otherwise retain non-authority settlement errors across owners.
-        params.assertCurrent?.();
-        failures.push(error);
-      }
-    }
-  } else {
-    const stopped = await Promise.allSettled(owners.map((owner) => owner.stop()));
-    for (const result of stopped) {
-      if (result.status === "rejected") {
-        failures.push(result.reason);
-      }
-    }
-  }
+  const stopped = await Promise.allSettled(owners.map((owner) => owner.stop()));
   params.assertCurrent?.();
   const unresolved = await store.list({
     containerName: params.containerName,
     containerId: params.containerId,
   });
+  const failures = stopped.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
   if (failures.length && !unresolved.length) {
-    throw new AggregateError(failures, "Persistent sandbox workspace settlement failed.");
+    throw new AggregateError(
+      failures.map((result) => result.reason),
+      "Persistent sandbox workspace settlement failed.",
+    );
   }
   const localOwnerKeys = unresolved
     .filter((record) => {
@@ -402,37 +379,6 @@ export function createSandboxPersistentExecOwner(params: { scheduler: GatewaySch
         });
         return settlement;
       };
-      const stop = async (stopOptions?: SandboxPersistentExecStopOptions): Promise<void> => {
-        if (!stopOptions?.assertCurrent && !stopOptions?.onBeforeEffect) {
-          return await settle();
-        }
-        stopOptions.assertCurrent?.();
-        for (;;) {
-          if (finished || settlement) {
-            break;
-          }
-          await initialization.promise;
-          if (authorityCheckFlight) {
-            await authorityCheckFlight.catch(() => {});
-            continue;
-          }
-          break;
-        }
-        if (finished) {
-          return;
-        }
-        if (settlement) {
-          await settlement;
-          return;
-        }
-        if (!record) {
-          stopOptions.assertCurrent?.();
-          return;
-        }
-        stopOptions.assertCurrent?.();
-        stopOptions.onBeforeEffect?.();
-        await settle();
-      };
       const onAbort = () => {
         void settle().catch(() => {});
       };
@@ -503,7 +449,7 @@ export function createSandboxPersistentExecOwner(params: { scheduler: GatewaySch
           containerName: capability.containerName,
           containerId: capability.containerId,
           attemptId,
-          stop,
+          stop: settle,
         };
         active.set(activeKey, activeEntry);
         preparation = await capability.prepare({
