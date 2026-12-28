@@ -274,10 +274,7 @@ it.each([
           rows.push({ sessionKey: "global", lifecycleRevision: originalLifecycle, meta });
         }
         const input = {
-          mutation:
-            change === "clear"
-              ? { kind: "upsert", scope, clear: true }
-              : { kind: "migration", rows },
+          mutation: change === "clear" ? { kind: "upsert", scope } : { kind: "migration", rows },
         } satisfies Parameters<
           typeof import("./session-meta-process.test-support.js").writeAcpMetadataFromProcess
         >[0];

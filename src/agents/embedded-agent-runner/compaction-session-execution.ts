@@ -334,11 +334,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           });
           return { ok: true, compacted: false, reason };
         };
-        await runCompactionHooks({
-          ...hookContext(),
-          phase: "before",
-          metrics: beforeHookMetrics,
-        });
+        if (!accountingRecorder?.primaryFailure) {
+          await runCompactionHooks({
+            ...hookContext(),
+            phase: "before",
+            metrics: beforeHookMetrics,
+          });
+        }
         const { messageCountOriginal, tokenCountBefore: limitedTranscriptTokensBefore } =
           beforeHookMetrics;
 

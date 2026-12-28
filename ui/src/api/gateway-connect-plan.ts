@@ -59,6 +59,7 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
   offlineRecoveryScope?: string;
+  offlineRecoveryAuth?: { authMethod: string; credential: string } | null;
   onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;
   onEvent?: (evt: EventFrame) => void;
   onClose?: (info: GatewayBrowserCloseInfo) => void;
@@ -93,6 +94,10 @@ type GatewayBrowserConnectOptions = {
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
+
+export function browserGatewayClientName(options: GatewayBrowserConnectOptions): GatewayClientName {
+  return options.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI;
+}
 
 export type ConnectPlan = {
   generation: number;
@@ -203,7 +208,7 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const client: ConnectParams["client"] = {
     ...(nativeAuth?.client ?? {
-      id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      id: browserGatewayClientName(opts),
       version: opts.clientVersion ?? "control-ui",
       platform: opts.platform ?? navigator.platform ?? "web",
       deviceFamily:

@@ -144,7 +144,7 @@ A refusal happens before anything changes, unless noted.
 | `preflight-node-runtime-incompatible`                                                                                                | The target needs a newer Node than the Gateway service uses. Upgrade the service's Node, not only the one in your shell.                                                                                                                                                     |
 | `database-migration-owner-live`: a node host service on the same state directory holds `state/openclaw.sqlite`                       | Run `openclaw node stop`, rerun `openclaw update`, then `openclaw node start`. Older updaters fail with `database is locked`: run `openclaw node stop`, `openclaw update repair`, then `openclaw node start`.                                                                |
 | The refusal names an older Mac app's node worker                                                                                     | Quit OpenClaw.app, rerun `openclaw update`, and reopen the app.                                                                                                                                                                                                              |
-| `database-migration-owner-live`: a foreground Gateway is using state that needs migration                                            | Stop that Gateway with Ctrl+C, rerun `openclaw update`, then restart it.                                                                                                                                                                                                     |
+| `database-migration-owner-live`: a foreground Gateway is using state that needs migration                                            | Stop the Gateway with Ctrl+C. Repeat your original update command, including any `--profile`, `--channel` or `--tag` options. Then restart the Gateway.                                                                                                                      |
 | Linux: masked unit (`masked` or `masked-runtime`), `RefuseManualStart=yes`, or a disabled, inactive unit with no start path          | Unmask with `systemctl --user unmask openclaw-gateway.service`, then retry. Use the unit and scope that `openclaw gateway status --deep` reports. See [Linux maintenance holds](/cli/gateway/service#linux-maintenance-holds).                                               |
 | Linux: the unit's `ExecStart` points directly to an installed release instead of the launcher                                        | Restore the launcher path shown in the error in the unit or its `ExecStart` drop-in, reload the same systemd manager, then retry.                                                                                                                                            |
 | `service-membership-unverified`, `inside-gateway-service`, or `inside-gateway-process-tree`                                          | Run the update from an external terminal under the installation's owning account, or use `update.run`, `/update`, or the Control UI. If that is not possible: `openclaw gateway stop && openclaw update --yes && openclaw gateway start`. Repeat any `--channel` or `--tag`. |
@@ -205,13 +205,16 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-A common Linux layout has a root-owned global npm package and a systemd system
-unit whose `User=` is a service account, with state in that account's `HOME` or
-in the unit's `OPENCLAW_STATE_DIR`. Run the update as root:
+This covers a root-owned global npm package and a systemd system unit whose
+`User=` is a service account, with state in that account's `HOME` or in the
+unit's `OPENCLAW_STATE_DIR`. Run the update as root:
 
 ```bash
 sudo openclaw update --yes
 ```
+
+`--tag <version>` selects a version. If several units run this package, use
+`sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
 
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
@@ -223,11 +226,10 @@ are refused.
   [`/startupz`](/gateway/health#http-checks). If it never starts, the CLI restores the
   previous package. That does not undo migrated state; if the previous version cannot
   start, restore your backup.
-- With `--no-restart`, only the package is replaced; restart and check the unit
-  yourself.
+- With `--no-restart`, only the package is replaced; restart the unit yourself.
 - Automatic core updates do not start when the service account cannot write the
-  package. Run `openclaw update status` as the service account to see the reason
-  and the root command.
+  package. Run `openclaw update status` as the service account to see the reason,
+  service and version.
 
 ```bash
 sudo systemctl status openclaw-gateway.service

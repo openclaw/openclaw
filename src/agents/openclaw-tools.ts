@@ -706,6 +706,7 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       modelContextWindowTokens: options?.modelContextWindowTokens,
       getToolResultMaxBytes: options?.getToolResultMaxBytes,
+      adaptiveRead: sessionReadAgentOnly && options?.toolBindings?.knowledge_adaptive_read === true,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
             recoveryExhausted:
