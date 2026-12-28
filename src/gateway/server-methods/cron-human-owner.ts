@@ -304,6 +304,22 @@ export function keepPromptName(job: CronStoredJob, patch: CronJobPatch): void {
   delete patch.name;
 }
 
+const managementFields = new Set([
+  "enabled",
+  "schedule",
+  "deleteAfterRun",
+  "pacing",
+  "activeHours",
+  "idleOnly",
+  "name",
+  "displayName",
+  "description",
+]);
+
+export function onlyManagesCronJob(patch: CronJobPatch): boolean {
+  return Object.keys(patch).every((key) => managementFields.has(key));
+}
+
 export function editsAnotherRequesterCronJob(
   job: CronStoredJob,
   editorProfileId: string | undefined,

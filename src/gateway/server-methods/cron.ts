@@ -83,6 +83,7 @@ import {
   editsAnotherRequesterCronJob,
   humanCronUpdatePatch,
   keepPromptName,
+  onlyManagesCronJob,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -555,7 +556,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         !changingOwner &&
         !transferredCreator &&
         editsAnotherRequesterCronJob(currentJob, editorProfileId);
-      if (keepsRequester && scriptExecutionChanged()) {
+      if (keepsRequester && (!onlyManagesCronJob(patch) || scriptExecutionChanged())) {
         throw new AutomationEditError("owner");
       }
       if (keepsRequester) {

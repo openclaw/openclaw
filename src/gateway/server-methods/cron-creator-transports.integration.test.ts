@@ -400,12 +400,14 @@ it("edits the requester’s personal automations from any conversation without b
   await edit(bob, { name: original.name, enabled: false });
   expect((await stored()).displayName).toBeUndefined();
   const beforeRefusal = await stored();
-  await expect(
-    edit(bob, {
-      displayName: "Bob's label",
-      payload: { kind: "agentTurn", message: "Bob's instructions" },
-    }),
-  ).rejects.toThrow("Only the owner can change what this automation does");
+  for (const job of [
+    { displayName: "Bob's label", payload: { kind: "agentTurn", message: "Bob's instructions" } },
+    { enabled: true, state: { triggerState: { lastSeen: "Bob's value" } } },
+  ]) {
+    await expect(edit(bob, job), JSON.stringify(job)).rejects.toThrow(
+      "Only the owner can change what this automation does",
+    );
+  }
   expect(await stored()).toEqual(beforeRefusal);
   await edit(alice, { name: "Morning brief" });
   expect((await stored()).operatorSource?.source.snapshot.profileId).toBe(alice);
