@@ -346,7 +346,7 @@ See [llama.cpp](/plugins/llama-cpp).
 
 ## Retention policy
 
-OpenClaw migrates formats written by releases published on or after July 1, 2026. For an older format, Doctor changes nothing and names a release to upgrade through first. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
+OpenClaw migrates formats written by releases published on or after July 1, 2026. For an older format, Doctor names a release to upgrade through first. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
 
 <a id="retired-state-and-config-formats" />
 <a id="workspace-setup" />
@@ -362,7 +362,7 @@ OpenClaw migrates formats written by releases published on or after July 1, 2026
 | Voice Call JSONL call logs                                                                       | `2026.9.7`      | SQLite                                                                          |
 | Telegram pre-July JSON sidecars (bot info, stickers, thread bindings, offsets, messages, topics) | `2026.9.5`      | Restore a pre-update backup, run Doctor there                                   |
 | Device Pair `device-pair-notify.json`                                                            | `2026.9.5`      | Move the file out of the state directory after import                           |
-| Discord JSON model preferences and thread bindings                                               | `2026.9.5`      | Doctor moves them to `discord/retired-before-july-2026/` without importing      |
+| Discord pre-July JSON files                                                                      | `2026.9.5`      | See [Discord](/channels/discord)                                                |
 | iMessage reply-cache, sent-echo, catchup files                                                   | `2026.9.5`      | Move retained files out of the state directory after import                     |
 | Per-agent SQLite session layouts below schema 8                                                  | —               | See [agent schema history](/reference/database-schemas/agent-schema-history)    |
 | Config keys listed below                                                                         | `2026.9.5`      | Run its Doctor, then install the latest version                                 |
