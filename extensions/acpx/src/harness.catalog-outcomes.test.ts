@@ -232,9 +232,14 @@ it
         );
         if (initial === "fallback" || native) {
           fs.unlinkSync(existing!);
-          await expect(turn("unavailable launcher")).rejects.toThrow(
-            "saved launcher is unavailable",
-          );
+          const guidance = {
+            name: "AgentHarnessPreflightError",
+            userMessage: expect.stringContaining("Ask the Gateway operator to restore it"),
+            desktopMessage: expect.stringContaining("Ask the Gateway operator to restore it"),
+          };
+          await expect(turn("unavailable launcher")).rejects.toMatchObject(guidance);
+          fs.unlinkSync(agy);
+          await expect(turn("no launcher installed")).rejects.toMatchObject(guidance);
         }
       },
       { agent: "antigravity" },

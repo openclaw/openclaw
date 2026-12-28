@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { createAgentRegistry } from "acpx/agent-registry";
-import type {
-  AgentHarnessCompactParams,
-  AgentHarnessV2,
+import {
+  AgentHarnessPreflightError,
+  type AgentHarnessCompactParams,
+  type AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
@@ -500,12 +501,7 @@ export function createAcpAgentHarness(params: {
         );
       }
       const inspection = inspectAgent();
-      if (inspection?.launch.kind !== "installed") {
-        throw new Error(`${params.label} is not installed; refresh the model catalog`);
-      }
-      const runtime = await runtimeFor(input.workspaceDir);
-      generation.signal.throwIfAborted();
-      const { requiresAgyContainment, runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      let command = inspection?.launch.kind === "installed" ? inspection.launch.argv : undefined;
       const config = contained
         ? resolveAcpxPluginConfig({
             rawConfig: params.api.pluginConfig,
@@ -513,18 +509,20 @@ export function createAcpAgentHarness(params: {
           })
         : undefined;
       const stateDir = config ? params.api.runtime.state.resolveStateDir() : undefined;
-      let command = inspection.launch.argv;
-      if (
-        config &&
-        stateDir &&
-        !Object.hasOwn(config.agents, params.agent) &&
-        input.agentId &&
-        input.sessionKey
-      ) {
+      const { agentId, sessionKey } = input;
+      const canRestore =
+        config && stateDir && !Object.hasOwn(config.agents, params.agent) && agentId && sessionKey;
+      if (!command && !canRestore) {
+        throw new Error(`${params.label} is not installed; refresh the model catalog`);
+      }
+      const runtime = await runtimeFor(input.workspaceDir);
+      generation.signal.throwIfAborted();
+      const { requiresAgyContainment, runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      if (canRestore) {
         const restricted = requiresAgyContainment(input);
         const saved = await runtime.findSessionLaunch({
-          sessionKey: resource(input.agentId, input.sessionId) + (restricted ? ":contained" : ""),
-          agentId: input.agentId,
+          sessionKey: resource(agentId, input.sessionId) + (restricted ? ":contained" : ""),
+          agentId,
         });
         generation.signal.throwIfAborted();
         if (saved) {
@@ -543,12 +541,18 @@ export function createAcpAgentHarness(params: {
               (fallback?.kind === "installed" && isDeepStrictEqual(saved, fallback.argv));
           }
           if (!restored) {
-            throw new Error(
-              "This Antigravity chat's saved launcher is unavailable. Restore it to continue the chat, or start a new chat.",
-            );
+            const message =
+              "This Antigravity chat's saved launcher is unavailable. Ask the Gateway operator to restore it, or start a new chat after a launcher is installed.";
+            throw new AgentHarnessPreflightError(message, {
+              userMessage: message,
+              desktopMessage: message,
+            });
           }
           command = savedCommand;
         }
+      }
+      if (!command) {
+        throw new Error(`${params.label} is not installed; refresh the model catalog`);
       }
       return await runAcpHarnessAttempt({
         input,

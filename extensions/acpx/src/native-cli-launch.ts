@@ -1,4 +1,3 @@
-import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { createAgentRegistry } from "acpx/agent-registry";
 
@@ -60,20 +59,21 @@ export function isInstalledAgyCommand(command: readonly string[]): boolean {
   if (current?.argv[0] === cli) {
     return true;
   }
+  const windows = process.platform === "win32";
+  const comparable = (value: string) => (windows ? value.toLowerCase() : value);
+  const filename = comparable(path.basename(cli));
   if (
-    process.platform === "win32" ||
     !path.isAbsolute(cli) ||
-    path.basename(cli) !== "agy" ||
-    !process.env.PATH?.split(path.delimiter).some(
-      (entry) => entry && path.resolve(entry) === path.dirname(cli),
-    )
+    (filename !== "agy" && !(windows && filename === "agy.exe")) ||
+    !process.env.PATH?.split(path.delimiter).some((entry) => {
+      const directory = entry.trim().replace(/^"|"$/g, "");
+      return directory && comparable(path.resolve(directory)) === comparable(path.dirname(cli));
+    })
   ) {
     return false;
   }
-  try {
-    accessSync(cli, constants.X_OK);
-    return statSync(cli).isFile();
-  } catch {
-    return false;
-  }
+  const launch = createAgentRegistry({
+    overrides: { antigravity: [cli, subcommand] },
+  }).inspect("antigravity")?.launch;
+  return launch?.kind === "installed";
 }
