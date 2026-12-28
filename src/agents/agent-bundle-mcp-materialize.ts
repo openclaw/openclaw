@@ -52,6 +52,7 @@ import {
   projectMcpJsonAgentToolResult,
   setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
+import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
 import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
 import { isAppOnlyMcpTool } from "./mcp-metadata.js";
@@ -552,13 +553,17 @@ export async function materializeBundleMcpToolsForRun(params: {
                 },
               ]
             : [];
-          const result = await withRunElicitation(serverName, signal, appRequester, () =>
-            runtime.callTool(serverName, toolName, input, ...followed),
-          );
-          if (result.isError === true) {
-            const recover = await connectSurface.resolveRecoveryExecute(serverName);
-            if (recover) {
-              const recovery = await recover(toolCallId, {}, signal);
+          const recoverSignIn = async () => {
+            const requestSignal = getSessionMcpRequestSignal();
+            if (requestSignal?.aborted) {
+              return undefined;
+            }
+            try {
+              const recover = await connectSurface.resolveRecoveryExecute(serverName);
+              const recovery = await recover?.(toolCallId, {}, requestSignal);
+              if (!recovery || requestSignal?.aborted) {
+                return undefined;
+              }
               recovery.details = {
                 ...(isRecord(recovery.details) ? recovery.details : {}),
                 status: "error",
@@ -566,6 +571,31 @@ export async function materializeBundleMcpToolsForRun(params: {
                 mcpTool: toolName,
               };
               return setMcpCodeModeGuestResultFromAgentResult(recovery);
+            } catch (error) {
+              if (!requestSignal?.aborted) {
+                logWarn(
+                  `bundle-mcp: could not offer sign-in for server "${serverName}": ${redactMcpDiagnosticError(error)}`,
+                );
+              }
+              return undefined;
+            }
+          };
+          let result: Awaited<ReturnType<SessionMcpRuntime["callTool"]>>;
+          try {
+            result = await withRunElicitation(serverName, signal, appRequester, () =>
+              runtime.callTool(serverName, toolName, input, ...followed),
+            );
+          } catch (error) {
+            const recovery = await recoverSignIn();
+            if (recovery) {
+              return recovery;
+            }
+            throw error;
+          }
+          if (result.isError === true) {
+            const recovery = await recoverSignIn();
+            if (recovery) {
+              return recovery;
             }
           }
           const agentResult = projectMcpCallToolResult(result, {

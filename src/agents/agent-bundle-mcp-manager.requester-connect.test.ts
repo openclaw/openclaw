@@ -201,79 +201,106 @@ describe("requester MCP connect runtime", () => {
     await turn.dispose();
   });
 
-  it.each([
-    {
-      name: "offers sign-in for a known authorization recovery",
-      senderIsOwner: true,
-      recoveryState: "requires-authorization",
-      offersSignIn: true,
-    },
-    {
-      name: "keeps a nonrecoverable tool error",
-      senderIsOwner: true,
-      recoveryState: "authorized",
-      offersSignIn: false,
-    },
-    {
-      name: "keeps operator-only sign-in from non-owners",
-      senderIsOwner: false,
-      recoveryState: "requires-authorization",
-      offersSignIn: false,
-    },
-  ] as const)("$name", async ({ senderIsOwner, recoveryState, offersSignIn }) => {
-    const cfg = sharedCfg;
-    oauthStatus.mockResolvedValue([{ state: "authorized" }]);
-    const catalog = fixtureCatalog(
-      "calendar",
-      [{ toolName: "events", fallbackDescription: "List events" }],
-      1,
-    );
-    const runtime = makeManagerRuntime(
-      {
-        sessionId: `shared-recovery-${senderIsOwner}-${recoveryState}`,
-        workspaceDir: "/workspace",
-        cfg,
-      },
-      catalog,
-      {
-        peekCatalog: () => catalog,
-        callTool: vi.fn(async () => ({
-          content: [{ type: "text" as const, text: "Insufficient scope" }],
-          isError: true,
-        })),
-      },
-    );
-    const turn = await materializeBundleMcpToolsForRun({
-      runtime,
-      operatorConnect: { cfg, senderIsOwner, chatType: "direct" },
-    });
-    expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__events"]);
-    oauthStatus.mockResolvedValue([{ state: recoveryState }]);
-
-    const result = await turn.tools[0]!.execute("events", {});
-
-    if (offersSignIn) {
-      expect(result.content).toEqual([
-        { type: "text", text: expect.stringContaining("sign-in button for calendar") },
-      ]);
-      expect(result.details).toMatchObject({
-        status: "error",
-        mcpServer: "calendar",
-        mcpTool: "events",
-        mcpConnect: { serverName: "calendar", authorizationUrl },
+  it.each(
+    [
+      { scenario: "offers sign-in after losing it", offersSignIn: true },
+      { scenario: "keeps error while authorized", recoveryState: "authorized" },
+      { scenario: "keeps error for non-owners", senderIsOwner: false },
+      { scenario: "keeps error outside direct chats", chatType: "group" },
+      { scenario: "keeps error on abort in call", abortDuring: "call" },
+      { scenario: "keeps error on abort in lookup", abortDuring: "lookup" },
+      { scenario: "keeps error on abort in sign-in", abortDuring: "link" },
+      { scenario: "keeps error if lookup fails", failing: "lookup" },
+      { scenario: "keeps error if sign-in fails", failing: "link" },
+    ].flatMap((entry) => [
+      { ...entry, outcome: "error result" },
+      { ...entry, outcome: "rejection" },
+    ]),
+  )(
+    "$scenario ($outcome)",
+    async ({
+      outcome,
+      offersSignIn = false,
+      recoveryState = "requires-authorization",
+      senderIsOwner = true,
+      chatType = "direct",
+      abortDuring,
+      failing,
+    }) => {
+      const cfg = sharedCfg;
+      oauthStatus.mockResolvedValue([{ state: "authorized" }]);
+      const catalog = fixtureCatalog(
+        "calendar",
+        [{ toolName: "events", fallbackDescription: "List events" }],
+        1,
+      );
+      const controller = new AbortController();
+      const reach = (stage: string) => {
+        if (abortDuring === stage) {
+          controller.abort();
+        }
+        if (failing === stage) {
+          throw new Error(`${stage} failed`);
+        }
+      };
+      const originalError = new Error("Tool call failed");
+      const callTool = vi.fn(async () => {
+        reach("call");
+        if (outcome === "rejection") {
+          throw originalError;
+        }
+        return { content: [{ type: "text" as const, text: "Tool call failed" }], isError: true };
       });
-      expect(startOperatorLink).toHaveBeenCalledOnce();
-    } else {
-      expect(result.content).toEqual([{ type: "text", text: "Insufficient scope" }]);
-      expect(result.details).toMatchObject({
-        status: "error",
-        mcpServer: "calendar",
-        mcpTool: "events",
+      const runtime = makeManagerRuntime(
+        { sessionId: "shared-recovery", workspaceDir: "/workspace", cfg },
+        catalog,
+        { peekCatalog: () => catalog, callTool },
+      );
+      const turn = await materializeBundleMcpToolsForRun({
+        runtime,
+        operatorConnect: { cfg, senderIsOwner, chatType },
       });
-      expect(startOperatorLink).not.toHaveBeenCalled();
-    }
-    await turn.dispose();
-  });
+      expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__events"]);
+      oauthStatus.mockImplementation(async () => {
+        reach("lookup");
+        return [{ state: recoveryState }];
+      });
+      startOperatorLink.mockImplementation(async () => {
+        reach("link");
+        return { status: "redirect", serverName: "calendar", authorizationUrl };
+      });
+
+      const execution = turn.tools[0]!.execute("events", {}, controller.signal);
+
+      if (offersSignIn) {
+        const result = await execution;
+        expect(result.content).toEqual([
+          { type: "text", text: expect.stringContaining("sign-in button for calendar") },
+        ]);
+        expect(result.details).toMatchObject({
+          status: "error",
+          mcpServer: "calendar",
+          mcpTool: "events",
+          mcpConnect: { serverName: "calendar", authorizationUrl },
+        });
+      } else if (outcome === "rejection") {
+        await expect(execution).rejects.toBe(originalError);
+      } else {
+        const result = await execution;
+        expect(result.content).toEqual([{ type: "text", text: "Tool call failed" }]);
+        expect(result.details).toMatchObject({
+          status: "error",
+          mcpServer: "calendar",
+          mcpTool: "events",
+        });
+        expect(result.details).not.toHaveProperty("mcpConnect");
+      }
+      const startsLink = offersSignIn || abortDuring === "link" || failing === "link";
+      expect(startOperatorLink).toHaveBeenCalledTimes(startsLink ? 1 : 0);
+      expect(callTool).toHaveBeenCalledOnce();
+      await turn.dispose();
+    },
+  );
 
   it("keeps per-requester OAuth absent on owner Control UI turns without a SenderId", async () => {
     const cfg = request.cfg;
