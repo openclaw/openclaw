@@ -164,7 +164,7 @@ export async function resolveMcpOAuthAccessToken(
             {
               kind: "authorizationChallenge",
               resourceMetadataUrl,
-              scope: scopeLimit?.join(" ") ?? scope,
+              scope,
               ...(params.interactiveAuthorizationRequired === true
                 ? { requiresAuthorization: true }
                 : {}),
@@ -302,8 +302,7 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
           kind: "authorizationChallenge",
           rejectedAccessToken: params.rejectedAccessToken,
           resourceMetadataUrl: params.resourceMetadataUrl?.toString(),
-          scope:
-            scopeLimit?.join(" ") ?? normalizeOptionalString(params.scope ?? params.earlierScope),
+          scope: normalizeOptionalString(params.scope ?? params.earlierScope),
           requiresAuthorization: true,
         },
       );

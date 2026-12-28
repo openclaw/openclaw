@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { requestsMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import { canReuseMcpOAuthRequest, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
@@ -70,13 +70,11 @@ export async function startOperatorMcpOAuthLink(
     const state = requested?.get("state");
     params.assertCurrent?.();
     const pending =
+      requested &&
       state &&
       stored.redirectUrl === redirectUrl &&
       stored.codeVerifier &&
-      requestsMcpOAuthScopeLimit(
-        resolveMcpOAuthScopeLimit(config.oauth),
-        requested?.get("scope") ?? undefined,
-      ) &&
+      canReuseMcpOAuthRequest(resolveMcpOAuthScopeLimit(config.oauth), requested) &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
     const result =

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   OAuthClientProvider,
@@ -19,6 +18,7 @@ import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
   applyMcpOAuthScopeLimit,
   confirmMcpOAuthGrantedScope,
+  createMcpOAuthState,
   resolveMcpOAuthScopeLimit,
 } from "./mcp-oauth-scope-limit.js";
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
@@ -224,7 +224,7 @@ export async function createMcpOAuthClientProvider(params: {
         params.lease.assertCurrent();
         params.login?.assertCurrent();
       }
-      return randomUUID();
+      return createMcpOAuthState(scopeLimit);
     },
     async clientInformation() {
       const store = await readStore();

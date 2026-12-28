@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
@@ -8,6 +9,7 @@ import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.
 const MAX_REPORTED_SCOPES = 8;
 const MAX_REPORTED_SCOPE_LENGTH = 80;
 const OFFLINE_ACCESS = "offline_access";
+const STRICT_STATE_PREFIX = "strict-";
 
 export class McpOAuthScopeLimitError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -58,14 +60,19 @@ export function isWithinMcpOAuthScopeLimit(
   return names.length > 0 && names.every((name) => limit.includes(name));
 }
 
-export function requestsMcpOAuthScopeLimit(
+export function createMcpOAuthState(limit: McpOAuthScopeLimit | undefined): string {
+  return `${limit ? STRICT_STATE_PREFIX : ""}${randomUUID()}`;
+}
+
+export function canReuseMcpOAuthRequest(
   limit: McpOAuthScopeLimit | undefined,
-  scope: string | undefined,
+  requested: URLSearchParams,
 ): boolean {
-  return (
-    !limit ||
-    (isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length)
-  );
+  if (!limit) {
+    return requested.get("state")?.startsWith(STRICT_STATE_PREFIX) !== true;
+  }
+  const scope = requested.get("scope") ?? undefined;
+  return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
 }
 
 export function applyMcpOAuthScopeLimit(

@@ -274,7 +274,7 @@ it.each([
     unauthorizedScope: "docs.read",
     error: "requires additional OAuth authorization",
     status: "requires-authorization",
-    stored: "docs.read docs.write",
+    stored: "docs.read",
   },
   {
     name: "ignores an out-of-limit scope that only the first response named",
@@ -282,7 +282,7 @@ it.each([
     unauthorizedScope: "docs.admin",
     error: "requires additional OAuth authorization",
     status: "requires-authorization",
-    stored: "docs.read docs.write",
+    stored: "docs.admin",
   },
   {
     name: "keeps the sign-in when no allowed scope is missing",
@@ -375,6 +375,7 @@ it("signs in with the configured scopes after a rejected token names a wider sco
   expect(await statusOf(READ_ONLY)).toBe("authorized");
   seedMcpOAuthStoreForTest(operator().storeKey, {});
   await expect(session.call("read_page")).rejects.toThrow("requires OAuth authorization");
+  expect((await readStore()).pendingAuthorizationChallenge?.scope).toBe("docs.read docs.write");
   expect((await startSignIn(READ_ONLY)).get("scope")).toBe("docs.read");
 });
 
@@ -827,6 +828,7 @@ it("reuses a pending sign-in link only while it asks for the current list", asyn
     { scope: "docs.write docs.read docs.write", strictScope: true, reused: true },
     { scope: "docs.read docs.write offline_access", strictScope: true, reused: false },
     { scope: "docs.read docs.write offline_access", strictScope: true, reused: true },
+    { scope: "docs.read", reused: false },
     { scope: "docs.read", reused: true },
   ];
   let previous: string | undefined;
@@ -859,6 +861,36 @@ it("accepts only the new link after the list grew", async () => {
   await expect(session.call("write_page")).resolves.toMatchObject({
     content: [{ text: "page text" }],
   });
+});
+
+it.each([
+  { writer: "first answer", bareFirst: false },
+  { writer: "answer to the retry", bareFirst: true },
+])("keeps the server's scope hint from the $writer for a later sign-in", async ({ bareFirst }) => {
+  seedGrant("docs.read");
+  fixture.control.refreshScope = "docs.read";
+  const fetchFn = withMcpOAuthBearer({
+    fetchFn: fetch,
+    authFetchFn: fetch,
+    identity: operator(),
+    config: READ_WRITE,
+  });
+  if (bareFirst) {
+    fixture.revoke("fixture-saved");
+  }
+  await fetchFn(fixture.url, {
+    method: "POST",
+    body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "write_page" } }),
+  }).catch(() => undefined);
+  expect(permissionsSent()).toEqual(bareFirst ? [undefined, "docs.read"] : ["docs.read"]);
+  expect((await readStore()).pendingAuthorizationChallenge).toEqual({
+    scope: "docs.write",
+    requiresAuthorization: true,
+  });
+  const scopeAsked = async (oauth: ScopedMcpOAuthConfig) =>
+    new URL((await linkFor(oauth)).authorizationUrl).searchParams.get("scope");
+  expect(await scopeAsked(READ_WRITE)).toBe("docs.read docs.write");
+  expect(await scopeAsked({ scope: READ_WRITE.scope })).toBe("docs.write offline_access");
 });
 
 const PRIVATE_VALUE = "synthetic-private-value-0123456789";
