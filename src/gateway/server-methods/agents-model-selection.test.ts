@@ -84,3 +84,15 @@ it("rechecks catalog ownership at the final config write", async () => {
   expectRpcError(await update(request), { message: "Replaced" });
   expect(fixture.config).toEqual(before);
 });
+
+it("does not persist a whitespace-only identity name", async () => {
+  fixture.config = {
+    agents: { entries: { main: { identity: { name: "Current Agent", emoji: "🐢" } } } },
+  };
+
+  expectRpcResult(await update({ agentId: "main", name: "   " }), { ok: true, agentId: "main" });
+  expect(fixture.config.agents?.entries?.main).toEqual({
+    identity: { name: "Current Agent", emoji: "🐢" },
+  });
+  expect(fixture.config.agents?.entries?.main).not.toHaveProperty("name");
+});

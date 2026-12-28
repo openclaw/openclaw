@@ -336,7 +336,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
     const model = params.model === null ? null : resolveOptionalStringParam(params.model);
 
     const name = resolveOptionalStringParam(params.name);
-    const safeName = name ? sanitizeAgentIdentityLine(name) : undefined;
+    const safeName = name ? sanitizeAgentIdentityLine(name) || undefined : undefined;
 
     const identity = createAgentIdentityConfig({
       name: safeName,
