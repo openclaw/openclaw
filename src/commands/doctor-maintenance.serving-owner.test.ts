@@ -259,7 +259,7 @@ it.each([
                   : kind === "revoked" || kind === "cancelled"
                     ? refused.message
                     : kind === "missing"
-                      ? "Gateway lock owner identity could not be verified"
+                      ? /lock owner identity could not be verified\. Check the lock .*recover-lock --json.*every listed holder has stopped.*every container sharing this state.*recover-lock --confirm/u
                       : "OpenClaw state database is busy",
             );
           } finally {
