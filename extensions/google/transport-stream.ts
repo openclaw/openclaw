@@ -405,11 +405,14 @@ async function fetchGooglePreStreamResponse(params: {
   url: string;
   headers: Record<string, string>;
   body: BodyInit;
-  maxRetryDelayMs?: number;
+  options: GoogleSseAttemptParams["options"];
   signal?: AbortSignal;
 }): Promise<Response> {
-  const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
-  const requestedMaxDelayMs = params.maxRetryDelayMs;
+  const maxRetries =
+    params.kind === "google-vertex" && !params.options?.openclawProviderRetryManaged
+      ? GOOGLE_VERTEX_STREAM_MAX_RETRIES
+      : 0;
+  const requestedMaxDelayMs = params.options?.maxRetryDelayMs;
   const maxDelayMs =
     requestedMaxDelayMs !== undefined &&
     Number.isFinite(requestedMaxDelayMs) &&
@@ -469,7 +472,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       url: params.url,
       headers: params.headers,
       body,
-      maxRetryDelayMs: params.options?.maxRetryDelayMs,
+      options: params.options,
       signal,
     });
     await notifyProviderHttpResponse({
@@ -480,7 +483,22 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     });
     if (!response.ok) {
       attemptSignal?.clearDeadline();
-      throw await createProviderHttpError(response, params.errorPrefix);
+      const error = await createProviderHttpError(response, params.errorPrefix);
+      if (
+        params.kind === "google-vertex" &&
+        params.options?.openclawProviderRetryManaged &&
+        (response.status === 429 || response.status === 503)
+      ) {
+        const floor = resolveHttpResponseRetryFloorSeconds({
+          headers: response.headers,
+          status: response.status,
+          bodyText: error.errorBody,
+        });
+        if (floor !== undefined) {
+          Object.assign(error, { headers: { "retry-after-ms": String(Math.ceil(floor * 1_000)) } });
+        }
+      }
+      throw error;
     }
     if (
       params.requireEof &&
@@ -704,6 +722,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             return firstAttempt;
           }
 
+          if (options?.openclawProviderRetryManaged) {
+            throw new Error(`Google Gemini first response timed out after ${retryMs}ms`);
+          }
           const retryRequest = buildGoogleGemini3FirstResponseRetryParams({ model, request })!;
           const retryAttempt = await openGoogleSseAttempt({
             ...requestContext,
@@ -742,7 +763,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openSse,
               })
             : await openGoogleVertexSseWithAdcRefresh(apiKey);
@@ -845,7 +868,9 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openStream,
               })
             : await openStream(apiKey);

@@ -83,6 +83,50 @@ describe("Google stream lifecycle", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each(["google-generative-ai", "google-vertex"] as const)(
+    "leaves a temporary %s failure to the configured retry budget",
+    async (api) => {
+      const vertex = api === "google-vertex";
+      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+      guardedFetch.mockImplementation(async () =>
+        Response.json(
+          { error: { code: 503, status: "UNAVAILABLE", message: "Service unavailable" } },
+          { status: 503, headers: vertex ? { "retry-after-ms": "2000" } : { "retry-after": "0" } },
+        ),
+      );
+      const model = makeProviderModel(
+        api,
+        vertex ? "google-vertex" : "google",
+        "gemini-2.5-flash",
+        {
+          baseUrl: vertex
+            ? "https://{location}-aiplatform.googleapis.com"
+            : "https://generativelanguage.googleapis.com/v1beta",
+        },
+      );
+      const stream = buildGoogleProvider().createStreamFn?.({
+        model,
+        modelId: model.id,
+        provider: model.provider,
+      });
+      assert(stream);
+      const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+      const result = await (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          options,
+        )
+      ).result();
+      expect(result.stopReason).toBe("error");
+      if (vertex) {
+        expect(result.retryAfterMs).toBe(2000);
+      }
+      expect(guardedFetch).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each<[string, readonly unknown[], object]>([
     [
       "terminal marker",
@@ -153,6 +197,39 @@ describe("Google stream lifecycle", () => {
       guardedFetch.mock.calls.map(([, init]) => new Headers(init.headers).get("x-goog-api-key")),
     ).toEqual(["fixture-key-1", "fixture-key-2"]);
     expect(guardedFetch.mock.calls[1]?.[1].body).toBe(guardedFetch.mock.calls[0]?.[1].body);
+  });
+
+  it("does not silently start another Gemini 3 request under a configured budget", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS", "10");
+    guardedFetch
+      .mockResolvedValueOnce(response([], vi.fn(), true))
+      .mockResolvedValueOnce(response([terminal, "[DONE]"]));
+    const model = makeProviderModel("google-generative-ai", "google", "gemini-3.1-pro-preview", {
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const stream = buildGoogleProvider().createStreamFn?.({
+      provider: model.provider,
+      model,
+      modelId: model.id,
+    });
+    assert(stream);
+    const controller = new AbortController();
+    const options = {
+      apiKey: "fixture-key",
+      signal: controller.signal,
+      openclawProviderRetryManaged: true,
+    };
+    const pending = (
+      await stream(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] }, options)
+    ).result();
+    await vi.advanceTimersByTimeAsync(11);
+    controller.abort();
+    expect(await pending).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining("timed out"),
+    });
+    expect(guardedFetch).toHaveBeenCalledOnce();
   });
 
   it("keeps the deadline while only metadata and empty content arrive", async () => {
