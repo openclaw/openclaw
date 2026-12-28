@@ -29,7 +29,10 @@ import {
 import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
+import {
+  mergeCanonicalUserProfiles,
+  setCanonicalUserProfileRole,
+} from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -259,12 +262,22 @@ it.each([
   ["retained session", true, false, "connect"],
   ["prepared default", false, false, "connect"],
   ["explicit refresh", false, true, "connect"],
+  ["incoming profile merge", false, false, "merge"],
   ["admitted role", false, false, "role"],
   ["explicit refresh after a role change", false, true, "role"],
 ] as const)(
   "guards the %s catalog until the reply is published",
   async ([, retained, refresh, change], f) => {
-    clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    const target = change === "merge" ? ensureProfileForEmail("recipient@example.test") : undefined;
+    if (target) {
+      f.client.authenticatedUserProfile = gatewayProfile(
+        target.id,
+        target.displayName,
+        target.updatedAt,
+      );
+    } else {
+      clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    }
     const sessionKey = "agent:main:link-during-reply";
     if (retained) {
       await f.saveSession(sessionKey);
@@ -296,6 +309,11 @@ it.each([
           expect(Boolean(input.retained)).toBe(retained);
           if (change === "role") {
             await setCanonicalUserProfileRole(f.person.id, "reader");
+          } else if (target) {
+            await mergeCanonicalUserProfiles(f.person.id, target.id);
+            expect(listUserProfileAuthLinks(target.id)).toMatchObject([
+              { authProfileId: f.authProfileId },
+            ]);
           } else {
             connectChatMetadataAccount(f.person.id);
           }

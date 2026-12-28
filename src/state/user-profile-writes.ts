@@ -9,6 +9,7 @@ import {
 } from "../plugin-state/plugin-state-publication.js";
 import { preparePluginStateReceiptInput } from "../plugin-state/plugin-state-receipt-input.js";
 import type { PreparedCorePluginStateReplacement } from "../plugin-state/plugin-state-store.js";
+import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
@@ -22,6 +23,7 @@ import {
 import { normalizeProfileEmail } from "./user-profile-email.kernel.js";
 import {
   emitUserProfilesChanged,
+  fenceUserProfileModelAccountLinks,
   fenceUserProfileMutationAuthority,
   publishUserProfileAliasChange,
 } from "./user-profile-events.js";
@@ -67,6 +69,26 @@ function unwrap<T>(result: UserProfileWriteResult<T>): T {
     throw new UserProfileMergeError(result.message);
   }
   throw new UserProfileOwnerError(result.code);
+}
+
+function fenceProfilePublication(
+  admission: OpenClawStateDatabaseReadAdmission,
+  { changes, after }: UserProfileMutationPublication,
+) {
+  const profile = fenceUserProfileMutationAuthority(admission, changes);
+  if (!changes.identities.length) {
+    return profile;
+  }
+  const targets = new Set(after.flatMap(([, row]) => (row?.merged_into ? [row.merged_into] : [])));
+  const links = Array.from(targets, (id) => fenceUserProfileModelAccountLinks(admission, id));
+  return {
+    settle(known: boolean) {
+      profile.settle(known);
+      for (const link of links) {
+        link.settle(known);
+      }
+    },
+  };
 }
 
 async function write<Key extends keyof UserProfileWriteOperations>(
@@ -119,7 +141,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
             {
               facts: UserProfileMutationPublication;
               publication: ReturnType<typeof retainUserProfileMutationPublication>;
-              fence: ReturnType<typeof fenceUserProfileMutationAuthority>;
+              fence: ReturnType<typeof fenceProfilePublication>;
               granted: boolean;
               published: boolean;
             }
@@ -197,7 +219,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
               facts.before,
               facts.emailBindings,
             );
-            const fence = fenceUserProfileMutationAuthority(context.admission, facts.changes);
+            const fence = fenceProfilePublication(context.admission, facts);
             const entry = { facts, publication, fence, granted: false, published: false };
             pending.set(facts.sequence, entry);
             entry.granted = grant();
