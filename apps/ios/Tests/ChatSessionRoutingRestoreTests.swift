@@ -53,9 +53,9 @@ private final class RoutingRestoreGate {
 }
 
 @MainActor
-private func routingIdentity(_ key: String) throws -> OpenClawChatSessionRoutingIdentity {
+private func routingIdentity(_ key: String, scope: String = "per-sender") throws -> OpenClawChatSessionRoutingIdentity {
     try #require(OpenClawChatSessionRoutingIdentity(
-        scope: "per-sender", mainSessionKey: key, defaultAgentID: "main"))
+        scope: scope, mainSessionKey: key, defaultAgentID: "main"))
 }
 
 @Suite(.serialized, .testWaitLimit)
@@ -977,6 +977,26 @@ struct ChatSessionRoutingRestoreTests {
         #expect(replacement.chatDeliveryAgentId == "delta")
     }
 
+    @Test @MainActor func `global Home waits for replacement access while ordinary chats remain available`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let app = fixture.model
+        _ = try await fixture.seed("port", scope: "global")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(app.chatSessionRoutingContract == "global|port|main")
+        app.apply(.connected(.init(profileID: "original")), to: .operator, route: nil)
+        app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        app.focusChatSession("global")
+        try #require(!app.awaitingHomeRoster)
+        app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        for key in ["global", "agent:main:main", "agent:main:port", "AGENT:MAIN:PORT", "port", "main"] {
+            app.focusChatSession(key)
+            #expect(app.awaitingHomeRoster, "Expected Home access check for \(key)")
+        }
+        app.focusChatSession("agent:main:existing")
+        #expect(!app.awaitingHomeRoster)
+    }
+
     @Test @MainActor func `unbound roster cannot restore a prior operator selection`() async throws {
         let fixture = try RoutingRestoreFixture()
         defer { fixture.close() }
@@ -1420,10 +1440,13 @@ private final class RoutingRestoreFixture {
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
     }
 
-    func seed(_ key: String, gatewayID: String? = nil) async throws -> OpenClawChatSessionRoutingIdentity {
+    func seed(
+        _ key: String, gatewayID: String? = nil,
+        scope: String = "per-sender") async throws -> OpenClawChatSessionRoutingIdentity
+    {
         let gatewayID = gatewayID ?? self.gatewayID
         self.seededGatewayIDs.insert(gatewayID)
-        let identity = try routingIdentity(key)
+        let identity = try routingIdentity(key, scope: scope)
         await self.databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
         return identity
     }

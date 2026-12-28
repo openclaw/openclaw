@@ -4279,11 +4279,11 @@ extension NodeAppModel {
     var awaitingHomeRoster: Bool {
         let owner = self.chatDeliveryAgentId
         if let focus = self.focusedChatSessionKey {
-            // The sidebar can explicitly focus Home, including its qualified alias.
-            // Other focused conversations keep their existing delivery route.
-            let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
-            let qualified = owner.map { SessionKey.makeAgentSessionKey(agentId: $0, baseKey: base) }
-            guard focus == base || focus == "main" || focus == qualified else { return false }
+            let key = OpenClawChatSessionKey.comparisonKey(focus)
+            let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
+            let isGlobalHome = key == "global" && self.gatewaySessionScope == "global"
+            let isAgentHome = owner.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } ?? false
+            guard isGlobalHome || isAgentHome || key == base || key == "main" else { return false }
         }
         if let home = self.offlineHomeAgentID, owner == home { return false }
         return !self.isSelectableChatAgent(owner)

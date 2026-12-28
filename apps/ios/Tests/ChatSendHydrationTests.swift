@@ -481,7 +481,11 @@ final class ChatSendHydrationTests: XCTestCase {
         try await self.checkFailedRetry(isDraft: false, retireAfterTap: true)
     }
 
-    private func checkFailedRetry(isDraft: Bool, retireAfterTap: Bool = false) async throws {
+    func testRetiredHomeBlocksQualifiedMainRetryWithCustomMainKey() async throws {
+        try await self.checkFailedRetry(isDraft: false, customMain: true)
+    }
+
+    private func checkFailedRetry(isDraft: Bool, retireAfterTap: Bool = false, customMain: Bool = false) async throws {
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
@@ -492,7 +496,11 @@ final class ChatSendHydrationTests: XCTestCase {
         defer { try? databases.close() }
         let store = databases.store(gatewayID: "retry")
         let key = isDraft ? "agent:bravo:ios-draft" : "agent:bravo:main"
-        let route = "per-sender|main|main"
+        let route = customMain ? "per-sender|port|main" : "per-sender|main|main"
+        if customMain {
+            app.applyMainSessionKey("port")
+            app.focusChatSession(key)
+        }
         let command = OpenClawChatOutboxCommand(
             id: "refused",
             sessionKey: key,
