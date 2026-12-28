@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
@@ -187,24 +187,33 @@ export function applyAgentToolSurfaceCatalog({
       directToolNames.push("web_fetch", "memory_search", "memory_get");
     }
   }
-  if (!catalogParams.catalogRef?.sessionPinnedToolNames) {
-    if (
-      codeModeControlsEnabled ||
-      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude)
-    ) {
-      directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
-    } else if (toolSearchConfig.enabled && !toolSearchConfig.include && toolSearchConfig.exclude) {
-      const selected = createToolSearchSelectionMatcher(toolSearchConfig);
-      const candidates = catalogParams.tools.filter(
-        (tool) => tool.catalogMode === "direct-and-searchable",
-      );
-      const direct = new Set(
-        candidates
-          .filter(({ name }) => !selected({ source: "openclaw", name }))
-          .map(({ name }) => name),
-      );
-      directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates, direct));
-    }
+  if (
+    !catalogParams.catalogRef?.sessionPinnedToolNames &&
+    (codeModeControlsEnabled ||
+      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
+  ) {
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
+  } else if (
+    !codeModeControlsEnabled &&
+    toolSearchConfig.enabled &&
+    !toolSearchConfig.include &&
+    toolSearchConfig.exclude &&
+    !catalogParams.catalogRef?.hasSessionToolListing
+  ) {
+    const selected = createToolSearchSelectionMatcher(toolSearchConfig);
+    const direct = new Set<string>();
+    const candidates = catalogParams.tools.filter((tool) => {
+      if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
+        return false;
+      }
+      const { source } = classifyAgentToolSource(tool);
+      if (!selected({ source, name: tool.name })) {
+        direct.add(tool.name);
+        return true;
+      }
+      return tool.catalogMode === "direct-and-searchable";
+    });
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates, direct));
   }
   return applyCatalog({
     ...catalogParams,

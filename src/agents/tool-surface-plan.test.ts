@@ -709,8 +709,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
 
   it.each([
     { exclude: "unrelated", expected: ["routine"] },
-    { exclude: "large", expected: ["large"] },
+    { exclude: "ordinary", expected: ["ordinary"] },
     { exclude: "unrelated", pinned: true, expected: [] },
+    { exclude: "unrelated", pinned: false, expected: ["routine"] },
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])("budgets routine tools with selectors %j", ({ exclude, include, pinned, expected }) => {
     const config: OpenClawConfig = {
@@ -718,8 +719,8 @@ describe("applyAgentToolSurfaceCatalog", () => {
     };
     const catalogRef = createToolSearchCatalogRef();
     onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-    if (pinned) {
-      catalogRef.hasSessionToolListing = true;
+    if (pinned !== undefined) {
+      catalogRef.hasSessionToolListing = pinned;
       catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
     }
     const pluginTool = (name: string, size: number) => {
@@ -734,7 +735,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
       (tool) => !include || tool.name !== "dispatch_action",
     );
-    const ordinary = createStubTool("ordinary");
+    const ordinary = { ...createStubTool("ordinary"), description: "x".repeat(8000) };
     setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
     const result = applyAgentToolSurfaceCatalog({
       config,
@@ -744,7 +745,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     });
     expect(result.tools.map((t) => t.name)).toEqual([...controls.map((t) => t.name), ...expected]);
     expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
-      new Set(exclude === "large" ? ["routine", "ordinary"] : ["routine", "ordinary", "large"]),
+      new Set(exclude === "ordinary" ? ["routine", "large"] : ["routine", "ordinary", "large"]),
     );
   });
 
