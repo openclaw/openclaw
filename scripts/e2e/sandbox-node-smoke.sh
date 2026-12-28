@@ -10,6 +10,6 @@ timeout --kill-after=30s 2m docker run --rm --network none --read-only \
   --mount "type=bind,source=$skill,target=/skill,readonly" "$image" sh -ec '
     id -un | grep -qx sandbox
     node --version | grep -q "^v24[.]"
-    node /skill/scripts/meme.mjs list --json
+    exec /bin/sh -lc "/skill/scripts/meme.mjs list --json"
   ' | jq -e --slurpfile templates "$skill/references/templates.json" \
   '. == $templates[0] and length > 0' >/dev/null

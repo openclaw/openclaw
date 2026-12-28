@@ -90,16 +90,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE_IMAGE=openclaw-sandbox-smoke-base:trixie-slim \
-            TARGET_IMAGE=openclaw-sandbox-common-no-node:trixie-slim \
-            PACKAGES=ca-certificates INSTALL_NODE=0 INSTALL_PNPM=0 INSTALL_BUN=0 INSTALL_BREW=0 \
-            scripts/sandbox-common-setup.sh
+          build_without_node() {
+            BASE_IMAGE="$1" TARGET_IMAGE="$2" PACKAGES=ca-certificates \
+              INSTALL_NODE=0 INSTALL_PNPM=0 INSTALL_BUN=0 INSTALL_BREW=0 \
+              scripts/sandbox-common-setup.sh
+          }
+          build_without_node openclaw-sandbox-smoke-base:trixie-slim openclaw-sandbox-common-no-node:trixie-slim
           timeout --kill-after=30s 2m docker run --rm --read-only --network none \
             openclaw-sandbox-common-no-node:trixie-slim sh -ec '
               test "$(id -un)" = sandbox
               for tool in node npm pnpm; do
                 if command -v "$tool"; then exit 1; fi
               done
+            '
+
+          timeout --kill-after=30s 2m docker build -t openclaw-sandbox-custom-node:trixie-slim - <<'DOCKERFILE'
+          FROM openclaw-sandbox-common-smoke:trixie-slim AS custom-node
+          FROM openclaw-sandbox-smoke-base:trixie-slim
+          USER root
+          COPY --from=custom-node /usr/bin/node /opt/custom/node
+          RUN cp /opt/custom/node /usr/bin/node && rm /opt/custom/node
+          USER sandbox
+          DOCKERFILE
+          build_without_node openclaw-sandbox-custom-node:trixie-slim openclaw-sandbox-common-custom-node:trixie-slim
+          timeout --kill-after=30s 2m docker run --rm --read-only --network none \
+            openclaw-sandbox-common-custom-node:trixie-slim /bin/sh -lc '
+              set -eu
+              test "$(command -v node)" = /usr/bin/node
+              node --version | grep -q "^v22[.]"
             '
 
       - name: Launch Chromium with system fonts as sandbox

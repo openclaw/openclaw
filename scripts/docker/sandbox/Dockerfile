@@ -17,10 +17,11 @@ RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/ap
     python3 \
     ripgrep
 
-# The common image replaces this link without touching Node supplied by a custom base.
-COPY --from=node-runtime /usr/local/bin/node /usr/lib/openclaw-sandbox/node
+# Leave system bin directories to derivatives. Debian login shells rebuild PATH from /etc/profile.
+ENV PATH="${PATH}:/usr/lib/openclaw-sandbox/bin"
+COPY --from=node-runtime /usr/local/bin/node /usr/lib/openclaw-sandbox/bin/node
 
-RUN ln -s /usr/lib/openclaw-sandbox/node /usr/bin/node \
+RUN printf '%s\n' 'export PATH="$PATH:/usr/lib/openclaw-sandbox/bin"' > /etc/profile.d/openclaw-sandbox-node.sh \
   && useradd --create-home --shell /bin/bash sandbox
 USER sandbox
 WORKDIR /home/sandbox
