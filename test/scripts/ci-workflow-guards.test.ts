@@ -3843,7 +3843,8 @@ process.exit(JSON.parse(process.env.RECIPE_EXITS)[count] ?? 99);
       };
       const result = spawnSync(
         "bash",
-        ["-c", run.trimEnd() + ' && printf reached > "$RECIPE_PAYLOAD"'],
+        // Each Actions run step has its own shell. Its exec must not replace the next step.
+        ["-c", `(${run.trimEnd()}) && printf reached > "$RECIPE_PAYLOAD"`],
         {
           cwd: workspace,
           encoding: "utf8",
@@ -3858,6 +3859,7 @@ process.exit(JSON.parse(process.env.RECIPE_EXITS)[count] ?? 99);
             DEPENDENCY_CACHE: "true",
             DEPENDENCY_CACHE_HIT: "true",
             FROZEN_LOCKFILE: "true",
+            EXPECTED_HEAD: action.inputs["verify-install-head"].default,
             RECIPE_LOG: log,
             RECIPE_PAYLOAD: payload,
             RECIPE_EXITS: JSON.stringify([23, 23, 0]),

@@ -13,7 +13,9 @@ async function installAndVerify(): Promise<number> {
     !git ||
     !isAbsolute(git)
   ) {
-    throw new Error("Verified installs require Linux, a full expected SHA and an absolute Git path.");
+    throw new Error(
+      "Verified installs require Linux, a full expected SHA and an absolute Git path.",
+    );
   }
   const cwd = process.cwd();
   const options = { cwd, requireProcessTreeExit: true, waitForCleanupRelease: true };
@@ -58,7 +60,9 @@ async function installAndVerify(): Promise<number> {
     return gitStatus;
   }
   if (head !== `${expected}\n`) {
-    console.error("The checkout after pnpm install differs from the expected commit.");
+    console.error(
+      "The checkout after pnpm install differs from the expected commit. Check the checkout ref and install lifecycle scripts before retrying.",
+    );
     return 1;
   }
   return 0;
