@@ -531,6 +531,7 @@ describe("deliverSlackSlashReplies chunking", () => {
       messageSentHookTarget: "user:U1",
       accountId: "default",
       sessionKeyForInternalHooks: "agent:main:slack:slash:u1",
+      runId: "run-slash",
       ...(failed ? { textLimit: 8, chunkMode: "newline" as const } : {}),
     });
     if (failed) {
@@ -545,11 +546,14 @@ describe("deliverSlackSlashReplies chunking", () => {
       to: "user:U1",
       content: text,
       success: !failed,
+      outcome: failed ? "partial_failed" : "sent",
       sessionKey: "agent:main:slack:slash:u1",
+      runId: "run-slash",
     });
     expect(messageHookRunner.runMessageSent.mock.calls[0]?.[1]).toMatchObject({
       conversationId: "user:U1",
       sessionKey: "agent:main:slack:slash:u1",
+      runId: "run-slash",
     });
     expect(triggerInternalHook).toHaveBeenCalledOnce();
   });
@@ -613,6 +617,8 @@ describe("deliverReplies message_sent hook", () => {
     expect(messageHookRunner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         content: "Caption\n\nShared a Block Kit message",
+        outcome: "partial_failed",
+        receipt: expect.objectContaining({ platformMessageIds: ["media-1", "card-1"] }),
         success: false,
         error: failure.message,
       }),

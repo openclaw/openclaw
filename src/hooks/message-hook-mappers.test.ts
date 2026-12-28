@@ -373,13 +373,40 @@ it("maps sent context consistently for plugin/internal hooks", () => {
     ...group,
   });
   expect(toPluginMessageContext(canonical)).toEqual({ ...routing, ...turn });
-  expect(toPluginMessageSentEvent(canonical)).toEqual({ ...delivery, ...turn });
+  const sent = toPluginMessageSentEvent(canonical);
+  expect(sent).toEqual({
+    ...delivery,
+    ...turn,
+    outcome: "partial_failed",
+    receipt: {
+      scope: "payload",
+      platformMessageIds: ["out-1"],
+      parts: [{ platformMessageId: "out-1", index: 0, kind: "unknown" }],
+    },
+  });
+  expect(toPluginMessageSentEvent(canonical, { messageIds: [] })).toEqual(sent);
+  expect(
+    toPluginMessageSentEvent(canonical, { receipt: { platformMessageIds: [], parts: [] } }),
+  ).toEqual(sent);
   expect(toInternalMessageSentContext(canonical)).toEqual({
     ...delivery,
     ...routing,
     messageId: "out-1",
     ...group,
   });
+});
+
+it("reports a failed send without a receipt when nothing was accepted", () => {
+  const event = toPluginMessageSentEvent(
+    buildCanonicalSentMessageHookContext({
+      channelId: "demo-chat",
+      to: "demo-chat:chat:456",
+      content: "reply",
+      success: false,
+    }),
+  );
+  expect(event.outcome).toBe("failed");
+  expect(event.receipt).toBeUndefined();
 });
 
 it("projects normalized location and stable provider update identity", () => {

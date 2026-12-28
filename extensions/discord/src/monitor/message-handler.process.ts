@@ -443,6 +443,7 @@ async function processDiscordMessageWithHistory(
       tableMode,
       chunkMode,
       sessionKey: deliverySession?.sessionKey ?? ctxPayload.SessionKey,
+      runId: info.runId,
       threadBindings,
       mediaLocalRoots: deliverySession
         ? getAgentScopedMediaLocalRoots(cfg, deliverySession.agentId)

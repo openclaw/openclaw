@@ -141,6 +141,15 @@ const createPromptContextSequence = (
     },
   });
 
+function replyRunId(turn: Turn) {
+  const participant = getGroupThreadDeliverySession();
+  return participant
+    ? participant.runId
+    : turn.context.ctxPayload.GroupThread
+      ? undefined
+      : turn.transcriptMirrorRunId;
+}
+
 function createDeliveryBaseOptions(turn: Turn) {
   const { context } = turn;
   return {
@@ -149,6 +158,7 @@ function createDeliveryBaseOptions(turn: Turn) {
     chatId: String(context.chatId),
     accountId: context.route.accountId,
     sessionKeyForInternalHooks: context.ctxPayload.SessionKey,
+    runId: replyRunId(turn),
     mirrorIsGroup: context.isGroup,
     mirrorGroupId: context.isGroup ? String(context.chatId) : undefined,
     token: turn.opts.token,
@@ -193,7 +203,11 @@ export async function sendPayload(
         ...sourceTurn,
         context: {
           ...sourceTurn.context,
-          route: { ...sourceTurn.context.route, ...deliverySession },
+          route: {
+            ...sourceTurn.context.route,
+            agentId: deliverySession.agentId,
+            sessionKey: deliverySession.sessionKey,
+          },
           ctxPayload: {
             ...sourceTurn.context.ctxPayload,
             AgentId: deliverySession.agentId,
@@ -260,6 +274,7 @@ export async function sendPayload(
       accountId: turn.context.route.accountId,
       agentId: turn.context.route.agentId,
       ctxPayload: turn.context.ctxPayload,
+      runId: replyRunId(turn),
       plan,
       info: { kind: "final" },
       replyToMode: effectiveReplyToMode,
@@ -405,11 +420,13 @@ export async function handlePreviewFinalizedResult(
   if (!turn.isSuperseded()) {
     emitTelegramMessageSentHooks({
       sessionKeyForInternalHooks: turn.context.ctxPayload.SessionKey,
+      runId: replyRunId(turn),
       chatId: String(turn.context.chatId),
       accountId: turn.context.route.accountId,
       content: result.delivery.content,
       success: result.kind === "preview-finalized",
       messageId: result.delivery.messageId,
+      receipt: result.delivery.receipt,
       isGroup: turn.context.isGroup,
       groupId: turn.context.isGroup ? String(turn.context.chatId) : undefined,
     });

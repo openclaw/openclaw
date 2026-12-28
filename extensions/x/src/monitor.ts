@@ -400,7 +400,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       const sessions: XVisibleWorkSession[] = [];
       const postUrl = `https://x.com/${handle}/status/${post.id}`;
       let turnOutcome: XReplyOutcome = "unclassified";
-      const withhold = async (reason: XWithheldReason, text: string) => {
+      const withhold = async (reason: XWithheldReason, text: string, runId?: string) => {
         const currentCfg = readConfig();
         const failureRoute = resolveXAccount(currentCfg, account.accountId).config.failureRoute;
         let routed = " route=none";
@@ -423,6 +423,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             const sent = await sendDurableMessageBatch({
               cfg: currentCfg,
               channel: failureRoute.channel,
+              ...(runId ? { runId } : {}),
               to: failureRoute.to,
               ...(failureRoute.accountId ? { accountId: failureRoute.accountId } : {}),
               payloads: [{ text: report }],
@@ -487,7 +488,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
               turnOutcome = "success";
             }
             if (payload.isError) {
-              await withhold("error", text);
+              await withhold("error", text, info.runId);
               return null;
             }
             const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
@@ -496,7 +497,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
               return null;
             }
             if (turnOutcome !== "success" && !payload.isStatusNotice) {
-              await withhold(turnOutcome, text);
+              await withhold(turnOutcome, text, info.runId);
               return null;
             }
             return { ...payload, text };

@@ -146,7 +146,12 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     });
   const emitStreamedDelivery = (
     content: string,
-    result: { success: boolean; messageId?: string; error?: string },
+    result: {
+      success: boolean;
+      messageId?: string;
+      error?: string;
+      receipt?: LivePreviewDeliveryResult["receipt"];
+    },
   ) => {
     emitSlackMessageSentHooks({
       ...messageSentHookContext,
@@ -622,7 +627,11 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     rememberDeliveredThreadTs(params.kind, threadTs);
     replyPlan.markSent();
     markDelivered(deliveryKey);
-    emitStreamedDelivery(hookContent, { success: true, ...(messageId ? { messageId } : {}) });
+    emitStreamedDelivery(hookContent, {
+      success: true,
+      ...(messageId ? { messageId } : {}),
+      ...(fallbackDelivery?.receipt ? { receipt: fallbackDelivery.receipt } : {}),
+    });
     return (
       fallbackDelivery ?? {
         visibleReplySent: true,

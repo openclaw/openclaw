@@ -130,11 +130,16 @@ export function getGroupThreadDispatchContext(): GroupThreadScope["dispatch"] {
 }
 
 export function getGroupThreadDeliverySession():
-  | { agentId: string; sessionKey: string }
+  | { agentId: string; sessionKey: string; runId?: string }
   | undefined {
-  const ctx = currentScope()?.dispatch?.ctx;
+  const dispatch = currentScope()?.dispatch;
+  const ctx = dispatch?.ctx;
   return ctx?.AgentId && ctx.SessionKey
-    ? { agentId: ctx.AgentId, sessionKey: ctx.SessionKey }
+    ? {
+        agentId: ctx.AgentId,
+        sessionKey: ctx.SessionKey,
+        ...(dispatch?.runState.runId ? { runId: dispatch.runState.runId } : {}),
+      }
     : undefined;
 }
 

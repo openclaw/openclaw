@@ -34,6 +34,8 @@ import { resolvePreferredOpenClawTmpDir } from "../tmp-openclaw-dir.js";
 import * as channelResolution from "./channel-resolution.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
 import { prepareOutboundPayloadBatch } from "./deliver-prepare.js";
+import { deliverOutboundPayloadsWithQueueCleanup } from "./deliver-queue-execute.js";
+import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import { countPhysicalOutboundSends, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { matrixOutboundForTest } from "./deliver.matrix.test-support.js";
 import {
@@ -46,6 +48,7 @@ import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
 type EnqueueDeliveryTestParams = Record<string, unknown> & {
   preparedBatch?: {
+    runId?: string;
     entries?: Array<{
       payload?: Record<string, unknown> & { mediaUrl?: string };
       status?: unknown;
@@ -1378,6 +1381,7 @@ describe("deliverOutboundPayloads", () => {
       deliverMatrix({
         payloads: [{ text: "first payload" }, { text: "second payload" }],
         deps: { matrix: sendMatrix },
+        runId: "producer",
         replyPayloadSendingHook: {
           kind: "final",
           channel: "matrix",
@@ -1392,6 +1396,10 @@ describe("deliverOutboundPayloads", () => {
       (call) => (call[0] as { content?: string }).content,
     );
     expect(contents).toEqual(["first payload", "second payload"]);
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "producer", outcome: "failed", failureStage: "queue" }),
+      expect.objectContaining({ runId: "producer" }),
+    );
   });
 
   it("retains custody when caller-owned retirement fails", async () => {
@@ -2625,12 +2633,18 @@ describe("deliverOutboundPayloads", () => {
 
     expect(results).toEqual([partialResult]);
     expect(mocks.commitConfirmedVisibleMessage).not.toHaveBeenCalled();
+    const [event] = hookMocks.runner.runMessageSent.mock.calls[0];
+    expect(event).not.toHaveProperty("deliveryId");
+    expect(event).not.toHaveProperty("attemptNumber");
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
       expect.objectContaining({
         content: "first part and unsent second part",
         error: "second internal send failed",
         messageId: "partial-1",
+        outcome: "partial_failed",
+        failureStage: "platform_send",
+        receipt: expect.objectContaining({ platformMessageIds: ["partial-1"] }),
         success: false,
       }),
       expect.objectContaining({ channelId: "line" }),
@@ -2851,6 +2865,132 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it("reports the attempt that succeeded after an in-process queued retry", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    const owner = createQueuedDeliveryOwner({ queueId: "retry-queue" });
+    const payloads = [{ text: "retry" }];
+    const send = vi
+      .fn<OutboundTextSender>()
+      .mockRejectedValueOnce(new Error("not dispatched"))
+      .mockResolvedValueOnce({ channel: "matrix", messageId: "accepted" });
+    installTextOutbound(async (ctx) => {
+      try {
+        return await send(ctx);
+      } catch {
+        owner.attemptNumber += 1;
+        return await send(ctx);
+      }
+    });
+    await deliverOutboundPayloadsWithQueueCleanup(
+      {
+        cfg: {},
+        channel: "matrix",
+        to: "!room:example",
+        payloads,
+        preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+        deliveryQueueOwner: owner,
+      },
+      owner.queueId,
+      Date.now(),
+    );
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        deliveryId: "retry-queue",
+        attemptNumber: 2,
+        messageId: "accepted",
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it.each(["matrix", "line"])(
+    "keeps multipart receipts and queue identity with concurrent %s runs",
+    async (channel) => {
+      hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+      queueMocks.enqueueDelivery.mockImplementation(
+        async ({ preparedBatch }) => preparedBatch?.runId + "-queue",
+      );
+      const firstStarted = createDeferredCore();
+      const secondFinished = createDeferredCore();
+      setTestOutbound(
+        {
+          sendText: async ({ text }) => {
+            if (text === "first") {
+              firstStarted.resolve();
+              await secondFinished.promise;
+            } else {
+              await firstStarted.promise;
+              secondFinished.resolve();
+            }
+            return {
+              channel,
+              messageId: text,
+              receipt: {
+                platformMessageIds: [text, text + "-file"],
+                parts: [
+                  {
+                    index: 0,
+                    kind: "text",
+                    platformMessageId: text,
+                    raw: { messageId: "private" },
+                  },
+                  {
+                    index: 1,
+                    kind: "media",
+                    platformMessageId: text + "-file",
+                    threadId: "private",
+                  },
+                ],
+                editToken: "private",
+                deleteToken: "private",
+                sentAt: 1,
+              },
+            };
+          },
+        },
+        channel,
+      );
+      const runs = ["first", "second"];
+      await Promise.all(
+        runs.map((runId) =>
+          deliverOutboundPayloads({
+            cfg: {},
+            channel,
+            to: "recipient",
+            session: { key: "agent:main:demo:room" },
+            runId,
+            payloads: [{ text: runId }],
+          }),
+        ),
+      );
+      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledTimes(2);
+      for (const runId of runs) {
+        expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runId,
+            deliveryId: runId + "-queue",
+            attemptNumber: 1,
+            outcome: "sent",
+            messageId: runId,
+            receipt: {
+              scope: "payload",
+              platformMessageIds: [runId, runId + "-file"],
+              parts: [
+                { index: 0, kind: "text", platformMessageId: runId },
+                { index: 1, kind: "media", platformMessageId: runId + "-file" },
+              ],
+            },
+          }),
+          expect.objectContaining({
+            runId,
+            channelId: channel,
+            sessionKey: "agent:main:demo:room",
+          }),
+        );
+      }
+    },
+  );
+
   it("does not reuse a previous payload message id for a suppressed text send", async () => {
     hookMocks.runner.hasHooks.mockReturnValue(true);
     const sendText = vi
@@ -2879,10 +3019,14 @@ describe("deliverOutboundPayloads", () => {
       2,
       expect.objectContaining({
         content: "second",
+        outcome: "suppressed",
         success: false,
       }),
       expect.objectContaining({ channelId: "matrix" }),
     );
+    for (const value of hookMocks.runner.runMessageSent.mock.calls[0]) {
+      expect(value).not.toHaveProperty("runId");
+    }
     expect(hookMocks.runner.runMessageSent.mock.calls[1]?.[0]).not.toHaveProperty("messageId");
   });
 
@@ -2920,7 +3064,13 @@ describe("deliverOutboundPayloads", () => {
     expect(JSON.stringify(events)).not.toContain("pin denied");
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
-      expect.objectContaining({ content: "hello", messageId: "mx-1", success: true }),
+      expect.objectContaining({
+        content: "hello",
+        messageId: "mx-1",
+        success: true,
+        outcome: "partial_failed",
+        failureStage: "platform_send",
+      }),
       expect.objectContaining({ channelId: "matrix" }),
     );
   });
@@ -2993,7 +3143,11 @@ describe("deliverOutboundPayloads", () => {
       { channel: "matrix", messageId: "mx-2" },
     ]);
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
-      expect.objectContaining({ messageId: "mx-2", success: true }),
+      expect.objectContaining({
+        messageId: "mx-2",
+        success: true,
+        receipt: expect.objectContaining({ platformMessageIds: ["mx-1", "mx-2"] }),
+      }),
       expect.any(Object),
     );
   });

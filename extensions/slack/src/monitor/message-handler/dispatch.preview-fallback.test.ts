@@ -1360,6 +1360,7 @@ it.each(["stop-delivered", "oversized-fallback", "msg_too_long"] as const)(
       expectSentHook(1, text, {
         success: nativeStopSucceeds || tooLong,
         messageId: tooLong ? undefined : STREAM_MESSAGE_TS,
+        ...(tooLong ? { receipt: normalDeliveryResult.receipt } : {}),
       });
     }
   },

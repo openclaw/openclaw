@@ -115,7 +115,9 @@ function messageSending(handler: HookRunner["runMessageSending"] = async () => u
 function runRouted(
   delivery: ChannelTurnDeliveryAdapter,
   ctx: Parameters<typeof createCtx>[0] = {},
-  overrides: Partial<Pick<ChannelTurnPlan, "channel" | "accountId" | "route">> = {},
+  overrides: Partial<
+    Pick<ChannelTurnPlan, "channel" | "accountId" | "route" | "replyOptions">
+  > = {},
 ) {
   const channel = overrides.channel ?? "telegram";
   return dispatchRoutedChannelTurn({
@@ -684,11 +686,12 @@ describe("channel turn delivery", () => {
         ChatType: "group",
         SenderId: "sender-1",
       },
-      { channel: "tlon", accountId: "acct" },
+      { channel: "tlon", accountId: "acct", replyOptions: { runId: "run-durable" } },
     );
     expectNoCalls(deliver, runMessageSending);
     const request: DurableSendRequest = {
       channel: "tlon",
+      runId: "run-durable",
       to: "chat/~nec/general",
       accountId: "acct",
       payloads: [{ text: "reply Generated" }],
@@ -714,7 +717,7 @@ describe("channel turn delivery", () => {
     expect(capture.getResult()).toMatchObject({ messageIds: ["tlon-1"], visibleReplySent: true });
     expect(onDelivered).toHaveBeenCalledExactlyOnceWith(
       { text: "reply Generated" },
-      finalInfo,
+      { ...finalInfo, runId: "run-durable" },
       expect.objectContaining({ visibleReplySent: true }),
     );
     expect(emitMessageSent).not.toHaveBeenCalled();

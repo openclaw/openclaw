@@ -24,13 +24,19 @@ export function createChannelPartialDeliveryError(
   });
 }
 
-export function isChannelPartialDeliveryError(
-  error: unknown,
-): error is ChannelPartialDeliveryEnvelope {
+export function isChannelPartialDeliveryEnvelope(error: unknown): error is {
+  code: typeof CHANNEL_PARTIAL_DELIVERY_ERROR_CODE;
+  deliveryResult: ChannelDeliveryOutcome;
+} {
   return (
     isRecord(error) &&
     error.code === CHANNEL_PARTIAL_DELIVERY_ERROR_CODE &&
-    isRecord(error.deliveryResult) &&
-    error.deliveryResult.visibleReplySent === true
+    isRecord(error.deliveryResult)
   );
+}
+
+export function isChannelPartialDeliveryError(
+  error: unknown,
+): error is ChannelPartialDeliveryEnvelope {
+  return isChannelPartialDeliveryEnvelope(error) && error.deliveryResult.visibleReplySent === true;
 }

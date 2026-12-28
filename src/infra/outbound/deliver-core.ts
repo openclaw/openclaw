@@ -356,14 +356,20 @@ export async function deliverOutboundPayloadsCore(
     let deliveryKind: DiagnosticMessageDeliveryKind = "other";
     let deliveryStartedAt = 0;
     let deliveryPending = false;
-    let messageSentEventRecorded = false;
+    let messageSentEventRecorded:
+      | Parameters<NonNullable<typeof params.onMessageSentEvent>>[0]
+      | undefined;
     const recordMessageSentEvent = (
       event: Parameters<NonNullable<typeof params.onMessageSentEvent>>[0],
     ): void => {
       if (messageSentEventRecorded) {
+        messageSentEventRecorded.outcome = messageSentEventRecorded.results?.length
+          ? "partial_failed"
+          : event.outcome;
+        messageSentEventRecorded.failureStage = event.failureStage;
         return;
       }
-      messageSentEventRecorded = true;
+      messageSentEventRecorded = event;
       params.onMessageSentEvent?.(event, payloadIndex);
     };
     const startDeliveryDiagnostics = (kind: DiagnosticMessageDeliveryKind) => {
@@ -560,6 +566,12 @@ export async function deliverOutboundPayloadsCore(
         : deliveredResults.at(-1)?.messageId;
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
+        outcome: !deliveredResults.length
+          ? "suppressed"
+          : incompleteReason
+            ? "partial_failed"
+            : "sent",
+        results: deliveredResults,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         messageId: lastMessageId,
       });
@@ -611,6 +623,9 @@ export async function deliverOutboundPayloadsCore(
       finishDeliveryDiagnostics({ error: err });
       recordMessageSentEvent({
         success: false,
+        outcome: failedPayloadResults.length ? "partial_failed" : "failed",
+        failureStage: stage,
+        results: failedPayloadResults,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         error: formatErrorMessage(err),
         ...(failedPayloadResults.at(-1)?.messageId

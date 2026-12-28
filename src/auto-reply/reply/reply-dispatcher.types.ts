@@ -47,6 +47,7 @@ export type ReplyFollowupAdmissionBarrierTimeoutPolicy = {
 };
 
 export type ReplyDispatchRuntimeInfo = {
+  runId?: string;
   kind: ReplyDispatchKind;
   assistantMessageIndex?: number;
   participant?: { agentId: string; name: string };

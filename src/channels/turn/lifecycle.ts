@@ -31,10 +31,7 @@ import {
   settleDurableDelivery,
   settlePendingFinalDelivery,
 } from "../../infra/outbound/delivery-completion.js";
-import {
-  createMessageSentEmitter,
-  type MessageSentEvent,
-} from "../../infra/outbound/message-sent-hook.js";
+import { createMessageSentEmitter } from "../../infra/outbound/message-sent-hook.js";
 import {
   createStructuredOutboundPayloadPlan,
   summarizeOutboundPayloadForTransport,
@@ -65,6 +62,7 @@ import {
   type DurableInboundReplyDeliveryParams,
 } from "./durable-delivery.js";
 import { runPreparedChannelTurnCore } from "./execution.js";
+import { isChannelPartialDeliveryEnvelope } from "./partial-delivery-error.js";
 import type {
   AssembledChannelTurn,
   ChannelEventDeliveryAdapter,
@@ -267,13 +265,25 @@ function emitChannelDeliveryFailure(
   error: unknown,
   emitMessageSent: PendingChannelDeliveryAttempt["emitMessageSent"],
 ): void {
-  const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
   if (!isPlatformMessageNotDispatchedError(error)) {
+    const partial = isChannelPartialDeliveryEnvelope(error) ? error.deliveryResult : undefined;
+    const messageId = resolveChannelDeliveryMessageId(partial);
     emitMessageSent?.({
       success: false,
       content: partial?.content ?? payload.text ?? "",
       error: formatErrorMessage(error),
-      messageId: resolveChannelDeliveryMessageId(partial),
+      messageId,
+      receipt: partial?.receipt,
+      messageIds: partial?.messageIds,
+      outcome:
+        messageId ||
+        partial?.messageIds?.length ||
+        partial?.receipt?.platformMessageIds.length ||
+        partial?.receipt?.parts.length ||
+        partial?.visibleReplySent
+          ? "partial_failed"
+          : "failed",
+      failureStage: "platform_send",
     });
   }
 }
@@ -308,6 +318,11 @@ async function settleChannelDeliveryAttempt(
         success: true,
         content: finalized?.content ?? attempt.payload.text ?? "",
         messageId: resolveChannelDeliveryMessageId(finalized),
+        ...(finalized?.receipt
+          ? { receipt: finalized.receipt }
+          : finalized?.messageIds && finalized.messageIds.length > 1
+            ? { messageIds: finalized.messageIds }
+            : {}),
       });
     }
     await settleReplyPendingFinalDelivery(
@@ -386,42 +401,36 @@ async function dispatchChannelTurnWithDeliveryOwner(
       : bindChannelDeliveryOwner(params.delivery);
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
-  let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  let agentRun: { runId?: string; executionIdentityToken?: ExecutionToken } = {
+    runId: replyPipeline.replyOptions?.runId,
+  };
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
-      agentRun = [start.runId, start.executionIdentityToken];
+      agentRun = start;
     }),
   };
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
     : undefined;
-  let messageSentEmitter: ReturnType<typeof createMessageSentEmitter> | undefined;
-  const getMessageSentEmitter = () => {
+  const getMessageSentEmitter = (runId?: string) => {
     if (!delivery.observeMessageSent || !hookCtx) {
       return undefined;
     }
     const group = getGroupThreadDispatchContext();
-    if (!group && messageSentEmitter) {
-      return messageSentEmitter;
-    }
-    const emitter = createMessageSentEmitter({
+    return createMessageSentEmitter({
       hookRunner: getGlobalHookRunner(),
       channel: params.channel,
       to: resolveInboundReplyHookTarget(params.ctxPayload, hookCtx),
       accountId: params.accountId,
       sessionKeyForInternalHooks: group?.ctx.SessionKey ?? params.routeSessionKey,
-      runId: group ? group.runState.runId : agentRun[0],
+      runId,
       isGroup: hookCtx.isGroup,
       groupId: hookCtx.groupId,
       logPrefix: "dispatchAssembledChannelTurn",
     });
-    if (!group) {
-      messageSentEmitter = emitter;
-    }
-    return emitter;
   };
   const suppressReply = async (
     payload: ReplyPayload,
@@ -457,9 +466,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
   };
   async function deliverReply<T extends { payload: ReplyPayload }>(
     payload: ReplyPayload,
-    info: ChannelDeliveryInfo,
+    initialInfo: ChannelDeliveryInfo,
     operation: ChannelDeliveryOperation<T>,
   ): Promise<ChannelDeliveryResult | void> {
+    const group = getGroupThreadDispatchContext();
+    const runId = group ? group.runState.runId : (agentRun.runId ?? initialInfo.runId);
+    const info = runId ? { ...initialInfo, runId } : initialInfo;
     const preparedPayloadResult = delivery.preparePayload
       ? await delivery.preparePayload(payload, info)
       : payload;
@@ -484,8 +496,9 @@ async function dispatchChannelTurnWithDeliveryOwner(
         agentId: params.agentId,
         ctxPayload: params.ctxPayload,
         info,
-        executionIdentityToken: agentRun[1],
         ...durableOptions,
+        runId,
+        executionIdentityToken: agentRun.executionIdentityToken,
       });
       if (durable.status === "failed" && isPlatformMessageNotDispatchedError(durable.error)) {
         await settleFailedPendingFinalDelivery(preparedPayload, durable.error);
@@ -506,11 +519,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
     let result: ChannelDeliveryResult | void = undefined;
     let directInfo: ChannelDeliveryInfo = info;
     let releaseCustody: (() => void) | undefined;
-    const emitMessageSentForDelivery = delivery.observeMessageSent
-      ? getGroupThreadDispatchContext()
-        ? getMessageSentEmitter()?.emitMessageSent
-        : (event: MessageSentEvent) => getMessageSentEmitter()?.emitMessageSent(event)
-      : undefined;
+    const emitMessageSentForDelivery = getMessageSentEmitter(runId)?.emitMessageSent;
     try {
       if (ownership === "routed-delivery" && operation.deliverWithProviderMessageSending) {
         const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);

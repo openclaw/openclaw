@@ -156,6 +156,63 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(liveTelegramStopButtons.size).toBe(0);
   });
 
+  it.each([false, true])(
+    "reports the finalized preview receipt (button edit rejected: %s)",
+    async (reject) => {
+      const sent = vi.fn();
+      installHook({ hookName: "message_sent", handler: sent });
+      const file = path.join(http.state.workspaceDir, "report.txt");
+      if (!reject) {
+        await fs.writeFile(file, "Report");
+      }
+      const text = "The report is ready. Choose which version to open below.";
+      http.respondToCall = ({ method, fields }) =>
+        reject && method === "editMessageText" && fields.reply_markup
+          ? { error_code: 400, description: "Bad Request: BUTTON_DATA_INVALID" }
+          : undefined;
+      await runTurn(
+        async (options) => {
+          options?.onPreparedAgentRunStart?.({ runId: "run-preview", transcriptStart: null });
+          await options?.onPartialReply?.({ text });
+          await http.waitForMethod("sendMessage");
+        },
+        {
+          allowErrors: reject,
+          suppressFailureFallback: true,
+          finalReply: {
+            text,
+            mediaUrl: reject ? undefined : file,
+            channelData: {
+              telegram: { buttons: [[{ text: "Open", url: "https://example.test/report" }]] },
+            },
+          },
+        },
+      );
+      const previews = sent.mock.calls.filter(([event]) => event.messageId === "1");
+      expect(previews).toEqual([
+        [
+          expect.objectContaining({
+            runId: "run-preview",
+            success: !reject,
+            outcome: reject ? "partial_failed" : "sent",
+            messageId: "1",
+            receipt: expect.objectContaining({
+              platformMessageIds: ["1"],
+              parts: [{ platformMessageId: "1", index: 0, kind: "preview" }],
+            }),
+          }),
+          expect.objectContaining({ channelId: "telegram", runId: "run-preview" }),
+        ],
+      ]);
+      if (!reject) {
+        expect(sent).toHaveBeenCalledWith(
+          expect.objectContaining({ messageId: "2" }),
+          expect.any(Object),
+        );
+      }
+    },
+  );
+
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
     const updated = `${initial} More details are ready.`;

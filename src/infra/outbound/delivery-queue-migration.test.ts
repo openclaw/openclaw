@@ -42,7 +42,7 @@ const hookMocks = vi.hoisted(() => ({
   runMessageSending: vi.fn(async (event: { content: string }) => ({
     content: `${event.content}-prepared`,
   })),
-  runMessageSent: vi.fn(async () => undefined),
+  runMessageSent: vi.fn<(event: unknown, context: unknown) => Promise<void>>(async () => undefined),
 }));
 const channelMocks = vi.hoisted(() => ({
   resolveOutboundChannelMessageAdapter: vi.fn(),
@@ -171,6 +171,13 @@ describe("outbound prepared queue migration", () => {
     const id = "stable-legacy-delivery";
     seedLegacy({
       ...legacyEntry(id, "secret"),
+      attemptCount: 1,
+      retryCount: 1,
+      replyPayloadSendingHook: {
+        kind: "final",
+        runId: "run-recovered",
+        context: { channelId: "matrix" },
+      },
       completionRetention: "permanent",
       replyToId: "root-message",
       replyToMode: "batched",
@@ -206,10 +213,15 @@ describe("outbound prepared queue migration", () => {
     expect(hookMocks.runMessageSent).toHaveBeenCalledWith(
       expect.objectContaining({
         content: "secret-prepared",
+        runId: "run-recovered",
         messageId: "mx-1",
+        deliveryId: id,
+        attemptNumber: 2,
+        outcome: "sent",
+        receipt: expect.objectContaining({ platformMessageIds: ["mx-1"] }),
         success: true,
       }),
-      expect.objectContaining({ channelId: "matrix" }),
+      expect.objectContaining({ channelId: "matrix", runId: "run-recovered" }),
     );
     expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).toBe(
       "completed",
@@ -487,36 +499,56 @@ describe("outbound prepared queue migration", () => {
     expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).toBeUndefined();
   });
 
-  it("emits one terminal observer event for every payload in a reconciled batch", async () => {
-    const id = await enqueueBatch("first prepared", "second prepared");
-    await reserveDeliveryAttempt(id, 1, tmpDir());
-    await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
-    await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
-    const receipt = createMessageReceiptFromOutboundResults({
-      results: [
-        { channel: "matrix", messageId: "mx-first" },
-        { channel: "matrix", messageId: "mx-second" },
-      ],
-      kind: "text",
-    });
-    installReconciliation(
-      vi.fn().mockResolvedValue({
-        status: "sent",
-        messageId: "mx-first",
-        receipt,
-      }),
-    );
+  it.each(["payload", "batch"] as const)(
+    "identifies %s receipt scope on reconciliation",
+    async (scope) => {
+      const texts =
+        scope === "payload" ? ["first prepared"] : ["first prepared", "second prepared"];
+      const id = await enqueueBatch(...texts);
+      await reserveDeliveryAttempt(id, 1, tmpDir());
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+      await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+      const receipt = createMessageReceiptFromOutboundResults({
+        results: [
+          { channel: "matrix", messageId: "mx-first" },
+          { channel: "matrix", messageId: "mx-second" },
+        ],
+        kind: "text",
+      });
+      installReconciliation(
+        vi.fn().mockResolvedValue({
+          status: "sent",
+          messageId: "mx-first",
+          receipt,
+        }),
+      );
 
-    await recover(vi.fn());
+      await recover(vi.fn());
 
-    expectSentEvents(
-      [
-        { content: "first prepared", messageId: "mx-first", success: true },
-        { content: "second prepared", messageId: "mx-second", success: true },
-      ],
-      expect.objectContaining({ channelId: "matrix" }),
-    );
-  });
+      expectSentEvents(
+        texts.map((content, i) => ({
+          content,
+          messageId: i === 0 ? "mx-first" : "mx-second",
+          success: true,
+        })),
+        expect.objectContaining({ channelId: "matrix" }),
+      );
+      for (const [event] of hookMocks.runMessageSent.mock.calls) {
+        expect(event).toMatchObject({
+          deliveryId: id,
+          attemptNumber: 1,
+          receipt: {
+            scope,
+            platformMessageIds: ["mx-first", "mx-second"],
+            parts: [
+              { index: 0, kind: "text", platformMessageId: "mx-first" },
+              { index: 1, kind: "text", platformMessageId: "mx-second" },
+            ],
+          },
+        });
+      }
+    },
+  );
 
   it("fills the unattempted observer suffix when recovery dead-letters a batch", async () => {
     await enqueueBatch("sent", "failed", "unattempted");
@@ -542,6 +574,9 @@ describe("outbound prepared queue migration", () => {
 
     await recover(deliver);
 
+    expect(hookMocks.runMessageSent.mock.calls[0]?.[0]).toMatchObject({
+      receipt: { scope: "payload", platformMessageIds: ["mx-sent"] },
+    });
     expectSentEvents(
       [
         { content: "sent", messageId: "mx-sent", success: true },

@@ -1,3 +1,4 @@
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { fireAndForgetHook } from "../../hooks/fire-and-forget.js";
 import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import {
@@ -8,12 +9,14 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { PreparedOutboundBatch } from "./prepared-batch.js";
 import type { OutboundSessionContext } from "./session-context.js";
 
 const log = createSubsystemLogger("outbound/message-sent-hook");
 
-export type MessageSentEvent = {
+export type MessageSentEvent = NonNullable<Parameters<typeof toPluginMessageSentEvent>[1]> & {
+  results?: readonly OutboundDeliveryResult[];
   success: boolean;
   content: string;
   error?: string;
@@ -27,6 +30,7 @@ export function createMessageSentEmitter(params: {
   accountId?: string;
   sessionKeyForInternalHooks?: string;
   runId?: string;
+  queue?: { deliveryId: string; attemptNumber: number };
   isGroup?: boolean;
   groupId?: string;
   logPrefix: string;
@@ -53,9 +57,15 @@ export function createMessageSentEmitter(params: {
       groupId: params.groupId,
     });
     if (hasMessageSentHooks) {
+      const sent = toPluginMessageSentEvent(canonical, {
+        ...event,
+        receipt: event.results?.length
+          ? createMessageReceiptFromOutboundResults({ results: event.results })
+          : event.receipt,
+      });
       fireAndForgetHook(
         params.hookRunner!.runMessageSent(
-          toPluginMessageSentEvent(canonical),
+          { ...sent, ...params.queue },
           toPluginMessageContext(canonical),
         ),
         `${params.logPrefix}: message_sent plugin hook failed`,
@@ -90,6 +100,7 @@ export function createOutboundMessageSentEmitter(
     preparedBatch?: PreparedOutboundBatch;
   },
   logPrefix: string,
+  queue?: { deliveryId: string; attemptNumber: number },
 ) {
   const sessionKeyForInternalHooks = params.session?.key;
   return {
@@ -101,6 +112,7 @@ export function createOutboundMessageSentEmitter(
       sessionKeyForInternalHooks,
       isGroup: params.session?.conversationType === "group",
       runId: params.preparedBatch?.runId,
+      queue,
       logPrefix,
     }),
     sessionKeyForInternalHooks,

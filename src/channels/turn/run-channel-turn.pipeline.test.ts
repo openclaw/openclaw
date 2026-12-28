@@ -134,6 +134,55 @@ describe("channel turn pipeline", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith(finalizationError, fixture.finalInfo);
   });
 
+  it.each([
+    {
+      deliveryResult: { messageIds: [], visibleReplySent: false },
+      outcome: "failed",
+      messageId: undefined,
+    },
+    {
+      deliveryResult: { messageIds: ["accepted"] },
+      outcome: "partial_failed",
+      messageId: "accepted",
+    },
+    {
+      deliveryResult: {
+        visibleReplySent: false,
+        receipt: {
+          platformMessageIds: [],
+          parts: [{ platformMessageId: "preview", kind: "preview", index: 0 }],
+          sentAt: 1,
+        },
+      },
+      outcome: "partial_failed",
+      messageId: "preview",
+    },
+  ])(
+    "reports $outcome for partial delivery evidence $deliveryResult",
+    async ({ deliveryResult, outcome, messageId }) => {
+      const error = Object.assign(new Error("final edit failed"), {
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult,
+      });
+      await expect(
+        runDelivery(
+          {
+            deliver: async () => {
+              throw error;
+            },
+          },
+          createDirectDeliveryDispatch(),
+        ),
+      ).rejects.toBe(error);
+      expect(emitMessageSent).toHaveBeenCalledOnce();
+      const [event] = emitMessageSent.mock.calls[0];
+      expect(event).toMatchObject({ success: false, outcome, messageId });
+      expect(event.receipt).toEqual(
+        "receipt" in deliveryResult ? deliveryResult.receipt : undefined,
+      );
+    },
+  );
+
   it("preserves the visible partial error over other finalization and dispatch failures", async () => {
     const { promise: firstFinalization, reject: rejectFirst } = createDeferred<never>();
     const { promise: secondFinalization, reject: rejectSecond } = createDeferred<never>();

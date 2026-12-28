@@ -62,6 +62,7 @@ export function createQueuedDeliveryOwner(
   let custody: "held" | "released" = "held";
   const owner = {
     queueId: params.queueId,
+    attemptNumber: 1,
     stateDir: context?.stateDir ?? params.stateDir,
     claimId: params.expectedPlatformSendAttemptId,
     signal: params.signal,

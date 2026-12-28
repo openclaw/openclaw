@@ -132,6 +132,7 @@ export async function deliverReplies(params: {
   metadata?: MessageMetadata;
   messageSentHookTarget?: string;
   sessionKeyForInternalHooks?: string;
+  runId?: string;
   isGroup?: boolean;
   groupId?: string;
   deferMessageSentHooks?: true;
@@ -226,6 +227,10 @@ export async function deliverReplies(params: {
       }
       emitSlackMessageSentHooks({
         sessionKeyForInternalHooks,
+        runId: deliverySession ? deliverySession.runId : params.runId,
+        receipt: acceptedResults.length
+          ? createAcceptedChannelDeliveryResult({ results: acceptedResults }).receipt
+          : undefined,
         to: params.messageSentHookTarget ?? params.target,
         accountId: params.accountId,
         content,
@@ -355,6 +360,7 @@ export async function deliverSlackSlashReplies(params: {
   messageSentHookTarget?: string;
   accountId?: string;
   sessionKeyForInternalHooks?: string;
+  runId?: string;
   isGroup?: boolean;
   groupId?: string;
   responseBudget?: SlackResponseUrlBudget;
@@ -500,16 +506,23 @@ export async function deliverSlackSlashReplies(params: {
       ...(message.blocks ? { blocks: message.blocks } : {}),
       ...(message.mrkdwn === false ? { mrkdwn: false as const } : {}),
     });
-  const emitDelivery = (delivery: SlashReplyDelivery, success: boolean, error?: unknown) => {
+  const emitDelivery = (
+    delivery: SlashReplyDelivery,
+    success: boolean,
+    error?: unknown,
+    visibleReplySent = false,
+  ) => {
     if (!params.messageSentHookTarget) {
       return;
     }
     emitSlackMessageSentHooks({
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
+      runId: params.runId,
       to: params.messageSentHookTarget,
       accountId: params.accountId,
       content: delivery.hookContent,
       success,
+      visibleReplySent,
       ...(success ? {} : { error: formatErrorMessage(error) }),
       isGroup: params.isGroup,
       groupId: params.groupId,
@@ -614,7 +627,7 @@ export async function deliverSlackSlashReplies(params: {
             visibleReplySent: true,
           })
         : error;
-      emitDelivery(delivery, false, deliveryError);
+      emitDelivery(delivery, false, deliveryError, visibleReplySent);
       params.onReplySettled?.({
         replyIndex: delivery.replyIndex,
         visibleReplySent,

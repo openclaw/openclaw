@@ -585,6 +585,9 @@ describe("restart sentinel notice recovery", () => {
     "settles restart notice %s delivery before publishing terminal hooks",
     async (outcome) => {
       const queueId = await enqueueNotice();
+      if (outcome === "sent") {
+        await queue.reserveDeliveryAttempt(queueId, 2);
+      }
       const statusesAtHook: Array<string | undefined> = [];
       hooks.runMessageSent.mockImplementationOnce(async () => {
         statusesAtHook.push(queueStatus(queueId));
@@ -619,6 +622,13 @@ describe("restart sentinel notice recovery", () => {
       if (outcome === "sent") {
         await vi.waitFor(() => expect(hooks.runMessageSent).toHaveBeenCalledOnce());
         expect(statusesAtHook).toEqual(["completed"]);
+        expect(hooks.runMessageSent).toHaveBeenCalledWith(
+          expect.objectContaining({ deliveryId: queueId, attemptNumber: 2, messageId: "notice-1" }),
+          expect.any(Object),
+        );
+        for (const value of hooks.runMessageSent.mock.calls[0]) {
+          expect(value).not.toHaveProperty("runId");
+        }
       }
     },
   );

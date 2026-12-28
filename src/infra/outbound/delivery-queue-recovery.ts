@@ -151,8 +151,12 @@ type EntryRecoveryOptions = RecoveryOptions & {
 function emitRecoveredMessageSentEvents(
   entry: QueuedDelivery,
   events: readonly MessageSentEvent[],
+  attemptNumber = Math.max(1, resolveDeliveryQueueAttemptCount(entry)),
 ): void {
-  const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE);
+  const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE, {
+    deliveryId: entry.id,
+    attemptNumber,
+  });
   for (const event of events) {
     emitMessageSent(event);
   }
@@ -208,11 +212,17 @@ function emitRecoveredTerminalEvents(
             success: false,
             content,
             error: outcome.error,
+            failureStage: "unknown",
           }
         );
       }
       const messageId = messageIds[index];
-      const event: MessageSentEvent = { success: true, content };
+      const event: MessageSentEvent = {
+        success: true,
+        content,
+        results: [outcome.result],
+        receiptScope: preparedEntries.length === 1 ? "payload" : "batch",
+      };
       if (messageId) {
         event.messageId = messageId;
       }
@@ -676,6 +686,7 @@ async function drainQueuedEntry(
     emitRecoveredMessageSentEvents(
       entry,
       messageSentEvents.map(({ event }) => event),
+      reservation.attemptCount,
     );
     if (deliveredResults.length > 0) {
       await runOutboundDeliveryCommitHooks(deliveredResults);

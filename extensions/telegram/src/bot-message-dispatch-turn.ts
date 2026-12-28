@@ -289,6 +289,9 @@ function createTelegramDispatchReplyOptions(
   return {
     hasRepliedRef,
     onRestartResumeSaved: turn.onRestartResumeSaved,
+    onAgentRunStart: (runId) => {
+      turn.transcriptMirrorRunId = runId;
+    },
     onPreparedAgentRunStart: ({ runId, transcriptStart }) => {
       turn.transcriptMirrorRunId = runId;
       turn.restartResumeTarget = transcriptStart;

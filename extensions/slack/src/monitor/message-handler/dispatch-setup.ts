@@ -58,7 +58,12 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
 
   const messageSentHookTarget =
     prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? prepared.replyTarget;
-  const messageSentHookContext = {
+  const messageSentHookContext: {
+    sessionKeyForInternalHooks: string;
+    isGroup: boolean;
+    groupId?: string;
+    runId?: string;
+  } = {
     sessionKeyForInternalHooks: prepared.ctxPayload.SessionKey ?? route.sessionKey,
     isGroup: prepared.isRoomish,
     groupId: prepared.isRoomish ? message.channel : undefined,

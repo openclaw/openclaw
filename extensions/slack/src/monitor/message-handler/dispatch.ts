@@ -165,6 +165,7 @@ async function dispatchSlackMessageWithSetup(
     incomingPayload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo,
   ): Promise<LivePreviewDeliveryResult> => {
+    messageSentHookContext.runId = info.runId;
     let payload =
       setup.replyDeliveryMode === "first"
         ? stripImplicitReplyToId(incomingPayload)
@@ -423,6 +424,12 @@ async function dispatchSlackMessageWithSetup(
       record: prepared.turn.record,
       botLoopProtection: resolveSlackBotLoopProtection(prepared),
       replyOptions: {
+        onAgentRunStart: (runId) => {
+          messageSentHookContext.runId = runId;
+        },
+        onPreparedAgentRunStart: ({ runId }) => {
+          messageSentHookContext.runId = runId;
+        },
         onVisibleWorkSessions: progress.onVisibleWorkSessions,
         groupThreadReplyFormatter: formatSlackGroupThreadReply,
         queuedDeliveryCorrelations: [

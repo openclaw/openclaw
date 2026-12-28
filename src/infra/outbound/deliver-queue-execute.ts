@@ -104,7 +104,18 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   };
   const messageSentEvents: MessageSentEvent[] = [];
   const { emitMessageSent, hasMessageSentHooks, sessionKeyForInternalHooks } =
-    createOutboundMessageSentEmitter(params, OUTBOUND_DELIVERY_LOG_SCOPE);
+    createOutboundMessageSentEmitter(
+      params,
+      OUTBOUND_DELIVERY_LOG_SCOPE,
+      queueId
+        ? {
+            deliveryId: queueId,
+            get attemptNumber() {
+              return params.deliveryQueueOwner?.attemptNumber ?? 1;
+            },
+          }
+        : undefined,
+    );
   if (hasMessageSentHooks && params.session?.agentId && !sessionKeyForInternalHooks) {
     log.warn(
       `${OUTBOUND_DELIVERY_LOG_SCOPE}: session.agentId present without session key; internal message:sent hook will be skipped`,

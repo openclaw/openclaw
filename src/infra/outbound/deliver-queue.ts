@@ -10,6 +10,7 @@ import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
+import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
@@ -290,13 +291,14 @@ async function runOutboundDeliveryWithQueue(
         accountId: params.accountId,
         sessionKeyForInternalHooks: params.session?.key,
         isGroup: params.session?.conversationType === "group",
-        runId: params.replyPayloadSendingHook?.runId,
+        runId: params.runId ?? params.replyPayloadSendingHook?.runId,
         logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
       });
       for (const payload of params.payloads) {
         const summary = buildPayloadSummary(payload);
         emitMessageSent({
           success: false,
+          failureStage: "queue",
           content: summary.hookContent ?? summary.text,
           error: formatErrorMessage(error),
         });
@@ -573,6 +575,9 @@ async function runOutboundDeliveryWithQueue(
           throw new Error(`Delivery platform claim was lost: ${queueId}`);
         }
         claimedDeliveryParams = restoreQueuedDeliveryCustody(deliveryParams, queuedEntry);
+        if (queueOwner) {
+          queueOwner.attemptNumber = resolveDeliveryQueueAttemptCount(queuedEntry) + 1;
+        }
         maxAttempts = resolveMaxRetries(queuedEntry);
       }
       if (claimedDeliveryParams.retryAmbiguousFinalText !== true) {
@@ -614,6 +619,9 @@ async function runOutboundDeliveryWithQueue(
         );
         if (reservation.status === "exhausted") {
           throw new Error("delivery retry budget exhausted");
+        }
+        if (queueOwner) {
+          queueOwner.attemptNumber = reservation.attemptCount;
         }
       };
       const outcomes: OutboundPayloadDeliveryOutcome[] = [];
