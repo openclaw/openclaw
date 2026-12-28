@@ -491,7 +491,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
     }
 
-    const defaults = getSessionDefaults(cfg, undefined, { allowPluginNormalization: false });
+    const defaults = getSessionDefaults(cfg, undefined, {
+      agentId: sessionAgentId,
+      allowPluginNormalization: false,
+    });
     const projection = await this.sessionProjection;
     const target = {
       key: canonicalKey,

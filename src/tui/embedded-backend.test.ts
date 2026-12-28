@@ -108,7 +108,7 @@ const buildGatewaySessionRowMock = vi.fn(
     thinkingLevel: params.entry?.thinkingLevel,
   }),
 );
-const getSessionDefaultsMock = vi.fn(() => ({
+const getSessionDefaultsMock = vi.fn((..._args: unknown[]) => ({
   modelProvider: null,
   model: null,
   contextTokens: null,
@@ -336,7 +336,7 @@ vi.mock("../gateway/session-utils-store-worker.js", () => ({
 
 // mock-isolation: Embedded-backend tests supply defaults and model facts without loading Gateway storage.
 vi.mock("../gateway/session-utils.js", () => ({
-  getSessionDefaults: () => getSessionDefaultsMock(),
+  getSessionDefaults: (...args: unknown[]) => getSessionDefaultsMock(...args),
   listAgentsForGateway: () => [],
   resolveCanonicalGatewaySessionStoreKey: ({ key }: { key: string }) => ({
     primaryKey: key,
@@ -1227,6 +1227,11 @@ describe("EmbeddedTuiBackend", () => {
         ...(input.agentId ? { agentId: input.agentId } : {}),
         includeStoreChildEntries: true,
       });
+      expect(getSessionDefaultsMock).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        expect.objectContaining({ agentId: owner }),
+      );
       expect(readChatHistoryPageMock).toHaveBeenCalledWith(
         expect.objectContaining({ canonicalKey: "global", sessionAgentId: owner, entry }),
       );
