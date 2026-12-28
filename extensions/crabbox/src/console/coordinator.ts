@@ -678,7 +678,6 @@ async function readBoundedBody(
       const room = Math.max(0, limitBytes - kept);
       if (room > 0) {
         text += decoder.decode(value.subarray(0, room), { stream: true });
-        kept += room;
       }
       droppedBytes += value.byteLength - room;
       await reader.cancel();
