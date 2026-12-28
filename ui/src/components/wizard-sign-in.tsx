@@ -54,7 +54,7 @@ function ProviderBadge(props: {
       ]}
     >
       <Show when={props.waiting}>
-        <span class="wizard-sign-in__ring" aria-hidden="true" />
+        <span class="spinner-art wizard-sign-in__ring" aria-hidden="true" />
       </Show>
       {props.icon ?? (
         <Show
