@@ -310,7 +310,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
   }
   for (const { entry, path: entryPath } of accounts) {
     const allowed = entry.dmPolicy === "allowlist" ? entry.allowFrom : undefined;
-    if (Array.isArray(allowed) && allowed.join() === APPROVALS_DISABLED_SENTINEL) {
+    if (Array.isArray(allowed) && allowed.join(",") === APPROVALS_DISABLED_SENTINEL) {
       const text = `Nobody can message the QQ bot: ${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers. They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
