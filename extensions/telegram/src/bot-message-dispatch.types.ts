@@ -28,7 +28,6 @@ import type {
   LaneName,
   LaneTextDeliverer,
 } from "./lane-delivery-text-deliverer.js";
-import type { WithheldAnswer } from "./model-reasoning-compat.js";
 import type { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
 
 export type DispatchTelegramMessageParams = {
@@ -182,17 +181,8 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     hadErrorReplyFailureOrSkip: boolean;
     finalHandoff?: "progress-continuation" | "delivery-queue";
     dispatchError?: unknown;
-    /**
-     * The selected model opts in to emitting reasoning inside the OpenAI-compatible
-     * content stream (compat.emitsReasoningInContent). Answer-lane content previews
-     * are suppressed for such models and delivered text is stripped of tagged
-     * reasoning sections; resolved from onModelSelected, never from session state.
-     */
+    /** The selected model's compat flag, set from onModelSelected, never from session state. */
     emitsReasoningInContent: boolean;
-    /**
-     * The same flag per group-thread delivery session. Parallel participants share
-     * this turn but select their own models, so none may set another's flag.
-     */
+    /** Per group-thread session: parallel participants share this turn but select their own models. */
     emitsReasoningInContentBySession?: Map<string, boolean>;
-    withheldAnswerBySession?: Map<string, WithheldAnswer>;
   };

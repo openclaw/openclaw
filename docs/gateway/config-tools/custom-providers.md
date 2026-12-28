@@ -209,10 +209,10 @@ Some OpenAI-compatible servers put a model's reasoning in the normal reply text,
 
 It changes only what Telegram shows for that model:
 
-- No live preview of the answer, and no separate text blocks with block streaming. You see the reply when it is finished.
+- No live preview of the answer, no text blocks with block streaming, and no notes from the model before tool calls. You see the reply when it is finished.
 - Reasoning between tags such as `<think>` and `</think>` is removed from the final reply. If the model wrote only reasoning, you may get a notice that no answer was returned.
 - Files sent before the final reply arrive without a caption, and automatic speech does not read text that contained reasoning.
-- If the final reply has only buttons, the last text the model wrote is shown above them.
+- If the final reply has only buttons, they appear under "Choose an option."
 
 It cannot hide reasoning without tags in the final reply, or reasoning that ends with a lone `</think>` and no answer after it. Other channels are not affected.
 

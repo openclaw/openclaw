@@ -133,13 +133,11 @@ it.each([
   {
     name: "a text-only block",
     block: { text: heldBlockText },
-    // The channel receives the block on its own and decides whether it shows.
     sentBlock: { text: heldBlockText, kind: "block" },
   },
   {
     name: "the text of a media-bearing block",
     block: { text: heldBlockText, mediaUrl: heldBlockMedia },
-    // The attachment still goes, without the held text as its caption.
     sentBlock: { text: undefined, mediaUrl: heldBlockMedia, kind: "block" },
   },
 ])(
@@ -165,7 +163,6 @@ it.each([
     });
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
-    // The caption and its speech read only the final's own text.
     expect(delivered).toEqual([
       sentBlock,
       { text: "The actual reply.", mediaUrl: "https://example.com/tts-synth.opus", kind: "final" },

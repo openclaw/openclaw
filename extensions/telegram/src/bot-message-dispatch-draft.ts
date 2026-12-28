@@ -16,11 +16,7 @@ import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import type { DraftLaneState, LaneName } from "./lane-delivery-text-deliverer.js";
-import {
-  clearWithheldAnswer,
-  recordWithheldAnswer,
-  turnEmitsReasoningInContent,
-} from "./model-reasoning-compat.js";
+import { turnEmitsReasoningInContent } from "./model-reasoning-compat.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { splitTelegramReasoningText } from "./reasoning-lane-coordinator.js";
 import { buildTelegramRichMarkdownPlan, TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
@@ -349,11 +345,8 @@ export async function ingestDraftLaneSegments(
     if (!stream) {
       return;
     }
-    // Models flagged emitsReasoningInContent cannot be told reasoning from reply
-    // inside a content delta. Buffer the whole stream and skip the answer preview;
-    // the final delivery carries the actual reply.
+    // A flagged model's content delta can be reasoning; only the final carries the reply.
     if (turnEmitsReasoningInContent(turn)) {
-      recordWithheldAnswer(turn, update, "partial");
       return;
     }
     const rotationPending =
@@ -525,7 +518,6 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
     turn.answerLane.stream = turn.createAnswerStream();
   }
   turn.finalHandoff = undefined;
-  clearWithheldAnswer(turn);
   for (const lane of [turn.answerLane, turn.reasoningLane]) {
     if (!lane.stream) {
       continue;

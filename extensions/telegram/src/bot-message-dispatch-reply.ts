@@ -73,9 +73,7 @@ import {
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { applyTextToPayload, markTelegramDroppedControlFallback } from "./interactive-fallback.js";
 import {
-  recordWithheldAnswer,
   stripFlaggedModelReasoning,
-  takeWithheldAnswer,
   turnEmitsReasoningInContent,
 } from "./model-reasoning-compat.js";
 import { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
@@ -313,20 +311,15 @@ async function deliverReplyWithNormalization(
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
     );
   }
-  // Any answer final ends the held-back text, so a later final cannot repeat it.
-  const withheldAnswer =
-    info.kind === "final" &&
-    payload.isError !== true &&
-    payload.isReasoning !== true &&
-    payload.isStatusNotice !== true
-      ? takeWithheldAnswer(turn)
-      : undefined;
+  const emitsReasoningInContent = turnEmitsReasoningInContent(turn);
+  // Only an answer already on screen goes above buttons. A flagged model's never is, and
+  // anything on screen then came from another model.
   if (
     info.kind === "final" &&
-    (withheldAnswer !== undefined ||
-      (!turn.previewLifecycle.finalDelivered &&
-        !turn.answerLane.finalized &&
-        !turn.activeAnswerDraftIsToolProgressOnly)) &&
+    !emitsReasoningInContent &&
+    !turn.previewLifecycle.finalDelivered &&
+    !turn.answerLane.finalized &&
+    !turn.activeAnswerDraftIsToolProgressOnly &&
     (!payload.text?.trim() || payload.presentationTextMode === "fallback") &&
     !(payload.interactive || payload.presentation?.title) &&
     (payload.presentation?.blocks ?? []).every(isMessagePresentationInteractiveBlock) &&
@@ -334,14 +327,10 @@ async function deliverReplyWithNormalization(
     resolvePayloadTelegramControls(turn, payload).buttons
   ) {
     await turn.answerLane.stream?.flush();
-    let text =
+    const text =
       turn.streamMode === "progress" || turn.answerLane.stream?.messageId() === undefined
         ? turn.activeAnswerBlockDelivery?.text
         : turn.answerLane.lastPartialText;
-    if (withheldAnswer !== undefined) {
-      heading = info.participant && formatTelegramGroupThreadReply("", info.participant);
-      text = `${heading ?? ""}${withheldAnswer}`;
-    }
     if (text) {
       payload = copyReplyPayloadMetadata(payload, {
         ...payload,
@@ -367,10 +356,8 @@ async function deliverReplyWithNormalization(
   const controls = resolvePayloadTelegramControls(turn, deduped);
   let effectivePayload = controls.payload;
   let strippedFinalToEmpty = false;
-  const emitsReasoningInContent = turnEmitsReasoningInContent(turn);
-  // Models flagged emitsReasoningInContent can carry tagged reasoning sections
-  // inside delivered text. Strip them before any delivery decision so a final
-  // whose text reduces to nothing settles as silent instead of leaking the tags.
+  let heldBlockText = false;
+  // Strip before any delivery decision, so a final that held only reasoning settles as silent.
   if (
     emitsReasoningInContent &&
     (info.kind === "final" || info.kind === "block") &&
@@ -378,23 +365,11 @@ async function deliverReplyWithNormalization(
     effectivePayload.channelData?.askUser === undefined &&
     effectivePayload.interactive === undefined
   ) {
-    if (
-      info.kind === "block" &&
-      controls.buttons === undefined &&
-      payload.isReasoning !== true &&
-      payload.isStatusNotice !== true &&
-      payload.isCompactionNotice !== true &&
-      payload.presentation === undefined &&
-      payload.channelData?.execApproval === undefined
-    ) {
-      // The block's text stays hidden below, but a final with only buttons needs it.
-      recordWithheldAnswer(turn, incomingPayload, "block", info.assistantMessageIndex);
-    }
-    ({ payload: effectivePayload, strippedFinalToEmpty } = stripFlaggedModelReasoning(
-      effectivePayload,
-      info.kind,
-      heading,
-    ));
+    ({
+      payload: effectivePayload,
+      strippedFinalToEmpty,
+      heldBlockText,
+    } = stripFlaggedModelReasoning(effectivePayload, info.kind, heading));
   }
   const onMediaAccepted =
     info.kind === "block"
@@ -429,8 +404,7 @@ async function deliverReplyWithNormalization(
     !asOptionalRecord(telegramData?.reaction)?.emoji &&
     effectivePayload.presentation === undefined
   ) {
-    // The final held only reasoning. Record it as an intentional suppression, as a
-    // silent final is, so the turn settles silent rather than as an empty failure.
+    // Recorded as an intentional suppression, so the turn doesn't settle as an empty failure.
     // A drained buffered answer keeps its delivery.
     await flushBufferedFinalAnswer(turn);
     turn.previewLifecycle.observeSuppression();
@@ -469,10 +443,8 @@ async function deliverReplyWithNormalization(
     effectivePayload.isCompactionNotice !== true &&
     effectivePayload.isStatusNotice !== true
   ) {
-    // Untagged reasoning in a flagged model's text block reads like an answer, as it
-    // does in the partial preview. Report the block not visible and hold nothing:
-    // core then delivers the final, which carries the reply, and a silent final
-    // leaves no standalone block message behind.
+    // The block can be untagged reasoning. Report it not visible, so core still delivers the
+    // final's text.
     dropQueuedAnswerBlockRotation(turn, payload, info.assistantMessageIndex);
     return toTelegramReplyDeliveryResult(turn, false);
   }
@@ -700,7 +672,7 @@ async function deliverReplyWithNormalization(
     }
     return toTelegramReplyDeliveryResult(
       turn,
-      result.deliveryResult.visibleReplySent,
+      result.deliveryResult.visibleReplySent && !heldBlockText,
       undefined,
       info.kind === "final" && segment.lane === "answer" ? result.deliveryResult : undefined,
     );
@@ -733,6 +705,10 @@ async function deliverReplyWithNormalization(
   });
   if (info.kind === "final") {
     await observeFinalDelivery(turn, deliveryResult, effectivePayload.isError === true);
+  }
+  if (heldBlockText && deliveryResult.visibleReplySent) {
+    // Reported visible, core would drop the final's text as already sent.
+    return toTelegramReplyDeliveryResult(turn, false);
   }
   return toTelegramReplyDeliveryResult(
     turn,

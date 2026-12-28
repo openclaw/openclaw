@@ -132,8 +132,6 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
       rejectsChange((c) => {
         c.models!.providers!.openai!.models[0]!.compat!.supportsStore = false;
       });
-      // Channel delivery metadata leaves the request transport unchanged, and
-      // does not hide a real transport override authored beside it.
       for (const emitsReasoningInContent of [false, true]) {
         const delivery = structuredClone(cfg);
         delivery.models!.providers!.openai!.models[0]!.compat = { emitsReasoningInContent };

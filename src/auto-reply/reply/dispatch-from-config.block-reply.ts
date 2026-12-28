@@ -79,8 +79,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      // A channel that cannot trust block text as answer text keeps it out of the final's
-      // caption and speech; the block then delivers on its own, where the channel decides.
+      // A channel that cannot trust block text keeps it out of the final's caption and speech.
       const joinsFinalReply =
         contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
       const deferThisBlock = deferFinalTtsText && joinsFinalReply;

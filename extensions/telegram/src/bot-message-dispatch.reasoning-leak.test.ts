@@ -23,10 +23,6 @@ function row(id: string, compat?: ModelDefinitionConfig["compat"]): ModelDefinit
   };
 }
 
-// Incident regression: a provider/model that emits its own reasoning into the
-// OpenAI-compatible content stream (compat.emitsReasoningInContent) must not leak
-// that reasoning into the visible Telegram lane, and a silent final must leave no
-// orphaned artifacts behind.
 describe("Telegram reasoning-in-content leak cleanup", () => {
   const http = createTelegramDispatchHttpFixture();
   const { dispatchProgressTurn } = http;
@@ -69,16 +65,12 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
   it("leaves no visible artifact when a flagged model's reasoning streams into a silent turn", async () => {
     const leaked = "Leaked chain-of-thought that must never reach Telegram. ";
     await produce(async ({ dispatcher, replyOptions }) => {
-      // Failover selects the flagged provider/model mid-turn.
       selectModel(replyOptions, "leaky");
-      // The flagged endpoint streams reasoning into the content lane.
       await replyOptions?.onPartialReply?.({ text: leaked });
-      // The model produced no user-facing reply; the final settles silently.
       dispatcher.sendFinalReply(silentFinal());
       const counts = dispatcher.getQueuedCounts();
       return { queuedFinal: counts.final > 0, counts };
     });
-    // Nothing leaked and nothing was delivered: zero visible artifacts.
     expect(http.texts()).toEqual([]);
     expect(sentAnyContaining("Leaked chain-of-thought")).toBe(false);
   });
@@ -101,7 +93,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
           selectModel(replyOptions, model);
           // Core reads this before folding block text into a captioned final and its speech.
           joinsFinalReply = replyOptions?.blockRepliesJoinFinalReply?.();
-          // Untagged reasoning arrives as an ordinary block; no tag marks it.
           dispatcher.sendBlockReply({ text: untagged });
           await dispatcher.waitForIdle();
           dispatcher.sendFinalReply(answer ? { text: answer } : silentFinal());
@@ -192,8 +183,14 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
             mediaUrl: attachment,
             trustedLocalMedia: true,
           });
-          await dispatcher.waitForIdle();
-          dispatcher.sendFinalReply({ text: "The actual reply." });
+          // Core drops the final's text when it counts the block, which held it, as delivered.
+          const receipt = await dispatcher.waitForIdle();
+          expect(receipt?.anyVisibleDelivered).toBe(model === "well-behaved");
+          dispatcher.sendFinalReply({
+            text: "The actual reply.",
+            mediaUrl: attachment,
+            trustedLocalMedia: true,
+          });
           const counts = dispatcher.getQueuedCounts();
           return { queuedFinal: counts.final > 0, counts };
         },
@@ -276,85 +273,89 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       blocks: [{ type: "buttons" as const, buttons: [{ label: "Short", url: shortUrl }] }],
     },
   });
-  const question = "The report is ready. Which version should I send?";
 
   it.each([
-    { name: "a partial", source: "partial", texts: [question], expected: question },
-    { name: "a block", source: "block", texts: [question], expected: question },
-    {
-      name: "a block after its reasoning",
-      source: "block",
-      texts: ["Untagged first block.", `<think>Private.</think>${question}`],
-      expected: question,
-    },
-    {
-      name: "a partial with unclosed reasoning",
-      source: "partial",
-      texts: ["<think>Private and unfinished."],
-      expected: "Choose an option.",
-    },
-    {
-      name: "a partial before a tool call",
-      source: "partial",
-      texts: ["Private plan for the tool."],
-      tool: true,
-      expected: "Choose an option.",
-    },
-  ] as const)(
-    "puts a flagged model's held-back answer above a buttons-only final ($name)",
-    async (testCase) => {
-      const { source, texts, expected } = testCase;
+    { name: "a partial", partials: ["Private plan."], blocks: [] },
+    // With block streaming, core sends untagged reasoning as blocks of the same message.
+    { name: "blocks", partials: [], blocks: ["Private plan.", "Private rest."] },
+  ])(
+    "never puts a flagged model's unseen text above a buttons-only final ($name)",
+    async ({ partials, blocks }) => {
       await produce(
         async ({ dispatcher, replyOptions }) => {
           selectModel(replyOptions, "leaky");
-          for (const text of texts) {
-            if (source === "partial") {
-              await replyOptions?.onPartialReply?.({ text });
-            } else {
-              dispatcher.sendBlockReply({ text });
-              await dispatcher.waitForIdle();
-            }
+          for (const text of partials) {
+            await replyOptions?.onPartialReply?.({ text });
           }
-          if ("tool" in testCase) {
-            await replyOptions?.onToolStart?.({ name: "exec", phase: "start" });
+          for (const text of blocks) {
+            dispatcher.sendBlockReply(
+              setReplyPayloadMetadata({ text }, { assistantMessageIndex: 0 }),
+            );
           }
-          // The text stays hidden until the final asks for it.
-          expect(messageCalls()).toEqual([]);
+          await dispatcher.waitForIdle();
           dispatcher.sendFinalReply(buttonsOnly());
           const counts = dispatcher.getQueuedCounts();
           return { queuedFinal: counts.final > 0, counts };
         },
-        source === "block"
+        blocks.length > 0
           ? { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } }
           : {},
       );
-      expect(http.texts()).toEqual([expected]);
+      expect(http.texts()).toEqual(["Choose an option."]);
       expect(JSON.stringify([...http.visibleMarkup.values()])).toContain(shortUrl);
       expect(sentAnyContaining("Private")).toBe(false);
     },
   );
 
-  it("gives each parallel participant's buttons its own held-back answer", async () => {
-    const { cfg, context } = createParticipantTurn();
-    const recorded = { alice: createDeferred<void>(), bob: createDeferred<void>() };
-    await produce(
-      async ({ ctx, dispatcher, replyOptions }) => {
-        const name = ctx.AgentId === "alice" ? "alice" : "bob";
-        selectModel(replyOptions, "leaky");
-        dispatcher.sendBlockReply({ text: `Which file for ${name}?` });
-        await dispatcher.waitForIdle();
-        recorded[name].resolve();
-        await Promise.all([recorded.alice.promise, recorded.bob.promise]);
-        dispatcher.sendFinalReply(buttonsOnly());
-        const counts = dispatcher.getQueuedCounts();
-        return { queuedFinal: counts.final > 0, counts };
-      },
-      { cfg, context, telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
-    );
-    expect(sentAnyContaining("Which file for alice?")).toBe(true);
-    expect(sentAnyContaining("Which file for bob?")).toBe(true);
-    expect(sentAnyContaining("Choose an option.")).toBe(false);
+  it("does not keep a failed model's preview above a flagged fallback's buttons", async () => {
+    const preview = "Partial answer from the model that failed.";
+    await produce(async ({ dispatcher, replyOptions }) => {
+      selectModel(replyOptions, "well-behaved");
+      await replyOptions?.onPartialReply?.({ text: preview });
+      await http.waitForContaining(preview, "sendMessage");
+      selectModel(replyOptions, "leaky");
+      dispatcher.sendFinalReply(buttonsOnly());
+      const counts = dispatcher.getQueuedCounts();
+      return { queuedFinal: counts.final > 0, counts };
+    });
+    expect(http.texts()).toEqual(["Choose an option."]);
   });
+
+  it.each([
+    { model: "leaky", mode: "progress" },
+    { model: "leaky", mode: "partial" },
+    { model: "well-behaved", mode: "progress" },
+    { model: "well-behaved", mode: "partial" },
+  ] as const)(
+    "shows the text before a tool call only for a well-behaved model ($model, $mode)",
+    async ({ model, mode }) => {
+      const note = "I should look at the private file first.";
+      await dispatchProgressTurn(
+        async (options) => {
+          selectModel(options, model);
+          // Core turns the text a model writes before a tool call into this event.
+          await options?.onItemEvent?.({
+            kind: "preamble",
+            itemId: "preamble",
+            phase: "end",
+            progressText: note,
+          });
+          await http.emitToolStart(options, { name: "exec", toolCallId: "first", phase: "start" });
+          await options?.onToolResult?.({ text: "Exec" });
+          await vi.advanceTimersByTimeAsync(2_000);
+        },
+        {
+          mode,
+          toolProgress: true,
+          telegramCfg: { streaming: { mode } },
+          cfg: { ...flaggedCfg, agents: { defaults: { verboseDefault: "on" } } },
+          finalReply: { text: "Done." },
+        },
+      );
+      expect(http.texts()).toContain("Done.");
+      expect(sentAnyContaining(note)).toBe(model === "well-behaved");
+    },
+  );
 
   it.each([
     { text: "<think>private</think>", visible: [] },
@@ -386,7 +387,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       },
       { cfg, context },
     );
-    // Bob's reply carries his heading; Alice's name alone is not a reply.
     expect(http.texts().filter((text) => text.includes("alice"))).toEqual([]);
     expect(sentAnyContaining("bob reply.")).toBe(true);
     expect(sentAnyContaining("private reasoning")).toBe(false);
@@ -413,7 +413,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
         await replyOptions?.onPartialReply?.({ text: streamed });
         await http.waitForContaining("Primary model preview", "sendMessage");
         previewId = [...http.visibleMessages.keys()][0];
-        // Failover hands the turn to the flagged model, whose final is reasoning only.
         selectModel(replyOptions, "leaky");
         dispatcher.sendFinalReply({ text: "<think>private reasoning</think>" });
         const counts = dispatcher.getQueuedCounts();
@@ -459,7 +458,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       const counts = dispatcher.getQueuedCounts();
       return { queuedFinal: counts.final > 0, counts };
     });
-    // Well-behaved models keep previewing the streamed answer (streaming unchanged).
     expect(sentAnyContaining("Normal streamed answer")).toBe(true);
     expect(http.texts()).toContain(final);
   });
