@@ -456,23 +456,13 @@ $remotes
 EOF
       ;;
     objects) GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec "$git" "$@" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null ;;
-    missing_blobs|prefetch_blobs)
-      # Older Git tries to fetch absent roots even in cat-file --batch-check.
-      # Inspect explicit roots only, without expanding a tree or following history.
-      present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-list --objects --no-walk --ignore-missing --missing=print --filter=tree:0 --no-object-names --stdin 2>/dev/null <<EOF
+    missing_blobs)
+      # Unlike cat-file on older Git, missing=print never hydrates these blob roots.
+      present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-list --objects --no-walk --ignore-missing --missing=print --stdin 2>/dev/null <<EOF
 $missing
 EOF
       ) || return 1
-      if [ "$query" = prefetch_blobs ] && [ -n "$present" ]; then
-        # A hook can install a new pack mid-command. Only omit confirmed local blobs.
-        checked=$(printf '%s\\n' "$present" | query_repository objects "$@") || return 1
-        expected=$(printf '%s\\n' "$present" | LC_ALL=C command -p awk '{ print $0, "blob" }') || return 1
-        [ "$checked" = "$expected" ] || return 1
-      fi
-      # Hooks use system tools. History batching also runs in shells without command -p.
-      set -- awk
-      [ "$query" != prefetch_blobs ] || set -- command -p awk
-      printf '%s\\n--\\n%s\\n' "$present" "$missing" | LC_ALL=C "$@" '
+      printf '%s\\n--\\n%s\\n' "$present" "$missing" | awk '
         $0 == "--" { candidates=1; next }
         candidates { if (!seen[$1]) print $1; next }
         { seen[$1]=1 }
@@ -902,13 +892,26 @@ is_lazy_blob_fetch() {
 }
 filter_local_prefetch() {
   [ "\${#chunk}" -le 131072 ] || return 1
-  missing=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
-    NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
-    { print }
+  format=$("$git" rev-parse --show-object-format 2>/dev/null) || return 1
+  case $format in sha1) width=40 ;; sha256) width=64 ;; *) return 1 ;; esac
+  probes=$(printf '%s' "$chunk" | LC_ALL=C command -p awk -v width="$width" '
+    NR > 2048 || length($0) != width || /[^0-9a-f]/ { exit 1 }
+    { print "--disambiguate=" $0 }
   ') || return 1
-  [ -n "$missing" ] || return 1
-  global_count=0
-  GIT_NO_REPLACE_OBJECTS=1 query_repository prefetch_blobs
+  [ -n "$probes" ] || return 1
+  # Full hex IDs make these separate arguments exact index lookups. Older Git
+  # tries to fetch missing cat-file inputs and rev-list can expand a tree.
+  present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" rev-parse $probes 2>/dev/null) || return 1
+  if [ -n "$present" ]; then
+    checked=$(printf '%s\\n' "$present" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
+    expected=$(printf '%s\\n' "$present" | LC_ALL=C command -p awk '{ print $0, "blob" }') || return 1
+    [ "$checked" = "$expected" ] || return 1
+  fi
+  printf '%s\\n--\\n%s' "$present" "$chunk" | LC_ALL=C command -p awk '
+    $0 == "--" { checking=1; next }
+    checking { if (!seen[$0]) print; next }
+    { seen[$0]=1 }
+  '
 }
 handle_prefetch_git() {
   common=$GIT_EXEC_PATH/.common-$PPID

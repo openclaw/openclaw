@@ -757,7 +757,10 @@ ${missing ? `git update-index --add --cacheinfo 100644,${missing},cold.txt` : ""
       if (missing) {
         expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
       }
-      expect(await fs.readFile(trace, "utf8")).not.toContain("--exclude-promisor-objects");
+      const events = await fs.readFile(trace, "utf8");
+      expect(events).not.toContain("--exclude-promisor-objects");
+      // Even with --no-walk, rev-list expands an explicit tree before type checking.
+      expect(events).not.toMatch(/"rev-list",[^\n]*"--objects"[^\n]*"--no-walk"/u);
     }),
 );
 
