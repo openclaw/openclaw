@@ -40,7 +40,6 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
   return chatType === "group" || chatType === "channel";
 }
 
-// Model names can reveal private provider and deployment aliases, so an unknown chat type gets none.
 export function resolveAudienceFailureModels(
   facts: ReturnType<typeof resolveReplyFailoverFacts>,
   ctx: ExternalFailureConversationContext,

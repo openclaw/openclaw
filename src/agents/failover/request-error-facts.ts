@@ -8,6 +8,7 @@ import {
   captureApiRejection,
   extractErrorHttpStatus,
   formatTransportErrorCopy,
+  isKnownTransportErrorCode,
   isPublicProviderFailureCode,
 } from "../../shared/assistant-error-format.js";
 import { modelKey } from "../../shared/model-key.js";
@@ -20,6 +21,7 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import type { FallbackAttemptRecord } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
@@ -41,31 +43,26 @@ function resolveTransportFacts(
   return { status, reason, transportCopy };
 }
 
-// With fallbacks or several providers configured, the connection copy alone does not say which
-// service is down. A fallback summary carries the last attempt's model while its message joins
-// every attempt's error, so name only the models whose own attempt matches the displayed copy.
-// A status in the diagnostic text is a real response, unlike the 408 the timeout reason implies.
 function resolveConnectionFailureModels(
   error: unknown,
-  described: { provider?: string; model?: string },
+  described: ReturnType<typeof describeFailoverError>,
   rawError: string,
   displayedCopy: string,
 ): string {
-  const attempts = isFailoverError(error) ? error.attempts : undefined;
-  if (!attempts?.length) {
-    return extractErrorHttpStatus(rawError)
-      ? ""
-      : modelKey(described.provider ?? "", described.model ?? "");
-  }
+  const recorded = isFailoverError(error) ? error.attempts : undefined;
+  const attempts: readonly Partial<FallbackAttemptRecord>[] = recorded?.length
+    ? recorded
+    : [{ ...described, error: rawError }];
   const refs = attempts
     .filter((attempt) => {
       const attemptError = attempt.error ?? "";
       return (
+        isKnownTransportErrorCode(attempt.code ?? "") &&
         !extractErrorHttpStatus(attemptError) &&
         resolveTransportFacts(attemptError, attempt).transportCopy === displayedCopy
       );
     })
-    .map((attempt) => modelKey(attempt.provider, attempt.model))
+    .map((attempt) => modelKey(attempt.provider ?? "", attempt.model ?? ""))
     .filter(Boolean);
   return [...new Set(refs)].join(", ");
 }
@@ -160,10 +157,9 @@ export function resolveReplyFailoverFacts(
     status,
     authMode: described.authMode,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
-    // Kept out of requestFailureText, which also reaches shared rooms.
     connectionFailureModels:
       transportCopy && !storageCopy
-        ? resolveConnectionFailureModels(error, described, rawError, transportCopy)
+        ? resolveConnectionFailureModels(error, summary, rawError, transportCopy)
         : "",
     requestFailureText:
       storageCopy ??

@@ -10,7 +10,7 @@ scenario:
   successCriteria:
     - Scenario is mock-openai only so live lanes do not pick it up implicitly.
     - Every model call fails to connect, because the mock provider points at a closed local port.
-    - 'The DM gets an error reply that names both refused models (qa-lab''s primary and its fallback), distinct, before "request failed", and keeps the "Couldn''t connect to the AI service." copy.'
+    - 'The DM keeps one error reply to the message, naming the configured primary and fallback in order before "request failed: Couldn''t connect to the AI service."'
     - The reply keeps the completed-work caution and carries no raw error text.
   docsRefs:
     - docs/gateway/troubleshooting/agent-replies-and-control-ui.md
@@ -22,8 +22,9 @@ scenario:
     models:
       providers:
         mock-openai:
-          # Port 9 (discard) has no listener on the QA host, so every request is refused.
-          baseUrl: http://127.0.0.1:9/v1
+          # Nothing listens on port 2, so every request is refused. Fetch blocks port 9 itself,
+          # before it opens a socket.
+          baseUrl: http://127.0.0.1:2/v1
   execution:
     kind: flow
     summary: Send a DM while the model endpoint refuses connections and read the terminal reply.
@@ -34,17 +35,11 @@ scenario:
       requiredProviderMode: mock-openai
       conversationId: qa-connection-failure-dm
       prompt: "Connection failure reply QA check. Reply with OK."
-      expectedPrefix: "⚠️ mock-openai/"
-      # qa-lab configures a primary and an alternate fallback model on the refused provider, so the
-      # chain has two connection failures and both must be named, distinct, before "request failed".
-      namedModelsPattern: "^⚠️ (mock-openai/[^,\\s]+), (mock-openai/[^,\\s]+) request failed: "
-      # The reply is matched on the shared connection copy, so main's unnamed reply is caught and reported too.
-      connectionCopy: "Couldn't connect to the AI service."
       expectedCopy: "request failed: Couldn't connect to the AI service."
       expectedCaution: "Check the conversation for any completed work before trying again."
       forbiddenNeedles:
         - ECONNREFUSED
-        - "127.0.0.1:9"
+        - "127.0.0.1:2"
         - took too long
 
 flow:
@@ -73,16 +68,26 @@ flow:
             senderName: Alice
             text:
               expr: config.prompt
-        # Expected-failure scenario: the reply is an isError warning, so read the bus directly
-        # instead of the failure-aware transport waits.
-        - set: outbound
+          saveAs: inbound
+        # waitForCompletedQaReply rejects isError replies, so wait for the acknowledgment and read
+        # the retained reply instead.
+        - call: waitForQaInboundCompletion
+          args:
+            - ref: state
+            - ref: inbound
+            - expr: liveTurnTimeoutMs(env, 180000)
+        - set: replies
           value:
-            expr: "await (async () => { const deadline = Date.now() + liveTurnTimeoutMs(env, 180000); while (Date.now() < deadline) { const found = state.getSnapshot().messages.find((message) => message.direction === 'outbound' && message.conversation?.id === config.conversationId && String(message.text ?? '').includes(config.connectionCopy)); if (found) { return found; } await sleep(250); } throw new Error(`timed out waiting for the connection-failure reply; outbound=${JSON.stringify(state.getSnapshot().messages.filter((message) => message.direction === 'outbound').map((message) => ({ text: message.text, isError: message.isError })))}`); })()"
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.replyToId === inbound.id)"
+        - assert:
+            expr: "replies.length === 1 && replies[0].isError === true"
+            message:
+              expr: "`expected one retained error reply to the message, saw ${JSON.stringify(replies.map((message) => ({ text: message.text, isError: message.isError })))}`"
         - set: replyText
           value:
-            expr: "String(outbound.text ?? '')"
+            expr: "String(replies[0].text ?? '')"
         - assert:
-            expr: "outbound.isError === true && replyText.startsWith(config.expectedPrefix) && ((match) => Boolean(match) && match[1] !== match[2])(new RegExp(config.namedModelsPattern).exec(replyText)) && replyText.includes(config.expectedCopy) && replyText.includes(config.expectedCaution) && !config.forbiddenNeedles.some((needle) => replyText.includes(needle))"
+            expr: "replyText.startsWith(`⚠️ ${env.primaryModel}, ${env.alternateModel} ${config.expectedCopy}`) && replyText.includes(config.expectedCaution) && !config.forbiddenNeedles.some((needle) => replyText.includes(needle))"
             message:
               expr: "`unexpected connection-failure reply: ${replyText}`"
       detailsExpr: "`reply: ${replyText}`"

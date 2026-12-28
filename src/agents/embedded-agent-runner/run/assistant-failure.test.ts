@@ -10,6 +10,7 @@ import {
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import {
   buildExternalRunFailureReply,
+  buildKnownAgentRunFailureReplyPayload,
   resolveReplyFailureSummary,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -342,6 +343,103 @@ describe("handleEmbeddedAssistantFailure", () => {
         },
       ).text,
     ).toBe("Ollama isn’t responding. Check that it’s running.");
+  });
+
+  const primary = { provider: "gpufarm", model: "primary" };
+  const backup = { provider: "backup", model: "secondary" };
+  const directReplyAfterFallback = async (fail: (provider: string) => Promise<unknown>) => {
+    const error = await runWithModelFallback({
+      cfg: {},
+      ...primary,
+      fallbacksOverride: [`${backup.provider}/${backup.model}`],
+      skipAuthProfileRuntime: true,
+      run: async (provider) => {
+        await fail(provider);
+        throw new Error("Expected the failed request to leave the current model");
+      },
+    }).catch((err: unknown) => err);
+    return buildKnownAgentRunFailureReplyPayload({
+      err: error,
+      sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
+      resolvedVerboseLevel: "off",
+    })?.text;
+  };
+  const primaryOnly = /^⚠️ gpufarm\/primary request failed: Couldn't connect to the AI service\./u;
+  const bothModels =
+    /^⚠️ gpufarm\/primary, backup\/secondary request failed: Couldn't connect to the AI service\./u;
+  const connectionError = (message: string, code?: string) =>
+    new Error("Connection error.", {
+      cause: new TypeError("fetch failed", {
+        cause: Object.assign(new Error(message), code ? { code } : {}),
+      }),
+    });
+  const refused = connectionError("connect ECONNREFUSED 127.0.0.1:8000", "ECONNREFUSED");
+
+  it.each([
+    ["refused", refused, bothModels],
+    ["host not found", connectionError("getaddrinfo ENOTFOUND", "ENOTFOUND"), bothModels],
+    ["reset", connectionError("read ECONNRESET", "ECONNRESET"), primaryOnly],
+    ["blocked port", connectionError("bad port"), primaryOnly],
+    ["timed out", new Error("Request timed out."), primaryOnly],
+    ["HTTP 408", Object.assign(new Error("connection error"), { status: 408 }), primaryOnly],
+    ["HTTP 503", Object.assign(new Error("connection error"), { status: 503 }), primaryOnly],
+  ])("names a backup only if unreachable: %s", async (_name, backupError, expected) => {
+    const reply = await directReplyAfterFallback(async (provider) => {
+      const route = provider === primary.provider ? primary : backup;
+      const error = route === primary ? refused : backupError;
+      await handleEmbeddedAssistantFailure(
+        makeAssistantFailureInput({ ...route, content: [], ...projectProviderError(error) }),
+      );
+    });
+    expect(reply).toMatch(expected);
+  });
+
+  it("leaves out a backup that threw a bare 408", async () => {
+    const reply = await directReplyAfterFallback(async (provider) => {
+      if (provider === backup.provider) {
+        throw Object.assign(new Error("connection error"), { status: 408 });
+      }
+      await handleEmbeddedAssistantFailure(
+        makeAssistantFailureInput({ ...primary, content: [], ...projectProviderError(refused) }),
+      );
+    });
+    expect(reply).toMatch(primaryOnly);
+  });
+
+  it.each([
+    ["refuses too", false, bothModels],
+    ["answers HTTP 408", true, primaryOnly],
+  ])("names a refused endpoint when the backup %s", async (_name, answers, expected) => {
+    const server = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(408, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "connection error" } }));
+    });
+    try {
+      const backupUrl = await listenLoopback(server);
+      const reply = await directReplyAfterFallback(async (provider) => {
+        const route = provider === primary.provider ? primary : backup;
+        const model = makeProviderModelFixture<"openai-completions">({
+          provider: route.provider,
+          id: route.model,
+          api: "openai-completions",
+          baseUrl: route === backup && answers ? backupUrl : "http://127.0.0.1:2",
+        });
+        const stream = createOpenClawTransportStreamFnForModel(model);
+        assert(stream);
+        const response = await stream(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          { apiKey: "synthetic-key" },
+        );
+        const assistant = await response.result();
+        expect(assistant.errorCode).toBe(route === backup && answers ? "408" : "ECONNREFUSED");
+        await handleEmbeddedAssistantFailure(makeAssistantFailureInput(assistant));
+      });
+      expect(reply).toMatch(expected);
+    } finally {
+      await closeHttpServer(server);
+    }
   });
 
   it.each([
