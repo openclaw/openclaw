@@ -106,7 +106,6 @@ export function createCronPromptExecutor(
   const promotedProfile =
     fallbackPolicy && params.modelFallbacksOverride ? jobAuth.configuredProfileId : undefined;
   if (promotedProfile) {
-    jobAuth.resumedProfileId = promotedProfile;
     jobAuth.authProfileId = resolveCronSubscriptionPin(params.job, jobAuth.provider);
     jobAuth.authProfileIdSource = jobAuth.authProfileId ? "user" : undefined;
   }
@@ -167,11 +166,9 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const resolveLiveAuth = (provider: string, model: string, fallbackId?: string) => {
+  const resolveLiveAuth = (provider: string, fallbackId?: string) => {
     const selection = fallbackPolicy ? jobAuth : params.liveSelection;
-    const promoted =
-      provider === jobAuth.provider && model === jobAuth.model ? promotedProfile : undefined;
-    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId ?? promoted);
+    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
     if (auth) {
       return auth;
     }
@@ -287,6 +284,7 @@ export function createCronPromptExecutor(
         model: params.liveSelection.model,
         sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
+        requestedProfileId: promotedProfile,
         pinnedHarnessId: resolveSessionPinnedHarnessId(params.cronSession.sessionEntry),
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
@@ -315,8 +313,8 @@ export function createCronPromptExecutor(
             entry: params.cronSession.sessionEntry,
             cfg: params.cfgWithAgentDefaults,
           }),
-        resolveAuthProfileId: (provider, model, profileId) =>
-          resolveLiveAuth(provider, model, profileId)?.authProfileId,
+        resolveAuthProfileId: (provider, _model, profileId) =>
+          resolveLiveAuth(provider, profileId)?.authProfileId,
       },
       thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
@@ -326,7 +324,7 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        const liveAuth = resolveLiveAuth(providerOverride, modelOverride, runOptions.authProfileId);
+        const liveAuth = resolveLiveAuth(providerOverride, runOptions.authProfileId);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -634,7 +632,7 @@ export function createCronPromptExecutor(
         if (fallbackPolicy) {
           jobAuth.resumedProfileId = result.meta?.yielded
             ? embeddedRunParams.authProfileId
-            : promotedProfile;
+            : undefined;
         }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,

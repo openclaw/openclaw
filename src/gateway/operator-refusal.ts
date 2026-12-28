@@ -154,6 +154,11 @@ const refusalCauses = {
     nextStep:
       "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   },
+  "automation-subscription-unavailable": {
+    why: "The saved subscription is unavailable.",
+    nextStep:
+      "Sign in again under Models or choose another account for this automation. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/payloads#inference-account-continuity)",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:

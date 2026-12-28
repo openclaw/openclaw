@@ -1003,8 +1003,9 @@ function maybeEmitFailureAlert(
   const alertConfig = params.alertConfig;
   const signInFailure = isSignInFailure(params.errorReason);
   const savedSubscription = params.job.inferenceBinding?.authRequirement === "subscription";
+  const refusal = savedSubscription ? readOperatorRefusalCause(params.error) : undefined;
   const missingSubscription =
-    savedSubscription && readOperatorRefusalCause(params.error) === "automation-account-missing";
+    refusal === "automation-account-missing" || refusal === "automation-subscription-unavailable";
   const plainSessionNotice =
     savedSubscription &&
     (signInFailure ||
@@ -1085,7 +1086,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...(missingSubscription
-                ? [operatorRefusalGuidance("automation-account-missing")]
+                ? [operatorRefusalGuidance(refusal)]
                 : cronFailureDetailLines("auth_permanent")),
               ...(endedOneTime ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),

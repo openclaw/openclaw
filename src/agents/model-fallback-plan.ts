@@ -42,6 +42,7 @@ type Selection = Pick<
   | "userLockedAuthProfileId"
   | "fallbacksOverride"
   | "requestedRouteResolution"
+  | "requestedProfileId"
   | "resolveAgentHarnessRuntimeOverride"
 > & {
   onEligibilityChangeAt?: (at: number) => void;

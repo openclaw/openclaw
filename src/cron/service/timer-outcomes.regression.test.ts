@@ -1084,7 +1084,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
-it.each(["missing", "expired", "model-incompatible", "overloaded"])(
+it.each(["missing", "replaced", "expired", "model-incompatible", "overloaded"])(
   "reports a %s saved subscription without starting a model turn",
   async (kind) => {
     const skipped = kind === "model-incompatible" || kind === "overloaded";
@@ -1110,21 +1110,27 @@ it.each(["missing", "expired", "model-incompatible", "overloaded"])(
       status: "error",
       ...(kind === "missing"
         ? { error: normalizeCronRunErrorText(refuseMissingCronPinnedAccount(new Error())) }
-        : skipped
-          ? {
-              error: `${kind === "overloaded" ? "Busy (overloaded) | " : ""}This model is unavailable with your saved accounts. Choose another model or account.`,
-              errorClassification: { kind: "reason", reason } as const,
-            }
-          : {
-              error: "Refresh token expired",
-              errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
-            }),
+        : kind === "replaced"
+          ? { error: operatorRefusalText("automation-subscription-unavailable") }
+          : skipped
+            ? {
+                error: `${kind === "overloaded" ? "Busy (overloaded) | " : ""}This model is unavailable with your saved accounts. Choose another model or account.`,
+                errorClassification: { kind: "reason", reason } as const,
+              }
+            : {
+                error: "Refresh token expired",
+                errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
+              }),
     });
     expect(deferredNotifications).toMatchObject([{ noticeMode: "post-or-queue" }]);
     await runPostPersistCronNotifications(state, deferredNotifications);
     expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(
-        kind === "missing" ? "openclaw automations edit" : 'Automation "outcome" failed',
+        kind === "missing"
+          ? "openclaw automations edit"
+          : kind === "replaced"
+            ? "The saved subscription is unavailable. Sign in again"
+            : 'Automation "outcome" failed',
       ),
       expect.objectContaining({ noticeMode: "post-or-queue" }),
     );

@@ -40,6 +40,7 @@ export type ModelCandidateChainParams = ModelManifestNormalizationContext & {
   model?: string;
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
+  requestedProfileId?: string;
   allowPluginNormalization?: boolean;
 };
 
@@ -210,6 +211,7 @@ export function resolveFallbackCandidatesUncached(
       requestedCandidate,
       "requested",
       params.manifestPlugins !== undefined ? "resolved" : requestedRouteResolution,
+      params.requestedProfileId,
     );
   }
 

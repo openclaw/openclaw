@@ -123,6 +123,7 @@ function resolveFallbackCandidateContext(params: ModelCandidateChainParams) {
     provider: params.provider,
     model: params.model,
     requestedRouteResolution: params.requestedRouteResolution,
+    requestedProfileId: params.requestedProfileId,
     allowPluginNormalization: params.allowPluginNormalization,
     fallbacksOverride: params.fallbacksOverride,
     agentsDefaultsModel: params.cfg?.agents?.defaults?.model,

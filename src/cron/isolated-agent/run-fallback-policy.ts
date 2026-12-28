@@ -30,7 +30,10 @@ import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  refuseMissingCronPinnedAccount,
+} from "../../gateway/operator-refusal.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveCronFallbackAuth, resolveCronSubscriptionPin } from "../inference-binding.js";
@@ -180,12 +183,7 @@ export async function resolveCronPreflight(
             .map(({ provider, model, configuredFallbackProfileId }) =>
               appendAuthProfileSuffix(
                 `${provider}/${model}`,
-                savedSubscription
-                  ? (configuredFallbackProfileId ??
-                      (provider === candidate.provider && model === candidate.model
-                        ? resolveCronSubscriptionPin(params.job, provider)
-                        : undefined))
-                  : undefined,
+                savedSubscription ? configuredFallbackProfileId : undefined,
               ),
             )
         : undefined;
@@ -240,6 +238,7 @@ export function resolveCronFallbackPolicy(
   let substitute: string | undefined;
   let nextSubscription: (() => string | undefined) | undefined;
   let recovering = false;
+  let overloaded = false;
   let namedKeyRemaining = false;
   let requireNamedKey = false;
   let retryableRefresh: Error | undefined;
@@ -249,6 +248,9 @@ export function resolveCronFallbackPolicy(
   }
   return {
     onAttemptFailure(attempt, error, pin) {
+      if (error !== undefined) {
+        overloaded = attempt.reason === "overloaded";
+      }
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
       const renewal = classifyOAuthRefreshFailureError(error);
       const failed =
@@ -332,6 +334,10 @@ export function resolveCronFallbackPolicy(
         return null;
       }
       if (selected && failed && (!automatic || selected !== saved)) {
+        if (overloaded) {
+          recovering = false;
+          return null;
+        }
         if (namedKeyRemaining) {
           requireNamedKey = true;
           return null;
@@ -352,7 +358,7 @@ export function resolveCronFallbackPolicy(
           (!original || original.type === "api_key" || expired));
       const blockedKey = credential?.type === "api_key" && selected === recorded;
       if (fallback && (blockedKey || (replacing && !credential))) {
-        if (!nextCandidate) {
+        if (!nextCandidate && !overloaded) {
           throw retryableRefresh ?? unavailable(recorded);
         }
         return null;
@@ -421,6 +427,9 @@ export function resolveCronFallbackPolicy(
         if (substitute) {
           return substitute;
         }
+        if (overloaded) {
+          return null;
+        }
         if (
           (recovering && !namedKeyRemaining) ||
           ((expired || retryableRefresh) && !nextCandidate)
@@ -433,7 +442,14 @@ export function resolveCronFallbackPolicy(
       } else if (credential && credential.type !== "api_key") {
         return pin;
       }
-      throw refuseMissingCronPinnedAccount(unavailable(recorded));
+      const cause = unavailable(recorded);
+      if (job.inferenceBinding?.source === "auto") {
+        throw new OperatorRefusalError("automation-subscription-unavailable", {
+          action: "run this automation",
+          cause,
+        });
+      }
+      throw refuseMissingCronPinnedAccount(cause);
     },
   };
 }

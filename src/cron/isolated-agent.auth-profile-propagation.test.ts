@@ -369,6 +369,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return;
     }
     const result = await run;
+    if (kind === "replaced") {
+      expect(result.error).toContain("The saved subscription is unavailable.");
+    }
     if (conversationPin) {
       expect(result.errorClassification, result.error).toEqual({ kind: "reason", reason: "auth" });
     }
@@ -522,6 +525,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["promoted expired", [platformId], "ok"],
     ["promoted refused", [platformId], "ok"],
     ["expired then busy", [backupId, platformId], "ok"],
+    ["missing key", [backupId], "error"],
     ["refused then named key", [subscriptionId, backupId, platformId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
@@ -529,6 +533,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["backup busy", [backupId], "error"],
   ] as const)("selects the renewal fallback (%s)", async (kind, ids, status) => {
     const cfg = config();
+    const expiredBusy = kind === "expired then busy" || kind === "missing key";
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
     cfg.auth!.order!.openai = [platformId, subscriptionId, backupId];
     if (kind === "backup timeout") {
@@ -562,14 +567,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       };
     }
     await saveProfiles({
-      [platformId]: apiKey(),
+      ...(kind === "missing key" ? {} : { [platformId]: apiKey() }),
       [subscriptionId]:
         kind === "already refused" ||
         kind === "promoted refused" ||
         kind === "backup busy" ||
         kind === "backup timeout"
           ? failedRenewal(subscriptionId)
-          : kind === "expired grant" || kind === "promoted expired" || kind === "expired then busy"
+          : kind === "expired grant" || kind === "promoted expired" || expiredBusy
             ? { ...oauth(), expires: 1, refreshExpiresAt: 1 }
             : oauth(),
       [backupId]: { ...oauth(), accountId: "second" },
@@ -579,10 +584,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       if (kind === "backup timeout" && request.authProfileId === backupId) {
         throw refreshTimeout(backupId);
       }
-      if (
-        (kind === "backup busy" || kind === "expired then busy") &&
-        request.authProfileId === backupId
-      ) {
+      if ((kind === "backup busy" || expiredBusy) && request.authProfileId === backupId) {
         throw new FailoverError("Busy", { reason: "overloaded", profileId: backupId });
       }
       if (
@@ -607,8 +609,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       ]),
     ).toEqual(ids.map((id) => [id === platformId ? "gpt-4o" : "gpt-4.1", id, false]));
     expect(result.status, result.error).toBe(status);
-    if (kind === "backup busy") {
-      expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+    if (kind === "backup busy" || kind === "missing key") {
+      expect(result.errorClassification).toEqual({
+        kind: "reason",
+        reason: kind === "missing key" ? "overloaded" : "auth",
+      });
       expect(result.error).toContain("Busy");
     }
   });
@@ -735,7 +740,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       new FailoverError("Busy", { reason: "overloaded" }),
     );
     const result = await runSubscriptionJob(cfg);
-    expect(result.status).toBe("error");
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => r.model)).toEqual(["local"]);
   });
 
@@ -809,11 +814,15 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
-  it("keeps the overload error after skipping a paid backup", async () => {
+  it("keeps the overload error after skipping a refused subscription and an unnamed key", async () => {
     const cfg = config();
-    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+    cfg.agents!.defaults!.model = {
+      primary: "openai/gpt-4.1",
+      fallbacks: [`openai/gpt-4o@${backupId}`, claudeRef],
+    };
     await saveProfiles({
       [subscriptionId]: oauth(),
+      [backupId]: failedRenewal(backupId),
       [claudeProfile]: { ...apiKey(), provider: "anthropic" },
     });
     h.runEmbeddedAgentMock.mockRejectedValueOnce(
@@ -905,6 +914,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["preflight", backupId, platformId, backupId],
     ["removed backup", "openai:removed", platformId, backupId],
     ["unnamed fallback", backupId, subscriptionId, backupId],
+    ["pinned repeat", backupId, subscriptionId, backupId],
   ])("uses the named backup after %s", async (cause, first, second, skipped) => {
     const retry = cause === "backup retry";
     const renewal = cause === "backup renewal" || retry;
@@ -915,14 +925,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: renewal ? "oauth" : "api_key" };
-    const local =
-      cause === "preflight" || cause === "unnamed fallback" || cause === "removed backup";
-    const next = cause === "unnamed fallback" ? "gpt-4o" : "gpt-4.1-mini";
+    const repeat = cause === "unnamed fallback" || cause === "pinned repeat";
+    const local = cause === "preflight" || repeat || cause === "removed backup";
+    const next = repeat ? "gpt-4o" : "gpt-4.1-mini";
     cfg.agents!.defaults!.model = {
       primary: local ? "ollama/local" : "openai/gpt-4.1",
       fallbacks: [
         `openai/gpt-4o@${local ? first : backupId}`,
-        cause === "unnamed fallback" ? `openai/${next}` : `openai/${next}@${platformId}`,
+        repeat ? `openai/${next}` : `openai/${next}@${platformId}`,
       ],
     };
     if (cause === "provider change") {
@@ -973,7 +983,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         }),
       );
     }
-    const result = await runSubscriptionJob(cfg);
+    const result = await runSubscriptionJob(
+      cfg,
+      cause === "pinned repeat" ? "user" : "auto",
+      cause === "unnamed fallback" ? "openai:removed" : subscriptionId,
+    );
     expect([
       ...h.runEmbeddedAgentMock.mock.calls.map(([request]) => request.authProfileId),
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),
