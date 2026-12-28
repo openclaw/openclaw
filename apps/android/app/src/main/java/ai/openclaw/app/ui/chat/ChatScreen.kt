@@ -3020,7 +3020,7 @@ private fun ToolActivityItem(
   val kind = completedToolKind(tool.name)
   val resultPresentation = completedToolResultPresentation(tool)
   val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
-  if (kind == CompletedToolKind.Progress && (routineProgress || !resultPresentation.expandable)) {
+  if ((kind == CompletedToolKind.Progress || (kind == CompletedToolKind.Other && normalizedToolName(tool.name) == "progress_card")) && (routineProgress || !resultPresentation.expandable)) {
     ProgressToolReceipt(tool)
     return
   }

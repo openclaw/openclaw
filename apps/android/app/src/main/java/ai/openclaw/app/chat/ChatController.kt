@@ -9699,7 +9699,8 @@ private fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
   val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->
-    boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
+    val value = if (key == "command" || key == "cmd") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
+    boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
   }
 }
 
@@ -9708,7 +9709,7 @@ private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   val projected =
     buildJsonObject {
       listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
-        val value = if (key == "command") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
+        val value = if (key == "command" || key == "cmd") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
         boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
       }
       (args["plan"] as? JsonArray)?.let { plan ->

@@ -160,6 +160,12 @@ class ToolActivityPresentationTest {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
     val clear = note.copy(arguments = JsonObject(emptyMap()), result = "Progress card cleared")
+    val provisional = clear.copy(result = null, activity = ChatAgentActivity("provisional", "tool", "end", "Progress Card", name = "progress_card", unpairedCall = true), activityPrepared = true)
+    val provisionalGroup = ChatTimelineItem.ToolActivity("provisional", listOf(ChatTimelineTool("provisional", provisional)))
+    assertEquals("", toolActivitySummary(provisionalGroup))
+    assertFalse(hasToolActivityPresentation(provisionalGroup))
+    assertTrue(toolActivityDetails(provisionalGroup.tools).isEmpty())
+    assertEquals("Outcome unknown", summary(listOf(provisional.copy(activity = checkNotNull(provisional.activity).copy(unpairedCall = false, summary = "Outcome unknown")))))
     val kept =
       listOf(
         note,

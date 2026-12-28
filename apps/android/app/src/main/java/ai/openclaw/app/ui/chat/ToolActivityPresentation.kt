@@ -14,7 +14,7 @@ internal enum class CompletedToolKind { Command, Read, Edit, Write, Search, Fetc
 private val summaryToolKinds =
   listOf(CompletedToolKind.Read, CompletedToolKind.Edit, CompletedToolKind.Command, CompletedToolKind.Search, CompletedToolKind.Fetch)
 
-private fun normalizedToolName(name: String): String =
+internal fun normalizedToolName(name: String): String =
   name
     .trim()
     .lowercase()
@@ -193,7 +193,7 @@ internal fun completedToolGroupSummary(
     val kind = summaryToolKind(tool, name)
     val visible =
       when (kind) {
-        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError
+        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.isError
         CompletedToolKind.Other -> tool.activity != null || tool.isError
         else -> true
       }

@@ -1029,6 +1029,16 @@ class ChatCompletedWorkLayoutTest {
         inspectOutput(nativeString("Failed"), expected, "failed-wrapped-progress-offline-output")
       }
     }
+    for ((index, name) in listOf("mcp__openclaw__progress_card", "mcp_openclaw_progress_card").withIndex()) {
+      val id = "direct-progress-$index"
+      val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed","commandBearing":false}]"""
+      showToolResults(listOf(toolCall(id, name, """{"markdown":"Checking files"}"""), toolResult("$id-result", name, "Progress card updated (rev 1, 0/0 done)", false, toolCallId = id)), preparedActivity("$id-start" to items, "$id-result" to items))
+      val group = toolGroup().assertIsDisplayed()
+      group.performClick()
+      capture("direct-prefix-$index-receipt")
+      assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Progress note updated")).assertIsDisplayed().assert(hasClickAction().not()) }
+      group.performClick()
+    }
     for (name in listOf("update_plan", "progress_card")) {
       showToolResults(listOf(toolResult("empty-orphan-$name", name, " \n\t", isError = false)))
       composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
@@ -1100,6 +1110,18 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun successfulToolGroupDoesNotClaimFailure() {
+    showToolResults(
+      listOf(Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"provisional-progress","name":"progress_card","arguments":{}}],"timestamp":1783555002000,"__openclaw":{"id":"provisional-progress-start"}}""").jsonObject),
+      activity = Json.parseToJsonElement("""[{"messageId":"provisional-progress-start","items":[{"itemId":"tool:provisional-progress","toolCallId":"provisional-progress","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","commandBearing":false,"unpairedCall":true}]}]""").jsonArray,
+    )
+    capture("provisional-progress-collapsed")
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist() }
+    if (composeRule.onAllNodes(hasText(nativeString("Tool activity")) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()) {
+      toolGroup().performClick()
+      capture("provisional-progress-empty-expanded")
+      composeRule.onNodeWithText(nativeString("Progress cleared")).assertDoesNotExist()
+      toolGroup().performClick()
+    }
     val historyCall =
       Json
         .parseToJsonElement(
@@ -1262,24 +1284,26 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds { cachedBearingGroup.assert(hasText("Commands")) }
     cachedBearingGroup.assert(hasText("Ran commands").not())
     inspectOutput("Shell Command", "bearing-ready", "command-bearing-offline-output")
-    val id = "typed-number"
-    val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"shell_command","arguments":{"command":42}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
-    val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"42","commandBearing":false}]"""
-    showToolResults(listOf(call, toolResult("$id-result", "shell_command", "Typed output retained.", false, toolCallId = id)), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
-    val prepared =
-      composeRule.runOnIdle {
-        model.chatMessages.value
-          .first()
-          .activity!!
-          .single()
-      }
-    assertEquals(false, prepared.commandBearing)
-    val restored = reloadCachedHistory().first()
-    assertions.checkSucceeds { assertEquals(null, restored.arguments?.get("command")) }
-    val typedGroup = toolGroup()
-    capture("$id-offline")
-    assertions.checkSucceeds { typedGroup.assert(hasText("Commands").not()) }
-    inspectOutput("Shell Command", "Typed output retained.", "$id-output")
+    for ((key, value) in listOf("command" to "42", "cmd" to "false")) {
+      val id = "strict-$key"
+      val meta = if (key == "command") ""","meta":"42"""" else ""
+      val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"$meta,"commandBearing":true}]"""
+      showToolResults(listOf(toolCall(id, "exec", """{"$key":$value}"""), toolResult("$id-result", "exec", "Typed output retained.", false, toolCallId = id)), preparedActivity("$id-start" to items, "$id-result" to items))
+      val restored = reloadCachedHistory().first()
+      assertions.checkSucceeds { assertEquals(null, restored.arguments?.get(key)) }
+      assertions.checkSucceeds { assertEquals(null, restored.detail) }
+      val group = toolGroup().assertIsDisplayed().assert(hasText("Commands"))
+      group.performClick()
+      capture("strict-$key-offline-preview")
+      assertions.checkSucceeds { composeRule.onNode(hasText(value) and hasClickAction()).assertDoesNotExist() }
+      assertions.checkSucceeds { composeRule.onNode(hasText("Exec") and hasClickAction()).assertIsDisplayed() }
+      val row = composeRule.onNode((hasText("Exec") or hasText(value)) and hasClickAction())
+      row.assertIsDisplayed().performClick()
+      composeRule.onNodeWithText("Typed output retained.").assertIsDisplayed()
+      capture("strict-$key-offline-output")
+      row.performClick()
+      group.performClick()
+    }
     resetLiveTools()
     val clears =
       (0 until 20).flatMap { index ->

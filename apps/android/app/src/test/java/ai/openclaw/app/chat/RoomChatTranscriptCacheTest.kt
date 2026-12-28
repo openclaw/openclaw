@@ -196,6 +196,9 @@ class RoomChatTranscriptCacheTest {
           Triple("typed-number", """{"command":42}""", null),
           Triple("typed-boolean", """{"command":false}""", null),
           Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
+          Triple("typed-cmd-number", """{"cmd":42}""", null),
+          Triple("typed-cmd-boolean", """{"cmd":false}""", null),
+          Triple("typed-cmd-string", """{"cmd":"42"}""", """{"cmd":"42"}"""),
         )
       val rows =
         cases
@@ -241,6 +244,22 @@ class RoomChatTranscriptCacheTest {
           assertTrue(tools.any { it.toolCallId == id && it.result == output })
           if (id.startsWith("typed-")) {
             assertEquals(if (id == "typed-string") CompletedToolKind.Command else CompletedToolKind.Other, summaryToolKind(tool))
+            val command = if (id == "typed-string" || id == "typed-cmd-string") "42" else null
+            assertEquals(
+              "preview for $id",
+              command,
+              ai.openclaw.app.ui.chat
+                .completedCommandText(tool),
+            )
+            assertEquals(
+              "detail for $id",
+              when (id) {
+                "typed-string" -> "command: 42"
+                "typed-cmd-string" -> "cmd: 42"
+                else -> null
+              },
+              tool.detail,
+            )
           } else {
             val group = projected.single { row -> row.tools.any { it.activity.toolCallId == id } }
             val entry = group.tools.single { it.activity.toolCallId == id }
