@@ -262,15 +262,14 @@ describe("imessage message actions", () => {
     });
     const refused = /cannot target an approval prompt/;
 
-    for (const messageId of ["PROMPT-GUID", "p:0/prompt-guid", "POLL-GUID"]) {
+    for (const messageId of ["PROMPT-GUID", "p:0/prompt-guid", "x/PROMPT-GUID", "POLL-GUID"]) {
       await expect(run("react", { chatGuid, messageId, emoji: "👍" })).rejects.toThrow(refused);
     }
-    await expect(
-      run("poll-vote", { chatGuid, pollId: "POLL-GUID", pollOptionIndex: 1 }),
-    ).rejects.toThrow(refused);
-    await expect(
-      run("poll-vote", { chatGuid, pollId: "other-poll", pollOptionId: "allow-option" }),
-    ).rejects.toThrow(refused);
+    for (const pollId of ["POLL-GUID", "x/POLL-GUID", "p:0/p:0/poll-guid"]) {
+      await expect(run("poll-vote", { chatGuid, pollId, pollOptionIndex: 1 })).rejects.toThrow(
+        refused,
+      );
+    }
     expect(runtimeMock.sendReaction).not.toHaveBeenCalled();
     expect(runtimeMock.sendPollVote).not.toHaveBeenCalled();
 

@@ -1,3 +1,4 @@
+import { resolveApprovalReactionDecision } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asDateTimestampMs, asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -192,6 +193,13 @@ export async function pollPendingIMessageApprovalReactions(params: {
       for (const reaction of message.reactions ?? []) {
         if (params.signal?.aborted) {
           return;
+        }
+        const isApprovalReaction = resolveApprovalReactionDecision({
+          reactionKey: reaction.emoji ?? "",
+          allowedDecisions: target.allowedDecisions,
+        });
+        if (!isApprovalReaction) {
+          continue;
         }
         const reactionId = normalizeChatId(reaction.id);
         const isOwnReaction = reaction.is_from_me === true;

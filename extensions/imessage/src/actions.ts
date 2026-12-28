@@ -442,7 +442,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       }
       const partIndex = readNonNegativeIntegerParam(params, "partIndex");
       const reference = await messageReference();
-      await assertNotIMessageApprovalPrompt(action, { messageId: reference.messageId });
+      await assertNotIMessageApprovalPrompt(action, reference.messageId);
       const reactionsToSend = remove && !reaction ? TAPBACK_KINDS : reaction ? [reaction] : [];
       for (const kind of reactionsToSend) {
         await runtime.sendReaction({
@@ -697,10 +697,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         );
       }
       const pollReference = await messageReference({ messageId: pollRef });
-      await assertNotIMessageApprovalPrompt(action, {
-        messageId: pollReference.messageId,
-        optionIds: optionId ? [optionId] : [],
-      });
+      await assertNotIMessageApprovalPrompt(action, pollReference.messageId);
       const result = await runtime.sendPollVote({
         chatGuid: pollReference.chatGuid,
         pollGuid: pollReference.messageId,

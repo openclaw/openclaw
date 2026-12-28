@@ -25,7 +25,6 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getIMessageApprovalApprovers, imessageApprovalAuth } from "./approval-auth.js";
 import type { IMessageApprovalGatewayRuntime } from "./approval-gateway-types.js";
-import { protectIMessageApprovalPrompt } from "./approval-prompt-guard.js";
 import {
   deleteIMessageApprovalReactionPollTargets,
   recordIMessageApprovalReactionPollTarget,
@@ -231,7 +230,6 @@ export async function registerIMessageApprovalReactionTarget(params: {
     return null;
   }
   await Promise.all([
-    protectIMessageApprovalPrompt({ messageId, approvalId, ttlMs: expiry.ttlMs }),
     recordIMessageApprovalReactionPollTarget({
       keys,
       accountId,

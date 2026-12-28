@@ -94,7 +94,7 @@ All actions are enabled by default; use `channels.imessage.actions` to turn indi
   <Accordion title="Approval polls and reactions">
     With `approvals.exec.enabled` or `approvals.plugin.enabled` set to `true`, approval requests appear in iMessage. You can answer in three ways:
 
-    - **Poll:** a Messages poll with one option per allowed decision. This needs poll support in the bridge, a recent `imsg` with `poll send --no-comment`, and `channels.imessage.actions.polls` not set to `false`.
+    - **Poll:** a Messages poll with one option per allowed decision. This needs poll support in the bridge, an `imsg` 0.15.6 or newer bridge (older bridges can report the wrong message ID for a poll), and `channels.imessage.actions.polls` not set to `false`.
     - **Tapback:** when no poll is sent, `👍` (Like) means `allow-once` and `👎` (Dislike) means `deny`.
     - **Text:** `/approve <id> <decision>`, including `allow-always` when the request permits it.
 

@@ -146,6 +146,7 @@ export async function probeIMessagePrivateApi(
       cliCapabilities: {
         sendRichSupportsAttachment: false,
         pollSendSupportsNoComment: false,
+        pollSendReturnsPollGuid: false,
       },
       error,
     };
@@ -192,6 +193,7 @@ export async function probeIMessagePrivateApi(
     const rpcMethods = filterStringEntries(payload?.rpc_methods);
     const advancedFeatures = payload?.advanced_features === true;
     const v2Ready = payload?.v2_ready === true;
+    const pollSendReturnsPollGuid = typeof payload?.helper_version === "string";
     const statusMessage = typeof payload?.message === "string" ? payload.message : undefined;
     const sendRichSupportsAttachment = await probeIMessageCliFlag(
       key,
@@ -210,7 +212,11 @@ export async function probeIMessagePrivateApi(
       v2Ready,
       selectors,
       rpcMethods,
-      cliCapabilities: { sendRichSupportsAttachment, pollSendSupportsNoComment },
+      cliCapabilities: {
+        sendRichSupportsAttachment,
+        pollSendSupportsNoComment,
+        pollSendReturnsPollGuid,
+      },
       ...(statusMessage ? { statusMessage } : {}),
       ...(result.code === 0
         ? !payload && firstLineSnippet

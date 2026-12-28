@@ -116,9 +116,9 @@ it("joins both system-agent target indexes before completion and restores them a
     expect(await listAccountTargets()).toMatchObject([identity]);
     expect(await resolveTarget()).toEqual(resolution);
     const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
-    await expect(
-      assertNotIMessageApprovalPrompt("react", { messageId: identity.messageId }),
-    ).rejects.toThrow(/cannot target an approval prompt/);
+    await expect(assertNotIMessageApprovalPrompt("react", identity.messageId)).rejects.toThrow(
+      /cannot target an approval prompt/,
+    );
     const deleted = vi.fn();
     const deletion = unregisterTarget(identity).then(deleted);
     expect(await listAccountTargets()).toEqual([]);
@@ -157,6 +157,10 @@ it("resolves a persisted system-agent poll after memory reset without resolving 
   ).resolves.toBe(true);
   await loadTargets(true);
 
+  const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+  await expect(assertNotIMessageApprovalPrompt("poll-vote", pollGuid)).rejects.toThrow(
+    /cannot target an approval prompt/,
+  );
   const vote = () =>
     maybeResolveIMessageApprovalPollVote({
       cfg,
@@ -181,6 +185,68 @@ it("resolves a persisted system-agent poll after memory reset without resolving 
   await loadTargets(true);
   await expect(vote()).resolves.toBe(true);
   expect(gatewayMocks.resolve).toHaveBeenCalledTimes(1);
+});
+
+it("does not settle approvals from polls without a message GUID", async () => {
+  const approver = "+15551230000";
+  const conversation = { chatGuid: "iMessage;-;+15555550123" };
+  const poll = {
+    accountId: "default",
+    conversation,
+    approvalId: "exec-no-guid",
+    approvalKind: "exec" as const,
+    optionDecisions: [["allow", "allow-once"]] as const,
+    expiresAtMs: Date.now() + 60_000,
+  };
+  await expect(iMessageApprovalPollTargets.register(poll)).resolves.toBe(false);
+  await expect(
+    iMessageApprovalPollTargets.register({ ...poll, pollGuid: "approval-poll" }),
+  ).resolves.toBe(true);
+
+  await expect(
+    maybeResolveIMessageApprovalPollVote({
+      cfg: { channels: { imessage: { allowFrom: [approver] } } },
+      accountId: "default",
+      message: pollVote(
+        "other-poll",
+        [{ option_id: "allow", participant: approver, event_type: "selected" }],
+        { sender: approver, chat_guid: conversation.chatGuid, is_group: true },
+      ),
+    }),
+  ).resolves.toBe(true);
+  expect(gatewayMocks.resolve).not.toHaveBeenCalled();
+});
+
+it("guards the update row when a participant adds a choice to an approval poll", async () => {
+  await iMessageApprovalPollTargets.register({
+    accountId: "default",
+    conversation: { chatGuid: "iMessage;-;+15555550123" },
+    pollGuid: "approval-poll",
+    approvalId: "exec-choice",
+    approvalKind: "exec",
+    optionDecisions: [["allow", "allow-once"]],
+    expiresAtMs: Date.now() + 60_000,
+  });
+  const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+  for (const [guid, original_guid] of [
+    ["approval-update", "p:0/approval-poll"],
+    ["ordinary-update", "ordinary-poll"],
+  ]) {
+    await expect(
+      maybeResolveIMessageApprovalPollVote({
+        cfg: {},
+        accountId: "default",
+        message: { guid, sender: "+15555550123", poll: { kind: "created", original_guid } },
+      }),
+    ).resolves.toBe(false);
+  }
+
+  await expect(assertNotIMessageApprovalPrompt("poll-vote", "approval-update")).rejects.toThrow(
+    /cannot target an approval prompt/,
+  );
+  await expect(
+    assertNotIMessageApprovalPrompt("poll-vote", "ordinary-update"),
+  ).resolves.toBeUndefined();
 });
 
 it.each([
