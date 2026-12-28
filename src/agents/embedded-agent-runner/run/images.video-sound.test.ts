@@ -260,6 +260,7 @@ it("does not carry sound over from an earlier projected context", async () => {
   expect(wire(later)).not.toContain(sound.bytes.toString("base64"));
   const replay = await project(current, new AbortController().signal);
   expect(wire(replay)).not.toContain(sound.bytes.toString("base64"));
+  expect(wire(await project(current, owner))).not.toContain(sound.bytes.toString("base64"));
 });
 
 it("keeps video sound outside the reused tool result projection", async () => {
