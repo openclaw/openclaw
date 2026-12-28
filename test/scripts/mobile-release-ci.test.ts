@@ -518,6 +518,7 @@ describe("mobile release CI tools", () => {
     const source = readText(".github/workflows/android-emulator-diagnostic.yml");
     type DiagnosticJob = {
       env?: Record<string, string>;
+      if?: string;
       needs?: string;
       permissions: Record<string, string>;
       "runs-on": string;
@@ -525,7 +526,7 @@ describe("mobile release CI tools", () => {
       "timeout-minutes": string | number;
     };
     const workflow = parse(source) as {
-      jobs: { "validate-target": DiagnosticJob; diagnose: DiagnosticJob };
+      jobs: { "validate-target": DiagnosticJob; diagnose: DiagnosticJob; snooze: DiagnosticJob };
       on: { workflow_dispatch: { inputs: { operation: { default: string; options: string[] } } } };
       permissions: Record<string, string>;
     };
@@ -561,7 +562,21 @@ describe("mobile release CI tools", () => {
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.operation).toMatchObject({
       default: "boot",
-      options: ["boot", "screenshots"],
+      options: ["boot", "screenshots", "snooze"],
+    });
+    const snooze = workflow.jobs.snooze;
+    expect(job.if).toBe("inputs.operation != 'snooze'");
+    expect(snooze).toMatchObject({
+      if: "inputs.operation == 'snooze'",
+      needs: "validate-target",
+      permissions: { actions: "read", contents: "read" },
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 40,
+    });
+    expect(snooze.steps[0]?.run).toContain('test "$TARGET_SHA" = "$CAPTURE_SOURCE"');
+    expect(snooze.steps.at(-1)?.with).toMatchObject({
+      "if-no-files-found": "error",
+      "retention-days": 7,
     });
     expect(workflow.permissions).toEqual({ contents: "read" });
     for (const activeJob of [validationJob, job]) {

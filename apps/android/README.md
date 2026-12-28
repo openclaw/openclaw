@@ -422,6 +422,20 @@ For sidebar attention proof, use `openclaw.screenshotScene=attention`. The nativ
 
 For session snooze proof, run `pnpm android:screenshots --snooze-proof before` before adding the feature, then `pnpm android:screenshots --snooze-proof after`. The synthetic `snooze` scene supplies one active and one snoozed session through the production list parser. The capture steps open Threads and both row menus, saving PNGs under `.artifacts/android-snooze-proof/before/` and `after/`. This mode requires no existing ADB devices, starts and stops its own phone emulator, and leaves store screenshots unchanged.
 
+With a prebuilt Play debug APK and a retained phone AVD, run
+`bash scripts/android-screenshots.sh --skip-build --snooze-proof after` (or
+`before` with the matching pre-feature fixture APK). The standalone Bash entry
+requires Node.js on PATH for snooze captures. The XML reader ships with the
+checkout, so this path can run offline without Python, a host compiler or
+installed JavaScript packages.
+
+For hosted proof, select `snooze` in **Android Emulator Diagnostic**, enter the
+selected workflow commit SHA and the numeric ID of its matching 4 KiB Android
+access CI artifact. The job verifies the prebuilt APK against its CI manifest
+and app source tree. It builds the pre-feature app with the same synthetic
+session fixture, then captures both phases offline. The artifact contains four
+PNG/XML pairs and the raw UI dump per phase, plus the source and APK hashes.
+
 For completed-work proof, use `openclaw.screenshotScene=completed-work`,
 `active-work`, or `work-boundaries`. These scenes use the same Chat screen with
 synthetic history in a node-owned app conversation. They cover disclosure

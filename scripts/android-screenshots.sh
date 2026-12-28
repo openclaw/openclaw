@@ -285,8 +285,6 @@ cleanup() {
   return "$status"
 }
 
-trap cleanup EXIT
-
 diagnostic_phase() {
   if [[ "$DIAGNOSTICS_STARTED" == "1" ]]; then
     screenshot_diagnostics_phase "$1" "${ADB_SERIAL:-}" "$EMULATOR_PID" || true
@@ -752,6 +750,16 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
+if [[ -n "$SNOOZE_PROOF" ]]; then
+  SNOOZE_DRIVER="$ANDROID_DIR/scripts/capture-session-snooze.mjs"
+  if ! command -v node >/dev/null; then
+    echo "Android snooze proof requires Node.js on PATH." >&2
+    exit 1
+  fi
+  node "$SNOOZE_DRIVER" --check
+fi
+
+trap cleanup EXIT
 rm -rf "$ARTIFACT_DIR"
 mkdir -p "$ARTIFACT_DIR/screenshots" "$ARTIFACT_DIR/ui-dumps" "$ARTIFACT_DIR/activity-start"
 ADB_BIN="$(adb_bin)"
@@ -812,7 +820,7 @@ if [[ "${ANDROID_SCREENSHOT_DIAGNOSTICS:-0}" != "1" ]]; then
 fi
 
 if [[ -n "$SNOOZE_PROOF" ]]; then
-  "${JAVA_HOME:+$JAVA_HOME/bin/}java" "$ANDROID_DIR/scripts/CaptureSessionSnooze.java" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
+  node "$SNOOZE_DRIVER" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
   exit 0
 fi
 

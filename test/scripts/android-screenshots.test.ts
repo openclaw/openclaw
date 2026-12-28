@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -383,26 +391,107 @@ it.runIf(existsSync(IMAGEMAGICK_CONVERT) && existsSync(IMAGEMAGICK_IDENTIFY))(
   },
 );
 
-const screenshotJava = process.env.JAVA_HOME
-  ? path.join(process.env.JAVA_HOME, "bin", "java")
-  : "java";
-const hasScreenshotJdk =
-  process.platform !== "win32" &&
-  Number(
-    command(screenshotJava, ["--version"]).stdout?.match(/^(?:openjdk|java) (\d+)/)?.[1] ?? 0,
-  ) >= 17;
+it.skipIf(process.platform === "win32").each(["Node", "capture driver"])(
+  "preserves the previous snooze proof when the %s is missing",
+  (missing) => {
+    const { root } = captureFixture("phone");
+    const tools = path.join(root, "bin");
+    mkdirSync(tools);
+    for (const tool of ["dirname", "uname"]) {
+      symlinkSync(
+        command("/bin/sh", ["-c", 'command -v "$1"', "sh", tool]).stdout.trim(),
+        path.join(tools, tool),
+      );
+    }
+    if (missing === "capture driver") {
+      symlinkSync(process.execPath, path.join(tools, "node"));
+    }
+    const output = path.join(root, ".artifacts/android-snooze-proof/after");
+    mkdirSync(output, { recursive: true });
+    const receipt = path.join(output, "process-status.txt");
+    writeFileSync(receipt, "previous capture");
+    const result = spawnSync(
+      "/bin/bash",
+      [path.join(root, SCRIPT), "--skip-build", "--snooze-proof", "after"],
+      {
+        env: { HOME: root, PATH: tools },
+        encoding: "utf8",
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      missing === "Node" ? "requires Node.js" : "capture-session-snooze.mjs",
+    );
+    expect(readFileSync(receipt, "utf8")).toBe("previous capture");
+  },
+);
 
-it.skipIf(!hasScreenshotJdk).each(["before", "after"] as const)(
+it.skipIf(process.platform === "win32").each(["before", "after"] as const)(
   "captures the synthetic Android snooze %s artifacts",
   (phase) => {
-    const root = tempDirs.make("android-snooze-");
-    const adb = executable(
+    const { root } = captureFixture("phone");
+    const tools = path.join(root, "bin");
+    mkdirSync(tools);
+    for (const tool of [
+      "awk",
+      "bash",
+      "cat",
+      "dirname",
+      "find",
+      "grep",
+      "mkdir",
+      "ps",
+      "rm",
+      "sed",
+      "sleep",
+      "sort",
+      "tail",
+      "tr",
+      "uname",
+      "wc",
+    ]) {
+      symlinkSync(
+        command("/bin/sh", ["-c", 'command -v "$1"', "sh", tool]).stdout.trim(),
+        path.join(tools, tool),
+      );
+    }
+    symlinkSync(process.execPath, path.join(tools, "node"));
+    cpSync("apps/android/scripts", path.join(root, "apps/android/scripts"), { recursive: true });
+    const apk = path.join(
       root,
+      "apps/android/app/build/outputs/apk/play/debug",
+      "fixture-play-debug.apk",
+    );
+    mkdirSync(path.dirname(apk), { recursive: true });
+    writeFileSync(apk, "prebuilt fixture");
+    const emulator = executable(
+      tools,
+      "emulator",
+      `if [[ "$1" == -list-avds ]]; then echo OpenClaw_Screenshots_API36; exit 0; fi
+: > "$PROOF_ROOT/booted"
+while [[ -f "$PROOF_ROOT/booted" ]]; do sleep 0.05; done`,
+    );
+    const adb = executable(
+      tools,
       "adb",
       `cd "$PROOF_ROOT"
+if [[ "$1" == devices ]]; then
+  echo 'List of devices attached'
+  if [[ -f booted ]]; then printf 'emulator-fixture\\tdevice\\n'; fi
+  exit 0
+fi
 [[ "$1" == "-s" && "$2" == "emulator-fixture" ]]
 shift 2
 case "$*" in
+  'wait-for-device') ;;
+  'emu kill') rm -f booted ;;
+  'install -r '*) [[ "$3" == "$PROOF_APK" && -f "$3" ]]; printf '%s\\n' "$3" > installed ;;
+  'shell getprop ro.kernel.qemu'|'shell getprop sys.boot_completed') echo 1 ;;
+  'shell cmd time_zone_detector is_auto_detection_enabled') echo true ;;
+  'shell getprop persist.sys.timezone') echo UTC ;;
+  'shell wm size') echo 'Physical size: 1440x2560' ;;
+  'shell wm density') echo 'Physical density: 560' ;;
+  'shell wm '*|'shell cmd '*|'shell settings '*|'shell svc '*|'shell pm '*|'shell input keyevent 224'|'shell input keyevent 82') ;;
   'shell am force-stop '*|'shell am start '*) ;;
   'shell input tap 2 4'|'shell input tap 3 5') ;;
   'shell input tap 6 8') echo sleeping > screen ;;
@@ -431,21 +520,37 @@ case "$*" in
 esac`,
     );
     const result = spawnSync(
-      screenshotJava,
-      ["apps/android/scripts/CaptureSessionSnooze.java", adb, "emulator-fixture", phase, root],
-      { env: { ...process.env, PROOF_ROOT: root, PROOF_PHASE: phase }, encoding: "utf8" },
+      "/bin/bash",
+      [path.join(root, SCRIPT), "--skip-build", "--snooze-proof", phase],
+      {
+        env: {
+          HOME: root,
+          PATH: tools,
+          ADB: adb,
+          ANDROID_EMULATOR: emulator,
+          PROOF_ROOT: root,
+          PROOF_PHASE: phase,
+          PROOF_APK: apk,
+        },
+        encoding: "utf8",
+      },
     );
     expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(path.join(root, "installed"), "utf8").trim()).toBe(apk);
+    expect(existsSync(path.join(root, "booted"))).toBe(false);
+    const output = path.join(root, ".artifacts/android-snooze-proof", phase);
     const phaseCapture = phase === "after" ? "threads-snoozed" : "threads-no-snoozed-pill";
     for (const name of ["threads-recent", phaseCapture, "active-row-menu", "snoozed-row-menu"]) {
-      const xml = readFileSync(path.join(root, name + ".xml"), "utf8");
+      const xml = readFileSync(path.join(output, name + ".xml"), "utf8");
       expect(xml.startsWith("<?xml")).toBe(true);
       expect(xml.endsWith("</hierarchy>")).toBe(true);
-      expect(readFileSync(path.join(root, name + ".png"))).toEqual(
+      expect(readFileSync(path.join(output, name + ".png"))).toEqual(
         Buffer.from("89504e470d0a1a0a", "hex"),
       );
     }
-    expect(readFileSync(path.join(root, "last-ui-dump.txt"), "utf8")).toContain("Hierarchy dumped");
+    expect(readFileSync(path.join(output, "last-ui-dump.txt"), "utf8")).toContain(
+      "Hierarchy dumped",
+    );
   },
   30_000,
 );
