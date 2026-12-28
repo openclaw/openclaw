@@ -4,7 +4,10 @@ import { parentPort, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { restoreDefaultedModelInputs } from "../config/model-provider-rows.js";
+import {
+  recordModelOutputLimit,
+  restoreDefaultedModelInputs,
+} from "../config/model-provider-rows.js";
 import {
   copyConfigResolutionFacts,
   restoreConfigResolutionFacts,
@@ -96,6 +99,19 @@ function restoreWorkerConfig(
   value: PreparedModelCatalogWorkerInput,
   config: WorkerGeneration["config"],
 ) {
+  for (const { config: kind, provider, index, maxTokens } of value.defaultedModelOutputLimits ??
+    []) {
+    const targets =
+      kind === "runtime"
+        ? [value.input.config, config.runtime]
+        : [value.sourceConfigForSecrets, config.source];
+    for (const target of targets) {
+      const model = target.models?.providers?.[provider]?.models?.[index];
+      if (model && model.maxTokens === maxTokens) {
+        recordModelOutputLimit(model, {});
+      }
+    }
+  }
   restoreDefaultedModelInputs(
     value.input.config.models?.providers,
     value.defaultedModelInputs ?? [],

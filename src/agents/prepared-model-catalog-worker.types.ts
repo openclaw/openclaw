@@ -29,6 +29,12 @@ export type PreparedModelCatalogWorkerInput = Readonly<{
   input: PreparedModelRuntimeInput & { env: NodeJS.ProcessEnv };
   sourceConfigForSecrets: PreparedModelRuntimeInput["config"];
   defaultedModelInputs?: ReturnType<typeof captureDefaultedModelInputs>;
+  defaultedModelOutputLimits?: Array<{
+    config: "runtime" | "source";
+    provider: string;
+    index: number;
+    maxTokens: number;
+  }>;
   configResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   sourceConfigResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   authStore: AuthProfileStore;

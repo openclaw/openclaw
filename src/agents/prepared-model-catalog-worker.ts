@@ -1,4 +1,7 @@
-import { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
+import {
+  captureDefaultedModelInputs,
+  modelOutputLimitSource,
+} from "../config/model-provider-rows.js";
 import {
   getConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -277,6 +280,39 @@ export function createPreparedModelCatalogWorkerInput(params: {
     config: source.config,
   };
   const sourceConfigForSecrets = projectConfigOntoRuntimeSourceSnapshot(source.config);
+  const defaultedModelOutputLimits: NonNullable<
+    PreparedModelCatalogWorkerInput["defaultedModelOutputLimits"]
+  > = [];
+  for (const [configKind, config] of [
+    ["runtime", source.config],
+    ["source", sourceConfigForSecrets],
+  ] as const) {
+    for (const [provider, entry] of Object.entries(config.models?.providers ?? {})) {
+      for (const [modelIndex, model] of (Array.isArray(entry.models)
+        ? entry.models
+        : []
+      ).entries()) {
+        if (
+          typeof model.maxTokens === "number" &&
+          modelOutputLimitSource(
+            model,
+            {
+              api: model.api ?? entry.api,
+              baseUrl: model.baseUrl ?? entry.baseUrl,
+            },
+            params.pluginMetadataSnapshot.owners,
+          ).maxTokens === undefined
+        ) {
+          defaultedModelOutputLimits.push({
+            config: configKind,
+            provider,
+            index: modelIndex,
+            maxTokens: model.maxTokens,
+          });
+        }
+      }
+    }
+  }
   const configResolutionFacts = serializeConfigResolutionFacts(source.config);
   const sourceConfigResolutionFacts =
     getConfigResolutionFacts(source.config) === getConfigResolutionFacts(sourceConfigForSecrets)
@@ -315,6 +351,7 @@ export function createPreparedModelCatalogWorkerInput(params: {
     input,
     sourceConfigForSecrets,
     defaultedModelInputs: captureDefaultedModelInputs(source.config.models?.providers),
+    ...(defaultedModelOutputLimits.length ? { defaultedModelOutputLimits } : {}),
     configResolutionFacts,
     sourceConfigResolutionFacts,
     authStore: cloneAuthProfileStore(params.agentFacts.authStore),

@@ -38,6 +38,7 @@ export function fingerprintPreparedModelCatalogPluginContext(
     config: fingerprintPreparedModelCatalogConfig(value.input.config),
     sourceConfigForSecrets: fingerprintPreparedModelCatalogConfig(value.sourceConfigForSecrets),
     defaultedModelInputs: value.defaultedModelInputs,
+    defaultedModelOutputLimits: value.defaultedModelOutputLimits,
     configResolutionFacts: value.configResolutionFacts,
     sourceConfigResolutionFacts: value.sourceConfigResolutionFacts,
     env: value.input.env,
