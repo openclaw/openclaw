@@ -6,9 +6,8 @@ import type {
   ModelProviderLocalServiceConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ModelRequestHeaders } from "../llm/types.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
-import { mergeProviderRequestHeaders } from "./provider-request-config.js";
+import { resolveConfiguredRequestHeaders } from "./provider-request-config.js";
 
 const CONFIGURED_HEADERS = Symbol.for("openclaw.localServiceConfiguredHeaders");
 
@@ -30,16 +29,17 @@ export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
   provider: Pick<ModelProviderConfig, "localService" | "name"> & { headers?: unknown },
-  requestHeaders?: ModelRequestHeaders,
+  chat?: Pick<Parameters<typeof resolveConfiguredRequestHeaders>[0], "providerHeaders" | "request">,
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
   if (!service) {
     return undefined;
   }
-  const configured = mergeProviderRequestHeaders<unknown>(
-    isRecord(provider.headers) ? provider.headers : undefined,
-    requestHeaders,
-  );
+  const configured = chat
+    ? resolveConfiguredRequestHeaders(chat).extraHeaders
+    : isRecord(provider.headers)
+      ? provider.headers
+      : undefined;
   const headers = new Map<string, string>();
   for (const [name, value] of Object.entries(configured ?? {})) {
     const key = normalizeLowercaseStringOrEmpty(name);

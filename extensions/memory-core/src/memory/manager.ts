@@ -120,7 +120,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       { agentId, purpose },
       {
         prepare: () => {
-          const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
+          const settings = source?.configuredSettings ?? resolveMemorySearchConfig(cfg, agentId);
           if (!settings) {
             return null;
           }

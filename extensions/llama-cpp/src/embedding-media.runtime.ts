@@ -91,12 +91,16 @@ export function embeddingMedia(
     "content-type": "application/json",
   };
   for (const [name, value] of Object.entries(provider.headers ?? {})) {
+    const normalizedName = name.trim().toLowerCase();
+    if (!normalizedName) {
+      continue;
+    }
     const resolved = normalizeResolvedSecretInputString({
       value,
-      path: `models.providers.llama-cpp.headers.${name}`,
+      path: `models.providers.llama-cpp.headers.${normalizedName}`,
     });
     if (resolved) {
-      providerHeaders[name.trim().toLowerCase()] = resolved;
+      providerHeaders[normalizedName] = resolved;
     }
   }
   const configuredKey = providerHeaders.authorization
@@ -106,7 +110,10 @@ export function embeddingMedia(
         path: "models.providers.llama-cpp.apiKey",
       });
   const resolveHeaders = async (signal?: AbortSignal) => {
-    if (!configuredKey) {
+    if (
+      !configuredKey ||
+      (configuredKey === LLAMA_CPP_LOCAL_AUTH_MARKER && providerHeaders["x-api-key"])
+    ) {
       return providerHeaders;
     }
     let key = configuredKey;

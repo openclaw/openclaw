@@ -655,6 +655,55 @@ it("retains a partial-mode text index when a local runtime declines media", asyn
   ]);
 });
 
+it("retries configured media after a text-only generation and clears only runtime skips", async () => {
+  const { createEmbeddingProvider } = await vi.importActual<typeof embeddings>("./embeddings.js");
+  const create = embeddings.createEmbeddingProvider;
+  let changed = new AbortController();
+  let acceptsMedia = false;
+  const attempts: (readonly string[] | undefined)[] = [];
+  registerEmbeddingProvider({
+    id: "local",
+    transport: "local",
+    mediaModalities: () => ["image"],
+    create: async (options) => {
+      attempts.push(options.mediaModalities);
+      if (options.mediaModalities?.length && !acceptsMedia) {
+        throw Object.assign(new Error("unsupported build"), {
+          code: "UNSUPPORTED_EMBEDDING_MEDIA",
+        });
+      }
+      return create({ ...options, provider: "local", fallback: "none" });
+    },
+  });
+  using factory = vi
+    .spyOn(embeddings, "createEmbeddingProvider")
+    .mockImplementation(createEmbeddingProvider);
+  const photo = path.join(fixture.paths.workspace, "photo.jpg");
+  await fs.writeFile(photo, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+  const cfg = fixture.createConfig({
+    provider: "local",
+    model: "local-embed",
+    fallback: "none",
+    extraPaths: [photo],
+    multimodal: { enabled: true, allowPartial: true, modalities: ["all"] },
+    vectorEnabled: false,
+  });
+  const manager = await fixture.getFreshManager(cfg, "cli");
+  for (const supported of [false, false, true]) {
+    acceptsMedia = supported;
+    changed.abort();
+    changed = new AbortController();
+    provider.localWeightsChanged = changed.signal;
+    await manager.sync({ reason: "cli" });
+    expect(await manager.statusAsync()).toMatchObject({
+      files: supported ? 2 : 1,
+      custom: { skippedMultimodalModalities: supported ? ["audio"] : ["audio", "image"] },
+    });
+  }
+  expect(factory).toHaveBeenCalledTimes(3);
+  expect(attempts).toEqual([["image"], undefined, ["image"], undefined, ["image"]]);
+});
+
 it("keeps an existing media index until partial indexing is explicitly enabled", async () => {
   const media = path.join(fixture.paths.workspace, "media");
   await fs.mkdir(media);

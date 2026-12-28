@@ -222,6 +222,20 @@ it("normalizes padded embedding headers before same-origin readiness and text di
   }
 });
 
+it("does not mask a managed API key header with synthetic bearer auth", async () => {
+  const options = providerOptions(
+    {
+      apiKey: "llama-cpp-local",
+      headers: { " X-Api-Key ": "native-key" },
+      localService: { command: "/fixture/server" },
+    },
+    "llama-cpp",
+  );
+  await expect(embed(options)).resolves.toEqual(vector);
+  expect(requests[0]?.headers["x-api-key"]).toBe("native-key");
+  expect(requests[0]?.headers.authorization).toBeUndefined();
+});
+
 it("uses a literal provider key without selecting an agent owner", async () => {
   const options = createOptions();
   options.config.agents = explicitOwners();

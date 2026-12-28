@@ -19,6 +19,76 @@ const { closeAllMemorySearchManagers, getMemorySearchManager } = await import(".
 const fixture = createManagerIndexFixture({ getMemorySearchManager, closeAllMemorySearchManagers });
 const webp = Buffer.from("524946460c000000574542505650382000000000", "hex");
 
+it.each(["gemini", "clawrouter"])(
+  "reports the first %s image against a clean index without starting embeddings",
+  async (provider) => {
+    registerEmbeddingProvider({
+      id: provider,
+      transport: "remote",
+      ...(provider === "gemini"
+        ? { mediaModalities: () => ["image", "audio"] as const }
+        : { supportsMultimodalEmbeddings: () => true }),
+      create: async () => ({ provider: null }),
+    });
+    const photo = path.join(fixture.paths.workspace, "photo.jpg");
+    const cfg = fixture.createConfig({
+      provider,
+      model: provider === "gemini" ? "gemini-embedding-2" : "google/gemini-embedding-2",
+      fallback: "none",
+      extraPaths: [{ path: photo }],
+      multimodal: { enabled: true, modalities: ["image"] },
+      vectorEnabled: false,
+    });
+    const manager = await fixture.getFreshManager(cfg, "cli");
+    await manager.sync({ reason: "cli" });
+    await manager.close();
+    const starts = fixture.provider.providerCalls.length;
+    await fs.writeFile(photo, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+    using report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    await runMemoryStatus(
+      { agent: "main", json: true },
+      { runInBackgroundContext: runInMemoryTestBackgroundContext },
+    );
+    expect(fixture.provider.providerCalls).toHaveLength(starts);
+    expect(report).toHaveBeenCalledWith([
+      expect.objectContaining({
+        status: expect.objectContaining({ files: 1, dirty: true }),
+        scan: {
+          totalFiles: 2,
+          issues: [],
+          sources: [{ source: "memory", totalFiles: 2, issues: [] }],
+        },
+      }),
+    ]);
+  },
+);
+
+it("does not publish pre-index drift in a clean status --index result", async () => {
+  fixture.createConfig({ provider: "none", vectorEnabled: false });
+  using report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  await runMemoryStatus(
+    { agent: "main", json: true, index: true },
+    { runInBackgroundContext: runInMemoryTestBackgroundContext },
+  );
+  expect(report).toHaveBeenCalledWith([
+    expect.objectContaining({
+      status: expect.objectContaining({
+        dirty: false,
+        sourceCounts: [
+          {
+            source: "memory",
+            files: 1,
+            chunks: 1,
+            chunkBytes: expect.any(Number),
+            eligible: 1,
+            issues: [],
+          },
+        ],
+      }),
+    }),
+  ]);
+});
+
 it("uses the adapter's preflight list after a successful deep probe without a runtime override", async () => {
   registerEmbeddingProvider({
     id: "local",

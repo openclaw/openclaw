@@ -754,7 +754,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      configuredLocalService(providerConfig, providerRequest?.headers),
+      configuredLocalService(providerConfig, { providerHeaders, request: providerRequest }),
     ),
     params.providerMetadataOwners,
   );

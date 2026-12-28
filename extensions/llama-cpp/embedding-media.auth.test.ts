@@ -43,7 +43,10 @@ it.each([
       await withServer(
         (req, res) => {
           req.resume();
-          if ((req.headers.authorization ?? null) !== expected) {
+          if (
+            (req.headers.authorization ?? null) !== expected ||
+            req.headers["x-tenant"] !== "local"
+          ) {
             res.writeHead(401).end();
             return;
           }
@@ -57,7 +60,11 @@ it.each([
             localService: { command: "/fixture/llama-server" },
             models: [],
             apiKey,
-            headers: authorization ? { Authorization: authorization } : undefined,
+            headers: {
+              " ": "ignored",
+              " X-Tenant ": "local",
+              ...(authorization ? { Authorization: authorization } : {}),
+            },
           };
           const media = embeddingMedia(["image"], provider, {
             agentDir,

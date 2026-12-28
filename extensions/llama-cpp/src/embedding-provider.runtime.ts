@@ -13,6 +13,7 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
   LLAMA_CPP_EMBEDDING_PROJECTOR,
   LLAMA_CPP_PROVIDER_ID,
@@ -168,15 +169,17 @@ export async function createLlamaCppEmbeddingProvider(
   const acquire: AcquireConfiguredProviderLocalService | undefined = acquireLocalService
     ? (target, signal) => {
         const { baseUrl } = target;
-        const authorization = new Headers(target.headers).get("authorization");
+        const headers = new Headers(target.headers);
+        const authorization = headers.get("authorization");
+        const apiKey = headers.get("x-api-key");
         return acquireLocalService(
           {
             ...target,
             reconcile:
-              weights.changed || authorization
+              weights.changed || authorization || apiKey
                 ? (ctx) =>
                     reconcileLocalService(
-                      { baseUrl, signal: ctx.signal, authorization },
+                      { baseUrl, signal: ctx.signal, authorization, apiKey },
                       weights.changed,
                     )
                 : reconcileLocalService,
@@ -219,22 +222,26 @@ export async function createLlamaCppEmbeddingProvider(
     );
   };
   let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
-  const refreshFacts = async (loadError?: string) => {
+  const refreshFacts = async (modelId: string, loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
       baseUrl,
-      modelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+      modelId,
       loadError,
     });
   };
-  const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
+  const withFacts = async <T>(
+    media: typeof weights.media,
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const modelId = media ? LLAMA_CPP_EMBEDDING_MEDIA_ID : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
     weights.changed?.throwIfAborted();
     try {
       const value = await operation();
-      await refreshFacts();
+      await refreshFacts(modelId);
       return value;
     } catch (error) {
       const failure = formatLlamaServerRuntimeError(error);
-      await refreshFacts(failure.message);
+      await refreshFacts(modelId, failure.message);
       throw failure;
     } finally {
       weights.changed?.throwIfAborted();
@@ -247,24 +254,28 @@ export async function createLlamaCppEmbeddingProvider(
     weightsChanged: weights.changed,
     dimensions,
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
-    embed: (input, callOptions) =>
-      withFacts(async () => {
-        if (!weights.media || !hasInlineMedia(input)) {
+    embed: (input, callOptions) => {
+      const media = weights.media && hasInlineMedia(input) ? weights.media : undefined;
+      return withFacts(media, async () => {
+        if (!media) {
           return normalize(await provider.embed(input, callOptions));
         }
-        const [vector] = await weights.media.embedBatch([input], callOptions, acquire);
+        const [vector] = await media.embedBatch([input], callOptions, acquire);
         if (!vector) {
           throw new Error("Missing llama.cpp media embedding.");
         }
         return normalize(vector);
-      }),
-    embedBatch: (inputs, callOptions) =>
-      withFacts(async () =>
-        (weights.media && inputs.some(hasInlineMedia)
-          ? await weights.media.embedBatch(inputs, callOptions, acquire)
+      });
+    },
+    embedBatch: (inputs, callOptions) => {
+      const media = weights.media && inputs.some(hasInlineMedia) ? weights.media : undefined;
+      return withFacts(media, async () =>
+        (media
+          ? await media.embedBatch(inputs, callOptions, acquire)
           : await provider.embedBatch(inputs, callOptions)
         ).map(normalize),
-      ),
+      );
+    },
     close: provider.close,
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {

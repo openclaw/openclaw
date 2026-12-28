@@ -298,8 +298,8 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   return {
     ...indexConfig,
     multimodal,
-    ...(mediaEnabled && primaryAdapter?.mediaMimeTypes
-      ? { mediaMimeTypes: primaryAdapter.mediaMimeTypes(multimodal.modalities) }
+    ...(mediaEnabled && primaryAdapter
+      ? { mediaMimeTypes: primaryAdapter.mediaMimeTypes?.(multimodal.modalities) ?? null }
       : {}),
     ...(mediaEnabled && allowPartial && primaryAdapter?.transport === "local"
       ? { allowPartialMedia: true }

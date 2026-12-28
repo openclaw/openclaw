@@ -174,7 +174,7 @@ export async function ensureModelProviderLocalService(
     ),
     signal,
     diagnosticHeaders,
-    headers?.get("authorization"),
+    headers,
   );
 }
 
@@ -189,13 +189,15 @@ async function ensureProviderLocalServiceWithDiagnostics(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
-  authorization?: string | null,
+  requestHeaders?: Headers,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
   const { baseUrl } = target;
+  const authorization = requestHeaders?.get("authorization");
+  const apiKey = requestHeaders?.get("x-api-key");
   let active = true;
   const assertCurrent = () => {
     if (!active) {
@@ -214,6 +216,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
     const headers = unwrapHeadersInitSentinelsForProviderEgress(
       {
         ...(authorization ? { authorization } : {}),
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       "to reconcile a local model service",
@@ -235,7 +238,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
     const context = {
       baseUrl,
       signal: signal ?? undefined,
-      ...(authorization ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
+      ...(authorization || apiKey ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
     };
     await target.reconcile(context);
     assertCurrent();
@@ -333,7 +336,7 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
+          ? (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)).ok
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
@@ -355,6 +358,9 @@ async function acquireProviderLocalService(
           service,
           healthUrl,
           healthHeaders,
+          withheldAuth: ["authorization", "x-api-key"].some(
+            (name) => providerHeaders?.has(name) && !healthHeaders?.has(name),
+          ),
           outputHeaders,
           managed,
           assertAuthCurrent,
@@ -468,7 +474,7 @@ async function probeHealth(
   headers: HeadersInit | undefined,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
-): Promise<boolean> {
+): Promise<{ ok: boolean; status?: number }> {
   throwIfAborted(signal);
   const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
     headers,
@@ -496,7 +502,7 @@ async function probeHealth(
         }
       },
     });
-    return guarded.response.ok;
+    return { ok: guarded.response.ok, status: guarded.response.status };
   } catch (error) {
     if (credentialRevoked) {
       throw error;
@@ -504,7 +510,7 @@ async function probeHealth(
     if (signal?.aborted) {
       throw toAbortError(signal);
     }
-    return false;
+    return { ok: false };
   } finally {
     await guarded?.release();
   }
@@ -516,6 +522,7 @@ async function startAndWaitForLocalService(params: {
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
   healthHeaders: HeadersInit | undefined;
+  withheldAuth: boolean;
   outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
@@ -523,10 +530,15 @@ async function startAndWaitForLocalService(params: {
 }): Promise<void> {
   const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
     params;
-  const healthy = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
+  const { ok, status } = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
   assertCurrentServiceAcquisition(key, managed, signal);
-  if (healthy) {
+  if (ok) {
     return;
+  }
+  if (!managed.process && params.withheldAuth && (status === 401 || status === 403)) {
+    throw new Error(
+      `Local readiness returned HTTP ${status}. For implicit credentials, keep localService.healthUrl on the same origin as baseUrl, or configure a limited provider header accepted by both services.`,
+    );
   }
   if (managed.process) {
     if (
@@ -592,7 +604,7 @@ async function startAndWaitForLocalService(params: {
   );
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
+    if ((await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)).ok) {
       diagnostics.readyAt = Date.now();
       unrefLocalServiceOutput(child);
       log.info(

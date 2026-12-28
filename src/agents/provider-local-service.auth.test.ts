@@ -294,6 +294,91 @@ describe("local service credential authority", () => {
     }
   });
 
+  it.each([
+    { mode: "header", headerName: "X-Ready", value: " token ", prefix: "scope-" },
+    { mode: "authorization-bearer", token: " token " },
+  ] as const)("uses explicit request.auth ($mode) for separate chat readiness", async (auth) => {
+    const { state, model } = fixture;
+    const probes: IncomingMessage["headers"][] = [];
+    const health = createServer((req, res) => {
+      probes.push(req.headers);
+      res.end();
+    });
+    const healthUrl = await listenLoopback(health);
+    try {
+      const provider = {
+        api: "openai-completions" as const,
+        baseUrl: model.baseUrl,
+        headers: { Authorization: "old" },
+        request: {
+          auth,
+          headers: { [auth.mode === "header" ? "x-ready" : "authorization"]: "stale" },
+        },
+        models: [makeConfiguredModel()],
+        localService: { command: process.execPath, args: ["--version"], healthUrl },
+      };
+      const [inline] = buildInlineProviderModels({ [model.provider]: provider });
+      const target = completeInlineProviderModel(
+        expectDefined(inline, "configured model"),
+        provider,
+      );
+      const chat = buildGuardedModelFetch(target);
+      const send = async (extra: Record<string, string>) => {
+        const response = await chat(model.baseUrl + "/chat/completions", {
+          method: "POST",
+          headers: extra,
+          body: "{}",
+        });
+        expect(await response.text()).toBe("ok");
+      };
+      await send({});
+      await send({ "X-Ready": "caller", Authorization: "Bearer caller" });
+      expect(state.modelRequests).toBe(2);
+      expect(probes).toHaveLength(2);
+      expect(probes[0]?.["x-ready"]).toBe(auth.mode === "header" ? "scope-token" : undefined);
+      expect(probes[0]?.authorization).toBe(
+        auth.mode === "authorization-bearer" ? "Bearer token" : undefined,
+      );
+      expect(probes[1]?.["x-ready"]).toBeUndefined();
+      expect(probes[1]?.authorization).toBeUndefined();
+    } finally {
+      await closeHttpServer(health);
+    }
+  });
+
+  it.each([401, 403])(
+    "explains withheld readiness auth on HTTP %i before spawning another service",
+    async (status) => {
+      const { model } = fixture;
+      const probes: IncomingMessage["headers"][] = [];
+      const health = createServer((req, res) => {
+        probes.push(req.headers);
+        res.writeHead(status).end();
+      });
+      const healthUrl = await listenLoopback(health);
+      try {
+        const target = attachModelProviderLocalService(
+          { ...model },
+          {
+            command: process.execPath,
+            args: ["--version"],
+            healthUrl,
+            readyTimeoutMs: 1000,
+          },
+        );
+        const pending = ensureModelProviderLocalService(target, headers("implicit-key"));
+        await expect(pending).rejects.toThrow(
+          new RegExp("HTTP " + status + ".*healthUrl.*baseUrl"),
+        );
+        expect(probes).toHaveLength(1);
+        expect(probes[0]?.authorization).toBeUndefined();
+        expect(hasManagedProviderLocalServices()).toBe(false);
+      } finally {
+        await closeHttpServer(health);
+      }
+    },
+  );
+
   it("uses configured probe headers and binds authenticated reconciliation to the current chat", async () => {
     const { state, model } = fixture;
     const calls: string[] = [];
@@ -356,6 +441,54 @@ describe("local service credential authority", () => {
       expect(state.modelRequests).toBe(1);
       expect(calls).toEqual(["ready", "reload", "reload"]);
       await expect(retained?.(request)).rejects.toThrow("already finished");
+    } finally {
+      await closeHttpServer(health);
+    }
+  });
+
+  it("keeps request-only API key reconciliation on the API origin", async () => {
+    const { state, model } = fixture;
+    const calls: IncomingMessage["headers"][] = [];
+    const health = createServer((req, res) => {
+      calls.push(req.headers);
+      res.end();
+    });
+    const healthUrl = await listenLoopback(health);
+    state.onProbe = (req, res) => {
+      calls.push(req.headers);
+      res.end();
+      return true;
+    };
+    try {
+      const target = attachModelProviderRuntimePluginHandle(
+        attachModelProviderLocalService(model, {
+          command: process.execPath,
+          args: ["--version"],
+          healthUrl,
+        }),
+        {
+          plugin: {
+            reconcileLocalService: async (ctx: {
+              [LOCAL_SERVICE_RECONCILE_FETCH]: LocalServiceReconcileFetch;
+            }) => {
+              expect(JSON.stringify(ctx)).not.toContain("chat-key");
+              const result = await ctx[LOCAL_SERVICE_RECONCILE_FETCH]({
+                url: new URL("/healthy", model.baseUrl).href,
+                timeoutMs: 2000,
+                auditContext: "api-key-test",
+              });
+              await result.release();
+            },
+          },
+        } as never,
+      );
+      const lease = await ensureModelProviderLocalService(target, {
+        "X-Api-Key": "chat-key",
+        "X-Request": "private",
+      });
+      lease?.release();
+      expect(calls.map((h) => h["x-api-key"])).toEqual([undefined, "chat-key"]);
+      expect(calls[1]?.["x-request"]).toBeUndefined();
     } finally {
       await closeHttpServer(health);
     }

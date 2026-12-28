@@ -134,7 +134,10 @@ export async function inspectMemorySourceState(params: {
   params.signal?.throwIfAborted();
   const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
   const providerPrepared = params.providerPrepared ?? params.mediaMimeTypes !== undefined;
-  const coldMedia = params.settings.multimodal.enabled && !providerPrepared;
+  const coldMedia =
+    params.settings.multimodal.enabled &&
+    !providerPrepared &&
+    params.settings.mediaMimeTypes !== null;
   const indexedFormatHints = new Set<string>();
   if (coldMedia) {
     for (const row of indexedRows) {

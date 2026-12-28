@@ -83,6 +83,8 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 as DEFAULT_SHA256,
   LLAMA_CPP_EMBEDDING_PROJECTOR,
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_MODEL_URI,
@@ -461,6 +463,13 @@ describe("llama.cpp provider plugin", () => {
         await expect(local.embed(media("audio/mpeg"))).resolves.toEqual([1, 0]);
         await expect(local.embed("question")).resolves.toEqual([0.6, 0.8]);
         await expect(local.embedBatch(["plain"])).resolves.toEqual([[1, 0]]);
+        expect(mocks.inspectRuntime.mock.calls.map(([params]) => params.modelId)).toEqual([
+          LLAMA_CPP_EMBEDDING_MEDIA_ID,
+          LLAMA_CPP_EMBEDDING_MEDIA_ID,
+          LLAMA_CPP_EMBEDDING_MEDIA_ID,
+          DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+          DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+        ]);
         expect(query).toHaveBeenCalledExactlyOnceWith("question", undefined);
         expect(batch).toHaveBeenCalledExactlyOnceWith(["plain"], undefined);
         expect(acquire).toHaveBeenNthCalledWith(
@@ -628,6 +637,53 @@ describe("llama.cpp provider plugin", () => {
           parts: [{ type: "inline-data", mimeType: "image/png", data: "AA==" }],
         });
         expect(vector).toEqual([1, 0]);
+        expect(requests).toEqual(["/models?reload=1", "/v1/embeddings"]);
+      },
+    );
+  });
+
+  it("uses a native X-Api-Key rather than a synthetic token for both reload and media", async () => {
+    const managed =
+      await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+    const preset = path.join(tempDirs.make("llama-key-reload-"), "models.ini");
+    const requests: string[] = [];
+    await withServer(
+      (req, res) => {
+        req.resume();
+        requests.push(req.url ?? "");
+        if (req.headers["x-api-key"] !== "fixture-key" || req.headers.authorization) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ embedding: [1, 0] }] }));
+      },
+      async (origin) => {
+        Object.assign(fixture.providerConfig, {
+          baseUrl: origin + "/v1",
+          apiKey: "llama-cpp-local",
+          headers: { "X-Api-Key": "fixture-key" },
+        });
+        fixture.providerConfig.localService!.args = ["--models-preset", preset];
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        mocks.prepareServer.mockImplementationOnce((params) =>
+          managed.prepareManagedLlamaServer({ ...params, embeddingSha256: undefined }),
+        );
+        mocks.reconcileServer.mockImplementationOnce(managed.reconcileManagedLlamaServer);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image"],
+          acquireLocalService: async ({ reconcile, baseUrl }) => {
+            await reconcile?.({ baseUrl });
+            return undefined;
+          },
+        });
+        expect(
+          await expectDefined(provider, "local adapter").embed({
+            text: "",
+            parts: [{ type: "inline-data", mimeType: "image/png", data: "AA==" }],
+          }),
+        ).toEqual([1, 0]);
         expect(requests).toEqual(["/models?reload=1", "/v1/embeddings"]);
       },
     );

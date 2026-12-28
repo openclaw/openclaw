@@ -211,6 +211,7 @@ async function resolveConfiguredProviderApiKey(params: {
   providerId: string;
   options: EmbeddingProviderCreateOptions;
   configuredProvider: ConfiguredEmbeddingProvider | undefined;
+  hasApiKeyHeader: boolean;
 }): Promise<string | undefined> {
   if (params.configuredProvider?.localService) {
     const { resolveManagedLocalProviderAuth } = await import("../agents/model-auth-runtime.js");
@@ -219,7 +220,7 @@ async function resolveConfiguredProviderApiKey(params: {
       provider: params.providerId,
     });
     if (auth) {
-      return auth.apiKey;
+      return params.hasApiKeyHeader ? undefined : auth.apiKey;
     }
   }
   const apiKey = normalizeResolvedSecretInputString({
@@ -473,6 +474,7 @@ async function createOpenAICompatibleEmbeddingClient(
       providerId,
       options,
       configuredProvider,
+      hasApiKeyHeader: Boolean(headers["x-api-key"]),
     });
     if (providerApiKey) {
       headers.authorization = `Bearer ${providerApiKey}`;

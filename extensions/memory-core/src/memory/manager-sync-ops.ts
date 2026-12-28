@@ -3,6 +3,7 @@ import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-ho
 import {
   createSubsystemLogger,
   resolveAgentDir,
+  type ResolvedMemorySearchConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
@@ -81,14 +82,26 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   protected abstract retireCurrentProvider(): Promise<void>;
 
+  private mediaFallbackOrigin?: ResolvedMemorySearchConfig["multimodal"];
+
+  protected get configuredSettings() {
+    return this.mediaFallbackOrigin
+      ? { ...this.settings, multimodal: this.mediaFallbackOrigin }
+      : this.settings;
+  }
+
   protected applyProviderResult(result: EmbeddingProviderResult): void {
     if (result.skippedMedia?.length) {
-      const { multimodal } = this.settings;
+      const { multimodal } = this.configuredSettings;
+      this.mediaFallbackOrigin = multimodal;
       this.settings.multimodal = {
         ...multimodal,
         modalities: [],
         skippedModalities: [...(multimodal.skippedModalities ?? []), ...result.skippedMedia],
       };
+    } else if (this.mediaFallbackOrigin) {
+      this.settings.multimodal = this.mediaFallbackOrigin;
+      this.mediaFallbackOrigin = undefined;
     }
     this.provider = result.provider;
     this.fallbackFrom = result.fallbackFrom;
@@ -102,7 +115,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected createConfiguredEmbeddingProvider(
-    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.configuredSettings }),
     createProvider = this.createProvider,
   ) {
     return createEmbeddingProvider({

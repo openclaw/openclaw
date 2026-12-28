@@ -171,7 +171,7 @@ export function buildInlineProviderModels(
             },
             providerRequest,
           ),
-          configuredLocalService(entry, providerRequest?.headers),
+          configuredLocalService(entry, { providerHeaders, request: providerRequest }),
         ),
         options.providerMetadataOwners,
       );

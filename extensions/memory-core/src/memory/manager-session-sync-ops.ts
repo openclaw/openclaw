@@ -61,7 +61,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (this.sources.has("memory")) {
       try {
         const database = this.database;
-        const inspection = await inspectMemorySourceState({
+        const { eligible, issues, dirty } = await inspectMemorySourceState({
           providerPrepared: this.provider !== null,
           mediaMimeTypes: this.providerRuntime?.inlineMedia?.mimeTypes,
           signal: this.cliSignal,
@@ -71,8 +71,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           settings: this.settings,
           concurrency: this.getIndexConcurrency(),
         });
-        this.sourceInspections.set("memory", inspection);
-        this.dirty ||= inspection.dirty;
+        this.sourceInspections.set("memory", { eligible, issues });
+        this.dirty ||= dirty;
       } catch (error) {
         this.cliSignal?.throwIfAborted();
         this.sourceInspections.set("memory", { eligible: null, issues: [String(error)] });
