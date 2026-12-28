@@ -324,6 +324,17 @@ it("refuses an out-of-root mirror listing before guest execution without exposin
   expect(backend.runRemoteShellScript).not.toHaveBeenCalled();
 });
 
+it.each(["SANDBOX_GUEST_COMMAND", "SANDBOX_WORKSPACE_PREPARATION", "SANDBOX_SSH_CONFIG"])(
+  "forwards the backend phase %s unchanged",
+  async (code) => {
+    const failure = Object.assign(new Error("safe reason"), { code });
+    backend.runRemoteShellScript.mockRejectedValueOnce(failure);
+    await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toBe(
+      failure,
+    );
+  },
+);
+
 it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
   backend.runRemoteShellScript.mockRejectedValueOnce(
     new Error("sandbox ssh-config: private.example /secret"),

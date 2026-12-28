@@ -75,6 +75,14 @@ type OpenShellWorkspaceLease = {
   release: () => void;
 };
 
+function isSshSetupFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "SANDBOX_BACKEND_SETUP" || error.code === "SANDBOX_SSH_CONFIG")
+  );
+}
+
 type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
@@ -494,9 +502,37 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     await this.ensureSandboxExists();
     if (this.params.execContext.config.mode === "mirror") {
-      await this.maybeSeedRemoteWorkspace();
+      try {
+        await this.maybeSeedRemoteWorkspace();
+      } catch (cause) {
+        params.signal?.throwIfAborted();
+        if (isSshSetupFailure(cause)) {
+          throw cause;
+        }
+        throw Object.assign(
+          new Error(
+            "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
+            { cause },
+          ),
+          { code: "SANDBOX_WORKSPACE_PREPARATION" },
+        );
+      }
     }
-    return await this.runRemoteShellScriptInternal(params);
+    try {
+      return await this.runRemoteShellScriptInternal(params);
+    } catch (cause) {
+      params.signal?.throwIfAborted();
+      if (isSshSetupFailure(cause) || !params.allowFailure) {
+        throw cause;
+      }
+      throw Object.assign(
+        new Error(
+          "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+          { cause },
+        ),
+        { code: "SANDBOX_GUEST_COMMAND" },
+      );
+    }
   }
 
   async mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void> {
@@ -561,6 +597,15 @@ class OpenShellSandboxBackendImpl {
       context: this.params.execContext,
     }).catch((cause: unknown) => {
       params.signal?.throwIfAborted();
+      if (cause instanceof Error && cause.message === "Failed to parse SSH config output.") {
+        throw Object.assign(
+          new Error(
+            "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
+            { cause },
+          ),
+          { code: "SANDBOX_SSH_CONFIG" },
+        );
+      }
       throw Object.assign(new Error("Sandbox backend setup failed", { cause }), {
         code: "SANDBOX_BACKEND_SETUP",
       });

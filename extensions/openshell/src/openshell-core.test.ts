@@ -370,6 +370,54 @@ describe("openshell backend manager", () => {
     },
   );
 
+  it.each(["config", "command", "publication"] as const)(
+    "retains the mirror %s failure phase",
+    async (phase) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "mirror",
+      });
+      if (phase === "publication") {
+        cliMocks.runOpenShellCli.mockResolvedValueOnce({
+          code: 1,
+          stdout: "",
+          stderr: "sandbox not found",
+        });
+      }
+      if (phase === "config") {
+        cliMocks.createOpenShellSshSession.mockRejectedValueOnce(
+          new Error("Failed to parse SSH config output."),
+        );
+      } else {
+        sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(
+          new Error("private.example /secret"),
+        );
+      }
+      const result = backend.runRemoteShellScript!({ script: "true", allowFailure: true });
+      const expected = {
+        config: [
+          "SANDBOX_SSH_CONFIG",
+          "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
+        ],
+        command: [
+          "SANDBOX_GUEST_COMMAND",
+          "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+        ],
+        publication: [
+          "SANDBOX_WORKSPACE_PREPARATION",
+          "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
+        ],
+      }[phase];
+      await expect(result).rejects.toMatchObject({ code: expected[0], message: expected[1] });
+    },
+  );
+
   it("classifies remote SSH setup failure before the guest command without exposing diagnostics", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

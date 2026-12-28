@@ -79,6 +79,14 @@ fi`,
       })
       .catch((cause: unknown) => {
         params.signal?.throwIfAborted();
+        // Older backends may still report the setup phase without a code.
+        if (
+          !(cause instanceof Error) ||
+          "code" in cause ||
+          !cause.message.startsWith("sandbox ssh-config:")
+        ) {
+          throw cause;
+        }
         throw Object.assign(new Error("Sandbox backend setup failed", { cause }), {
           code: "SANDBOX_BACKEND_SETUP",
         });

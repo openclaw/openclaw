@@ -294,6 +294,41 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
 
   it.each([
     [
+      "SANDBOX_SSH_CONFIG",
+      "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
+    ],
+    [
+      "SANDBOX_BACKEND_SETUP",
+      "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
+    ],
+    [
+      "SANDBOX_WORKSPACE_PREPARATION",
+      "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
+    ],
+    [
+      "SANDBOX_GUEST_COMMAND",
+      "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+    ],
+  ])("sanitizes %s during admission and enumeration", async (code, message) => {
+    for (const admission of [true, false]) {
+      const fail = () => {
+        throw Object.assign(new Error("Permission denied: private.example /secret"), { code });
+      };
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),
+        runShellCommand: async () => fail(),
+      });
+      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+        code: -32603,
+        message,
+      });
+      socket.close();
+    }
+  });
+
+  it.each([
+    [
       "Sandbox connection failed",
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],

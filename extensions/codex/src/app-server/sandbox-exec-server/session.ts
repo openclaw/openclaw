@@ -133,6 +133,41 @@ function directoryFailure(message: string, filePath: string): Error {
   return new Error(`${reason}; cannot list directories: ${filePath}`);
 }
 
+function directoryCommandFailure(error: unknown, filePath: string): Error {
+  if (error instanceof Error && "code" in error) {
+    switch (error.code) {
+      case "SANDBOX_CONTAINER_ONLY":
+        return directoryFailure("Sandbox path is container-only:", filePath);
+      case "SANDBOX_OUTSIDE_ROOT":
+        return new Error(
+          "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_CONFIG":
+        return new Error(
+          "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
+          { cause: error },
+        );
+      case "SANDBOX_WORKSPACE_PREPARATION":
+        return new Error(
+          "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
+          { cause: error },
+        );
+      case "SANDBOX_GUEST_COMMAND":
+        return new Error(
+          "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+          { cause: error },
+        );
+      case "SANDBOX_BACKEND_SETUP":
+        return new Error(
+          "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
+          { cause: error },
+        );
+    }
+  }
+  return directoryFailure(error instanceof Error ? error.message : "", filePath);
+}
+
 async function authorizeDirectoryReadPath(
   fsBridge: OpenClawExecServer["fsBridge"],
   policy: ResolvedFsSandboxPolicy | undefined,
@@ -149,23 +184,8 @@ async function authorizeDirectoryReadPath(
       signal,
     });
   } catch (error) {
-    if (error instanceof Error && "code" in error) {
-      switch (error.code) {
-        case "SANDBOX_CONTAINER_ONLY":
-          throw directoryFailure("Sandbox path is container-only:", filePath);
-        case "SANDBOX_OUTSIDE_ROOT":
-          throw new Error(
-            "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
-            { cause: error },
-          );
-        case "SANDBOX_BACKEND_SETUP":
-          throw new Error(
-            "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
-            { cause: error },
-          );
-      }
-    }
-    throw directoryFailure(error instanceof Error ? error.message : "", filePath);
+    signal?.throwIfAborted();
+    throw directoryCommandFailure(error, filePath);
   }
   if (target === null) {
     return null;
@@ -657,14 +677,18 @@ export class CodexSandboxExecSession {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
     const guestPath = resolved.containerPath.replace(/\/+$/u, "") || "/";
-    const result = await this.execServer.backend.runShellCommand({
-      script:
-        pinnedPath === undefined
-          ? SANDBOX_FIND_DIRECTORY_SCRIPT
-          : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-      args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
-      allowFailure: true,
-    });
+    const result = await this.execServer.backend
+      .runShellCommand({
+        script:
+          pinnedPath === undefined
+            ? SANDBOX_FIND_DIRECTORY_SCRIPT
+            : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
+        args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
+        allowFailure: true,
+      })
+      .catch((error: unknown) => {
+        throw directoryCommandFailure(error, filePath);
+      });
     if (result.code === 255) {
       throw directoryFailure("Sandbox connection failed", filePath);
     }
