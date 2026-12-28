@@ -7,6 +7,7 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
+import { isRoutineKnowledgeTool } from "./tool-search-catalog.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
 import type { CatalogTool, ToolSearchCatalogCompactionParams } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
@@ -141,24 +142,6 @@ export function selectAlwaysLoadedPluginToolNames(
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
-const routineKnowledgeTools = new Set([
-  "knowledge_grep",
-  "knowledge_lookup",
-  "knowledge_record",
-  "knowledge_remember",
-  "knowledge_status",
-]);
-
-function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
-  const meta = getPluginToolMeta(tool);
-  return (
-    meta?.pluginId === "knowledge" &&
-    !meta.mcp &&
-    meta.alwaysLoadedRank !== undefined &&
-    routineKnowledgeTools.has(tool.name)
-  );
-}
-
 const selectRoutinePluginTools: NonNullable<
   ToolSearchCatalogCompactionParams["selectDirectTools"]
 > = (tools, isDirect) => {

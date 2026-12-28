@@ -199,7 +199,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         ? new Set(
             clientTools
               .map((tool) => tool.function.name)
-              .filter((name) => !catalogedClientToolNames.has(name)),
+              .filter((name) => !catalogedClientToolNames.has(name))
+              .map(normalizeToolPolicyName),
           )
         : undefined;
     }

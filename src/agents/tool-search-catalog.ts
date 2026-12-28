@@ -240,6 +240,24 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
   };
 }
 
+const routineKnowledgeTools = new Set([
+  "knowledge_grep",
+  "knowledge_lookup",
+  "knowledge_record",
+  "knowledge_remember",
+  "knowledge_status",
+]);
+
+export function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
+  const meta = getPluginToolMeta(tool);
+  return (
+    meta?.pluginId === "knowledge" &&
+    !meta.mcp &&
+    meta.alwaysLoadedRank !== undefined &&
+    routineKnowledgeTools.has(tool.name)
+  );
+}
+
 function shouldCatalogTool(tool: AnyAgentTool): boolean {
   return !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) && tool.catalogMode !== "direct-only";
 }
@@ -720,15 +738,17 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
+  const shadowedByClient = (tool: AnyAgentTool) =>
+    params.selectDirectTools !== undefined &&
+    catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
+    isRoutineKnowledgeTool(tool);
   let promoted: ReadonlySet<string> | undefined;
   if (params.selectDirectTools && !catalogRef.hasSessionToolListing) {
     const unique = collectUniqueCatalogToolNames(tools);
     const isDirect = (tool: AnyAgentTool) =>
       !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
     const eligible = tools.filter(
-      (tool) =>
-        !catalogRef.directClientToolNames?.has(tool.name) &&
-        (unique.has(tool.name) || isDirect(tool)),
+      (tool) => !shadowedByClient(tool) && (unique.has(tool.name) || isDirect(tool)),
     );
     promoted = new Set(params.selectDirectTools(eligible, isDirect));
   }
@@ -753,6 +773,7 @@ export function applyToolCatalogCompaction(
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          !shadowedByClient(tool) &&
           !controlToolNames.has(tool.name) &&
           (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
