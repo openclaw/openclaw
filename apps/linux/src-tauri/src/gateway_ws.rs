@@ -86,12 +86,19 @@ impl ConfirmedTerminalReply {
 }
 
 #[derive(Clone, PartialEq)]
+pub(crate) struct GatewayIdentity {
+    endpoint: String,
+    ownership: GatewayOwnership,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
     pub(crate) password: Option<String>,
     pub(crate) tls_fingerprint: Option<String>,
     pub(crate) node_identity_scope: String,
+    endpoint: String,
     ownership: GatewayOwnership,
 }
 
@@ -105,6 +112,7 @@ impl GatewayWsConfig {
     ) -> Self {
         Self {
             node_identity_scope: ws_url.clone(),
+            endpoint: ws_url.clone(),
             ws_url,
             token,
             password,
@@ -116,6 +124,18 @@ impl GatewayWsConfig {
     pub(crate) fn with_node_identity_scope(mut self, scope: String) -> Self {
         self.node_identity_scope = scope;
         self
+    }
+
+    pub(crate) fn with_endpoint(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
+    pub(crate) fn identity(&self) -> GatewayIdentity {
+        GatewayIdentity {
+            endpoint: self.endpoint.clone(),
+            ownership: self.ownership,
+        }
     }
 }
 
@@ -2679,6 +2699,28 @@ pub(crate) mod tests {
             })
             .await
             .expect("request queued behind held response");
+        }
+
+        pub(crate) async fn reconfigure(&mut self, path: &str, token: Option<&str>) {
+            let url = self
+                .client
+                .inner
+                .config
+                .lock()
+                .unwrap()
+                .config
+                .as_ref()
+                .unwrap()
+                .ws_url
+                .clone();
+            self.client.replace_configuration(Some(GatewayWsConfig::new(
+                format!("{url}{path}"),
+                token.map(str::to_string),
+                None,
+                None,
+                GatewayOwnership::Remote,
+            )));
+            self.reconnect().await;
         }
 
         pub(crate) fn replace_route(&self) {
