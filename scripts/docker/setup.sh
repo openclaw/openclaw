@@ -664,7 +664,9 @@ fi
 IMAGE_PREPARED=""
 if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
   config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
-  if [[ -f "$config_path" ]]; then
+  # A container-owned config can be visible but unreadable to the setup user.
+  # Only try the image reader when the host can verify its bind mount.
+  if [[ -f "$config_path" && -r "$config_path" ]]; then
     if ! command -v node >/dev/null 2>&1 ||
       ! OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path" 2>/dev/null)"; then
       prepare_image
@@ -679,6 +681,8 @@ if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
     OPENCLAW_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN)"
     if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
       echo "Reusing gateway token from $ROOT_DIR/.env"
+    elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
+      fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
     else
       if command -v openssl >/dev/null 2>&1; then
         OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"

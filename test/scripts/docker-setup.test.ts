@@ -724,6 +724,27 @@ describe("scripts/docker/setup.sh", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reuses the saved token before image preparation when the host cannot read the config",
+    async () => {
+      const host = await dockerOnlyHost();
+      await mkdir(path("config"));
+      await writeFile(path("config", "openclaw.json"), "{}", { mode: 0 });
+      const missing = await runLoggedSetup(host, ["--offline"]);
+      expect(missing.result.status).not.toBe(0);
+      expect(missing.result.stderr).toContain("no saved gateway token");
+      expect(missing.log).not.toContain("image inspect");
+      await expectMissingPath(path(".env"));
+
+      await writeFile(path(".env"), "OPENCLAW_GATEWAY_TOKEN=saved-fixture\n");
+      const rerun = await runLoggedSetup(host, ["--offline"]);
+      expect(rerun.result.status, rerun.result.stderr).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("saved-fixture");
+      expect(rerun.result.stdout).toContain("Reusing gateway token from");
+      expect(rerun.log).not.toContain("/run/openclaw-setup-config.json");
+    },
+  );
+
   it.each(["different bind", "unavailable checksum"])("preserves dotenv on %s", async (reason) => {
     const host = {
       ...(await dockerOnlyHost()),
