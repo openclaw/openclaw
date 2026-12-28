@@ -512,7 +512,11 @@ function durableProcessTitle(session: ProcessSession): string {
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
-  notification: { notifyOnExit?: boolean; notifyOnExitEmptySuccess?: boolean } = {},
+  notification: {
+    notifyOnExit?: boolean;
+    notifyOnExitEmptySuccess?: boolean;
+    operatorSource?: ProcessSession["operatorSource"];
+  } = {},
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
@@ -542,7 +546,8 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
-    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+    operatorSource:
+      notification.operatorSource ?? captureExecRequesterSource(session.notifySessionTarget),
   };
   const assertCurrent = () => {
     persistence.assertCurrent();

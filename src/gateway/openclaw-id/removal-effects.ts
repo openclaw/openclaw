@@ -80,7 +80,16 @@ export function createOpenClawIdRemovalEffects(params: {
     },
     async stopRemovedMember(profileId) {
       const results = await Promise.allSettled([
-        stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }),
+        stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }).then(
+          (result) => {
+            if (result.status === "unconfirmed") {
+              const computers = result.workerIds?.join(", ");
+              throw new Error(
+                `a stop was not confirmed${computers ? `; check commands on ${computers}` : ""}`,
+              );
+            }
+          },
+        ),
         stopRestoredExecServices(
           (source) => source.kind === "gateway" && source.snapshot.profileId === profileId,
         ),

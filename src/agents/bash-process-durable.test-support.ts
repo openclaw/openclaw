@@ -50,6 +50,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   beginRestoringServices,
@@ -91,6 +92,7 @@ import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -572,6 +574,45 @@ void it("stops a service after a restart only for the person who started it", as
     await stop("someone-else");
     assert.equal(getSession(id)?.exited, false);
     await stop("removed-person");
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
+
+void it("knows who started a service that reports nothing when it ends", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "removed-person",
+      scopes: ["operator.write"],
+      recoverySnapshot: {
+        profileId: "removed-person",
+        scopes: ["operator.write"],
+        assignedRole: null,
+        githubLogin: null,
+        grant: null,
+        aliasBindingIds: [],
+        authPolicy: {
+          generation: "",
+          grantGeneration: "synthetic",
+          role: "operator",
+          authMethod: "trusted-proxy",
+        },
+        controlUiAdmin: false,
+        localOperator: false,
+        sourceIngress: "control-ui",
+      },
+    });
+    const { id } = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, operatorAuthority },
+      () => launch(state, false),
+    );
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    assert.equal(getSession(id)?.exited, false);
+    await stopRestoredExecServices(
+      (source) => source.kind === "gateway" && source.snapshot.profileId === "removed-person",
+    );
     assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
   });
 });
