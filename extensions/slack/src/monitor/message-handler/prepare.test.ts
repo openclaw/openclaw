@@ -1927,7 +1927,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
 
       const rootMessage = {
-        text: `${"Root context. ".repeat(200)}Inspect both attachments`,
+        text: `  ${"Root context. ".repeat(200)}Inspect both attachments  `,
         user: "U1",
         ts: "760.000",
         files: [
@@ -1939,11 +1939,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         slackReply(
           params.limit === 1
             ? [rootMessage]
-            : Array.from({ length: 21 }, (_, index) => ({
-                text: `Prior reply ${index}`,
-                user: "U1",
-                ts: `760.${String(index + 100).padStart(3, "0")}`,
-              })),
+            : [
+                ...(channelType === "im" ? [rootMessage] : []),
+                ...Array.from({ length: channelType === "im" ? 2 : 21 }, (_, index) => ({
+                  text: `Prior reply ${index}`,
+                  user: "U1",
+                  ts: `760.${String(index + 100).padStart(3, "0")}`,
+                })),
+              ],
         ),
       );
       const slackCtx = createThreadSlackCtx({ replies, named: true });
@@ -1981,7 +1984,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
       );
       expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
-      expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
+      expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(
+        channelType === "im" ? 3 : 20,
+      );
       expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
       expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
       if (channelType === "im") {
