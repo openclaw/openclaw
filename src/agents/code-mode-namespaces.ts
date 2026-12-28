@@ -1,4 +1,3 @@
-/** MCP namespace descriptors, API files, and their catalog-bound invocation runtime. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { tokTypes } from "acorn";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
@@ -18,6 +17,7 @@ import {
 export type { CodeModeApiVirtualFile } from "./code-mode-mcp-api.js";
 
 const FORBIDDEN_NAMESPACE_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_INLINE_MCP_SERVER_CHARS = 2_000;
 const NAMESPACE_PATH_KEY_SEPARATOR = "\u0000";
 const RESERVED_NAMESPACE_GLOBALS = new Set([
   "ALL_TOOLS",
@@ -52,8 +52,6 @@ const RESERVED_NAMESPACE_GLOBALS = new Set([
   "tools",
   "yield_control",
 ]);
-// API declarations use function names, so JS keywords and TypeScript's `enum`
-// must be escaped even though those words are valid MCP tool identifiers.
 const RESERVED_NAMESPACE_FUNCTION_IDENTIFIERS = new Set([
   ...Object.values(tokTypes).flatMap((token) => (token.keyword ? [token.keyword] : [])),
   "enum",
@@ -69,7 +67,6 @@ type McpNamespaceCall = {
   tool?: { catalogId: string; toolName: string };
 };
 
-/** JSON-serializable descriptor value emitted to the code-mode runtime. */
 export type SerializedCodeModeNamespaceValue =
   | { kind: "array"; items: SerializedCodeModeNamespaceValue[] }
   | { kind: "function"; path: string[] }
@@ -92,7 +89,6 @@ type CodeModeNamespaceCatalogEntry = {
   mcp?: PluginToolMcpMeta;
 };
 
-/** Discovery routes derive from the same model that installs namespace functions. */
 type CodeModeMcpCatalogBinding = {
   callableName: string;
   namespaceId: "mcp";
@@ -109,7 +105,6 @@ export type CodeModeNamespaceRuntime = {
     namespaceId: string,
     path: string[],
     args: unknown[],
-    // The bridge owns JSON normalization and detachment of executed MCP results.
     executeTool: (params: {
       toolName: string;
       catalogId: string;
@@ -152,6 +147,25 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
 
 export class McpNamespaceSchemaInputError extends Error {}
 
+function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
+  if (descriptor.nullable === true) {
+    return true;
+  }
+  const enumValues = descriptor.enum;
+  if (Array.isArray(enumValues) && enumValues.includes(null)) {
+    return true;
+  }
+  if (Object.hasOwn(descriptor, "anyOf") || Object.hasOwn(descriptor, "oneOf")) {
+    return true;
+  }
+  const type = descriptor.type;
+  if (type === undefined) {
+    return true;
+  }
+  const types = Array.isArray(type) ? type : [type];
+  return types.some((value) => value === "null");
+}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -165,11 +179,11 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
+      (descriptor.default === null && !schemaAcceptsNull(descriptor)) ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
     }
-    // MCP schemas are untrusted; defining an own key keeps __proto__ a value, not a setter.
     Object.defineProperty(input, key, {
       value: descriptor.default,
       enumerable: true,
@@ -211,7 +225,6 @@ function mcpNamespaceServerKey(mcp: NonNullable<CodeModeNamespaceCatalogEntry["m
     : JSON.stringify(["gateway", mcp.safeServerName]);
 }
 
-// Prompt preparation needs the same server names without building tool scopes or schema docs.
 function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const mcpEntries = catalog
     .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
@@ -365,7 +378,6 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     });
   }
   const docs = Array.from(servers.values(), ({ doc: server }) => {
-    // The model owns these rows until namespace/API publication.
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
@@ -418,6 +430,7 @@ declare function log(message: string): void;
 
 export function describeCodeModeNamespacesForPrompt(
   catalog?: readonly CodeModeNamespaceCatalogEntry[],
+  blocked?: ReadonlySet<string>,
 ): string {
   if (!catalog) {
     return "";
@@ -426,18 +439,44 @@ export function describeCodeModeNamespacesForPrompt(
   if (!plan) {
     return "";
   }
+  // The callable index has its own budget. Keep complete names here so the model
+  // never sees a truncated identifier or half of a node label as a server.
+  // Give colliding servers the same identifiers as the runtime, then hide
+  // servers with no callable tools without renaming the remaining ones.
+  const visibleKeys = blocked?.size
+    ? new Set(
+        plan.entries.flatMap((entry) =>
+          entry.id && entry.mcp && !blocked.has(entry.id) ? [mcpNamespaceServerKey(entry.mcp)] : [],
+        ),
+      )
+    : undefined;
   const servers = [...plan.servers.values()]
-    .toSorted((a, b) => a.identifier.localeCompare(b.identifier))
-    .map((server) => {
-      const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
-      return `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
-    });
-  // Node-backed servers keep the gateway-style name when unique. Collisions
-  // use the existing node-id fragment prefix idiom, then a numeric suffix.
+    .filter((server) => !visibleKeys || visibleKeys.has(server.key))
+    .toSorted((a, b) => a.identifier.localeCompare(b.identifier));
+  if (servers.length === 0) {
+    return "";
+  }
+  let visible = "";
+  let shortened = "";
+  for (const [index, server] of servers.entries()) {
+    const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
+    const label = `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
+    const separator = visible ? ", " : "";
+    // Keep a complete fallback, including its notice, without shortening lists that fit.
+    const notice = `${separator}${servers.length - index}${index ? " more" : ""} in mcp/index.d.ts`;
+    if (visible.length + notice.length <= MAX_INLINE_MCP_SERVER_CHARS) {
+      shortened = visible + notice;
+    }
+    if (visible.length + separator.length + label.length > MAX_INLINE_MCP_SERVER_CHARS) {
+      visible = shortened;
+      break;
+    }
+    visible += separator + label;
+  }
   return [
     "MCP namespace globals are available in code mode:",
     "- MCP: MCP server tools grouped by server.",
-    `Read API files such as mcp/index.d.ts and mcp/<server>.d.ts for TypeScript-style MCP headers; visible servers: ${servers.join(", ")}. Node-backed name collisions use a sanitized node-id fragment prefix.`,
+    `Read API files such as mcp/index.d.ts and mcp/<server>.d.ts for TypeScript-style MCP headers; visible servers: ${visible}. Node-backed name collisions use a sanitized node-id fragment prefix.`,
     "Search native and MCP tools by task with catalog.search(query). MCP handles expose callableName, apiPath, and describe() for the exact header and schema. Call the handle or MCP.<server>.<tool>({ ...input }) with one object argument matching the header.",
   ].join("\n");
 }

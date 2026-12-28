@@ -511,8 +511,10 @@ derive_prepare_gate_change_plan() {
     PREPARE_GATE_DOCS_ONLY=true
   fi
   PREPARE_GATE_CHANGELOG_ONLY=false
-  local changelog_mode
-  changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  local changelog_mode=none
+  if [[ $PREPARE_GATE_CHANGED_FILES == *CHANGELOG* ]]; then
+    changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  fi
   PREPARE_GATE_CHANGELOG_UPDATE=false
   if [ "$changelog_mode" != "none" ]; then
     PREPARE_GATE_CHANGELOG_UPDATE=true
@@ -524,6 +526,28 @@ derive_prepare_gate_change_plan() {
   if changelog_required_for_changed_files "$PREPARE_GATE_CHANGED_FILES"; then
     PREPARE_GATE_CHANGELOG_REQUIRED=true
   fi
+}
+
+validate_no_changelog_fragments() {
+  local prefix=changelog/fragments/
+  [[ $'\n'$1 == *$'\n'"$prefix"* ]] || return 0
+
+  local IFS=$'\n' flags=$- path
+  local -a paths
+  set -f
+  # shellcheck disable=SC2206
+  paths=($1)
+  [[ $flags == *f* ]] || set +f
+
+  echo "Unsupported changelog fragment files detected:"
+  for path in "${paths[@]}"; do
+    if [[ $path == "$prefix"* ]]; then
+      printf '%s\n' "$path"
+    fi
+  done
+  echo
+  echo "Move release-note context into the PR body or commit message and remove changelog/fragments files."
+  return 1
 }
 
 prepare_gates() {
@@ -547,34 +571,12 @@ prepare_gates() {
   current_head=$(pr_git rev-parse HEAD) || return 1
   derive_prepare_gate_change_plan "$current_head" || return 1
   local check_base="$PREPARE_GATE_BASE_SHA"
-  local changed_files="$PREPARE_GATE_CHANGED_FILES"
   local docs_only="$PREPARE_GATE_DOCS_ONLY"
   local changelog_only="$PREPARE_GATE_CHANGELOG_ONLY"
   local changelog_required="$PREPARE_GATE_CHANGELOG_REQUIRED"
 
   local has_changelog_update="$PREPARE_GATE_CHANGELOG_UPDATE"
-  local unsupported_changelog_fragments=""
-  local changed_path
-  while [ -n "$changed_files" ]; do
-    changed_path="${changed_files%%$'\n'*}"
-    if [ "$changed_path" = "$changed_files" ]; then
-      changed_files=""
-    else
-      changed_files="${changed_files#*$'\n'}"
-    fi
-    [ -n "$changed_path" ] || continue
-    case "$changed_path" in
-      changelog/fragments/*)
-        unsupported_changelog_fragments="${unsupported_changelog_fragments}${changed_path}"$'\n'
-        ;;
-    esac
-  done
-  if [ -n "$unsupported_changelog_fragments" ]; then
-    echo "Unsupported changelog fragment files detected:"
-    printf '%s\n' "$unsupported_changelog_fragments"
-    echo "Move release-note context into the PR body or commit message and remove changelog/fragments files."
-    exit 1
-  fi
+  validate_no_changelog_fragments "$PREPARE_GATE_CHANGED_FILES" || exit 1
 
   local changelog_mode
   if [ "$has_changelog_update" = "true" ]; then

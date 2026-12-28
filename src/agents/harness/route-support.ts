@@ -5,7 +5,6 @@ import type {
   AgentHarnessSupportContext,
 } from "./types.js";
 
-/** Reject routes that a harness's declared transport cannot reproduce. */
 export function resolveAgentHarnessRouteRejection(
   ctx: AgentHarnessSupportContext,
   facts: AgentHarnessRouteSupport,
@@ -24,7 +23,6 @@ export function resolveAgentHarnessRouteRejection(
       (auth.source === "harness" &&
         (auth.mode === undefined || auth.mode === "native-command") &&
         auth.requirement === undefined));
-  // Use host intrinsics to read the data through the plugin's owned view.
   if (!Array.prototype.includes.call(facts.providerIds, provider) && !nativeCommand) {
     const providers = Array.prototype.toSorted.call(facts.providerIds);
     return unsupported(`provider is not one of: ${providers.join(", ")}`);
@@ -67,7 +65,6 @@ export function resolveAgentHarnessRouteRejection(
   return undefined;
 }
 
-/** Older harnesses and execution contexts continue through scoped support admission. */
 export function resolveAgentHarnessSupport(
   harness: Pick<AgentHarness, "routeSupport" | "supports">,
   context: AgentHarnessSupportContext,

@@ -35,7 +35,6 @@ describe("update run owed steps", () => {
       expect(ledger.readOwedUpdateSteps(options)).toEqual([
         { id: "shell-completion", runId, reason: "EACCES: permission denied." },
       ]);
-      // The row is the contract older and newer readers share: an existing status, reason in detail.
       const recorded = ledger.getUpdateRun(runId, options)!;
       expect(recorded.steps.find((step) => step.step === "finalize:owed:shell-completion")).toEqual(
         expect.objectContaining({ status: "skipped", detail: "EACCES: permission denied." }),
@@ -75,12 +74,10 @@ describe("update run owed steps", () => {
 
   it("lets the newest run that mentions a step decide whether it is owed", () => {
     const { options, start, finish, owe } = privateLedger();
-    // Runs are ordered by creation time.
     vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
     const first = start();
     owe(first, "shell-completion", "first failure");
     owe(first, "service-definition", "install failed");
-    // A newer release may owe a step this version cannot retry; it is still reported.
     ledger.recordUpdateRunStep(
       first,
       { step: "finalize:owed:future-step", status: "skipped", detail: "from a newer release" },
@@ -118,7 +115,6 @@ describe("update run owed steps", () => {
       ledger.recordUpdateRunStep(runId, { step, status: "completed", detail }, options);
     owe(runId, "service-definition", warning);
     record("warning:managed-service-reconciliation", warning);
-    // A long reason is bounded before storage and survives compaction.
     const reason = warning.slice(0, 500);
 
     for (let index = 0; index < 200; index += 1) {

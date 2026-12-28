@@ -7,7 +7,6 @@ const GuestWelcomeStatus = lazy(() => import("./chat-guest-welcome-status.tsx"),
   export: "GuestWelcomeStatus",
 });
 
-/** Observe the app-wide owner without loading status UI for ordinary sessions. */
 export function renderGuestWelcomeStatus(owner: GuestWelcomeHandle) {
   const state = projectOwner(owner, (current) => current.presentation);
   return (

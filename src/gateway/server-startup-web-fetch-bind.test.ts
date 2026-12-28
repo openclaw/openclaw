@@ -9,8 +9,6 @@ const webFetchProviderDiscovery = vi.hoisted(() =>
   }),
 );
 
-// This boundary proves that credential-free web fetch config reaches the HTTP
-// listener. Model publication and chat metadata have dedicated owners.
 vi.mock("../agents/prepared-model-runtime.js", () => ({
   cancelPreparedModelRuntimeRefresh: vi.fn(),
   publishPreparedModelRuntimeSnapshot: vi.fn(async () => ({})),

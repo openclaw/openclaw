@@ -8,8 +8,9 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   it.each([true, false])(
-    "respects CLI runtime availability in replace mode (enabled=%s)",
+    "respects CLI and ACP runtime availability in replace mode (enabled=%s)",
     (enabled) => {
+      const cliRefs = ["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5@work"];
       const cli = { agentRuntime: { id: "claude-cli" } };
       const result = repairStaleAgentModelRefs(
         {
@@ -19,15 +20,15 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
               custom: { baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "kept", name: "Kept" }] },
             },
           },
-          plugins: { entries: { anthropic: { enabled } } },
+          plugins: { entries: { anthropic: { enabled }, acpx: { enabled } } },
           agents: {
             defaults: {
               model: {
                 primary: "custom/kept",
                 fallbacks: [
-                  "anthropic/claude-sonnet-5-5",
-                  "anthropic/claude-sonnet-5-5@work",
+                  ...cliRefs,
                   "anthropic/worker-only",
+                  "acp-antigravity/gemini-pro",
                   "deleted/model",
                 ],
               },
@@ -41,12 +42,7 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
               worker: {
                 model: {
                   primary: "anthropic/claude-haiku-4-5",
-                  fallbacks: [
-                    "anthropic/claude-sonnet-5-5",
-                    "anthropic/claude-sonnet-5-5@work",
-                    "anthropic/worker-only",
-                    "deleted/model",
-                  ],
+                  fallbacks: [...cliRefs, "anthropic/worker-only", "deleted/model"],
                 },
                 models: { "anthropic/*": cli, "anthropic/claude-haiku-4-5": cli },
               },
@@ -59,9 +55,7 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
       expect(result.warnings).toEqual([]);
       expect(result.config.agents?.defaults?.model).toEqual({
         primary: "custom/kept",
-        fallbacks: enabled
-          ? ["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5@work"]
-          : [],
+        fallbacks: enabled ? [...cliRefs, "acp-antigravity/gemini-pro"] : [],
       });
       expect(result.config.agents?.defaults?.models).toEqual({
         "custom/kept": {},
@@ -69,17 +63,49 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
       });
       expect(result.config.agents?.entries?.worker?.model).toEqual({
         ...(enabled ? { primary: "anthropic/claude-haiku-4-5" } : {}),
-        fallbacks: enabled
-          ? [
-              "anthropic/claude-sonnet-5-5",
-              "anthropic/claude-sonnet-5-5@work",
-              "anthropic/worker-only",
-            ]
-          : [],
+        fallbacks: enabled ? [...cliRefs, "anthropic/worker-only"] : [],
       });
       expect(result.config.agents?.entries?.worker?.models).toEqual(
         enabled ? { "anthropic/*": cli, "anthropic/claude-haiku-4-5": cli } : { "custom/kept": {} },
       );
+    },
+  );
+
+  it.each(["enabled", "auto", "default", "AUTO", "disabled", "not allowed"] as const)(
+    "keeps an agent runtime's own models only while its plugin can load (%s)",
+    (scenario) => {
+      const enabled = scenario !== "disabled" && scenario !== "not allowed";
+      const id = scenario === "default" || scenario === "AUTO" ? scenario : "acp-antigravity";
+      const ref = "acp-antigravity/gemini-pro";
+      const pinned = scenario === "auto" ? {} : { agentRuntime: { id } };
+      const result = repairStaleAgentModelRefs(
+        {
+          plugins: {
+            ...(scenario === "not allowed" ? { allow: ["openai"] } : {}),
+            entries: { acpx: { enabled: scenario !== "disabled" } },
+          },
+          agents: {
+            defaults: {
+              model: { primary: "openai/gpt-5.5", fallbacks: [ref, "deleted/model"] },
+              models: {
+                "openai/gpt-5.5": {},
+                [ref]: pinned,
+                "deleted/model": { agentRuntime: { id: "agentsapi" } },
+              },
+            },
+          },
+        },
+        { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-doctor-harness-pins-") } },
+      );
+
+      expect(result.config.agents?.defaults?.model).toEqual({
+        primary: "openai/gpt-5.5",
+        fallbacks: enabled ? [ref] : [],
+      });
+      expect(result.config.agents?.defaults?.models).toEqual({
+        "openai/gpt-5.5": {},
+        ...(enabled ? { [ref]: pinned } : {}),
+      });
     },
   );
 

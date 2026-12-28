@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreAndResetMocks } from "../../test-utils/mock-cleanup.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
 import { copyProvisionedPathsInWorker } from "./provisioned-copy-host.js";
 
@@ -8,7 +9,6 @@ const { run, poolOptions, log, event } = vi.hoisted(() => ({
   log: vi.fn(),
   event: vi.fn(),
 }));
-// Only the worker transport is simulated; timing and host authority are the production owners.
 vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/worker-task-pool.js")>()),
   WorkerTaskPool: class {
@@ -45,10 +45,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../logging/subsystem.js")>()),
   createSubsystemLogger: () => ({ info: log }),
 }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 it.each(["returned", "skipped", "waiting-failure", "copy-failure"] as const)(
   "separates waiting from active copying on %s",
@@ -68,7 +65,6 @@ it.each(["returned", "skipped", "waiting-failure", "copy-failure"] as const)(
       }
       options.onNotification();
       expect(Atomics.load(new Int32Array(input.decision), 0)).toBe(1);
-      // Later file mutations recheck authority without restarting the copy span.
       clock = 50;
       Atomics.store(new Int32Array(input.decision), 0, 0);
       options.onNotification();

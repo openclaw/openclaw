@@ -144,7 +144,6 @@ describe("doctor SQLite session transcript header repair", () => {
       "require doctor/import migration before runtime use",
     );
 
-    // The --fix check finds the same work without writing; plain Doctor never repairs.
     const storeBeforeCheck = snapshotStoreFiles(state.stateDir);
     await expect(pending()).resolves.toBe("work");
     await expect(pending(false)).resolves.toBe("none");
@@ -180,7 +179,6 @@ describe("doctor SQLite session transcript header repair", () => {
       cwd: SPAWNED_CWD,
       timestamp: new Date(beforeRows[0]?.createdAt ?? 0).toISOString(),
     });
-    // Exact event JSON below also preserves ids, parents, and the leaf target.
     expect(repairedRows.slice(1).map((row) => row.createdAt)).toEqual(
       beforeRows.map((row) => row.createdAt),
     );

@@ -22,7 +22,6 @@ import {
 } from "../../auto-reply/commands-registry.js";
 import type { CommandArgChoice } from "../../auto-reply/commands-registry.types.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getPluginCommandEntrySpecs,
@@ -33,11 +32,10 @@ import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-comma
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 
 export async function buildCommandsListResult(params: {
-  sessionEntry?: SessionEntry;
+  sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  /** Admitted project root and its file host, selected before session creation. */
   projectSkillRoot?: ExecutionSkillWorkspace;
   provider?: string;
   scope?: "native" | "text" | "both";
@@ -111,7 +109,6 @@ export async function buildCommandsListResult(params: {
       ...(nativeName ? { nativeName: truncateUtf16Safe(nativeName, COMMAND_NAME_MAX_LENGTH) } : {}),
       ...(textAliases ? { textAliases } : {}),
       description: truncateUtf16Safe(cmd.description ?? "", COMMAND_DESCRIPTION_MAX_LENGTH),
-      // The v2026.8.1 SDK category remains accepted, but clients use the current Tools group.
       ...(cmd.category ? { category: cmd.category === "docks" ? "tools" : cmd.category } : {}),
       source: skill ? "skill" : "native",
       scope: cmd.scope,

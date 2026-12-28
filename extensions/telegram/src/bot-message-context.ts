@@ -225,8 +225,9 @@ export const buildTelegramMessageContext = async ({
   const effectiveGroupAllow = normalizeAllowFrom(expandedGroupAllowFrom);
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
-  const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
-    msg,
+  const nativeCommandAccess = await resolveTelegramNativeCommandAdmission({
+    // A joined forward burst drops forward_origin; its originals still carry it.
+    msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
     botUsername: primaryCtx.me?.username,
     cfg,
@@ -236,6 +237,7 @@ export const buildTelegramMessageContext = async ({
     chatId,
     senderId,
   });
+  const commandAuthorizedByConfig = nativeCommandAccess?.authorizedByConfig ?? false;
   const baseAccess = evaluateTelegramGroupBaseAccess({
     groupConfig,
     topicConfig,
@@ -304,8 +306,6 @@ export const buildTelegramMessageContext = async ({
     return null;
   }
 
-  // Private bot forums use message_thread_id/is_topic_message. They are direct
-  // conversations, not group forums or channel Direct Messages topics.
   if (
     !isGroup &&
     threadSpec.scope === "dm" &&
@@ -337,8 +337,6 @@ export const buildTelegramMessageContext = async ({
     cfg,
   });
   const baseRequireMention = resolveGroupRequireMention(chatId, cfg);
-  // Persisted session activation intentionally interleaves topic and group config.
-  // ScopeTree resolves config only, so this precedence remains session-owned here.
   const configuredGroupRequireMention = firstDefined(
     topicConfig?.requireMention,
     activationOverride,

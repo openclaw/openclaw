@@ -47,11 +47,6 @@ export const handedOffDashboardSession = {
   spawnDepth: 1,
 } as const;
 
-/**
- * `local: "resumed"` sends the Control UI reconnect marker; admission matches a fresh send.
- * A remote `operator.admin` turn is a management turn (no configured-MCP capture), so the
- * remote and resumed cases use `operator.write`.
- */
 export const lazyChatCronAuthorityCases = [
   [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.admin", true],
   [NAMES.CLI, MODES.CLI, "darwin", "operator.admin", true],
@@ -61,7 +56,6 @@ export const lazyChatCronAuthorityCases = [
   [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.write", "resumed"],
 ] as const;
 
-/** A client carrying its turn's admitted authority; the grant decides automations. */
 export function admittedInternal(scope: string, internal: Record<string, unknown> = {}) {
   return {
     ...internal,
@@ -122,7 +116,6 @@ export const deniedChatCronAuthorityCases = [
   },
 ];
 
-/** An ACP CLI client whose turn admission carries an owner grant. */
 export function createAdmittedAcpClient() {
   return {
     ...createScopedCliClient(["operator.admin"], { id: "cli", displayName: "ACP", version: "acp" }),
@@ -210,7 +203,6 @@ export class ChatDirectiveDedupe extends Map<string, DedupeEntry> {
       }
     }
     this.signal.throwIfAborted();
-    // Admission retains request identity before a response-bearing receipt exists.
     expect(readChatSendDedupeResponse(this, runId)).toBeDefined();
   }
 }
@@ -221,7 +213,6 @@ type ChatDirectiveSendContext = GatewayRequestContext & {
   broadcast: ReturnType<typeof vi.fn<GatewayRequestContext["broadcast"]>>;
 };
 
-/** The suite binds handlers after installing its module mocks. */
 export function createChatDirectiveSender(handlers: {
   internal: (options: GatewayRequestHandlerOptions) => Promise<void>;
   external: (options: GatewayRequestHandlerOptions) => Promise<void>;
@@ -308,7 +299,6 @@ export function readChatDirectiveConfig(
 ): OpenClawConfig {
   const session = state.config.session as OpenClawConfig["session"];
   const agents = state.config.agents as OpenClawConfig["agents"];
-  // Chat runs need a configured model; fixtures that name none get the test default.
   const withModel = agents?.defaults?.model
     ? state.config
     : {
@@ -357,11 +347,9 @@ export function createChatDirectiveSuiteResources() {
         }
       }
     },
-    // The caller retains cleanup ownership before opening can fail.
     open() {
       setTestEnvValue("OPENCLAW_STATE_DIR", root);
       openOpenClawAgentDatabase({ agentId: "main", env, path: databasePath });
-      // Session cases share the installed inventory through per-case runtime resets.
       metadataOwner = retainGatewayPluginMetadata(createTestGatewayScheduler());
       const snapshot = metadataOwner.runBootstrap(() =>
         loadPluginMetadataSnapshot({ config: {}, allowCurrent: false }),
@@ -447,7 +435,6 @@ export async function seedChatDirectiveFileTranscript(
     cwd: "/tmp",
   };
   fs.writeFileSync(sessionFile, `${JSON.stringify(header)}\n`, "utf-8");
-  // The accessor resolves transcript targets from the persisted store, not the mocked Gateway.
   await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
 }
 
@@ -496,8 +483,6 @@ export function createChatDirectiveReplyBackend(params: {
           isStreaming: params.isStreaming,
         }
       : {
-          // Production steering adapters use V2. The mock queue is this fixture
-          // backend's final handoff, so retain the source guard at that boundary.
           messageInjectionV2: {
             version: 2 as const,
             isAvailable: () => true,

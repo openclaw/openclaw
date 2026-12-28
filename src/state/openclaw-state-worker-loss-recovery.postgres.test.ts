@@ -23,7 +23,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         const source = {
           ...stateEngineSchema,
           ...predecessor,
-          // Model an already-used v41 repository fragment without changing its DDL.
           postgresFragments: predecessor.postgresFragments?.map((fragment) =>
             present && fragment.tables.includes(repository)
               ? Object.assign({}, fragment, { activation: "version-additive" as const })
@@ -47,6 +46,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
           },
         });
         const old = fixture.open();
+        const indexQuery = `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
+          AND indexname IN ('idx_state_leases_expiry', 'idx_meeting_transcript_sessions_id') ORDER BY indexname`;
+        const previousIndexes = old.prepare(indexQuery).all();
+        expect(previousIndexes).toHaveLength(2);
         old.exec(`INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
         VALUES ('primary', 'global', 41, 1, 1);
         INSERT INTO operator_approvals (cursor_id, approval_id, resolution_ref, kind, status,
@@ -79,6 +82,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
         refuseCommit = false;
         const rolledBack = fixture.open(source);
+        expect(rolledBack.prepare(indexQuery).all()).toEqual(previousIndexes);
         expect(rolledBack.prepare("SELECT version FROM openclaw_schema_meta").get()).toEqual({
           version: 41,
         });
@@ -91,8 +95,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         expect(rolledBack.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         fixture.invalidate();
         const upgraded = fixture.open(stateEngineSchema);
+        expect(upgraded.prepare(indexQuery).all()).toEqual([]);
         expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-          schema_version: 42,
+          schema_version: 43,
         });
         expect(upgraded.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         expect(upgraded.prepare("SELECT * FROM worker_session_placements").get()).toEqual({

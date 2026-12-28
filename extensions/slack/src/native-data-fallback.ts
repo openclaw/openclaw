@@ -61,8 +61,6 @@ function buildOrderedBlockMessages(params: {
       flush();
       nextText = entryText;
     }
-    // Native controls are indivisible. Their derived summary has a hard limit;
-    // authored fallback sections are split before they enter this batch.
     blocks.push(block);
     text = nextText;
   };
@@ -102,7 +100,6 @@ function buildOrderedBlockMessages(params: {
   return messages;
 }
 
-/** Build one complete, ordered retry plan after Slack rejects native data blocks. */
 export function buildSlackNativeDataDeliveryPlan(params: {
   baseText?: string;
   blocks: readonly (Block | KnownBlock)[];

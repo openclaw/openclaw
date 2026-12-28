@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setLoggerOverride } from "../logging/logger.js";
@@ -80,6 +83,37 @@ describe("node worker idle retention", () => {
       expect(f.processChanges).toHaveBeenCalledTimes(supported ? 2 : 1);
       await owner.emit({ type: "processes-changed" });
       expect(f.processChanges).toHaveBeenCalledTimes(supported ? 2 : 1);
+    },
+  );
+
+  it.each([true, false])(
+    "requests terminal evidence on launch and reuse only from a supporting bundle (supported=%s)",
+    async (supported) => {
+      await using f = fixture();
+      const withBundleSupport = (value: ReturnType<typeof input>) => {
+        if (!supported) {
+          value.descriptor.admission.handshake.protocolFeatures =
+            value.descriptor.admission.handshake.protocolFeatures.filter(
+              (feature) => feature !== WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+            );
+        }
+        return value;
+      };
+      const owner = await f.retained(withBundleSupport(input("first")));
+      await f.supervisor.launch(withBundleSupport(input("second")), TEST_WORKER_ENDPOINT);
+      expect(mocks.prepare).toHaveBeenCalledTimes(1);
+      const turns = mocks.send.mock.calls
+        .filter(([adapter]) => adapter === owner.adapter)
+        .map(([, message]) => message as Record<string, unknown>)
+        .filter((message) => message.type === "turn");
+      expect(turns).toHaveLength(2);
+      for (const turn of turns) {
+        if (supported) {
+          expect(turn).toMatchObject({ terminalEvidence: true });
+        } else {
+          expect(turn).not.toHaveProperty("terminalEvidence");
+        }
+      }
     },
   );
 
@@ -541,6 +575,7 @@ describe("node worker idle retention", () => {
       turnId: next.launchId,
       idleRetention: true,
       processChanges: true,
+      terminalEvidence: true,
       descriptor: { ...next.descriptor, connectionEndpoint: TEST_WORKER_ENDPOINT },
     });
     f.expectCapacity(0);
@@ -606,7 +641,6 @@ describe("node worker idle retention", () => {
         expect(owner.adapter.kill).toHaveBeenCalledTimes(2);
         expect(mocks.prepare).toHaveBeenCalledTimes(1);
       } else {
-        // Reach the admission boundary without firing unrelated retention timers.
         vi.spyOn(performance, "now").mockReturnValue(10_000);
       }
       cleanup.resolve();

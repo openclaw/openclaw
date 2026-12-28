@@ -6,7 +6,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 export const SQLITE_ARCHIVE_TASK_TIMEOUT_MS = 180_000;
 export const SQLITE_WORKER_RETIREMENT_GRACE_MS = 5_000;
 
-/** A deadline never releases native custody; only the process lifecycle may recover a stuck join. */
 export function watchSqliteWorkerSettlement(settlement: Promise<unknown>, taskTimeoutMs = 0): void {
   let pending = true;
   const deadline = setTimeout(() => {
@@ -32,7 +31,6 @@ export function watchSqliteWorkerSettlement(settlement: Promise<unknown>, taskTi
 
 const cleanups = new WeakMap<Worker, Promise<void>>();
 
-/** Paired worker messages are delivered before exit; cleanup never overlaps native I/O. */
 export function trackSqliteArchiveWorkerCleanup(
   worker: Worker,
   finishAdmission: () => Promise<void>,

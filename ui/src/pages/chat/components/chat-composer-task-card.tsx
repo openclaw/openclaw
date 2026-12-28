@@ -12,10 +12,6 @@ function elapsed(startedAt: number, now: number): string {
 
 const STEP_GLYPH = { running: "•", done: "✓", failed: "✗" } as const;
 
-/**
- * The pane's composer task, in one card above the input that keeps its height from working to
- * proposal or failure, so the composer never moves. The textarea stays the only editing owner.
- */
 export function ComposerTaskCardView(props: {
   tasks: ComposerTasks;
   draft: string;
@@ -26,7 +22,6 @@ export function ComposerTaskCardView(props: {
   const [now, setNow] = createSignal(Date.now());
   const working = createMemo(() => props.tasks.card?.kind === "working");
   onSettled(() => {
-    // The working clock is the only timer; it ticks while a task works.
     const timer = setInterval(() => working() && setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   });

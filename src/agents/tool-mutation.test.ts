@@ -31,7 +31,7 @@ it.each([
   ["process", "list log", false, true],
   ["process", "poll", false, false],
   ["automations", "status", false, true],
-  ["cron", "runs status", false, true], // Legacy transcript alias.
+  ["cron", "runs status", false, true],
   ["cron", "add", true, false],
   ["gateway", "config.get config.schema.lookup", false, true],
   ["gateway", "config.patch", true, false],

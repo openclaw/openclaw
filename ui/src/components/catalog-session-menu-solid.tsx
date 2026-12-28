@@ -36,7 +36,6 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
     const id = createUniqueId();
     onSettled(() => () => menus.delete(host));
     const label = () => t("chat.catalog.sessionMenu");
-    // Queued menu selections must reuse JSX descriptors created under this owner.
     const items = createMemo<MenuItem[]>(() =>
       actions
         .filter(([action]) =>
@@ -99,7 +98,6 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
         onSelect={(item) => {
           const action = actions.find(([value]) => value === item.id)?.[0];
           if (action) {
-            // Capture the action before closing clears the caller's menu snapshot.
             props.onAction(action);
             if (!host.isConnected) {
               props.onClose();

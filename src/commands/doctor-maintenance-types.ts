@@ -9,9 +9,9 @@ export type DoctorConfigWriter = (nextConfig: OpenClawConfig) => Promise<OpenCla
 export type DoctorMaintenanceParams = {
   options: DoctorOptions;
   env?: NodeJS.ProcessEnv;
-  /** Prelaunch callers can wait for another migration without managing services. */
   waitForMaintenance?: boolean;
-  /** Interactive custody consent does not auto-approve individual repairs. */
+  /** Explicit Doctor's live integrity scope; automatic callers omit it and never scan. */
+  integrityCheck?: "quick" | "full";
   interactiveRepair?: boolean;
   root: string | null;
   runtime: RuntimeEnv;
@@ -22,9 +22,7 @@ export type DoctorMaintenanceParams = {
   databaseGenerations?: UpdateDatabaseGenerations;
   databaseWriteCapture?: import("../infra/update-doctor-result.js").UpdateDoctorWriteAuthority["databaseWriteCapture"];
   databasePluginOwners?: import("../infra/database-engine/port-descriptor.js").DatabasePortPluginOwners;
-  /** Public update repair names the next step when it leaves a managed Gateway stopped. */
   reportStoppedService?: boolean;
-  /** Parent Doctor phase deadline for nested managed-service inspection. */
   serviceInspectionDeadlineAtMs?: number;
   beforeStateMutation?: (context: { env: NodeJS.ProcessEnv; signal: AbortSignal }) => Promise<void>;
 };

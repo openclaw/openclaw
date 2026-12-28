@@ -6,6 +6,7 @@ import type { SessionsListResult } from "../../api/types.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import {
@@ -98,6 +99,13 @@ function compaction(
   };
 }
 
+function startRetryCompaction(completed: boolean) {
+  const host = createTimedHost();
+  emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
+  emitEvent(host, "run-1", 2, "compaction", { phase: "end", willRetry: true, completed });
+  return host;
+}
+
 function expectCompactionCompleteAndRetained(host: ReturnType<typeof createHost>, itemId?: string) {
   expect(host.compactionStatus).toEqual(compaction("complete", "run-1", itemId ? { itemId } : {}));
   const status = host.compactionStatus;
@@ -118,18 +126,212 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
-  it("auto-clears fallback status after toast duration", () => {
+  it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const handoff = { previousModel: "fixture/a", omitted: 3 };
+    const sent = { phase: "model", provider: "fixture", model: "b", contextHandoff: handoff };
+    emitEvent(host, "run-1", 1, "lifecycle", sent);
+    expect(host.chatContextHandoff).toMatchObject({
+      runId: "run-1",
+      route: "fixture/b",
+      ...handoff,
+    });
+    emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
+    emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
+    expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
+    const owner = {
+      sessionKey: host.sessionKey,
+      chatMessages: [],
+      chatContextHandoff: host.chatContextHandoff,
+    };
+    reduceChatSessionProjection(owner, { type: "sessionReset" });
+    expect(owner.chatContextHandoff).toBeNull();
+    emitEvent(host, "run-1", 3, "lifecycle", sent);
+    emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
+    expect(host.chatContextHandoff).toBeNull();
+  });
+
+  it.each(["step", "preferred", "late", "succeeded"])(
+    "joins a %s fallback reason to its live handoff",
+    (order) => {
+      const host = createTimedHost({ chatRunId: "run-1" });
+      const sent = {
+        phase: "model",
+        provider: "fixture",
+        model: "b",
+        contextHandoff: { previousModel: "fixture/a", omitted: 3 },
+      };
+      const call = {
+        ...fallback,
+        activeProvider: "fixture",
+        activeModel: "b",
+        reason: "rate_limit",
+      };
+      const step = {
+        phase: "fallback_step",
+        fallbackStepFinalOutcome: "next_fallback",
+        fallbackStepToModel: "fixture/b",
+        fallbackStepFromFailureReason: "rate_limit",
+      };
+      const emit = (seq: number, data: Record<string, unknown>) =>
+        emitEvent(host, "run-1", seq, "lifecycle", data);
+      if (order === "step" || order === "preferred") {
+        emit(1, order === "step" ? step : call);
+        emit(2, { phase: "start" });
+        expect(host.chatContextHandoff).toBeFalsy();
+      }
+      emit(3, sent);
+      const sentAt = host.chatContextHandoff?.sentAt;
+      if (order === "late" || order === "succeeded") {
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emitEvent(host, "run-2", 4, "lifecycle", call);
+        emit(5, { ...call, activeModel: "c" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(6, { ...call, reason: "unknown" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(7, order === "late" ? call : { ...step, fallbackStepFinalOutcome: "succeeded" });
+      }
+      expect(host.chatContextHandoff).toMatchObject({
+        runId: "run-1",
+        route: "fixture/b",
+        sentAt,
+        reason: "rate_limit",
+      });
+      host.chatRunId = "run-2";
+      emitEvent(host, "run-2", 1, "lifecycle", { phase: "start" });
+      emitEvent(host, "run-2", 2, "lifecycle", sent);
+      expect(host.chatContextHandoff).toMatchObject({ runId: "run-2", route: "fixture/b" });
+      expect(host.chatContextHandoff?.reason).toBeUndefined();
+    },
+  );
+
+  it("matches the native route without repeating the provider in the progress label", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      ...fallback,
+      activeProvider: "openrouter",
+      activeModel: "openrouter/auto",
+      reason: "rate_limit",
+    });
+    expect(host.chatRunStartup).toMatchObject({ fallbackModel: "openrouter/auto" });
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      phase: "model",
+      provider: "openrouter",
+      model: "openrouter/auto",
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    expect(host.chatContextHandoff).toMatchObject({
+      route: "openrouter/openrouter/auto",
+      reason: "rate_limit",
+    });
+  });
+
+  it("uses the completed transition's classification, not its error text, without a step", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      phase: "model",
+      provider: fallback.activeProvider,
+      model: fallback.activeModel,
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    const attempt = { provider: "fixture", model: "a", error: "HTTP 429: provider detail" };
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      ...fallback,
+      reasonSummary: attempt.error,
+      attemptSummaries: [attempt.error],
+      attempts: [{ ...attempt, reason: "rate_limit" }],
+    });
+    expect(host.chatContextHandoff?.reason).toBe("rate_limit");
+    expect(host.fallbackStatus).toBeNull();
+  });
+
+  it("keeps the running backup model until the call advances, even without a fallback step", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    vi.advanceTimersByTime(9_000);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "fallback",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-2", 2, "lifecycle", { ...fallback, activeModel: "unrelated" });
+    expect(host.chatRunStartup).toMatchObject({ seq: 1 });
+    emitEvent(host, "run-1", 3, "lifecycle", { ...fallback, activeModel: "next" });
+    expect(host.chatRunStartup).toMatchObject({ fallbackModel: "deepinfra/next" });
+    emitEvent(host, "run-1", 4, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+    expect(host.fallbackStatus).toMatchObject({ phase: "cleared" });
+  });
+
+  it("keeps the current backup through a provider wait and its return to starting", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    emitEvent(host, "run-1", 2, "run_status", { phase: "waiting_for_model", reason: "response" });
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "waiting_for_model",
+      waitReason: "response",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-1", 3, "run_status", { phase: "starting_model" });
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "starting_model",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-1", 4, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+  });
+
+  it("does not restart the backup when the result handler reports the switch", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const result = { ...fallback, attemptSummaries: [], attempts: [] };
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    emitEvent(host, "run-1", 2, "run_status", { phase: "waiting_for_model", reason: "response" });
+    emitEvent(host, "run-1", 3, "lifecycle", result);
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+    emitEvent(host, "run-1", 4, "lifecycle", { phase: "finishing" });
+    emitEvent(host, "run-1", 5, "lifecycle", {
+      ...result,
+      attemptSummaries: ["example/primary capacity"],
+    });
+    expect(host.chatRunStartup).toMatchObject({ phase: "finishing", seq: 4 });
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+  });
+
+  it("does not publish or schedule a composer notice for active fallback", () => {
+    const host = createTimedHost();
+    const publication = vi.fn();
+    chatRunPresentation(host).subscribe(publication);
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+    emitEvent(host, "run-1", 2, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.fallbackClearTimer).not.toBeNull();
+    emitEvent(host, "run-1", 3, "lifecycle", fallback);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+    publication.mockClear();
+    emitEvent(host, "run-1", 4, "lifecycle", fallback);
+    vi.advanceTimersByTime(9_000);
+    expect(publication).not.toHaveBeenCalled();
+  });
+
+  it("auto-clears the recovery notice after its duration", () => {
     const publication = vi.fn();
     const host = createTimedHost();
     chatRunPresentation(host).subscribe(publication);
 
-    emitEvent(host, "run-1", 1, "lifecycle", { ...fallback, reasonSummary: "rate limit" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      ...fallback,
+      phase: "fallback_cleared",
+      reasonSummary: "rate limit",
+    });
 
     publication.mockClear();
     const expected = {
-      phase: "active",
+      phase: "cleared",
       selected: "fireworks/accounts/fireworks/routers/kimi-k2p5-turbo",
-      active: "deepinfra/moonshotai/Kimi-K2.5",
+      active: "fireworks/accounts/fireworks/routers/kimi-k2p5-turbo",
     };
     expect(host.fallbackStatus).toMatchObject({ ...expected, reason: "rate limit" });
     vi.advanceTimersByTime(7_999);
@@ -231,7 +433,6 @@ describe("app-tool-stream fallback lifecycle handling", () => {
       expect(request).toHaveBeenCalledWith("sessions.list", expect.objectContaining({ agentId }));
       expect(sessions.state.modelOverrides).toEqual({});
 
-      // Replaying an old tool result reads today's row, without replacing a newer UI intent.
       result.sessions = [{ ...row, model: "gpt-5-mini" }];
       const patch = sessions.patch(key, { model: "openai/gpt-5.6-luna" });
       handleAgentEvent(sessionHost(), event);
@@ -470,24 +671,14 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("auto-clears active compaction after the stale timeout", () => {
-    useToolStreamFakeTimers();
-    const host = createHost();
+    const host = createTimedHost();
+    const active = compaction("active", "run-1");
 
     emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
 
-    expect(host.compactionStatus).toEqual({
-      phase: "active",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    expect(host.compactionStatus).toEqual(active);
     vi.advanceTimersByTime(5 * 60_000 - 1);
-    expect(host.compactionStatus).toEqual({
-      phase: "active",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    expect(host.compactionStatus).toEqual(active);
 
     vi.advanceTimersByTime(1);
 
@@ -525,18 +716,42 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("ignores manual session operation compaction for other sessions", () => {
-    useToolStreamFakeTimers();
-    const host = createHost({ sessionKey: "agent:main:main" });
+    const host = createTimedHost({ sessionKey: "agent:main:main" });
 
-    handleSessionOperationEvent(host, {
-      operationId: "operation-1",
-      operation: "compact",
-      phase: "start",
-      sessionKey: "agent:other:main",
-      ts: TOOL_STREAM_TEST_NOW,
+    emitOperation(host, "operation-1", "start", "agent:other:main");
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+  });
+
+  it("ignores a foreign Matrix DM thread compaction start", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+
+    emitOperation(host, "operation-1", "start", sessionKey.replace("$Ab", "$ab"));
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    expect(host.compactionClearTimer).not.toBeNull();
+  });
+
+  it("ignores a foreign Matrix DM thread compaction end", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+    emitOperation(host, "foreign-operation", "end", sessionKey.replace("$Ab", "$ab"), {
+      completed: true,
     });
 
     expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    emitOperation(host, "operation-1", "end", sessionKey, { completed: true });
+    expect(host.compactionStatus).toMatchObject({ phase: "complete", runId: "operation-1" });
     expect(host.compactionClearTimer).toBeNull();
   });
 
@@ -589,23 +804,8 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("treats lifecycle error as terminal for retry-pending compaction", () => {
-    useToolStreamFakeTimers();
-    const host = createHost();
-
-    emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
-
-    emitEvent(host, "run-1", 2, "compaction", {
-      phase: "end",
-      willRetry: true,
-      completed: true,
-    });
-
-    expect(host.compactionStatus).toEqual({
-      phase: "retrying",
-      runId: "run-1",
-      startedAt: TOOL_STREAM_TEST_NOW,
-      completedAt: null,
-    });
+    const host = startRetryCompaction(true);
+    expect(host.compactionStatus).toEqual(compaction("retrying", "run-1"));
 
     emitEvent(host, "run-1", 3, "lifecycle", { phase: "error", error: "boom" });
 
@@ -613,16 +813,7 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("does not surface retrying or complete when retry compaction failed", () => {
-    const host = createTimedHost();
-
-    emitEvent(host, "run-1", 1, "compaction", { phase: "start" });
-
-    emitEvent(host, "run-1", 2, "compaction", {
-      phase: "end",
-      willRetry: true,
-      completed: false,
-    });
-
+    const host = startRetryCompaction(false);
     expect(host.compactionStatus).toBeNull();
     expect(host.compactionClearTimer).toBeNull();
 

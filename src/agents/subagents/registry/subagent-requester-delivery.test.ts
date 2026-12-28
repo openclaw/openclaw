@@ -77,7 +77,6 @@ it.for([
         kind === "requesterBatch"
           ? mutateSubagentCompletionInDatabase(database, {
               kind,
-              // Restart reads the committed registry fact without the requester transcript.
               entries: batch.map((entry) => ({
                 subagent: readSubagentRun(database, entry.runId)!,
               })),

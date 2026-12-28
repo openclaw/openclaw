@@ -7,7 +7,6 @@ import {
   formatFutureConfigActionBlock,
   resolveFutureConfigActionBlock,
 } from "../../config/future-version-guard.js";
-// Gateway-specific future-config actions shared by pre-bootstrap and runtime startup.
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
 import {
   isUpdateRehearsalReadOnlyPath,
@@ -36,7 +35,6 @@ export async function enforceGatewayRunFutureConfigGuard(params: {
         : undefined,
     );
   const serviceMode = processServiceMode || candidateServiceMode;
-  // Reset precedes service startup, port cleanup, and ordinary state preparation.
   const futureAction = params.opts.reset
     ? { action: "reset the dev gateway state", exitCode: 1 }
     : serviceMode
@@ -94,8 +92,6 @@ export async function enforceGatewayRunFutureConfigGuard(params: {
           trial.config ?? params.snapshot.path,
         ].map((file) => fs.realpath(file).catch(() => undefined)),
       );
-      // The selected candidate reconciles its writer stamp under startup custody,
-      // with the original config in the trial restore manifest before any write.
       if (running && running === target && selectedConfig && selectedConfig === trialConfig) {
         return true;
       }
@@ -109,8 +105,6 @@ export async function enforceGatewayRunFutureConfigGuard(params: {
     resolveUpdateRehearsalRoot(process.env) &&
     !isUpdateRehearsalReadOnlyPath(params.snapshot.path, process.env)
   ) {
-    // Rehearsal preserves writer stamps for shipped-driver capture comparisons.
-    // The target's live finalizer restamps validated downgrade config before restart.
     return true;
   }
   if (serviceMode) {

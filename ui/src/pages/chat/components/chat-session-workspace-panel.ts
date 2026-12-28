@@ -17,7 +17,6 @@ import type {
   SessionWorkspaceMobileNavigation,
 } from "./chat-sidebar-content-types.ts";
 
-/** Bind catalog controls to the same checkout and snapshot prepared by the pane. */
 export function createSessionWorkspaceProps(
   state: SessionWorkspaceHost,
   options?:
@@ -83,7 +82,6 @@ export function createSessionWorkspaceProps(
       publish();
     },
     onSessionFilesDisplayChange: (display: Partial<SessionFilesDisplay>) => {
-      // A browser-wide preference, like the dashboards gallery: every Files panel follows it.
       state.settings = patchSettings({
         sessionFilesDisplay: {
           ...(state.settings?.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS),
@@ -114,7 +112,6 @@ export function createSessionWorkspaceProps(
       ),
     onSetFilter: (filter: SessionWorkspaceFilter) => {
       workspace.filter = filter;
-      // Activity reveals default results; refresh and All preserve manual disclosure.
       if (source.presentation === undefined && filter !== "all") {
         workspace.tree!.sessionExpanded = true;
       }
@@ -138,7 +135,6 @@ export function createSessionWorkspaceProps(
         workspace.tree!.sessionExpanded = true;
       }
       if (source.presentation === "desktop" && filter === "all") {
-        // Activity reveals ancestors without listing siblings. All fills only expanded paths.
         for (const path of workspace.tree!.expandedPaths) {
           void loadSessionWorkspaceDirectory(state, path);
         }

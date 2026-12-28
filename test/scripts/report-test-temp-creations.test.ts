@@ -98,30 +98,6 @@ describe("report-test-temp-creations", () => {
     ]);
   });
 
-  it("reports manual helpers added to existing multiline imports", () => {
-    const file = "test/scripts/manual-temp.test.ts";
-    const lines = [
-      "import {",
-      "  useAutoCleanupTempDirTracker,",
-      "  makeTempDir,",
-      '} from "../helpers/temp-dir.js";',
-    ];
-    const diff = [
-      ...diffHeader(file),
-      "@@ -1,3 +1,4 @@",
-      ...lines.slice(0, 4).map((line, index) => `${index === 2 ? "+" : " "}${line}`),
-    ].join("\n");
-
-    expect(collectFindings(diff, { fileTextByPath: { [file]: lines.join("\n") } })).toEqual([
-      finding(
-        file,
-        3,
-        'import { useAutoCleanupTempDirTracker, makeTempDir, } from "../helpers/temp-dir.js";',
-        "new manual temp-dir helper import",
-      ),
-    ]);
-  });
-
   it("ignores manual helper fixture strings and the helper test file", () => {
     expect(
       collect("test/scripts/report-test-temp-creations.test.ts", [

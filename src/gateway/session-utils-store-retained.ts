@@ -43,7 +43,6 @@ export function captureGatewaySessionReadSource(
     : undefined;
 }
 
-/** Only a complete direct selection can outlive discovery without absence queries. */
 export function captureGatewaySessionStoreSelection(
   inventory: ReturnType<typeof prepareSessionStoreTargetInventory>,
   target: GatewaySessionStoreTargetWithStore,
@@ -53,7 +52,6 @@ export function captureGatewaySessionStoreSelection(
   const databaseIdentity = source?.databaseIdentity;
   const paths = inventory.paths.get(target.agentId);
   const key = parseAgentSessionKey(target.canonicalKey);
-  // This selection has no alternate source or key whose absence needs a later read.
   return source &&
     typeof databaseIdentity === "string" &&
     source.agentId === target.agentId &&
@@ -104,7 +102,6 @@ export function captureGatewaySessionStoreSelection(
     : undefined;
 }
 
-/** Re-read one already-qualified durable target without repeating logical discovery. */
 export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
   target: QualifiedSessionEntryAccessTarget;
   logicalStorePath: string;
@@ -146,8 +143,6 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
       [
         {
           agentId: params.target.readSource?.agentId ?? params.target.agentId,
-          // Worker admission resolves the physical database from the logical store path.
-          // The qualified target retains that selected database separately as readSource.
           storePath: params.logicalStorePath,
           preparedSource: params.preparedSource,
           sessionKeys: params.target.storeKeys,
@@ -196,7 +191,6 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
       {
         ordered: true,
         onReadAdmitted: () => {
-          // The snapshot includes every write that settled before this FIFO turn.
           changed = false;
         },
         prepareSource: (_input, ...source) => publication.prepareSource(...source),
@@ -207,7 +201,6 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
   }
 }
 
-/** Current memory facts are consumed synchronously without opening a store. */
 export function withIncognitoGatewaySessionStoreTarget<T>(params: {
   env?: NodeJS.ProcessEnv;
   includeMembership?: boolean;

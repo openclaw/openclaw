@@ -205,7 +205,6 @@ describe("irc setup", () => {
         "#openclaw, #ops",
       ],
       selectValues: ["allowlist"],
-      // Use TLS, replace the port/username/realname defaults, and configure channel access.
       confirmValues: [true, false, false, false, true],
     });
     const result = await runSetupWizardConfigure({

@@ -119,7 +119,6 @@ describe("Control UI service-worker reconnect refresh", () => {
   it("recovers a document that missed the active worker's activation", async () => {
     const active = createWorker("already-active-build");
     const registration = installRegistration(active);
-    // No second activation: the same worker already claimed this sleeping page.
     await expect(refreshControlUiServiceWorker()).resolves.toBe(true);
     expect(scheduleStaleChunkReload).toHaveBeenCalledOnce();
     expect(registration.update).toHaveBeenCalledOnce();

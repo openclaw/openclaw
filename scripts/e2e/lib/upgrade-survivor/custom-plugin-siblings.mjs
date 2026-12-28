@@ -196,7 +196,6 @@ function assertRefusal(packageRoot, exitCode) {
     "Supervisor left an owned fixture process alive",
   );
   fs.unlinkSync(refusalArm);
-  // Keep refusal evidence separate; the existing assertion must prove the healthy retry itself.
   fs.renameSync(registrations, path.join(artifacts, "sibling-refusal-registrations.jsonl"));
   write(registrations, "");
   console.log(
@@ -214,8 +213,6 @@ function cleanupRefusal() {
     path.join(artifacts, "sibling-refusal-cleanup.json"),
     JSON.stringify({ survivors, namespaceInit: processIdentity(1) }),
   );
-  // These are not this process's children. Preserve identities for the container
-  // owner instead of signalling a stale group or claiming that a signal joined it.
   assert.deepEqual(survivors, [], "Refusal cleanup incomplete; recorded processes remain");
 }
 
@@ -403,8 +400,6 @@ function assertUpdateImports(updatePath) {
     }
   };
   if (update.phase !== undefined) {
-    // Resident preparation checks inventory offline. The real activation, not a
-    // private canary or in-place Doctor, loads the plugin in the serving state.
     assertTerminalUpdateReceipt(update, "succeeded");
     for (const step of ["candidate-release-check", "activating"]) {
       assert(update.steps.some((entry) => entry.step === step && entry.status === "completed"));

@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
@@ -33,17 +34,26 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import {
+  generatedAttachmentReference,
   mediaUrlsFromGeneratedAttachments,
   type AgentGeneratedAttachment,
 } from "../generated-attachments.js";
+import { withImageCompletionSteering } from "../image-completion-steering.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "../internal-events.js";
 import {
   findMediaGenerationOperation,
   registerMediaGenerationOutputRetainer,
+  updateMediaGenerationOperation,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
+import type { RequesterOrigin } from "../requester-origin.js";
 import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
-import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce/subagent-announce-origin.js";
+import {
+  resolveBoundCompletionOrigin,
+  resolveGeneratedMediaSessionDeliveryRoute,
+} from "../subagents/announce/subagent-announce-origin.js";
+import { getLatestSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
@@ -55,14 +65,13 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
+  steeringOrigin?: RequesterOrigin;
+  requestedThreadOrigin?: DeliveryContext | "private";
   detach: boolean;
   deliveryMode?: "review";
-  /** Original physical queue owner retained when accepted generation outlives its requester. */
   deliveryQueueContext?: OpenClawStateWorkerContext;
-  /** Data-only reference to the original owner's decision; never live execution authority. */
   acceptedOperation: Pick<MediaGenerationOperation, "superseded">;
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
-  /** Settles when the requester work active at tool-call time, i.e. the originating turn, ends. */
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
   taskLabel: string;
@@ -86,7 +95,6 @@ function isMediaGenerationSourceCurrent(handle: MediaGenerationTaskHandle): bool
   );
 }
 
-/** Delivery and sandbox writes must belong to the same admitted conversation. */
 export async function readCurrentMediaGenerationRequester(handle: MediaGenerationTaskHandle) {
   const target = handle.requesterTranscript;
   if (
@@ -118,7 +126,6 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
-/** Preserve an undelivered result in its original conversation without resending it. */
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
   terminalResult: RequiredCompletionTerminalResult | undefined;
@@ -166,7 +173,6 @@ export function mediaGenerationCompletionDeliveryKey(toolName: string, taskId: s
   return `${toolName}:${taskId}:ok:agent-loop`;
 }
 
-/** Prepare durable bytes before the queue arbitrates supersession against send admission. */
 export async function supersedeMediaGenerationCandidate(
   entry: QueuedSessionDelivery,
   taskId: string,
@@ -401,7 +407,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
     mediaUrls = retained.mediaUrls;
     candidateId = retained.candidateId;
   }
-  // Candidate custody must precede this fallible wait and the reviewer wake.
   await handle.requesterSettlement?.catch(() => {});
   if (candidateId && queueContext) {
     const candidate = await loadPendingSessionDelivery(candidateId, queueContext);
@@ -429,6 +434,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
   if (!target || !requesterEntry || !isSourceCurrent()) {
     return { status: "permanent_failure" };
   }
+  let attachments = params.attachments;
   if (!reviewCandidate && params.status === "ok" && mediaUrls.length > 0) {
     const sent = new Set<string>();
     const events = await prepareSessionTranscriptHydration(target)
@@ -447,8 +453,16 @@ async function wakeMediaGenerationTaskCompletionOnce(
         }
       }
     }
-    if (mediaUrls.every((url) => sent.has(normalizeMediaReferenceForComparison(url)))) {
-      return { status: "delivered" };
+    if (sent.size > 0) {
+      const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
+      mediaUrls = mediaUrls.filter(unsent);
+      if (mediaUrls.length === 0) {
+        return { status: "delivered" };
+      }
+      attachments = attachments?.filter((attachment) => {
+        const url = generatedAttachmentReference(attachment);
+        return !url || unsent(url);
+      });
     }
   }
   const requesterBinding: SessionDeliveryRequesterBinding = {
@@ -461,8 +475,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
   const announceId = `${params.toolName}:${handle.taskId}:${params.status}`;
   const inputAttachments: NonNullable<AgentRunRequest["attachments"]> = [];
   let imageInspectionUnavailable = false;
-  // Admit only this producer's successful outputs, bound to the requester above.
-  // They are ordinary input attachments, not a new prompt-path read permission.
   if (params.status === "ok" && params.toolName === "image_generate") {
     for (const attachment of params.attachments ?? []) {
       if (attachment.type !== "image" || !attachment.path) {
@@ -511,9 +523,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
             ...mediaUrls.map((url) => JSON.stringify(url)),
           ].join("\n")
         : params.result,
-      ...(!reviewCandidate && params.attachments?.length
-        ? { attachments: params.attachments }
-        : {}),
+      ...(!reviewCandidate && attachments?.length ? { attachments } : {}),
       ...(!reviewCandidate && mediaUrls.length ? { mediaUrls } : {}),
       replyInstruction: [
         ...(imageInspectionUnavailable
@@ -542,7 +552,30 @@ async function wakeMediaGenerationTaskCompletionOnce(
     },
   ];
   const triggerMessage = formatAgentInternalEventsForPrompt(internalEvents);
-  const delivery = await deliverSubagentAnnouncement({
+  const requesterIsSubagent = isSubagentSessionFromEntry(target.sessionKey, requesterEntry);
+  let threadOrigin: DeliveryContext | undefined;
+  if (requesterIsSubagent && handle.requestedThreadOrigin !== "private") {
+    const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
+    const directLaunch =
+      !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);
+    if (
+      (directLaunch || handle.requestedThreadOrigin) &&
+      (!run ||
+        matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
+    ) {
+      threadOrigin = await resolveBoundCompletionOrigin(
+        [target.sessionKey],
+        handle.requestedThreadOrigin ?? handle.requesterOrigin,
+        handle.requestedThreadOrigin
+          ? { requireExactMatch: true, cfg: getRuntimeConfig() }
+          : undefined,
+      );
+    }
+    updateMediaGenerationOperation(handle.runId, { boundReplyOrigin: threadOrigin });
+  }
+  const completionOrigin = threadOrigin ?? handle.requesterOrigin;
+  const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
+  const announcement = {
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,
@@ -553,20 +586,26 @@ async function wakeMediaGenerationTaskCompletionOnce(
     triggerMessage,
     internalEvents,
     ...(inputAttachments.length ? { inputAttachments } : {}),
-    requesterSessionOrigin: handle.requesterOrigin,
-    completionDirectOrigin: handle.requesterOrigin,
-    directOrigin: handle.requesterOrigin,
-    sourceSessionKey: `${params.toolName}:${handle.taskId}`,
+    requesterSessionOrigin: completionOrigin,
+    completionDirectOrigin: completionOrigin,
+    directOrigin: completionOrigin,
+    sourceSessionKey,
     sourceTool: params.toolName,
-    requesterIsSubagent: false,
+    requesterIsSubagent: requesterIsSubagent && !threadOrigin,
     expectsCompletionMessage: true,
     bestEffortDeliver: true,
     directIdempotencyKey: announceId,
-  });
+  } satisfies Parameters<typeof deliverSubagentAnnouncement>[0];
+  const deliver = () => deliverSubagentAnnouncement(announcement);
+  const delivery = await (handle.steeringOrigin
+    ? withImageCompletionSteering(
+        { origin: handle.steeringOrigin, sourceSessionKey, sessionId: target.sessionId },
+        deliver,
+      )
+    : deliver());
   if (delivery.delivered) {
     return { status: "delivered" };
   }
-  // The durable media queue owns the handoff; its receipt settles this completion.
   if (delivery.path === "queued") {
     return { status: "queued" };
   }

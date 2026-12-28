@@ -132,7 +132,6 @@ export function runSessionTurnCountTests(harness: TurnTestHarness) {
             )
             .get(scope.sessionId),
         ).toEqual({ count: count + 1 });
-        // Includes the envelope and adapter trips; SQLite writes facts once per 512-message batch.
         const sqliteBudget = count === 1 ? 14 : count === 513 ? 18 : callerIds ? 13 : 12;
         const postgresBudget = count === 1 ? 12 : count === 513 ? 9 : callerIds ? 8 : 7;
         expect(measured).toEqual(

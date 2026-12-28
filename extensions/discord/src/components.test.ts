@@ -291,8 +291,6 @@ describe("discord components", () => {
 
 describe("discord component registry", () => {
   beforeEach(() => {
-    // The runtime slot is global across Vitest files; discard sibling mocks
-    // before this suite opens its persistent registry stores.
     clearDiscordRuntime();
     clearDiscordComponentEntriesForTest();
     vi.restoreAllMocks();

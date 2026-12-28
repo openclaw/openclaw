@@ -10,7 +10,7 @@ export {
   type OpenClawPluginService,
   type OpenClawPluginServiceContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-export { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
+export { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 
 type PluginMetricsListener = Parameters<
   NonNullable<
@@ -19,5 +19,4 @@ type PluginMetricsListener = Parameters<
     >["onPluginMetrics"]
   >
 >[0];
-/** Host-admitted plugin metric family delivered through `internalDiagnostics.onPluginMetrics`. */
 export type PluginMetricFamily = Parameters<PluginMetricsListener["record"]>[0];

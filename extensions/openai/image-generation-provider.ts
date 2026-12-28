@@ -12,7 +12,6 @@ export type OpenAIImageModelAuth = Pick<
 export function buildOpenAIImageGenerationProvider(
   modelAuth: OpenAIImageModelAuth,
 ): ImageGenerationProvider {
-  // Each registration owns its auth bindings, even when registrations share the imported module.
   const loadRuntime = createLazyRuntimeModule(async () => {
     const { buildOpenAIImageGenerationRuntime } =
       await import("./image-generation-provider.runtime.js");

@@ -1,5 +1,3 @@
-// Registered CLI -> in-process RPC -> real Gateway handlers and SQLite readback.
-// The transport is controlled; no WebSocket, provider, or scheduled execution is claimed.
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
@@ -26,7 +24,6 @@ vi.mock("../cli/gateway-rpc.js", async (importOriginal) => ({
 const { registerCronCli } = await import("../cli/cron-cli.js");
 
 function wireValue(value: unknown): unknown {
-  // The real JSON transport omits undefined properties, unlike structuredClone.
   // oxlint-disable-next-line unicorn/prefer-structured-clone
   return JSON.parse(JSON.stringify(value)) as unknown;
 }

@@ -1,6 +1,3 @@
-// Synthetic SQLite actor fixture: 5,000 stored sessions, 140 populated with ~68 KiB
-// skills prompts and 40 transcript messages. No Gateway or production state access.
-// node --import ./scripts/tsx.mjs scripts/perf/session-actor-retention-seed.ts --state-dir <new-directory>
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";

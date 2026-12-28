@@ -59,12 +59,10 @@ function changeDeviceLocales(
     delete desired.errors[key];
     writes.push(
       capability.set(`voice.locale.${key}`, value, (error) => {
-        // Native settles before publishing its snapshot. Do not retire a newer edit.
         if (desired[key] === value) {
           if (error) {
             const message = formatUiError(error);
             desired.errors[key] = message;
-            // Promoting an additional language sends two native writes for one edit.
             if (!reportedFailure) {
               reportedFailure = true;
               reportFailure(message);
@@ -176,13 +174,13 @@ function VoiceWakeReady(props: {
 export function VoiceWakeEditor(props: {
   readState: () => VoiceWakeEditorState;
   scope?: object | null;
+  readPending: boolean;
   saving: boolean;
   canRetry: boolean;
   onRetry: () => void;
   onInput: (text: string) => void;
-  onRefresh: () => void;
+  onRefresh: () => boolean;
 }) {
-  // Only an admitted read re-arms loading; reconnecting a retained draft keeps the editor.
   const scope = createMemo(() => props.scope);
   return (
     <Errored
@@ -195,12 +193,22 @@ export function VoiceWakeEditor(props: {
                 <button
                   class="btn btn--sm"
                   type="button"
+                  aria-busy={props.readPending ? "true" : undefined}
+                  aria-disabled={props.readPending ? "true" : undefined}
                   onClick={() => {
-                    props.onRefresh();
-                    reset();
+                    if (props.onRefresh()) {
+                      reset();
+                    }
                   }}
                 >
                   {t("common.retry")}
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={
+                      props.readPending ? undefined : { visibility: "hidden", animation: "none" }
+                    }
+                  />
                 </button>
               }
             >
@@ -245,18 +253,14 @@ function DeviceVoiceSettings(props: {
 }) {
   const voice = () => props.snapshot.voice;
   const microphone = () => voice().microphone;
-  // Choices and selection share one optimistic frame during overlapping native edits.
   const [locale, setLocale] = createOptimistic(() => {
-    // Reading the published snapshot invalidates the pending-intent overlay.
     void props.snapshot;
     return deviceLocaleSelection(props.capability);
   });
-  // Keep the controls owned by availability, not each optimistic selection frame.
   const hasLocale = createMemo(() => locale() !== null);
   const changeLocales = action(function* (completion: ReturnType<typeof changeDeviceLocales>) {
     setLocale(deviceLocaleSelection(props.capability));
     yield completion;
-    // Other edits may still hold this transition open after this write settles.
     setLocale(deviceLocaleSelection(props.capability));
     void refresh(locale);
   });
@@ -409,7 +413,6 @@ export function DeviceTalk(props: {
   capability?: NativeDeviceSettingsCapability | null;
   snapshot?: NativeDeviceSettingsSnapshot | null;
 }) {
-  // The receipt only gates readiness; live owner publications stay outside this memo.
   const initialSnapshot = createMemo(() => props.capability?.initialSnapshot ?? null);
   return (
     <>

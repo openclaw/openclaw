@@ -27,7 +27,6 @@ import {
   prepareUnexpectedUpdateCommandFailure,
 } from "./update-command-terminal.js";
 
-/** Unwind only legacy updates; pending publication cannot authorize compensation or diagnostics. */
 export async function withUpdateCommandRecoveryUnwind(
   opts: UpdateCommandOptions & { run: NonNullable<UpdateCommandOptions["run"]> },
   recoveryState: UpdateCommandRecoveryState,
@@ -54,7 +53,6 @@ export async function withUpdateCommandRecoveryUnwind(
       primaryResult(original),
       [
         formatErrorMessage(cause),
-        // The refusal describes retained state; only this line names what went wrong.
         ...(original === cause
           ? []
           : [`First failure: ${createUpdateErrorFact("update", original, run.env).message}`]),
@@ -67,8 +65,6 @@ export async function withUpdateCommandRecoveryUnwind(
       return error;
     }
     try {
-      // Pending database publication forbids compensation or ledger reads, but
-      // the locally owned suspension must release its process signal gate.
       await recoveryState.windowsTaskAutoStartRecovery?.complete(false, { preserveState: true });
       return error;
     } catch (cause) {
@@ -106,8 +102,6 @@ export async function withUpdateCommandRecoveryUnwind(
     ) {
       throw await settlePending(error);
     }
-    // A forward deadline before activation leaves this live owner responsible
-    // for the failed receipt. Lost custody and activated state stay pending.
     let preparationTimeout = false;
     if (error instanceof UpdateActivationTimeoutError && !recoveryState.ledgerHandoffOwned) {
       try {
@@ -129,15 +123,11 @@ export async function withUpdateCommandRecoveryUnwind(
     failure = { error };
   }
   if (opts.recovery) {
-    // Durable finalization alone owns native/terminal effects. Never replay
-    // legacy compensation, including after an already-finalized failure.
     return;
   }
   if (recoveryState.ledgerHandoffOwned && !recoveryState.ledgerHandoffCompleted) {
     let cause = failure?.error ?? new Error("Update finalization has no confirmed outcome.");
     try {
-      // Settle the existing guarded suspension without enabling a runtime whose
-      // handoff did not finish. The native owner retains its own identity checks.
       await recoveryState.windowsTaskAutoStartRecovery?.complete(false);
     } catch (error) {
       cause = new AggregateError([cause, error], "Migrated handoff recovery remains pending", {
@@ -147,11 +137,6 @@ export async function withUpdateCommandRecoveryUnwind(
     throw pendingFailure(cause, failure?.error ?? cause);
   }
   if (!recoveryState.ledgerHandoffOwned) {
-    // The admitted newer runtime owns canonical history after handoff. The old
-    // process must not reopen a database that it may no longer understand.
-    // Successful foreground activation keeps its pair for the post-ready owner.
-    // Unwind precedes terminal preparation, so retain that same live continuation
-    // here without admitting failure compensation or Windows autostart effects.
     const pluginCohort =
       !failure &&
       !recoveryState.windowsTaskAutoStartRecovery &&
@@ -162,8 +147,6 @@ export async function withUpdateCommandRecoveryUnwind(
         ? { runId: run.runId, fence: run.executorFence }
         : undefined;
     const admitRecovery = async () => {
-      // A lost live context or a successful callback is not fresh-install proof.
-      // Reconcile all affected state roots read-only before native compensation.
       const paths = new Set<string>();
       for (const env of [run.env, recoveryState.triageTarget.env]) {
         const file = resolveOpenClawStateSqlitePath(env);
@@ -190,8 +173,6 @@ export async function withUpdateCommandRecoveryUnwind(
         !hasDeferredUpdateCommandTerminalResult(run)
       ) {
         const original = failure.error;
-        // Pre-staging has no native compensation. Let the terminal owner make
-        // one fresh admission after settlement before recording the initial failure.
         deferUpdateCommandTerminalResult(run, async (settlementFailure, onTerminalRecord) => {
           if (settlementFailure !== pending) {
             throw settlementFailure;
@@ -236,7 +217,6 @@ export async function withUpdateCommandRecoveryUnwind(
     failure = mergeWindowsTaskRecoveryFailure(failure, error);
   }
   if (failure) {
-    // Reported exits still unwind recovery above, but are not new update failures.
     if (failure.error instanceof ExitError) {
       throw failure.error;
     }

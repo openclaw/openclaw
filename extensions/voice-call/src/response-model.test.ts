@@ -1,4 +1,3 @@
-// Voice Call tests cover response model plugin behavior.
 import { describe, expect, it } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { normalizeVoiceCallConfig } from "./config.js";

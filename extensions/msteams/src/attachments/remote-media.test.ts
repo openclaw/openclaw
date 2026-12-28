@@ -44,7 +44,6 @@ describe("downloadAndStoreMSTeamsRemoteMedia", () => {
     saveResponseMediaMock.mockClear();
   });
 
-  // Use the caller's guarded fetch, which owns SSRF enforcement.
   it("downloads through the supplied guarded fetchImpl", async () => {
     const fetchImpl = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

@@ -400,8 +400,6 @@ describe("provider selection registration coverage", () => {
       );
       expect(proof.registrations()).toBe(missingHelper ? "" : "registered");
       expect(labels(resolveProviderPluginsForHooks(query))).toEqual(blockedAlias ? [] : ["Other"]);
-      // Disabling A creates a new policy/scope key; the helper completes once in
-      // that new registry, in addition to its original warm registration.
       const expectedRegistrations =
         scope === "disabled alias owner" ? "registeredregistered" : "registered";
       expect(proof.registrations()).toBe(expectedRegistrations);

@@ -25,6 +25,9 @@ to inspect or interact with rendered pixels.
 Do not replace these operations with shell calls or raw Gateway RPC when the
 typed tool exists.
 
+Verify stored state and the rendered frame before claiming a dashboard works.
+If inspection is unavailable, report what remains unverified.
+
 ## Start safely
 
 1. Identify the target session and whether the Control UI is local/direct or
@@ -60,10 +63,8 @@ Use `screen` for direct client commands:
 - `terminal_show` / `terminal_hide` and `browser_show` / `browser_hide` for
   docked panels.
 
-`screen` broadcasts to every connected Control UI that advertises UI commands;
-it cannot select one browser tab. Check which clients are connected before sending
-a command. If it reports no capable client, ask the user to open the Control
-UI and retry.
+`screen` targets the browser connection that requested the action. To use
+another tab, ask the user to retry from that tab in the Control UI.
 
 Use the in-app browser or an available browser-control tool when the task needs
 DOM inspection, clicking, typing, or screenshots. Reuse the existing signed-in
@@ -91,17 +92,11 @@ Control UI tab when possible.
 5. Arrange with `widget_move`, `widget_resize`, and tab reordering. Prefer size
    presets and board order over pixel placement.
 6. Pin the current session with `sessions patch` when it should stay prominent.
-7. Call `dashboard focus_tab` to show the intended tab in the dashboard side
-   panel. If no Control UI is connected, the command returns unavailable; have
-   the user open the session and retry.
-8. Choose the presentation after focusing the tab. `set_presentation` with
-   `presentation: "expanded"` expands the dashboard; `"split"` shows it beside
-   chat in the current panel layout. The human can use
-   **Expand side panel** for a full-width dashboard, **Collapse** to bring chat
-   back, or close the panel for chat alone.
-
-Never create a fake top-level page for a dashboard. For a dedicated dashboard,
-use a dedicated session, pin that session, and build its board from inside it.
+7. For a requested shared default, use `set_default_presentation` even if no
+   browser is connected. Personal overrides take precedence.
+8. To show a tab now, use `focus_tab`, then `set_presentation` (`"expanded"`
+   or `"split"`) if needed. Both broadcast to eligible connected Control UI
+   clients. If unavailable, open the session in Control UI and retry.
 
 ## Update without breaking the board
 

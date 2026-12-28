@@ -136,7 +136,6 @@ async function exchange(
   }
 }
 
-/** One durable channel-account owner, including the initial and IRC-requested refresh. */
 export async function createManagedTwitchAuthProvider(
   account: TwitchAccountConfig,
   token: string,
@@ -204,7 +203,6 @@ export async function createManagedTwitchAuthProvider(
       const validateCompleted = async (
         claim: { lineage: string } & Claim & { completed: AccessToken },
       ) => {
-        // A validation outage retries only this GET, never the already-completed token POST.
         assertCurrent();
         const info = await getTokenInfo(claim.completed.accessToken, clientId);
         assertCurrent();
@@ -292,8 +290,6 @@ export async function createManagedTwitchAuthProvider(
         }
         throw error;
       }
-      // Preserve the completed exchange before any fallible identity lookup. A crash or
-      // lost write reply can resume validation with the rotated grant, without replay.
       const completed = {
         ...claim,
         completed: refreshed,

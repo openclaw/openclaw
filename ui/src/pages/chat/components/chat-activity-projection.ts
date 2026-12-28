@@ -51,6 +51,7 @@ import {
   resolveFileLinkOwnerOptions,
   type NativeMessageGroupOptions,
 } from "./chat-message-group-options.ts";
+import { createTranscriptMemo } from "./chat-transcript-memo.ts";
 
 function activityEntryGroupKey(
   group: MessageGroupData,
@@ -154,8 +155,6 @@ function collectActivityGroup(
       preparedByCard.set(card, item);
     }
   }
-  // Successful waits are transport coordination, not completed narration. Per-ID
-  // errors (not found, not owned) have no completion row, so their wait stays.
   const errorWaits = new Set<ReturnType<typeof readPreparedActivity>[number]>();
   for (const card of cards) {
     if (
@@ -164,7 +163,6 @@ function collectActivityGroup(
     ) {
       continue;
     }
-    // Live results carry the errors; persisted ones may keep only the compact count.
     const recorded = card.subagentCollectionErrors;
     const live = readCollectionErrorCount({
       ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
@@ -324,8 +322,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
   state: State,
   inlineCommands = Boolean(options.inlineCommands),
 ) {
-  // Keyed entries can still render the previous snapshot while their parent updates.
-  // Operations and their object-keyed maps belong to the same projection.
   const context = { state, groups, options };
   const result: Array<{
     key: string;
@@ -356,7 +352,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           ? ("stop" as const)
           : undefined;
     const previous = result.at(-1);
-    // An absorbed notice's name must remain visible even when other stops have no names.
     const coalescible =
       !(stop && operation?.card.recordedStopName) &&
       ((launch
@@ -424,7 +419,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           previous.coalescible = false;
         }
       }
-      // A mixed command/edit envelope keeps its native inline presentation.
       const inline =
         inlineCommands && operations.some((operation) => isInlineCommandCard(operation.card));
       const nativeMessage =
@@ -507,24 +501,25 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       }
     }
   }
-  // Appending a lifecycle card must not close the activity the reader already opened.
   if (result[0] && !result[0].standalone) {
     result[0].key = context.state.firstGroup.key;
   }
   return result;
 }
 
-/** Expansion and rendering use the same visible segments, including lifecycle barriers. */
-export function* activityDisclosureCalls(
-  items: readonly SystemEventRenderItem[],
+const disclosureCalls = createTranscriptMemo<readonly (readonly [string, readonly string[]])[]>();
+
+/** The calls each activity disclosure of one item can answer to, in display order. */
+export function activityDisclosureCalls(
+  item: SystemEventRenderItem,
   bubbleMode = false,
   inlineCommands = false,
-  previousCalls?: ReadonlySet<string>,
-): Iterable<readonly [string, string]> {
-  for (const item of items) {
+): readonly (readonly [string, readonly string[]])[] {
+  return disclosureCalls(item, [bubbleMode, inlineCommands], () => {
     if (item.kind === "agent-run-frame") {
-      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands, previousCalls);
-      continue;
+      return item.parts.flatMap((part) =>
+        activityDisclosureCalls(part, bubbleMode, inlineCommands),
+      );
     }
     const activityGroups =
       item.kind === "activity-run"
@@ -532,21 +527,19 @@ export function* activityDisclosureCalls(
         : (item.kind === "work-group" ? item.groups : item.kind === "group" ? [item] : [])
             .filter((group) => isActivityMessageGroup(group, bubbleMode))
             .map((group) => [group]);
-    for (const groups of activityGroups) {
+    return activityGroups.flatMap((groups) => {
       const options = { showReasoning: false, bubbleMode };
       const state = collectActivityGroup(groups, options);
       if (!state) {
-        continue;
+        return [];
       }
-      for (const segment of segmentActivityGroup(groups, options, state, inlineCommands)) {
+      return segmentActivityGroup(groups, options, state, inlineCommands).flatMap((segment) => {
         if (segment.standalone && !segment.lifecycle) {
-          continue;
+          return [];
         }
         const kind = segment.lifecycle ? "lifecycle" : "activity";
-        let selectedCall: string | undefined;
-        for (const entry of segment.entries) {
+        const calls = segment.entries.flatMap((entry) => {
           const operation = entry.operation?.group ?? entry.message?.operations[0];
-          // The first disclosure retains its original invocation when a wrapper gains children.
           const card =
             segment.key === state.firstGroup.key
               ? (operation?.executionCards?.[0] ?? operation?.card)
@@ -557,19 +550,10 @@ export function* activityDisclosureCalls(
             : prepared?.toolCallId
               ? state.activityKeys.get(prepared)
               : undefined;
-          if (identity) {
-            const call = `${kind}:${identity}`;
-            selectedCall ??= call;
-            if (!previousCalls?.size || previousCalls.has(call)) {
-              selectedCall = call;
-              break;
-            }
-          }
-        }
-        if (selectedCall) {
-          yield [`${kind}:${segment.key}`, selectedCall];
-        }
-      }
-    }
-  }
+          return identity ? [`${kind}:${identity}`] : [];
+        });
+        return calls.length ? [[`${kind}:${segment.key}`, calls] as const] : [];
+      });
+    });
+  });
 }

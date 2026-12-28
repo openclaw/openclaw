@@ -1,4 +1,3 @@
-// Synthetic benchmark instrumentation, loaded only by its worker processes.
 const { isMainThread } = require("node:worker_threads");
 if (!isMainThread && process.env.PLANNER_MEASURE_LOG) {
   const fs = require("node:fs");

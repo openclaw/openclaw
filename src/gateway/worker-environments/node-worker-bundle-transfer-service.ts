@@ -16,18 +16,15 @@ export function createNodeWorkerBundleTransferService() {
       gatewayNamespace: string;
       artifact: WorkerBundleArtifact;
       bundlePrewarm?: 1;
-      prefetch?: 1;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
       onProgress?: ArtifactTransferCapability["onProgress"];
       onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; input: NodeWorkerBundleInstallInput } {
-      // The caller's live-authority check owns the node binding.
       const { token } = transfer.prepare({
         ...params,
         artifactKey: params.artifact.bundleHash,
         ttlMs: workerBootstrapOperationTimeoutMs(params.artifact),
-        // Allow ranged resumes, bounded by the size-derived lifetime and exact live owner.
         maxServes: 256,
       });
       return {
@@ -35,7 +32,6 @@ export function createNodeWorkerBundleTransferService() {
         input: {
           gatewayNamespace: params.gatewayNamespace,
           ...(params.bundlePrewarm ? { bundlePrewarm: params.bundlePrewarm } : {}),
-          ...(params.prefetch ? { prefetch: params.prefetch } : {}),
           build: {
             bundleHash: params.artifact.bundleHash,
             openclawVersion: params.artifact.openclawVersion,

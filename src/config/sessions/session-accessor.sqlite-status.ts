@@ -16,6 +16,7 @@ import {
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
 import {
+  selectFullSessionEntrySnapshots,
   sessionEntrySnapshotColumnsForKeys,
   type SessionEntrySnapshotRow,
 } from "./session-entry-snapshots.js";
@@ -31,13 +32,16 @@ export function selectSessionEntryRows(
     .selectFrom("session_nodes")
     .select("session_key")
     .select(entryJson?.as("entry_json") ?? "entry_json")
-    .$if(projection !== "list" || fullEntryKeys.length > 0, (query) =>
-      query.select(
+    .$if(projection !== "list" || fullEntryKeys.length > 0, (query) => {
+      if (projection === "full") {
+        return selectFullSessionEntrySnapshots(database.db, query);
+      }
+      return query.select(
         projection === "list"
           ? sessionEntrySnapshotColumnsForKeys(fullEntryKeys)
           : sessionEntrySnapshotColumnsForKeys(undefined, projection),
-      ),
-    )
+      );
+    })
     .$if(hasSqliteSessionOwnerColumns(database.db), (query) =>
       query.select([
         "owner_actor_type",
@@ -49,15 +53,12 @@ export function selectSessionEntryRows(
     );
 }
 
-// Canonical writers persist validated entry identity. Inventory readers need
-// no payload for settled rows, but must retain parser semantics for pending/retained rows.
 export const sessionEntryInventoryJson =
   /* kysely-allow-raw: reuse the writer-owned validity projection without loading saved prompts. */ sql<
     string | null
   >`CASE WHEN entry_valid = 1 THEN NULL ELSE entry_json END`.as("entry_json");
 
 export function normalizeStatus(value: unknown): NonNullable<SessionEntry["status"]> | null {
-  // Keep canonical interruption distinct without changing the derived status index schema.
   if (value === "interrupted") {
     return "failed";
   }

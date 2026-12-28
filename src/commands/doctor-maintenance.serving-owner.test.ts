@@ -4,10 +4,10 @@ import fs from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
@@ -40,7 +40,6 @@ const boundary = vi.hoisted(() => ({
   stop: vi.fn<typeof maybeStopManagedServiceBeforeMutableUpdate>(),
 }));
 
-// The service is synthetic; lease storage, physical contention, and Doctor's reader stay real.
 vi.mock("../cli/update-cli/update-command-service-maintenance.js", async (original) => ({
   ...(await original<typeof import("../cli/update-cli/update-command-service-maintenance.js")>()),
   maybeStopManagedServiceBeforeMutableUpdate: boundary.stop,
@@ -268,7 +267,6 @@ it.each([
             await settled;
           }
           expect(boundary.stop).toHaveBeenCalledTimes(live ? 2 : 1);
-          // Includes the service-stop boundary: no lease query may run on this thread.
           expect(leaseQueries()).toEqual([]);
           expect(fs.existsSync(databasePath)).toBe(before !== undefined);
           if (before) {
@@ -311,6 +309,7 @@ it.for([
         const before = fs.readFileSync(databasePath);
         const executable = resolveTestNodeExecPath();
         const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+        const holdBeforeInspection = !mode.interactive;
         const holder = spawn(
           executable,
           [
@@ -322,7 +321,7 @@ it.for([
              databasePath: ${JSON.stringify(databasePath)},
              payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
            });
-           let owner = acquire();
+           let owner = ${holdBeforeInspection ? "acquire()" : "undefined"};
            process.on("message", (action) => {
              if (action === "acquire") owner = acquire();
              else owner.release();
@@ -337,10 +336,7 @@ it.for([
         const changeLease = async (action: "acquire" | "release") => {
           const changed = once(holder, "message");
           holder.send(action);
-          await withinTest(
-            awaitGateBeforeSettlement(changed, closed, "Maintenance owner exited"),
-            signal,
-          );
+          await waitForGate(changed, closed, "Maintenance owner exited", signal);
         };
         const actual = await vi.importActual<typeof staleService>(
           "./doctor-maintenance-stale-service.js",
@@ -358,6 +354,7 @@ it.for([
         let nativeReadCancelled = false;
         let drained: Promise<unknown> | undefined;
         let stopped = false;
+        let startupRuntimeReads = 0;
         const reachedStop = new Error("normal service stop reached after maintenance");
         boundary.stop.mockReset().mockImplementation(async (params) => {
           params.assertCurrent?.();
@@ -383,10 +380,13 @@ it.for([
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
           createMockGatewayService({
             readCommand: async () => {
-              await changeLease("acquire");
+              if (holdBeforeInspection) {
+                await changeLease("acquire");
+              }
               return null;
             },
             readRuntime: async (_env, opts) => {
+              startupRuntimeReads++;
               expect(fs.readFileSync(databasePath)).toEqual(before);
               if (interrupt) {
                 drained = waitForSignalExitBarriers(undefined, "startup inspection").catch(
@@ -404,10 +404,7 @@ it.for([
           }),
         );
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(ready, closed, "Maintenance owner exited before readiness"),
-            signal,
-          );
+          await waitForGate(ready, closed, "Maintenance owner exited before readiness", signal);
           await expect(
             beginDoctorRepair({
               root: state.root,
@@ -422,6 +419,9 @@ it.for([
                 : "undergoing offline maintenance",
           );
           expect(stopped).toBe(mode.update && mode.managed && !interrupt);
+          if (mode.interactive) {
+            expect(startupRuntimeReads).toBe(1);
+          }
           if (interrupt) {
             expect(nativeReadCancelled).toBe(true);
           }

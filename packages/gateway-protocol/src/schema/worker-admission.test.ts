@@ -242,7 +242,6 @@ describe("worker protocol schemas", () => {
       ];
     };
 
-    // Compatible providers can encode routing state in IDs longer than internal worker IDs.
     checkAll(
       accepts,
       ["response" + "x".repeat(477), "x".repeat(MAX_PAYLOAD_BYTES)],

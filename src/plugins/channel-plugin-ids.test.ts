@@ -1,4 +1,3 @@
-/** Tests channel plugin id resolution from config, manifests, and installed state. */
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -241,8 +240,6 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       origin: "global",
       contracts: { trustedToolPolicies: ["workflow-budget"] },
     },
-    // Keep the legacy installed-index origin: the test must exercise the original
-    // context-engine regression even though current manifest origins are narrower.
     {
       id: "lossless-claw",
       kind: "context-engine",
@@ -314,6 +311,7 @@ function expectStartupPluginIds(params: {
   activationSourceConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   expected: readonly string[];
 }) {
   const { expected, ...options } = params;
@@ -335,74 +333,54 @@ function resolveStartupMetadataScope(
   return resolveGatewayStartupMetadataPluginIds({ config, env: {}, index });
 }
 
-function createStartupConfig(params: {
-  enabledPluginIds?: string[];
-  modelId?: string;
-  channelIds?: string[];
-  allowPluginIds?: string[];
-  noConfiguredChannels?: boolean;
-  memorySlot?: string;
-  contextEngine?: string;
-}) {
-  const slotsConfig = {
-    ...(params.memorySlot ? { memory: params.memorySlot } : {}),
-    ...(params.contextEngine ? { contextEngine: params.contextEngine } : {}),
-  };
-  const hasSlots = Object.keys(slotsConfig).length > 0;
-  const includeSlots =
-    hasSlots && (!params.allowPluginIds?.length || Boolean(params.enabledPluginIds?.length));
-  const config: Record<string, unknown> = {};
+function modelDefaults(modelId: string) {
+  return { defaults: { model: { primary: modelId }, models: { [modelId]: {} } } };
+}
 
-  if (params.noConfiguredChannels) {
-    config.channels = {};
-  } else if (params.channelIds?.length) {
-    config.channels = Object.fromEntries(
-      params.channelIds.map((channelId) => [channelId, { enabled: true }]),
-    );
-  }
+function pluginsWithoutChannels(plugins: NonNullable<OpenClawConfig["plugins"]>): OpenClawConfig {
+  return { channels: {}, plugins };
+}
 
-  if (params.enabledPluginIds?.length || params.allowPluginIds?.length || hasSlots) {
-    config.plugins = {
-      ...(params.allowPluginIds?.length ? { allow: params.allowPluginIds } : {}),
-      ...(includeSlots ? { slots: slotsConfig } : {}),
-      ...(params.enabledPluginIds?.length
-        ? {
-            entries: Object.fromEntries(
-              params.enabledPluginIds.map((pluginId) => [pluginId, { enabled: true }]),
-            ),
-          }
-        : {}),
-    };
-  }
+function enabledChannel(id: string, plugins?: OpenClawConfig["plugins"]): OpenClawConfig {
+  return { channels: { [id]: { enabled: true } }, ...(plugins ? { plugins } : {}) };
+}
 
-  if (params.modelId) {
-    config.agents = {
-      defaults: {
-        model: { primary: params.modelId },
-        models: { [params.modelId]: {} },
+function demoChannel(plugins: NonNullable<OpenClawConfig["plugins"]>): OpenClawConfig {
+  return { channels: { "demo-channel": { token: "configured" } }, plugins };
+}
+
+function demoProviderConfig(entry: { enabled: boolean }): OpenClawConfig {
+  return {
+    models: {
+      providers: {
+        "demo-provider": {
+          baseUrl: "https://example.com",
+          models: [],
+          agentRuntime: { id: "demo-cli" },
+        },
       },
-    };
-  }
+    },
+    plugins: { entries: { "demo-provider-plugin": entry } },
+  };
+}
 
-  return config as OpenClawConfig;
+function mockChannelPresence(source: "env" | "config", fallback: string[]) {
+  listPotentialConfiguredChannelIds.mockReset().mockImplementation((config: OpenClawConfig) => {
+    if (Object.hasOwn(config, "channels")) {
+      return Object.keys(config.channels ?? {});
+    }
+    return [...fallback];
+  });
+  listPotentialConfiguredChannelPresenceSignals
+    .mockReset()
+    .mockImplementation((config: OpenClawConfig) =>
+      listPotentialConfiguredChannelIds(config).map((channelId: string) => ({ channelId, source })),
+    );
 }
 
 describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   beforeEach(() => {
-    listPotentialConfiguredChannelIds.mockReset().mockImplementation((config: OpenClawConfig) => {
-      if (Object.hasOwn(config, "channels")) {
-        return Object.keys(config.channels ?? {});
-      }
-      return ["demo-channel"];
-    });
-    listPotentialConfiguredChannelPresenceSignals
-      .mockReset()
-      .mockImplementation((config: OpenClawConfig) => {
-        return listPotentialConfiguredChannelIds(config).map((channelId: string) => ({
-          channelId,
-          source: "env",
-        }));
-      });
+    mockChannelPresence("env", ["demo-channel"]);
     useManifestRegistryFixture();
     loadPluginManifestRegistryForInstalledIndex
       .mockReset()
@@ -412,9 +390,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   it.each([
     [
       "includes bundled model providers selected by agent defaults at startup",
-      createStartupConfig({
-        modelId: "amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-      }),
+      { agents: modelDefaults("amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0") },
       ["demo-channel", "browser", "amazon-bedrock", "memory-core"],
     ],
     [
@@ -442,7 +418,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ],
     [
       "includes Codex when an OpenAI agent model uses the implicit runtime default",
-      createStartupConfig({ modelId: "openai/gpt-5.5" }),
+      { agents: modelDefaults("openai/gpt-5.5") },
       ["demo-channel", "browser", "openai", "codex", "memory-core"],
     ],
     [
@@ -471,18 +447,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ],
     [
       "includes required CLI backend owner plugins for provider runtime policy",
-      {
-        models: {
-          providers: {
-            "demo-provider": {
-              baseUrl: "https://example.com",
-              models: [],
-              agentRuntime: { id: "demo-cli" },
-            },
-          },
-        },
-        plugins: { entries: { "demo-provider-plugin": { enabled: true } } },
-      } as OpenClawConfig,
+      demoProviderConfig({ enabled: true }),
       ["demo-channel", "browser", "demo-provider-plugin", "memory-core"],
     ],
     [
@@ -498,18 +463,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ],
     [
       "does not include required CLI backend owner plugins when they are explicitly disabled",
-      {
-        models: {
-          providers: {
-            "demo-provider": {
-              baseUrl: "https://example.com",
-              models: [],
-              agentRuntime: { id: "demo-cli" },
-            },
-          },
-        },
-        plugins: { entries: { "demo-provider-plugin": { enabled: false } } },
-      } as OpenClawConfig,
+      demoProviderConfig({ enabled: false }),
       ["demo-channel", "browser", "memory-core"],
     ],
     [
@@ -523,10 +477,10 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ],
     [
       "includes only configured channel plugins at idle startup",
-      createStartupConfig({
-        enabledPluginIds: ["voice-call"],
-        modelId: "demo-cli/demo-model",
-      }),
+      {
+        plugins: { entries: { "voice-call": { enabled: true } } },
+        agents: modelDefaults("demo-cli/demo-model"),
+      },
       ["demo-channel", "browser", "voice-call", "memory-core"],
     ],
     [
@@ -708,28 +662,20 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ],
     [
       "includes explicitly enabled external channel plugins without channel config",
-      {
-        channels: {},
-        plugins: { entries: { "external-env-channel-plugin": { enabled: true } } },
-      } as OpenClawConfig,
+      pluginsWithoutChannels({ entries: { "external-env-channel-plugin": { enabled: true } } }),
       ["browser", "external-env-channel-plugin", "memory-core"],
     ],
     [
       "starts source-discovered external plugins selected through the allowlist",
-      createStartupConfig({
-        allowPluginIds: ["source-external-startup"],
-        noConfiguredChannels: true,
-        memorySlot: "none",
-      }),
+      pluginsWithoutChannels({ allow: ["source-external-startup"] }),
       ["source-external-startup"],
     ],
     [
       "loads explicit hook-capability plugins at startup",
-      createStartupConfig({
-        enabledPluginIds: ["external-hook-capability"],
-        allowPluginIds: ["external-hook-capability"],
-        noConfiguredChannels: true,
-        memorySlot: "none",
+      pluginsWithoutChannels({
+        allow: ["external-hook-capability"],
+        slots: { memory: "none" },
+        entries: { "external-hook-capability": { enabled: true } },
       }),
       ["external-hook-capability"],
     ],
@@ -767,40 +713,36 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       [],
     ],
     [
-      "includes memory-core as a dreaming sidecar for restrictive selected-memory allowlists",
-      {
-        channels: {},
-        plugins: {
-          allow: ["browser", "memory-lancedb"],
-          slots: { memory: "memory-lancedb" },
-          entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
-          },
+      "only loads the selected engine under a restrictive memory allowlist",
+      pluginsWithoutChannels({
+        allow: ["browser", "memory-lancedb"],
+        slots: { memory: "memory-lancedb" },
+        entries: {
+          "memory-lancedb": { enabled: true },
         },
-      } as OpenClawConfig,
-      ["browser", "memory-core", "memory-lancedb"],
+      }),
+      ["browser", "memory-lancedb"],
     ],
     [
-      "does not include denied memory-core as a restrictive dreaming startup sidecar",
-      {
-        channels: {},
-        plugins: {
-          allow: ["browser", "memory-lancedb"],
-          deny: ["memory-core"],
-          slots: { memory: "memory-lancedb" },
-          entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
-          },
+      "keeps a denied non-selected memory engine out of startup",
+      pluginsWithoutChannels({
+        allow: ["browser", "memory-lancedb"],
+        deny: ["memory-core"],
+        slots: { memory: "memory-lancedb" },
+        entries: {
+          "memory-lancedb": { enabled: true },
         },
-      } as OpenClawConfig,
+      }),
       ["browser", "memory-lancedb"],
     ],
     [
       "includes the selected context-engine slot plugin in startup scope even without activation.onStartup (#76576)",
-      createStartupConfig({
-        enabledPluginIds: ["lossless-claw"],
-        contextEngine: "lossless-claw",
-      }),
+      {
+        plugins: {
+          slots: { contextEngine: "lossless-claw" },
+          entries: { "lossless-claw": { enabled: true } },
+        },
+      },
       ["demo-channel", "browser", "memory-core", "lossless-claw"],
     ],
     [
@@ -929,10 +871,9 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       expected: ["browser", "memory-core"],
     });
     expectStartupPluginIds({
-      config: {
-        channels: {},
-        plugins: { entries: { "external-worker-provider": { enabled: true } } },
-      } as OpenClawConfig,
+      config: pluginsWithoutChannels({
+        entries: { "external-worker-provider": { enabled: true } },
+      }),
       workerProviderIds: ["external-ssh"],
       expected: ["browser", "memory-core", "external-worker-provider"],
     });
@@ -940,32 +881,29 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
 
   it("keeps durable worker-provider owners behind disable and allowlist gates", () => {
     expectStartupPluginIds({
-      config: { channels: {}, plugins: { enabled: false } } as OpenClawConfig,
+      config: pluginsWithoutChannels({ enabled: false }),
       workerProviderIds: ["static-ssh"],
       expected: [],
     });
     expectStartupPluginIds({
-      config: {
-        channels: {},
-        plugins: { entries: { "qa-lab": { enabled: false } } },
-      } as OpenClawConfig,
+      config: pluginsWithoutChannels({ entries: { "qa-lab": { enabled: false } } }),
       workerProviderIds: ["static-ssh"],
       expected: ["browser", "memory-core"],
     });
     expectStartupPluginIds({
-      config: { channels: {}, plugins: { deny: ["qa-lab"] } } as OpenClawConfig,
+      config: pluginsWithoutChannels({ deny: ["qa-lab"] }),
       workerProviderIds: ["static-ssh"],
       expected: ["browser", "memory-core"],
     });
     expectStartupPluginIds({
-      config: { channels: {}, plugins: { allow: ["browser"] } } as OpenClawConfig,
+      config: pluginsWithoutChannels({ allow: ["browser"] }),
       workerProviderIds: ["static-ssh"],
       expected: ["browser"],
     });
   });
 
   it("keeps effective-only bundled sidecars behind restrictive allowlists", () => {
-    const rawConfig = createStartupConfig({ allowPluginIds: ["browser"] });
+    const rawConfig = { plugins: { allow: ["browser"] } };
     const effectiveConfig = {
       ...rawConfig,
       plugins: {
@@ -1058,7 +996,6 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
         ...activationSourceConfig.plugins,
         entries: {
           ...activationSourceConfig.plugins?.entries,
-          "memory-core": { config: { dreaming: { enabled: false } } },
         },
       },
     } as OpenClawConfig;
@@ -1070,7 +1007,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     });
   });
 
-  it("loads enabled plugin tool owners before turns can enter the Gateway", () => {
+  it("loads available tool owners at Gateway startup and skips unavailable manifest-gated tool owners", () => {
     useManifestRegistryFixture({
       diagnostics: [],
       plugins: [
@@ -1084,19 +1021,105 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           origin: "global",
           contracts: { tools: ["external_tool"] },
         }),
+        withManifestLoadPaths({
+          id: "gated-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["gated_tool"] },
+          toolMetadata: {
+            gated_tool: {
+              configSignals: [
+                {
+                  rootPath: "models.providers.gated",
+                  required: ["baseUrl"],
+                },
+              ],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["auth_tool"] },
+          toolMetadata: {
+            auth_tool: {
+              authSignals: [{ provider: "auth-provider" }],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-provider-plugin",
+          enabledByDefault: true,
+          setup: {
+            providers: [{ id: "auth-provider", envVars: ["AUTH_PROVIDER_API_KEY"] }],
+          },
+        }),
+        withManifestLoadPaths({
+          id: "middleware-owner",
+          enabledByDefault: true,
+          contracts: { agentToolResultMiddleware: ["openclaw"] },
+        }),
       ],
     });
 
     expectStartupPluginIds({
-      config: createStartupConfig({ noConfiguredChannels: true, memorySlot: "none" }),
-      expected: ["bundled-tool-owner"],
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "middleware-owner"],
     });
     expectStartupPluginIds({
-      config: createStartupConfig({
-        enabledPluginIds: ["external-tool-owner"],
-        allowPluginIds: ["external-tool-owner"],
-        noConfiguredChannels: true,
-        memorySlot: "none",
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      preparedAuthProviderIds: new Set(["auth-provider"]),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      env: { AUTH_PROVIDER_API_KEY: "synthetic-env-key" },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        models: {
+          providers: {
+            "auth-provider": {
+              baseUrl: "http://localhost:8080/openai/v1",
+              api: "openai-completions",
+              auth: "none",
+              models: [],
+            },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        auth: {
+          profiles: {
+            "auth-provider:default": { provider: "auth-provider", mode: "oauth" },
+          },
+        },
+        models: {
+          providers: {
+            gated: { baseUrl: "http://127.0.0.1:8080/v1", models: [] },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "gated-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({
+        allow: ["external-tool-owner"],
+        slots: { memory: "none" },
+        entries: { "external-tool-owner": { enabled: true } },
       }),
       expected: ["external-tool-owner"],
     });
@@ -1104,38 +1127,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
 
   it("loads startup-lazy external plugins from config only when explicitly enabled", () => {
     expectStartupPluginIds({
-      config: {
-        channels: {},
-        plugins: {
-          slots: { memory: "none" },
-          entries: {
-            "external-config-startup": {
-              enabled: true,
-              config: { autoStart: { enabled: true } },
-            },
-          },
-        },
-      } as OpenClawConfig,
-      expected: ["browser", "external-config-startup"],
-    });
-
-    expectStartupPluginIds({
-      config: {
-        channels: {},
-        plugins: {
-          slots: { memory: "none" },
-          entries: { "external-config-startup": { config: { autoStart: { enabled: true } } } },
-        },
-      } as OpenClawConfig,
-      expected: ["browser"],
-    });
-  });
-
-  it("does not let effective config broaden authored external config-path activation", () => {
-    const activationSourceConfig = {
-      channels: {},
-      plugins: {
-        allow: ["browser"],
+      config: pluginsWithoutChannels({
         slots: { memory: "none" },
         entries: {
           "external-config-startup": {
@@ -1143,8 +1135,30 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
             config: { autoStart: { enabled: true } },
           },
         },
+      }),
+      expected: ["browser", "external-config-startup"],
+    });
+
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({
+        slots: { memory: "none" },
+        entries: { "external-config-startup": { config: { autoStart: { enabled: true } } } },
+      }),
+      expected: ["browser"],
+    });
+  });
+
+  it("does not let effective config broaden authored external config-path activation", () => {
+    const activationSourceConfig = pluginsWithoutChannels({
+      allow: ["browser"],
+      slots: { memory: "none" },
+      entries: {
+        "external-config-startup": {
+          enabled: true,
+          config: { autoStart: { enabled: true } },
+        },
       },
-    } as OpenClawConfig;
+    });
     const runtimeConfig = {
       ...activationSourceConfig,
       plugins: {
@@ -1165,42 +1179,33 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     ["prompt injection", { allowPromptModification: true }],
   ] as const)("loads hook-policy plugins with only %s enabled", (_name, hooks) => {
     expectStartupPluginIds({
-      config: {
-        channels: {},
-        plugins: {
-          slots: { memory: "none" },
-          entries: {
-            browser: { enabled: false },
-            "external-hook-policy": {
-              hooks,
-            },
+      config: pluginsWithoutChannels({
+        slots: { memory: "none" },
+        entries: {
+          browser: { enabled: false },
+          "external-hook-policy": {
+            hooks,
           },
         },
-      },
+      }),
       expected: ["external-hook-policy"],
     });
   });
 
   it("does not let effective-only hook policy bypass the authored startup allowlist", () => {
-    const activationSourceConfig = {
-      channels: {},
-      plugins: {
-        allow: ["browser"],
-        slots: { memory: "none" },
-        entries: { browser: { enabled: false } },
+    const activationSourceConfig = pluginsWithoutChannels({
+      allow: ["browser"],
+      slots: { memory: "none" },
+      entries: { browser: { enabled: false } },
+    });
+    const runtimeConfig = pluginsWithoutChannels({
+      allow: ["browser", "external-hook-policy"],
+      slots: { memory: "none" },
+      entries: {
+        browser: { enabled: false },
+        "external-hook-policy": { hooks: { allowPromptModification: true } },
       },
-    } as OpenClawConfig;
-    const runtimeConfig = {
-      channels: {},
-      plugins: {
-        allow: ["browser", "external-hook-policy"],
-        slots: { memory: "none" },
-        entries: {
-          browser: { enabled: false },
-          "external-hook-policy": { hooks: { allowPromptModification: true } },
-        },
-      },
-    } as OpenClawConfig;
+    });
 
     expectStartupPluginIds({
       config: runtimeConfig,
@@ -1316,18 +1321,18 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       expected: undefined,
     },
     {
-      name: "includes memory-core in restrictive dreaming startup metadata scopes",
+      name: "limits startup metadata to the selected memory engine",
       config: {
         channels: {},
         plugins: {
           allow: ["browser", "memory-lancedb"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true },
           },
         },
       } as OpenClawConfig,
-      expected: ["browser", "memory-core", "memory-lancedb"],
+      expected: ["browser", "memory-lancedb"],
     },
   ] satisfies Array<{ name: string; config: OpenClawConfig; expected: string[] | undefined }>)(
     "$name",
@@ -1472,102 +1477,66 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
 
 describe("resolveConfiguredChannelPluginIds", () => {
   beforeEach(() => {
-    listPotentialConfiguredChannelIds.mockReset().mockImplementation((config: OpenClawConfig) => {
-      if (Object.hasOwn(config, "channels")) {
-        return Object.keys(config.channels ?? {});
-      }
-      return [];
-    });
-    listPotentialConfiguredChannelPresenceSignals
-      .mockReset()
-      .mockImplementation((config: OpenClawConfig) => {
-        return listPotentialConfiguredChannelIds(config).map((channelId: string) => ({
-          channelId,
-          source: "config",
-        }));
-      });
+    mockChannelPresence("config", []);
     useManifestRegistryFixture();
   });
 
   it.each([
     {
       name: "uses manifest activation channel ownership before falling back to direct channel lists",
-      config: createStartupConfig({ channelIds: ["activation-only-channel"] }),
+      config: enabledChannel("activation-only-channel"),
       expected: ["activation-only-channel-plugin"],
     },
     {
       name: "keeps bundled activation owners behind restrictive allowlists",
-      config: createStartupConfig({
-        channelIds: ["activation-only-channel"],
-        allowPluginIds: ["browser"],
-      }),
+      config: enabledChannel("activation-only-channel", { allow: ["browser"] }),
       expected: [],
     },
     {
       name: "keeps explicitly configured bundled channel owners under restrictive allowlists",
-      config: {
-        channels: { "demo-channel": { token: "configured" } },
-        plugins: { allow: ["browser"] },
-      } as OpenClawConfig,
+      config: demoChannel({ allow: ["browser"] }),
       env: {},
       expected: ["demo-channel"],
     },
     {
       name: "blocks bundled activation owners when plugins are globally disabled",
-      config: {
-        channels: { "activation-only-channel": { enabled: true } },
-        plugins: { enabled: false },
-      } as OpenClawConfig,
+      config: enabledChannel("activation-only-channel", { enabled: false }),
       env: {},
       expected: [],
       skipDiscovery: true,
     },
     {
       name: "avoids discovery when the activation source disables plugins",
-      config: {
-        channels: { "demo-channel": { token: "configured" } },
-        plugins: { enabled: true },
-      } as OpenClawConfig,
-      activationSourceConfig: {
-        channels: { "demo-channel": { token: "configured" } },
-        plugins: { enabled: false },
-      } as OpenClawConfig,
+      config: demoChannel({ enabled: true }),
+      activationSourceConfig: demoChannel({ enabled: false }),
       env: {},
       expected: [],
       skipDiscovery: true,
     },
     {
       name: "keeps effective disablement with an enabled activation source",
-      config: {
-        channels: { "demo-channel": { token: "configured" } },
-        plugins: { enabled: false },
-      } as OpenClawConfig,
-      activationSourceConfig: {
-        channels: { "demo-channel": { token: "configured" } },
-        plugins: { enabled: true },
-      } as OpenClawConfig,
+      config: demoChannel({ enabled: false }),
+      activationSourceConfig: demoChannel({ enabled: true }),
       expected: [],
     },
     {
       name: "filters untrusted workspace activation owners from configured-channel runtime planning",
-      config: createStartupConfig({ channelIds: ["workspace-activation-channel"] }),
+      config: enabledChannel("workspace-activation-channel"),
       expected: [],
     },
     {
       name: "keeps explicitly enabled global activation owners eligible for configured-channel runtime planning",
-      config: createStartupConfig({
-        channelIds: ["global-activation-channel"],
-        enabledPluginIds: ["global-activation-channel-plugin"],
+      config: enabledChannel("global-activation-channel", {
+        entries: { "global-activation-channel-plugin": { enabled: true } },
       }),
       expected: ["global-activation-channel-plugin"],
     },
     {
       name: "does not treat auto-enabled non-bundled channel owners as explicitly trusted",
-      config: createStartupConfig({
-        channelIds: ["global-activation-channel"],
-        enabledPluginIds: ["global-activation-channel-plugin"],
+      config: enabledChannel("global-activation-channel", {
+        entries: { "global-activation-channel-plugin": { enabled: true } },
       }),
-      activationSourceConfig: createStartupConfig({ channelIds: ["global-activation-channel"] }),
+      activationSourceConfig: enabledChannel("global-activation-channel"),
       expected: [],
     },
   ] satisfies Array<{

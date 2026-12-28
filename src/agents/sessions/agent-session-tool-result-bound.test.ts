@@ -64,8 +64,6 @@ async function runTurn(
   return { live: text(live), stored: text(stored), sent: text(sent), path };
 }
 
-// Results the tool never produced reach the model and the transcript bounded, with the
-// full text saved to a file the model can read.
 describe("session tool-result bound", () => {
   it.each<[string, () => Promise<TurnResult>]>([
     [

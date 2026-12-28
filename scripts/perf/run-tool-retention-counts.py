@@ -80,8 +80,6 @@ def summarize(path):
             if kind(properties["onRateLimitWait"]) == "closure":
                 live_transport_callbacks.add(index)
 
-    # WeakMap values cannot establish why their keys are alive. Exclude V8's
-    # ephemeron value edges as well as ordinary weak and debugger shortcut edges.
     wanted, found = tools | validators | closed_validators | attempts, set()
     parents = [-1] * count
     parents[0] = 0

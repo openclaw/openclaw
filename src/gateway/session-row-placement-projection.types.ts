@@ -10,6 +10,11 @@ export type SessionRowPlacementFacts = {
   workspaceRecoveryPending: boolean;
 };
 
+export type SessionDeviceFilter = {
+  matches(entry: { sessionId: string; execNode?: string }): boolean;
+  assertReady(): void;
+};
+
 export type SessionRowPlacementFactsReader = {
   getProjectionFacts(id: string): SessionRowPlacementFacts | undefined;
 };

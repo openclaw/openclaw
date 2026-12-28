@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { expectText } from "../test-utils/text-assertions.js";
-import { buildCronCommandBody } from "./run-prompt.js";
+import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
 
 it("keeps a hook job name inside the external content frame", () => {
   const forbiddenId = "0123456789abcdef";
@@ -55,13 +55,18 @@ it("keeps collection guidance in the automation message for an existing session"
 
 it("supplies the retained result as data without changing job instructions", () => {
   const result = { outcome: "blocked" as const, summary: "Approval still pending.", atMs: 1234 };
-  const { commandBody } = buildCronCommandBody({
-    job: {
-      id: "watch",
-      name: "Synthetic watch",
-      payload: { kind: "agentTurn", message: "Check queue." },
-      state: { lastMeaningfulResult: result },
+  const job = {
+    id: "watch",
+    name: "Synthetic watch",
+    description: "For the board meeting on 14 October.",
+    payload: { kind: "agentTurn" as const, message: "Check queue." },
+    state: {
+      lastMeaningfulResult: result,
+      checkFailures: [{ id: "invoice-sync", reports: 1 }],
     },
+  };
+  const { commandBody } = buildCronCommandBody({
+    job,
     cfg: {},
     message: "Check queue.",
     baseSessionKey: "cron:watch",
@@ -69,6 +74,8 @@ it("supplies the retained result as data without changing job instructions", () 
     timeLine: "Current time: 2026-10-24T00:00:00Z",
   });
   expect(commandBody).toContain("Check queue.");
+  expect(commandBody).toContain('["invoice-sync"]');
+  expect(commandBody).not.toContain("board meeting");
   expect(commandBody).toContain(
     "Previous meaningful automation result:\n" + JSON.stringify(result),
   );
@@ -78,4 +85,63 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain("return the requested report even when nothing changed");
   expect(commandBody).toContain("Do not record no_change or return NO_REPLY for a required report");
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
+});
+
+it.each([
+  { payload: { kind: "agentTurn", message: "Check.", toolsAllow: ["read"] } },
+  { payload: { kind: "agentTurn", message: "Check." }, deleteAfterRun: true },
+  {
+    payload: { kind: "agentTurn", message: "Check." },
+    schedule: { kind: "at", at: "2026-12-24T00:00:00Z" },
+  },
+] as const)("offers to turn off only a job that can: %o", (job) => {
+  const { commandBody } = buildCronCommandBody({
+    job: { id: "check", name: "Check", ...structuredClone(job) } as never,
+    cfg: {},
+    message: "Check.",
+    baseSessionKey: "cron:check",
+    formattedTime: "2026-12-24T00:00:00Z",
+    timeLine: "",
+  });
+  expect(commandBody).not.toContain('"stop":true');
+  expect(commandBody).toContain("remove it if your available tools allow");
+});
+
+it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {
+  const content = `oldest-first checklist line\n${"detail ".repeat(420)}`;
+  const prompt = appendCronJobScratchPrompt("Run the check.", {
+    content,
+    revision: 7,
+    updatedAtMs: 1,
+  });
+
+  expect(prompt).toContain("Automation scratch (revision 7):");
+  expect(prompt).toContain("Scratch shortened for this prompt");
+  expect(prompt).toContain("scratch_get");
+  expect(prompt).not.toContain("reread the complete scratch before replacing it.]");
+});
+
+it("clarifies operator-attention semantics and clearing rules for blocked and needs_attention", () => {
+  const { commandBody } = buildCronCommandBody({
+    job: {
+      id: "stock-alert",
+      name: "Daily stock alert",
+      payload: { kind: "agentTurn", message: "Prepare daily stock alert for warehouse lead." },
+    },
+    cfg: {},
+    message: "Prepare daily stock alert for warehouse lead.",
+    baseSessionKey: "agent:main:cron:stock-alert",
+    formattedTime: "2026-12-03T09:00:00Z",
+    timeLine: "Current time: 2026-12-03T09:00:00Z",
+  });
+
+  expect(commandBody).toContain(
+    "Reserve blocked and needs_attention for problems the Gateway operator must act on",
+  );
+  expect(commandBody).toContain(
+    "stay flagged in Automations across quiet no_change checks until a later run records progress or done",
+  );
+  expect(commandBody).toContain(
+    "A routine report or alert that reached its recipients records done (or progress), even when the message asks recipients to act.",
+  );
 });

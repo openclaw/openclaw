@@ -14,7 +14,6 @@ export function resolveAgentAvatarUrl(
   agent: { identity?: { avatar?: string; avatarUrl?: string } },
   agentIdentity?: AgentIdentityResult | null,
 ): string | null {
-  // A resolved identity owns absence too; stale roster metadata cannot restore its image.
   const candidates = agentIdentity
     ? [agentIdentity.avatar]
     : [agent.identity?.avatarUrl, agent.identity?.avatar];
@@ -25,7 +24,6 @@ export function resolveAgentAvatarUrl(
   );
 }
 
-// Chat-render variant: accept blob URLs produced by authenticated avatar fetches.
 export function resolveChatAvatarRenderUrl(
   candidate: string | null | undefined,
   agent: { identity?: { avatar?: string; avatarUrl?: string } },

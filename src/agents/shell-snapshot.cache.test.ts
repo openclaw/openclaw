@@ -53,7 +53,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot cache", () => {
       expect(fs.mkdir).toHaveBeenCalledTimes(loads);
     }
 
-    // Read newest first so probing a miss cannot evict an uncounted retained key.
     let retained = 1;
     for (let i = distinctKeys - 1; i >= 0; i--) {
       const loads = vi.mocked(fs.mkdir).mock.calls.length;
@@ -63,7 +62,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot cache", () => {
       }
     }
     expect(retained).toBe(128);
-    // Evicted entries reuse the owner's already validated, fresh disk artifacts.
     expect(vi.mocked(spawnPlacedAgentShell).mock.calls.length).toBe(0);
   });
 });

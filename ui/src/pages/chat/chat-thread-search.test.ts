@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
@@ -8,15 +8,17 @@ import {
   messagesOf,
   message as chatMessage,
 } from "./chat-thread-fixtures.test-support.ts";
-import { createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
-import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { buildItems, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
+import { resetChatThreadState } from "./chat-thread.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 beforeEach(() => resetChatThreadState());
 const user = chatMessage.bind(null, "user");
 const assistant = chatMessage.bind(null, "assistant");
 const messageGroups = (props: Partial<CachedChatItemsProps>) =>
-  groupsOf(buildCachedChatItems(createProps(props)));
+  groupsOf(buildItems({ searchOpen: true, ...props }));
+const searchMessage = (message: unknown, searchQuery: string) =>
+  messageGroups({ messages: [message], searchQuery });
 
 it.each([
   ["JSON Tree member", '"status": "ready"', '{"status":"ready"}'],
@@ -48,7 +50,6 @@ it.each([
       assistant(source, 1_001),
       assistant("Title: fix(other)", 1_002),
     ],
-    searchOpen: true,
     searchQuery: query,
   }).flatMap((group) => group.messages.map(({ message }) => normalizeMessage(message).content));
 
@@ -61,33 +62,17 @@ it.each([
   ["a JSON message", '{"value":"**hello** world"}'],
   ["text around an image", "Hello ![chart](https://example.com/chart.png) world"],
 ])("does not match across content the transcript renders differently: %s", (_case, source) => {
-  const groups = messageGroups({
-    messages: [assistant(source, 1_000)],
-    searchOpen: true,
-    searchQuery: "hello world",
-  });
+  const groups = searchMessage(assistant(source, 1_000), "hello world");
 
   expect(groups).toEqual([]);
 });
 
 it("does not omit a visible color when matching a phrase", () => {
-  expect(
-    messageGroups({
-      messages: [assistant("**Use** #fff now", 1_000)],
-      searchOpen: true,
-      searchQuery: "Use now",
-    }),
-  ).toEqual([]);
+  expect(searchMessage(assistant("**Use** #fff now", 1_000), "Use now")).toEqual([]);
 });
 
 it.each(["1. hello", "1.\nhello"])("does not treat ordered-list markers as prose: %s", (source) => {
-  expect(
-    messageGroups({
-      messages: [assistant(source, 1_000)],
-      searchOpen: true,
-      searchQuery: "1.\thello",
-    }),
-  ).toEqual([]);
+  expect(searchMessage(assistant(source, 1_000), "1.\thello")).toEqual([]);
 });
 
 it("finds a sent skill by its current display name without labeling literal references", () => {
@@ -98,7 +83,6 @@ it("finds a sent skill by its current display name without labeling literal refe
       assistant("Review $agent_transcript now", 1_001),
       user("Review `$agent_transcript` now", 1_002),
     ],
-    searchOpen: true,
     searchQuery: "Review Agent Transcript now",
   };
   const skillCommands = [
@@ -121,7 +105,7 @@ it("finds phrases across session titles and keeps their references searchable", 
     "For the release, **see** agent:main:design-notes. This is ready.",
     1_000,
   );
-  const props = { messages: [linked, assistant("Unrelated", 1_001)], searchOpen: true };
+  const props = { messages: [linked, assistant("Unrelated", 1_001)] };
   let title: string | undefined = "Design notes";
   const find = (query: string) =>
     messagesOf(
@@ -176,9 +160,7 @@ it.each([
   const searchQuery = compileTranscriptSearch(query, (key) =>
     key === "agent:main:design-notes" ? "Design notes" : "Release log",
   );
-  expect(messagesOf(messageGroups({ messages: [linked], searchOpen: true, searchQuery }))).toEqual([
-    linked,
-  ]);
+  expect(messagesOf(messageGroups({ messages: [linked], searchQuery }))).toEqual([linked]);
 });
 
 it("bounds unmatched title searches instead of rescanning unchanged prose", () => {
@@ -214,15 +196,9 @@ it("keeps selected mention labels literal while searching surrounding formatting
   const message = user(source, 1_000, {
     __openclaw: { humanMentions: [{ profileId: "ada", start: 8, end: 16 }] },
   });
-  expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "Ask **Ada** now" }),
-  ).toHaveLength(1);
-  expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "Ask @Ada now" }),
-  ).toEqual([]);
-  expect(
-    messageGroups({ messages: [message], searchOpen: true, searchQuery: "@**Ada** now" }),
-  ).toHaveLength(1);
+  expect(searchMessage(message, "Ask **Ada** now")).toHaveLength(1);
+  expect(searchMessage(message, "Ask @Ada now")).toEqual([]);
+  expect(searchMessage(message, "@**Ada** now")).toHaveLength(1);
 });
 
 it("searches recovered Markdown with the document rendering budget", () => {
@@ -231,7 +207,6 @@ it("searches recovered Markdown with the document rendering budget", () => {
   expect(
     messageGroups({
       messages: [message],
-      searchOpen: true,
       searchQuery: "Use #fff now",
       messageRecovery: {
         revision: 1,
@@ -241,4 +216,33 @@ it("searches recovered Markdown with the document rendering budget", () => {
       },
     }),
   ).toHaveLength(1);
+});
+
+describe("recovered command output", () => {
+  const recovered = {
+    role: "custom",
+    customType: "legacy-owed-exec-result:input-1",
+    content:
+      "Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\nExec failed (amber-at, code 1, 4m):\n[build] compiled module_17.ts in 51ms\nBuild  **failed**",
+    display: true,
+    timestamp: 1_000,
+  };
+  const noticeTexts = (searchQuery: string) =>
+    buildItems({ searchOpen: true, messages: [recovered], searchQuery }).flatMap((item) =>
+      item.kind === "notice" ? [item.text] : [],
+    );
+
+  it.each(["original requester", "compiled module_17.ts", "Build **failed**"])(
+    "keeps the notice when Find matches the text it shows: %s",
+    (query) => {
+      expect(noticeTexts(query)).toHaveLength(1);
+    },
+  );
+
+  it.each(["no reply was started", "Build failed", "text"])(
+    "drops the notice when Find matches only text it doesn't show: %s",
+    (query) => {
+      expect(noticeTexts(query)).toEqual([]);
+    },
+  );
 });

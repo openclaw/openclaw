@@ -1,11 +1,8 @@
 import path from "node:path";
 import { afterAll, assert, beforeEach, describe, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -111,7 +108,7 @@ describe("session-bound cron lane admission", () => {
     const { target, entry } = await seedSession(stale);
     const occupied = createDeferred();
     const release = createDeferred();
-    const waiting = createDeferred();
+    const waiting = createTestCheckpoint();
     const laneSignals: Parameters<NonNullable<RunCronAgentTurnParams["onLaneWait"]>>[0][] = [];
     const terminal: Partial<SessionEntry> = {
       lastInteractionAt: Date.now(),
@@ -145,10 +142,7 @@ describe("session-bound cron lane admission", () => {
       },
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(waiting.promise, run, "Cron missed controller admission"),
-        signal,
-      );
+      await waiting.waitBefore(run, "Cron missed controller admission", signal);
       expect(accessor.loadSessionEntry(target)).toMatchObject(entry);
       expect(harness.resolveCronSessionMock).not.toHaveBeenCalled();
       expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
@@ -208,7 +202,7 @@ describe("session-bound cron lane admission", () => {
     const { target } = await seedSession();
     const firstStarted = createDeferred();
     const releaseFirst = createDeferred();
-    const secondWaiting = createDeferred();
+    const secondWaiting = createTestCheckpoint();
     const order: string[] = [];
     harness.runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
       const name = params.prompt.includes("fifo-first") ? "first" : "second";
@@ -227,10 +221,7 @@ describe("session-bound cron lane admission", () => {
       onLaneWait: (info) => info?.waiting && secondWaiting.resolve(),
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(secondWaiting.promise, second, "Second cron skipped admission"),
-        signal,
-      );
+      await secondWaiting.waitBefore(second, "Second cron skipped admission", signal);
       expect(order).toEqual(["first"]);
       expect(harness.resolveCronSessionMock).toHaveBeenCalledOnce();
       releaseFirst.resolve();

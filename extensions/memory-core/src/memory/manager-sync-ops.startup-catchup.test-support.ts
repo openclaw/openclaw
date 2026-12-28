@@ -13,10 +13,7 @@ import {
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { vi } from "vitest";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -41,7 +38,6 @@ export async function cleanupSessionStartupCatchupFixtures(
   startupHarnessDatabases.clear();
   await testState.restoreEnv();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   resetPluginStateStoreForTests();
   await testState.cleanup();
 }
@@ -187,7 +183,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
 
   async waitForSessionSync(): Promise<void> {
     await this.pendingSyncWork;
-    // Retry scheduling belongs to the outer operation, including overridden sync methods.
     if (this.activeManagerOperations > 0) {
       await new Promise<void>((resolve) => {
         this.managerIdleWaiters.add(resolve);
@@ -253,8 +248,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     source: MemorySource,
     expectedHash?: string | null,
   ): Promise<void> {
-    // This harness tests corpus selection. File-owned publication,
-    // workspace locking and conditional deletion have separate integration tests.
     this.deletedSources.push({ path: pathname, source, expectedHash });
     using writer = new DatabaseSync(this.db.location()!);
     writer

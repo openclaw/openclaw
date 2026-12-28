@@ -167,6 +167,7 @@ final class ChatModelSignInModel {
     var confirmation = false
     private let context: OpenClawChatModelSignInContext
     private let onAuthChanged: @MainActor () async -> Void
+    var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
 
@@ -411,6 +412,7 @@ final class ChatModelSignInModel {
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
             do { try await self.readStatus() } catch { self.outcome = .loadFailed }
             if await self.context.isCurrent(), !self.closed {
+                self.onSignedIn?(provider)
                 await self.onAuthChanged()
             }
             let saved = receipt.warning?.trimmedNonEmpty != nil
@@ -499,7 +501,13 @@ final class ChatModelSignInModel {
         } catch {
             self.outcome = .endedStatusUnknown
         }
-        if await self.context.isCurrent(), !self.closed { await self.onAuthChanged() }
+        if await self.context.isCurrent(), !self.closed {
+            if case .finished = self.outcome, let option = self.attempt,
+               let provider = self.authStatus?.providerCapabilities?.first(where: {
+                   $0.loginOptions?.contains(where: { $0.id == option.id }) == true
+               })?.provider { self.onSignedIn?(provider) }
+            await self.onAuthChanged()
+        }
     }
 
     private func readStatus() async throws {

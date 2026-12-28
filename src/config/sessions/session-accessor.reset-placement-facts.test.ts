@@ -8,14 +8,12 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessions from "./session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
-// An automatic reset keeps the recent tail; a placed background result must not stop it.
 it.each([
   ["idle", false],
   ["daily", false],
-  // Compressed rows without active facts, as rows written before those facts existed.
   ["idle", true],
 ] as const)(
-  "keeps the recent tail through a %s reset after a placed background result (compressed, no facts: %s)",
+  "carries only the ended session through %s resets after a placed background result (compressed, no facts: %s)",
   (reason, legacyRows) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const sessionKey = `agent:main:placed-${reason}`;
@@ -31,7 +29,6 @@ it.each([
         timestamp: 1,
       });
       await manager.appendMessageAsync({ ...assistantText("started"), timestamp: 2 });
-      // A pending result, as a background run records it while the chat is mid-turn.
       const pending = {
         ...assistantText(legacyRows ? "report line. ".repeat(400) : "report ready"),
         provider: "openclaw",
@@ -79,5 +76,37 @@ it.each([
         (event) => (event as { type?: unknown }).type === "reset",
       );
       expect(boundary).toMatchObject({ type: "reset", reason, firstKeptEntryId: askId });
+
+      const next = await SessionManager.openAsync(scope);
+      const question = "what is on the calendar?";
+      const questionId = await next.appendMessageAsync({
+        role: "user",
+        content: question,
+        timestamp: 5,
+      });
+      await next.appendMessageAsync({ ...assistantText("nothing scheduled"), timestamp: 6 });
+      await sessions.resetSessionEntryLifecycle({
+        agentId: "main",
+        storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        resetBoundary: { context: "preserve-tail", reason, cwd: state.workspaceDir },
+        buildNextEntry: () => ({ ...previous, lifecycleRevision: "after-again", updatedAt: 3 }),
+      });
+
+      const events = await sessions.loadTranscriptEvents(scope);
+      expect(
+        events.findLast((event) => (event as { type?: unknown }).type === "reset"),
+      ).toMatchObject({
+        firstKeptEntryId: questionId,
+      });
+      const context = (await SessionManager.openModelContextAsync(scope)).buildSessionContext();
+      expect(context.messages).toEqual([
+        expect.objectContaining({ role: "user", content: question }),
+        expect.objectContaining({
+          role: "assistant",
+          content: [{ type: "text", text: "nothing scheduled" }],
+        }),
+      ]);
+      expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ id: askId })]));
     }),
 );

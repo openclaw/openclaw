@@ -70,7 +70,6 @@ describe("Windows desktop node service handoff", () => {
     const runtime = launcher({ status: 0, stdout: JSON.stringify(identity) });
     await expect(runtime.launch(requested)).resolves.toEqual(identity);
     expect(runtime.fs.rmSync).toHaveBeenCalledOnce();
-    // Inspect the actual script bytes delivered through Crabbox's PowerShell request.
     const delivered = [...runtime.source().matchAll(/FromBase64String\(''([A-Za-z0-9+/=]+)''\)/gu)]
       .map((match) => Buffer.from(match[1]!, "base64").toString("utf8"))
       .filter((value) => !value.startsWith("{"));
@@ -262,8 +261,6 @@ try { & $launcher; $passed=$true; $message=$null } catch { $passed=$false; $mess
       handover("cancel-reuse", "launch was cancelled"),
     ];
     const fixture = browserFixture("windows-vnc-owner-");
-    // Execute the generated administrative request and its interactive script,
-    // substituting only Windows APIs and the disposable filesystem root.
     const harness = String.raw`
 $ErrorActionPreference = 'Stop'
 $fixtures = [Console]::In.ReadToEnd() | ConvertFrom-Json

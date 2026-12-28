@@ -1,5 +1,3 @@
-// Codex reports plan limits per signed-in account, so each OpenAI account row
-// reads its own; the page's forced refresh advances the revision.
 import { createMemo, Loading, onCleanup, Show } from "solid-js";
 import type {
   ProviderUsageSnapshot,
@@ -13,7 +11,6 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-// The Codex account-details contract reports a numeric balance independently of quota windows.
 export function accountCreditBalance(snapshot?: ProviderUsageSnapshot) {
   const balance = snapshot?.billing?.find(
     (entry) => entry.type === "balance" && entry.unit === "credits" && !entry.label,
@@ -21,7 +18,13 @@ export function accountCreditBalance(snapshot?: ProviderUsageSnapshot) {
   return balance?.type === "balance" ? balance : undefined;
 }
 
-export type AccountUsageScope = { client: GatewayBrowserClient; agentId: string; revision: number };
+export type AccountUsageScope = {
+  client: GatewayBrowserClient;
+  agentId: string;
+  method: "codex.accountUsage" | "usage.account";
+  revision: number;
+  credentialRevision?: number;
+};
 
 function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: boolean }) {
   const balance = createMemo(() =>
@@ -34,21 +37,21 @@ function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: bool
   }));
   const primary = createMemo(() => ({
     windows: props.grouped ? [] : props.snapshot.windows.filter((window) => !window.groupLabel),
-    // The comparison already reports failed and partial readings beside the affected account.
     error: props.grouped ? undefined : props.snapshot.error,
     summary: props.snapshot.summary,
   }));
+  const inlineDetails = () => props.grouped || !hasProviderUsageDetails(primary());
   return (
     <>
       <Show when={hasProviderUsageDetails(primary())}>
         <ProviderUsagePanel compact usage={primary()} />
       </Show>
-      <Show when={props.snapshot.plan && (props.grouped || !hasProviderUsageDetails(details()))}>
+      <Show when={props.snapshot.plan && (inlineDetails() || !hasProviderUsageDetails(details()))}>
         <span class="model-providers__account-plan">{props.snapshot.plan}</span>
       </Show>
       <Show when={hasProviderUsageDetails(details())}>
         <Show
-          when={props.grouped}
+          when={inlineDetails()}
           fallback={
             <details class="model-providers__account-details">
               <summary>
@@ -69,7 +72,7 @@ function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: bool
   );
 }
 
-type AccountKey = Pick<AccountUsageScope, "client" | "agentId"> & { profileId: string };
+type AccountKey = Omit<AccountUsageScope, "revision"> & { profileId: string };
 type Reading = {
   account: AccountKey;
   loading?: true;
@@ -77,13 +80,19 @@ type Reading = {
   error?: string;
 };
 
-// A keyed profile owns one read, regardless of how many quota windows it appears in.
 export function createAccountUsage(scope: () => AccountUsageScope, profileId: () => string) {
   const account = createMemo(
-    () => ({ client: scope().client, agentId: scope().agentId, profileId: profileId() }),
+    () => {
+      const { client, agentId, method, credentialRevision } = scope();
+      return { client, agentId, method, credentialRevision, profileId: profileId() };
+    },
     {
       equals: (a, b) =>
-        a.client === b.client && a.agentId === b.agentId && a.profileId === b.profileId,
+        a.client === b.client &&
+        a.agentId === b.agentId &&
+        a.method === b.method &&
+        a.credentialRevision === b.credentialRevision &&
+        a.profileId === b.profileId,
     },
   );
   const revision = createMemo(() => scope().revision);
@@ -92,10 +101,9 @@ export function createAccountUsage(scope: () => AccountUsageScope, profileId: ()
     revision();
     const controller = new AbortController();
     onCleanup(() => controller.abort());
-    // A slow login must not hold the other segments. A refresh retains only this login's reading.
     const response = key.client
       .request<UsageSummary>(
-        "codex.accountUsage",
+        key.method,
         { agentId: key.agentId, profileId: key.profileId },
         { signal: controller.signal, timeoutMs: 30_000 },
       )

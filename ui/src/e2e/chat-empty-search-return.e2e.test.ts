@@ -31,11 +31,7 @@ function firstVisibleMessage(thread: Locator) {
     const viewport = element.getBoundingClientRect();
     for (const bubble of element.querySelectorAll<HTMLElement>(".chat-bubble[data-entry-id]")) {
       const rect = bubble.getBoundingClientRect();
-      if (
-        !bubble.closest('[data-prepared-row="true"]') &&
-        rect.bottom > viewport.top &&
-        rect.top < viewport.bottom
-      ) {
+      if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
         return { id: bubble.dataset.entryId, top: rect.top };
       }
     }
@@ -144,7 +140,6 @@ suite.define(() => {
           const messages = historyMessages.slice();
           if (activity) {
             const sourceSessionKey = "agent:main:activity-source";
-            // A group of previews centers its row before scrolling to the chosen bubble.
             for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
               messages[seq - 1] = chatMessage(
                 "assistant",
@@ -187,8 +182,6 @@ suite.define(() => {
           await search.fill("orchard");
           await waitForTranscriptScrollIdle(thread);
           const close = pane.getByRole("button", { name: "Close search" });
-          // Dismiss on the first painted frame where the selected update is visible.
-          // Waiting for scroll idle here would miss a reveal still using the filtered rows.
           const closing =
             moving &&
             close.evaluate(

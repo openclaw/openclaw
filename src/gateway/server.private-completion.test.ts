@@ -1,4 +1,3 @@
-// Real Gateway admission and SQLite receipts with a controlled agent command.
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -316,7 +315,6 @@ describe("private subagent completion processing receipts", () => {
       await command.onExecutionStarted?.();
       const text = command.privateCompletion ? privateText : publicText;
       const currentRunId = expectDefined(command.runId, "Expected admitted run id");
-      // The embedded command re-registers its admitted run before model events.
       await prepareEmbeddedSessionState({
         cfg: gatewayContext().getRuntimeConfig(),
         opts: command,
@@ -603,8 +601,6 @@ describe("private subagent completion processing receipts", () => {
         kind === "yielded",
       );
       expect(await dispatch()).toMatchObject(replay);
-      // The subagent delivery owner has received no saved acknowledgement yet.
-      // Its replay must reconcile from SQLite, not the old process's dedupe map.
       await restart();
       expect(await dispatch()).toMatchObject(replay);
       expect(agentCommandMock).toHaveBeenCalledOnce();
@@ -655,8 +651,6 @@ describe("private subagent completion processing receipts", () => {
     expect(stored.find((run) => run.runId === previousRunId)).toMatchObject({
       pauseReason: "sessions_yield",
     });
-    // Evict only the transport replay: the actual completed SQLite input must
-    // prevent this old delivery from adopting the target's newer paused run.
     kernel.gatewayRequestContext.dedupe.delete(`agent:${runId}`);
     try {
       expect(await dispatchSettle()).toMatchObject(processed);
@@ -693,8 +687,6 @@ describe("private subagent completion processing receipts", () => {
           processingCount += 1;
           throw new Error("synthetic provider failure");
         } catch (error) {
-          // Exercise the real persisted lifecycle projection using the command's
-          // error classification, not a mock that silently drops lifecycle errors.
           await lifecycleState.persistGatewaySessionLifecycleEvent({
             sessionKey,
             event: {

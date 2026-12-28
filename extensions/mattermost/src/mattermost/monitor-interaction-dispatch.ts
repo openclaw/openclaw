@@ -28,7 +28,6 @@ export async function dispatchMattermostInteractionReply(
     delivery: {
       observeMessageSent: true,
       deliver: async (payload) => {
-        // Picker confirmations preserve their immediate, pre-trimmed text path.
         const reply = isModelPicker
           ? {
               ...payload,

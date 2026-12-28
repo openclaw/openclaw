@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Cover the tracked tests that have no other unattended scheduled owner.
 import { appendFileSync } from "node:fs";
 import { encodeNodeTestGroups } from "./lib/ci-node-test-groups-codec.mts";
 import type { NodeTestShardGroup } from "./lib/ci-node-test-plan.mts";
@@ -46,14 +45,12 @@ export function createEveryFileTestMatrix(): { include: EveryFileTestRow[] } {
         ? "private-qa"
         : resolveVitestPretestBuildMode([{ configs, includePatterns: [file] }]),
     };
-    // Keep previously unowned files in independent isolated child processes.
     return { file, group, seconds: timings[file] ?? UNKNOWN_FILE_SECONDS };
   });
   if (entries.length === 0) {
     return { include: [] };
   }
 
-  // The target is advisory: the hard row cap never discards files when estimates grow.
   const rowCount = Math.min(
     MAX_ROWS,
     entries.length,

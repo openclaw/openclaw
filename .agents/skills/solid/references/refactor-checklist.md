@@ -1,15 +1,6 @@
 # Refactor checklist: idiomatic Solid 2, less code
 
-Use this when refactoring or reviewing existing Solid code. Rendering controllers
-and host-update contracts have been removed from production Control UI code;
-the guard prevents their return. Audit remaining imperative integrations against
-their actual external resource and lifecycle. Each row below describes a smell,
-its replacement, and the exception that justifies keeping it. Measure the touched production files before
-and after, and report the counts in the PR.
-
-The installed `solid-js/CHEATSHEET.md` (Solid 2) is the API contract. Its
-"What changed from 1.x" list is required reading before the first edit: Solid 2
-is neither React nor Solid 1, and both priors produce plausible-looking bugs.
+Before editing, read the installed Solid 2 `solid-js/CHEATSHEET.md`, especially “What changed from 1.x”. Production Control UI no longer has rendering controllers or host updates. Audit each remaining imperative integration against its external resource and lifecycle.
 
 ## Measure
 
@@ -80,20 +71,9 @@ prod 'runWithOwner\(|getOwner\(' | wc -l
 | Loading flags in local signals around an async read                                                          | An async `createMemo`/`createProjection` under `<Loading>`; `isPending(() => x())` for in-flight changes                                                              | The flag is an owner's mutation state (saving/admitted/uncertain), which stays at the owner.                                                                                                                                         |
 | Hand-rolled keyed merge of server lists into local state                                                     | `createProjection(async () => owner.list(), [], { key: "id" })`, or `reconcile(rows, "id")` inside a store draft                                                      | The list is an owner snapshot; consume it through a projection instead.                                                                                                                                                              |
 
-On rc.16, a return-form object derivation can omit its seed; a provided seed
-must be a complete value, and array derivations still need `[]`. Refresh a
-derived store at its root, then read the nested value after settlement. A
-`Loading` reset uses a value (`on={id()}`), not an accessor. Teardown writes are
-now supported by Solid, but disposal still should not republish an owner's
-state merely to reset a view that is gone. See the [rc.16 notes](lessons.md#rc16-upgrade).
+Check seed completeness, derived-store refresh targets, value-based `Loading` resets, and teardown writes against the [rc.16 notes](lessons.md#rc16-upgrade).
 
-An external lifecycle acknowledgement is different from a reactive copy.
-`BoardMcpAppContent` in `components/board/board-mcp-app-content.tsx` retains the
-presented MCP app until its `teardown()` promise settles, then clears it only if
-that retirement generation is still current. Its effect records the foreign
-view's acknowledged lifetime; a memo of `props.appView` would remove the view
-before teardown completes. Keep this exception tied to that external resource
-and completion contract, not ordinary derived presentation values.
+External acknowledgments are not reactive copies. `BoardMcpAppContent` in `components/board/board-mcp-app-content.tsx` keeps the MCP app until `teardown()` settles, clearing it only for the current retirement generation. A memo of `props.appView` would remove it too soon.
 
 Current examples to inspect with their callers:
 
@@ -114,7 +94,7 @@ an unrelated view. Use the shared primitive when it already owns the work.
 ## Order of work
 
 For the Solid 2 pass, use the [async and action recipes](async-and-actions.md)
-and report these counts in the touched production files before and after.
+and report before/after counts for touched production files in the PR.
 Count the old pattern and its replacement separately; name justified survivors.
 
 | Item             | Audit                                                                                                                        |
@@ -130,16 +110,7 @@ Count the old pattern and its replacement separately; name justified survivors.
 | Sibling loading  | Independent asynchronous siblings versus an intentional `Reveal` group.                                                      |
 | Owner APIs       | `createRoot`/`runWithOwner`/`getOwner` outside foreign-DOM mounts and reactive primitives.                                   |
 
-An API appearing in the after column is not evidence by itself. Verify that
-async reads do not duplicate owner requests, errors are visible, optimistic
-proxies cannot become write authority, and `refresh` targets the actual
-derivation. A rejected action promise needs an explicit error consumer;
-`Errored` does not catch an ignored event-handler promise.
-Trace a saving flag to the action's co-written `createOptimistic(false)` and the
-control that reads it; the AST guard cannot infer that contract from names or
-from a nearby optimistic signal. Existing owner mutation facts remain authoritative. `isPending` is for
-pending reads, not proof that a mutation is busy; a readable optimistic value
-can still have an in-flight write.
+Verify one owner request, visible errors, non-authoritative optimistic proxies, and `refresh` on the actual derivation. Consume rejected action promises explicitly: `Errored` misses ignored handler promises. Trace saving from co-written `createOptimistic(false)` to the control. Neither nearby AST matches nor `isPending` prove mutation state: readable optimistic values can have pending writes. Preserve authoritative owner facts.
 
 1. Read the module, its owner, its callers, and its tests. Name the contract each
    piece serves before deleting anything.

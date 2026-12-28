@@ -4,7 +4,6 @@ import type { LoadedRecord } from "./model.js";
 import { eligible } from "./retrieval.js";
 import type { ScanResult } from "./scan-result.js";
 
-/** Published pages can still open an otherwise missing wikilink by the retained claim's exact ID. */
 export function documentLinkReader(
   targets: ReturnType<typeof linkTargets>,
   published?: ScanResult,

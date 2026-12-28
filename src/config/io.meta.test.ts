@@ -134,7 +134,6 @@ describe("config write metadata stamping", () => {
     };
     const next: OpenClawConfig = {
       tools: previous.tools,
-      // Authored in this write, after the split: not pre-split policy.
       agents: { entries: { main: { tools: { deny: ["skill_workshop"] } } } },
     };
     const stamped = stampConfigWriteMetadata(next, undefined, previous);

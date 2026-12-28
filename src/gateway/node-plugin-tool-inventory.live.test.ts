@@ -1,4 +1,3 @@
-// Opt-in shipped-flow proof: real Gateway and node-host processes, real model, fixture MCP only.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -152,8 +151,6 @@ it.skipIf(!enabled)(
     expect(validation.ok, JSON.stringify(validation)).toBe(true);
     await instance.state.writeConfig(config);
     instance.env.OPENCLAW_GATEWAY_PORT = String(instance.port);
-    // The repository live-test client owns a synthetic operator on this disposable Gateway;
-    // it never routes this child session's report into another real conversation or strips exec markers.
     const operatorIdentity = await ensurePairedTestGatewayClientIdentity({
       displayName: "Inventory proof operator",
     });

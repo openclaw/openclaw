@@ -30,7 +30,6 @@ type PluginVersionDriftTargetResolution = {
   requestedTarget: string;
 } & (
   | { status: "resolved"; version: string }
-  /** The registry already serves `version`; no newer release exists to install. */
   | { status: "registry-current"; version: string }
   | { status: "unresolved"; error: string }
 );
@@ -42,9 +41,7 @@ type PluginVersionDriftEntry = {
   source: PluginInstallRecord["source"];
   packageName?: string;
   spec?: string;
-  /** ClawHub package name for installs whose upgrade target lives in ClawHub, not npm. */
   clawhubPackage?: string;
-  /** Catalog ClawHub spec, so a stale recorded pin resolves the way an update would. */
   clawhubOfficialSpec?: string;
   clawhubUrl?: string;
   clawhubUpdateChannel?: UpdateChannel;
@@ -79,12 +76,9 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
   return parsed.name;
 }
 
-/** Exact npm pins need a registry-confirmed package@version target; id-only updates preserve pins. */
-export function resolvePluginVersionDriftUpdateCommand(
+export function resolvePluginVersionDriftUpdateTarget(
   entry: PluginVersionDriftEntry,
 ): string | undefined {
-  // An unresolved target has no command to offer; a registry-current target would
-  // only reinstall the version already present.
   if (
     entry.source === "clawhub" &&
     (entry.targetResolution?.status === "unresolved" ||
@@ -104,17 +98,13 @@ export function resolvePluginVersionDriftUpdateCommand(
     }
     const exactNpmTarget = `${exactNpmPackageName}@${entry.targetResolution.version}`;
     if (parseRegistryNpmSpec(exactNpmTarget)?.selectorKind === "exact-version") {
-      return `openclaw plugins update ${exactNpmTarget}`;
+      return exactNpmTarget;
     }
     return undefined;
   }
-  return `openclaw plugins update ${entry.pluginId}`;
+  return entry.pluginId;
 }
 
-/**
- * Reports the registry version an install already holds when ClawHub publishes nothing
- * newer, together with the Gateway version the diagnostic asked for.
- */
 export function resolvePluginVersionDriftRegistryLag(
   entry: PluginVersionDriftEntry,
 ): { registryVersion: string; expectedVersion: string } | undefined {
@@ -127,17 +117,11 @@ export function resolvePluginVersionDriftRegistryLag(
     : undefined;
 }
 
-/**
- * ClawHub publishes plugins on its own release train, so its latest version can sit
- * below the running OpenClaw version. Resolve the upgrade target from ClawHub instead
- * of assuming the host version is available there.
- */
 async function fetchClawHubLatestVersion(
   packageName: string,
   gatewayVersion: string,
   baseUrl: string | undefined,
 ): Promise<{ version: string | null; error?: string }> {
-  // Mirror the npm helper: convert lookup failures to data so callers stay total.
   try {
     const detail = await fetchClawHubPackageDetail({ name: packageName, baseUrl });
     const compatibility = detail.package?.compatibility;
@@ -176,10 +160,6 @@ async function resolveClawHubTarget(
     return undefined;
   }
   const requestedTarget = resolveOpenClawReleaseCohortVersion(entry.gatewayVersion);
-  // Ask the update owner which spec it would install, so a stale recorded pin
-  // resumes the catalog's release policy here exactly as it does during an update.
-  // Only suppress a mismatch for a verified latest intent: the update owner may
-  // select a tag, an exact version, or the extended-stable core cohort instead.
   try {
     const { installSpec } = await resolveClawHubUpdateSpecs({
       record: {
@@ -212,7 +192,6 @@ async function resolveClawHubTarget(
     entry.clawhubUrl,
   );
   if (!latestVersion) {
-    // Leave drift reported when ClawHub cannot answer: silence would hide a real gap.
     return {
       status: "unresolved",
       packageName,
@@ -220,10 +199,7 @@ async function resolveClawHubTarget(
       error: error ?? `ClawHub reported no latest version for ${packageName}`,
     };
   }
-  // Cohorts erase correction suffixes and SemVer precedence ignores build metadata.
-  // Only the exact package version proves that the registry target is installed.
   if (latestVersion === entry.installedVersion) {
-    // Retain registry lag in diagnostics while suppressing the no-op update command.
     return {
       status: "registry-current",
       packageName,
@@ -231,8 +207,6 @@ async function resolveClawHubTarget(
       version: latestVersion,
     };
   }
-  // A withdrawn latest release must not turn diagnostic repair advice into a downgrade.
-  // Share the updater's release ordering, including OpenClaw correction versions.
   if (isPackageVersionDowngrade(entry.installedVersion, latestVersion)) {
     return {
       status: "unresolved",
@@ -257,8 +231,6 @@ async function resolveEntryTarget(
   }
   const requestedTarget = resolveOpenClawReleaseCohortVersion(entry.gatewayVersion);
   const requestedSpec = `${packageName}@${requestedTarget}`;
-  // The registry helper owns request deadlines and converts lookup failures to data.
-  // Only its exact requested version can authorize a pinned repair command.
   const result =
     parseRegistryNpmSpec(requestedSpec)?.selectorKind === "exact-version"
       ? await fetchNpmPackageTargetStatus({ packageName, target: requestedTarget })
@@ -275,7 +247,6 @@ async function resolveEntryTarget(
   return { ...entry, targetResolution };
 }
 
-/** Resolve registry repair targets only for diagnostics that display repair guidance. */
 export async function resolvePluginVersionDriftTargets(
   report: PluginVersionDriftReport,
 ): Promise<PluginVersionDriftReport> {
@@ -326,7 +297,6 @@ export function hasOfficialPluginVersionCandidates(params: {
   return !officialPluginVersionCandidates(params).next().done;
 }
 
-/** Exact cohort targets shared by automatic updates and Doctor's drift repair. */
 export function resolveOfficialPluginCohortNpmSpecs(params: {
   gatewayVersion: string;
   installRecords: Record<string, PluginInstallRecord>;
@@ -349,7 +319,6 @@ export function resolveOfficialPluginCohortNpmSpecs(params: {
   return specs;
 }
 
-/** Compare active official installs to the host cohort, sorted by plugin id for diagnostics. */
 export function detectPluginVersionDrift(params: {
   gatewayVersion: string;
   installRecords: Record<string, PluginInstallRecord>;
@@ -370,8 +339,6 @@ export function detectPluginVersionDrift(params: {
     if (resolveOpenClawReleaseCohortVersion(installedVersion) === normalizedGateway) {
       continue;
     }
-    // Admission above bound the recorded identities to the official catalog.
-    // The installed source owns its package even when the catalog only advertises npm.
     const clawhubPackage =
       record.source === "clawhub"
         ? (record.clawhubPackage?.trim() ?? parseClawHubPluginSpec(record.spec ?? "")?.name)

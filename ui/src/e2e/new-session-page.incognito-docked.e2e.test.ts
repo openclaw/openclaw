@@ -9,7 +9,6 @@ import {
 const suite = createNewSessionPageE2eSuite();
 const NOTE = ".new-session-page__incognito-note";
 
-// Everything on the draft that turning Incognito on or off must leave in place.
 const layout = (page: Page) =>
   page.evaluate(() =>
     [
@@ -17,7 +16,6 @@ const layout = (page: Page) =>
       ".agent-chat__welcome-name",
       ".agent-chat__welcome-identity h2",
       ".agent-chat__description",
-      // Status-only help floats; textual hint slots must still keep their geometry.
       ...(window.innerHeight > 500
         ? [".agent-chat__hint:not(:has(> .new-session-page__welcome-hint--floating))"]
         : []),
@@ -86,7 +84,6 @@ suite.define(() => {
           expect(await note.textContent()).toContain(
             "Your model provider still processes messages",
           );
-          // The notice only remains as a status announcement here.
           expect(
             await page
               .locator(".new-session-page__incognito-notice")
@@ -94,7 +91,6 @@ suite.define(() => {
           ).toBeLessThanOrEqual(1);
           expect(await layout(page)).toEqual(before);
 
-          // The note can cover the middle; tap inside the editor's leading corner.
           await page.locator(".new-session-page__message").click({ position: { x: 8, y: 8 } });
           await note.waitFor({ state: "hidden" });
           expect(
@@ -104,7 +100,6 @@ suite.define(() => {
           ).toBe(true);
           await status.click();
           await note.waitFor({ state: "visible" });
-          // Where it covers the composer, tapping the note itself gets it out of the way.
           await note.click();
           await note.waitFor({ state: "hidden" });
           await status.click();

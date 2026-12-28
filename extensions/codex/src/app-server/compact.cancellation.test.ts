@@ -100,7 +100,6 @@ function turnEvent(
 }
 
 function settleCompactionHarnessAfterAssertions(harness: ReturnType<typeof createClientHarness>) {
-  // A failed admission assertion can leave an unexpected physical request pending.
   for (const line of harness.writes) {
     const request = JSON.parse(line) as { id: number; method: string };
     if (request.method === "thread/compact/start") {

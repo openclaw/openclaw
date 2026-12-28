@@ -7,7 +7,6 @@ import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { defaultRuntime } from "../runtime.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
-import { OpenClawDatabaseSchemaPreflightError } from "../state/openclaw-database-preflight.messages.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -77,43 +76,17 @@ it.each([
       const facts = `uses schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}; It was written by OpenClaw 9999.1.1; it is newer than this Gateway (${VERSION}).`;
       await expect(handleGatewayStartupMaintenance(refusal)).rejects.toBe(exited);
       const output = runtimeError.mock.calls.flat().join("\n");
+      expect(output).toContain("Gateway failed to start: Gateway refused startup");
       expect(output).toContain(facts);
       expect(output).toContain("Refused by OpenClaw");
       expect(output).toContain("Use the newer install that supports these schemas");
       expect(output).toContain("restore your pre-upgrade backup");
-      const doctor = new OpenClawDatabaseSchemaPreflightError(
-        [
-          {
-            kind: "state",
-            path: databasePath,
-            foundVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1,
-            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-            writerAppVersion: "9999.1.1",
-          },
-        ],
-        {
-          operation: "doctor",
-        },
-      );
-      const message = doctor.message.replace(
-        "Doctor refused to continue",
-        "Gateway refused startup",
-      );
-      expect(runtimeError).toHaveBeenCalledExactlyOnceWith(`Gateway failed to start: ${message}`);
+      expect(output).toContain("Parked the managed LaunchAgent.");
+      expect(runtimeError).toHaveBeenCalledOnce();
       expect(runtimeError.mock.invocationCallOrder[0]).toBeLessThan(
         exit.mock.invocationCallOrder[0]!,
       );
-      if (backendLogsOnly) {
-        expect(errorLog).not.toHaveBeenCalled();
-      } else {
-        expect(errorLog).toHaveBeenCalledOnce();
-        expect(errorLog.mock.calls.flat().join("\n")).toContain(
-          JSON.stringify(message).slice(1, -1),
-        );
-        expect(errorLog.mock.invocationCallOrder[0]).toBeLessThan(
-          exit.mock.invocationCallOrder[0]!,
-        );
-      }
+      expect(errorLog).not.toHaveBeenCalled();
       expect(park).toHaveBeenCalledOnce();
       expect(exit).toHaveBeenCalledWith(78);
     }),

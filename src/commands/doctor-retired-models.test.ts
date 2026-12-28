@@ -246,7 +246,6 @@ it("repairs persisted cron primary and fallbacks in the existing post-config-wri
   await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
   const migrateOnly = { migrateCodexModelRefs: true, cfg };
   const retire = { ...migrateOnly, repairRetiredModelRefs: true };
-  // Each read-only check agrees with the repair it precedes, and leaves the rows alone.
   const fresh = await loadCronJobsStore(storePath);
   await expect(hasCronCodexModelRefsAfterConfigWriteWork(migrateOnly)).resolves.toBe(true);
   expect(await loadCronJobsStore(storePath)).toEqual(fresh);

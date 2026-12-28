@@ -153,6 +153,12 @@ match with a group-state read-back. An inconclusive search or deletion retains a
 `uncertain-creation` record with the title, creation timestamp, and tester user
 ID in the summary. Cleanup failure retains the lease state for recovery; do not
 treat an absent ID or an empty search as proof that creation never happened.
+A 400, a 403 or a rate limit such as `429 retry after 60` is different: Telegram has
+answered and no request is still running. If the search then succeeds and finds no such
+chat, cleanup reports `not-created` and releases the credential. These stay uncertain:
+`Invalid result received`, `RANDOM_ID_DUPLICATE`, and a retry delay of 1, 2, 4, 8, 16, 32
+or 64 seconds, which TDLib uses for its own retries after lost connections.
+`creationError` keeps Telegram's answer.
 A successful deletion awaiting a fresh read-back is saved separately as
 `deletion-pending-verification`, including its deletion receipt. Retrying cleanup
 only verifies that recorded deletion; it does not delete the group again.
@@ -267,10 +273,7 @@ reacting to its own message produces no user-visible reaction update.
 
 ### Message identity
 
-Bind IDs to the authorized account, selected chat, and API that returned them.
-The recorder retains the historical field `botApiMessageId` for existing artifact
-consumers, but its value is the observing account's compact TDLib ID, not a
-cross-account Bot API receipt. Use raw `messageId` for this user's operations.
+Bind IDs to the authorized account, selected chat and API. Use raw `messageId` for this user’s operations; see [runtime facts](#runtime-facts) for the historical `botApiMessageId` projection.
 
 For Bot API cleanup, use the original bot send receipt's chat and message IDs
 with that leased bot. For TDLib cleanup, use the user's actual send receipt or
@@ -389,10 +392,7 @@ Raw CLI output may contain secrets; retain only the sanitized status publicly.
 The runner must own the gateway under test. A gateway from another checkout can
 use the wrong token, config, or code.
 
-A scenario send whose confirmation fails records a failed action without a sent
-receipt, then observes the remainder of the recording window. Keep that NDJSON;
-the server may have accepted the send. Do not retry the send or later actions
-until the observed state is reconciled.
+For failed send confirmation, preserve the full recording and [reconcile the uncertain send](#persistent-fixtures-and-topics) before any retry or later action.
 
 If no SUT reply appears, inspect these boundaries in order:
 

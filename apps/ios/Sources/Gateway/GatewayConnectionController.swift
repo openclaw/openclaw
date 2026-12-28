@@ -134,6 +134,13 @@ final class GatewayConnectionController {
             self.pendingAutoConnectGeneration != nil
     }
 
+    func hasPendingHandoff(awayFrom gatewayID: String?) -> Bool {
+        guard self.hasPendingConnectionHandoff else { return false }
+        guard let gatewayID, let targetID = self.pendingTrustPrompt?.stableID ?? self.pendingConnectionStableID
+        else { return true }
+        return !GatewayStableIdentifier.matches(targetID, gatewayID)
+    }
+
     /// Registration consumes the app-owned permission snapshot; constructing a location
     /// manager on this hot path can synchronously block the main thread on Core Location.
     var locationAuthorizationSnapshot: LocationAuthorizationSnapshot {
@@ -684,8 +691,14 @@ extension GatewayConnectionController {
     }
 
     private func performForgetGateway(stableID: String) async -> Bool {
-        cancelOperatorFleetReconcile()
-        do { try await self.ingress.forget(stableID: stableID) } catch { return false }
+        guard let appModel, await appModel.stageChatOfflineDataRemoval(gatewayID: stableID) else { return false }
+        self.cancelOperatorFleetReconcile()
+        do {
+            try await self.ingress.forget(stableID: stableID)
+        } catch {
+            appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
+            return false
+        }
         self.operatorFleet.stop(stableID: stableID)
         if GatewayStableIdentifier.matches(self.pendingConnectionStableID, stableID) ||
             GatewayStableIdentifier.matches(self.preconnectRetryContext?.stableID, stableID)
@@ -704,15 +717,8 @@ extension GatewayConnectionController {
                 preservingPendingConnectAttempt: hasDifferentPendingTarget)
             self.appModel?.focusChatSession(nil)
         }
-        if shouldDisconnect, let appModel = self.appModel {
+        if shouldDisconnect {
             await appModel.waitForGatewaySessionResetIfNeeded()
-        }
-        // Stage before touching pairing metadata. A crash is reconciled from
-        // the registry: still registered cancels, absent commits the erasure.
-        guard let appModel,
-              await appModel.stageChatOfflineDataRemoval(gatewayID: stableID)
-        else {
-            return false
         }
         guard GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID) else {
             appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)

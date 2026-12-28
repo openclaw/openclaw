@@ -49,7 +49,6 @@ it.each(Object.entries(commands))(
       manifest: { providers: [], channels: [], providerAuthChoices: [], channelConfigs: {} },
     });
     if (needsMemoryOwner) {
-      // The selected owner must execute while the unrelated sentinel stays cold.
       writeFixture(memoryOwnerDir, {
         "package.json": {
           name: "@example/openclaw-memory-owner",
@@ -97,7 +96,6 @@ module.exports = {
         cwd: path.resolve("."),
         env: {
           ...process.env,
-          // This fixture owns command imports, not entrypoint respawn or compile-cache behavior.
           NODE_DISABLE_COMPILE_CACHE: "1",
           NODE_ENV: undefined,
           VITEST: undefined,
@@ -196,7 +194,6 @@ function writeCliDiscoveryFixture(root: string, kind: "modern" | "legacy") {
       OPENCLAW_CONFIG_PATH: configPath,
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_DEV_SOURCE_ROOT: path.resolve("."),
-      // This process fixture owns discovery, not the launcher's respawn behavior.
       OPENCLAW_NO_RESPAWN: "1",
       XDG_CONFIG_HOME: home,
       XDG_DATA_HOME: home,

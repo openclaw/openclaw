@@ -46,9 +46,7 @@ export type NormalizedOutboundPayload = {
   interactive?: LegacyInteractiveReply;
   channelData?: Record<string, unknown>;
   location?: ReplyPayload["location"];
-  /** Hook-only content for audio-only TTS payloads. Never used as channel text/caption. */
   hookContent?: string;
-  /** Preserves the status/answer distinction through delivery hooks. */
   isStatusNotice?: boolean;
 };
 
@@ -98,7 +96,6 @@ function appendBlockMirrorText(lines: string[], blocks: readonly MirrorTextBlock
   }
 }
 
-/** Renders user-visible payload content safely for every outbound transcript mirror. */
 export function resolveOutboundPayloadMirrorText(payload: ReplyPayload): string {
   const text = payload.text?.trim()
     ? payload.text
@@ -131,15 +128,14 @@ export function resolveOutboundPayloadMirrorText(payload: ReplyPayload): string 
 
 function normalizeRawOutboundPayload(
   payload: ReplyPayload,
-  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg"> = {},
+  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg" | "surface"> = {},
   admittedReasoning?: true,
 ): ReplyPayload | null {
   if (!admittedReasoning && shouldSuppressReasoningPayload(payload)) {
     return null;
   }
-  // Classified notices carry display text, not assistant-authored reply controls.
   if (payload.failure) {
-    return prepareProviderFailurePayload(payload, { cfg: context.cfg });
+    return prepareProviderFailurePayload(payload, { cfg: context.cfg, channel: context.surface });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
     extractMarkdownImages: context.extractMarkdownImages,
@@ -188,9 +184,6 @@ function buildOutboundPayloadPlan(
   payloads: readonly ReplyPayload[],
   preparePayload?: (payload: ReplyPayload) => ReplyPayload | null,
 ): OutboundPayloadPlan[] {
-  // Intentionally scoped to channel-agnostic normalization and projection inputs.
-  // Transport concerns (queueing, hooks, retries), channel transforms, and
-  // heartbeat-specific token semantics remain outside this plan boundary.
   const plan: OutboundPayloadPlan[] = [];
   for (const [sourceIndex, payload] of payloads.entries()) {
     const prepared = preparePayload ? preparePayload(payload) : payload;
@@ -229,7 +222,6 @@ function buildOutboundPayloadPlan(
   return plan;
 }
 
-/** Parses raw reply text before building the canonical outbound payload plan. */
 export function createOutboundPayloadPlan(
   payloads: readonly ReplyPayload[],
   context: OutboundPayloadPlanContext = {},
@@ -239,7 +231,6 @@ export function createOutboundPayloadPlan(
   );
 }
 
-/** Internal lane handoff: retain admitted reasoning while parsing raw reply controls normally. */
 export function createOutboundPayloadPlanWithAdmittedReasoning(
   payloads: readonly ReplyPayload[],
   context: OutboundPayloadPlanContext = {},
@@ -249,7 +240,6 @@ export function createOutboundPayloadPlanWithAdmittedReasoning(
   );
 }
 
-/** Plans admitted payload fields without reapplying lane policy or interpreting text directives. */
 export function createStructuredOutboundPayloadPlan(
   payloads: readonly ReplyPayload[],
 ): OutboundPayloadPlan[] {
@@ -269,7 +259,6 @@ export function projectOutboundPayloadPlanForOutbound(
   for (const entry of plan) {
     const payload = entry.payload;
     const text = entry.parts.text;
-    // Command delivery consumes this fresh plan synchronously, before further modifiers.
     if (
       !entry.parts.hasContent &&
       !entry.hasPresentation &&
@@ -302,7 +291,6 @@ export function projectOutboundPayloadPlanForJson(
 ): OutboundPayloadJson[] {
   return plan.map((entry) => {
     const payload = entry.payload;
-    // In-process callers (Talk consults) still read private payload metadata; it never serializes.
     return copyReplyPayloadMetadata(payload, {
       text: entry.parts.text,
       isError: payload.isError,
@@ -373,7 +361,6 @@ export function formatOutboundPayloadLog(
   for (const url of payload.mediaUrls) {
     lines.push(`Attachment: ${url}`);
   }
-  // A terminal has no buttons; link buttons (for example a sign-in) print as "<label>: <url>".
   for (const block of payload.presentation?.blocks ?? []) {
     if (block.type === "buttons") {
       for (const button of block.buttons) {

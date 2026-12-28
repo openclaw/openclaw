@@ -46,7 +46,6 @@ async function createRebuildingFixture() {
   const databaseOptions = toDatabaseOptions(resolveSqliteScope(fixture.scope));
   await waitForSessionTranscriptIndexReconcile(databaseOptions);
   const before = loadTranscriptEventsSync(fixture.scope);
-  // Fault injection changes real projection state, not the reader or error classifier.
   const markRebuilding = () =>
     openOpenClawAgentDatabase(databaseOptions)
       .db.prepare(

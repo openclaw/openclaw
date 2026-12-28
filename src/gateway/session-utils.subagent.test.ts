@@ -27,7 +27,10 @@ import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir
 import { withEnvAsync } from "../test-utils/env.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createResidentSessionRowReader } from "./session-row-projection.test-support.js";
-import { sessionEntryChildOwnersChanged } from "./session-utils-core.js";
+import {
+  sessionEntryChildOwnersChanged,
+  shouldPropagateChildActivity,
+} from "./session-utils-core.js";
 import { registerSubagentSessionStatusTests } from "./session-utils.subagent-status.test-harness.js";
 import { useSessionStoreFixture } from "./session-utils.test-support.js";
 const rowReader = createResidentSessionRowReader();
@@ -190,8 +193,6 @@ describe("session list subagent metadata", () => {
       expect((await read(navigation)).childSessions).toBeUndefined();
     }, true));
 
-  // A sessions_yield wake adopts the paused run under a new run id, so between
-  // wakes the run has ended but still owes its parent a result.
   const pausedChildRun = (
     childSessionKey: string,
     requesterSessionKey: string,
@@ -207,6 +208,63 @@ describe("session list subagent metadata", () => {
       outcome: { status: "ok" },
       ...overrides,
     });
+
+  test("projects work under a moved chat when only its destination is on the page", async () => {
+    const now = Date.now(),
+      origin = "agent:main:dashboard:original",
+      dest = "agent:main:dashboard:destination",
+      chat = "agent:main:dashboard:chat",
+      worker = "agent:main:subagent:task";
+    await addSubagentRunForTests(
+      pausedChildRun(worker, chat, now, { endedAt: undefined, outcome: undefined }),
+    );
+    const store = {
+      [dest]: { sessionId: "destination", updatedAt: now },
+      [origin]: { sessionId: "original", updatedAt: now - 1 },
+      [chat]: {
+        sessionId: "chat",
+        updatedAt: now - 2,
+        parentSessionKey: origin,
+        $sidebarParentKey: dest,
+      },
+      [worker]: childEntry("task", now - 3, { spawnedBy: chat }),
+    };
+    const all = await listSubagentSessions(store);
+    expect(all.sessions.find((row) => row.key === chat)?.hasActiveSubagentRun).toBe(true);
+    expect(all.sessions.find((row) => row.key === origin)?.hasActiveSubagentRun).not.toBe(true);
+    const page = await listSubagentSessions(store, {
+      limit: 1,
+      source: "sidebar",
+      rowMode: "sidebar",
+      excludeSubagents: true,
+    });
+    expect(page.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(page.sessions[0]?.sidebarMoves?.added).toEqual([chat]);
+    expect(page.sessions[0]?.hasActiveSubagentRun).toBe(true);
+    const middle = "agent:main:dashboard:middle";
+    const deep = await listSubagentSessions(
+      {
+        ...store,
+        [chat]: { ...store[chat], $sidebarParentKey: middle },
+        [middle]: { sessionId: "middle", updatedAt: now - 4, $sidebarParentKey: dest },
+      },
+      { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
+    );
+    expect(deep.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(deep.sessions[0]?.sidebarMoves?.added).toEqual([middle]);
+    expect(deep.sessions[0]?.hasActiveSubagentRun).toBe(true);
+    const mixed = await listSubagentSessions(
+      {
+        ...store,
+        [chat]: { ...store[chat], $sidebarParentKey: middle },
+        [middle]: { sessionId: "middle", updatedAt: now - 4, parentSessionKey: dest },
+      },
+      { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
+    );
+    expect(mixed.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(mixed.sessions[0]?.childSessions).toContain(middle);
+    expect(mixed.sessions[0]?.hasActiveSubagentRun).toBe(true);
+  });
 
   test("keeps the parent of a paused child working on the resident row path", () =>
     withRegistry(async () => {
@@ -396,6 +454,41 @@ describe("session list subagent metadata", () => {
     }
   });
 
+  test("propagates moved chat activity to the displayed parent and a live controller, not a displaced origin", () => {
+    const key = "agent:main:dashboard:moved",
+      origin = "agent:main:dashboard:origin",
+      parent = "agent:main:dashboard:parent";
+    const now = Date.now();
+    const childSessionIdentity = { sessionId: "moved", lifecycleRevision: "moved-life" };
+    const entry = {
+      ...childSessionIdentity,
+      updatedAt: now,
+      parentSessionKey: origin,
+      $sidebarParentKey: parent,
+    };
+    expect(shouldPropagateChildActivity(key, entry, parent)).toBe(true);
+    expect(shouldPropagateChildActivity(key, entry, origin)).toBe(false);
+    const runId = "controlled-move";
+    seedSubagentRunForReadTest({
+      runId,
+      childSessionKey: key,
+      controllerSessionKey: origin,
+      childSessionIdentity,
+      createdAt: now,
+      startedAt: now,
+    });
+    const claim = expectDefined(
+      claimAgentRunContext(runId, { sessionKey: key }, { trackOwner: true, ownsContext: true }),
+      "controller claim",
+    );
+    try {
+      expect(shouldPropagateChildActivity(key, entry, origin)).toBe(true);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+    expect(shouldPropagateChildActivity(key, entry, origin)).toBe(false);
+  });
+
   test("compares explicit and spawner-only lineage under the current controller", () => {
     const key = "agent:main:subagent:controlled";
     const now = Date.UTC(2026, 0, 1);
@@ -464,7 +557,6 @@ describe("session list subagent metadata", () => {
       }),
     );
     const list = (spawnedBy?: string) => listSubagentSessions(store, { spawnedBy });
-    // Retained collector snapshots alone do not grant a relationship.
     expect((await list(parentKey)).sessions).toEqual([]);
     store[childKey]!.spawnedBy = parentKey;
     const before = await list();

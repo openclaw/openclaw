@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/** Admitted parent, worker, and registered spawn fixtures shared by recursive boundary proofs. */
 import { expect, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
@@ -15,13 +14,6 @@ import type { createGatewayInstanceRuntime } from "../../../gateway/server-insta
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
-import { placementTurnOwner } from "../../../gateway/worker-environments/placement-record.js";
-import { createWorkerSessionPlacementStore } from "../../../gateway/worker-environments/placement-store.js";
-import { advancePlacementFixtureToActive } from "../../../gateway/worker-environments/placement-test-fixtures.js";
-import {
-  bindWorkerTurnOwner,
-  getWorkerTurnExecutionIdentityCapability,
-} from "../../../gateway/worker-environments/placement-turn-claim-events.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
 import {
   bindGatewayContextResolver,
@@ -29,11 +21,11 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
   prepareAgentRunAdmission,
+  readRunExecutionGrant,
   type AdmittedRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
@@ -207,50 +199,8 @@ export async function createSpawnBoundaryParent(params: {
   };
 }
 
-export async function createBoundWorker(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
-) {
-  const { parentSessionKey, parentRunId } = bound;
-  const database = openOpenClawStateDatabase();
-  const store = createWorkerSessionPlacementStore({ database });
-  const session = { sessionId: "parent-session", agentId: "main", sessionKey: parentSessionKey };
-  const placement = await advancePlacementFixtureToActive(
-    store,
-    database,
-    { ...session, executionMode: "worker-turn" },
-    {
-      environmentId: "queued-worker-environment",
-      ownerEpoch: 1,
-      remoteWorkspaceDir: "/workspace/queued-worker",
-    },
-  );
-  const claim = await store.claimTurn({
-    ...session,
-    owner: placementTurnOwner(placement),
-    claimId: "queued-worker-claim",
-    runId: parentRunId,
-  });
-  await bindWorkerTurnOwner(
-    store,
-    claim,
-    bound.admitted.executionIdentityToken,
-    bound.admission.operationalRunInstance,
-    { ...session, storePath: bound.storePath },
-    () => {
-      if (!getAdmittedRunDelegatedAuthority(bound.admitted)) {
-        throw new Error("worker parent no longer active");
-      }
-    },
-  );
-  const capability = expectDefined(
-    getWorkerTurnExecutionIdentityCapability(store, claim),
-    "admitted worker capability",
-  );
-  return { store, session, claim, capability };
-}
-
 export function createBoundSpawnInvocation(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
+  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>> & { workspaceDir?: string },
   request?: {
     task?: string;
     runTimeoutSeconds?: number;
@@ -281,6 +231,7 @@ export function createBoundSpawnInvocation(
     requesterRunId: parentRunId,
     requesterTurnRunId: parentRunId,
     requesterModel,
+    workspaceDir: bound.workspaceDir,
   });
   let tool = source;
   if (request?.collect) {
@@ -339,7 +290,7 @@ type GatewayRuntime = ReturnType<typeof createGatewayInstanceRuntime>;
 export type NativePluginSpawnTestOptions = {
   createBoundParent: (
     authority?: AdmittedRunOperatorAuthority,
-    settings?: { guestProfileId?: string },
+    settings?: { guestProfileId?: string; maxChildrenPerAgent?: number },
   ) => Promise<BoundParent>;
   createBoundGateway: (
     bound: BoundParent,
@@ -360,10 +311,8 @@ export type NativePluginSpawnTestOptions = {
   runEmbeddedAgent: Mock<typeof import("../../embedded-agent.js").runEmbeddedAgent>;
 };
 
-// Two loaded exact-head CI runs reached this cold model boundary in 28–37 seconds.
 const COLD_MODEL_ENTRY_TIMEOUT_MS = 60_000;
 
-/** Creates the shared embedded-entry waiter around the suite's model mock. */
 export function createEmbeddedRunWaiter(
   runEmbeddedAgent: Mock<typeof import("../../embedded-agent.js").runEmbeddedAgent>,
 ) {
@@ -416,7 +365,6 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
         expect(await loadTranscriptEvents({ ...scope, sessionId: createdChild.sessionId })).toEqual(
           [],
         );
-        // A write after creation must survive adoption of the creation receipt.
         await upsertSessionEntryCore(scope, {
           label: "updated before admission",
           permissionMode: "read-only",
@@ -436,9 +384,9 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
       const initialChild = expectDefined(createdChild, "created child identity");
       expect(embeddedRun).toMatchObject({
         sessionId: initialChild.sessionId,
-        permissionMode: "read-only",
         thinkLevel: "high",
       });
+      expect(readRunExecutionGrant(embeddedRun ?? {})?.permissionMode).toBe("read-only");
       const admittedChild = expectDefined(
         loadSessionEntry({ storePath, sessionKey: childSessionKey }),
         "admitted child",

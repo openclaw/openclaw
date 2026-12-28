@@ -109,14 +109,6 @@ export class ClickClackDiscussionService {
     this.#scheduler = scheduler.scope();
     this.#timer = undefined;
     const activationScheduler = this.#scheduler;
-    /**
-     * Per-session debounced reconcile scheduling with failure backoff.
-     * Contracts: bursts coalesce onto the earliest scheduled run (steady event
-     * traffic can never postpone one); a failed run sets a not-before floor with
-     * growing backoff that later events cannot undercut; events during an
-     * in-flight run collapse into one follow-up scheduled after settlement; and
-     * each service activation owns a separate scheduler scope and retry state.
-     */
     const retryState = new Map<string, { delayMs: number; notBefore: number }>();
     const inFlight = new Set<string>();
     const followUps = new Set<string>();
@@ -595,7 +587,6 @@ export class ClickClackDiscussionService {
       if (updated.display_title === undefined) {
         delete nextBinding.displayTitle;
       }
-      // Record the delivered metadata even if policy changed while HTTP was in flight.
       await this.#store.setIfCurrent(sessionKey, currentBinding, nextBinding);
     } finally {
       session?.release();
@@ -627,8 +618,6 @@ export class ClickClackDiscussionService {
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
   ): Promise<boolean> {
-    // Release local routing authority only. The ClickClack room remains durable,
-    // and its lifecycle remains owned by ClickClack.
     const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
     if (pending?.externalRef === binding.externalRef) {
       await clearDiscussionBindingGeneration({
@@ -644,8 +633,6 @@ export class ClickClackDiscussionService {
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
   ): Promise<boolean> {
-    // Persist the reverse ownership evidence first. If that write fails, retain
-    // the binding so inbound routing still fails closed.
     if (!(await markClickClackDiscussionChannelRevoked(this.#runtime, sessionKey, binding))) {
       return false;
     }
@@ -684,8 +671,6 @@ export class ClickClackDiscussionService {
       return;
     }
     const hasPendingOpens = (await listPendingDiscussionOpens(this.#runtime)).length > 0;
-    // Without a gateway-event subscription (no broadcaster in this process),
-    // bindings fall back to the interval poll or renames would never reconcile.
     const needsBindingPoll =
       this.#unsubscribeSessionsChanged === undefined && (await this.#store.countAsync()) > 0;
     if (this.#closed || (!hasPendingOpens && !needsBindingPoll)) {
@@ -698,9 +683,6 @@ export class ClickClackDiscussionService {
     if (!this.#scheduler || this.#scheduler.signal.aborted || this.#timer) {
       return;
     }
-    // Session changes drive normal binding reconciliation through gateway events.
-    // Only ambiguous creates still need time-based retries while their durable
-    // pending-open record exists.
     this.#timer = this.#scheduler.schedule({
       id: "reconcile-all",
       delayMs: RECONCILE_INTERVAL_MS,

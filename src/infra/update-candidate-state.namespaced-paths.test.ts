@@ -84,9 +84,6 @@ function runSnapshotWorker(
   });
 }
 
-// A namespaced registration outside the state root must keep one projection
-// identity: the copy and the rebound registry entry must name the same hashed
-// candidate-external destination.
 it.skipIf(process.platform !== "win32")(
   "keeps a namespaced external registered database on one hashed projection identity",
   async () => {
@@ -104,14 +101,10 @@ it.skipIf(process.platform !== "win32")(
     const rebound = readRegisteredPath(target, "external");
     expect(path.isAbsolute(rebound)).toBe(false);
     expect(rebound).toMatch(/^candidate-external/);
-    // The rebound registry entry must name the database the snapshot copied.
     expectPreservedEvidence(path.join(target, rebound));
   },
 );
 
-// A noncanonical in-root registration (dot segments) is not eligible for
-// rebasing: the copy and the rebound registry entry must keep the raw
-// locator's hashed candidate-external destination.
 it.skipIf(process.platform !== "win32")(
   "keeps a noncanonical in-root registered database on its raw projection identity",
   async () => {
@@ -130,14 +123,10 @@ it.skipIf(process.platform !== "win32")(
     const rebound = readRegisteredPath(target, "main");
     expect(path.isAbsolute(rebound)).toBe(false);
     expect(rebound).toMatch(/^candidate-external/);
-    // The rebound registry entry must name the database the snapshot copied.
     expectPreservedEvidence(path.join(target, rebound));
   },
 );
 
-// With an extended-length state root, directory discovery queues the
-// namespaced spelling while a relative registration resolves to the same
-// database; both must dedupe to one copy at one projection identity.
 it.skipIf(process.platform !== "win32")(
   "dedupes a relative registration under a namespaced state root",
   async () => {
@@ -153,8 +142,6 @@ it.skipIf(process.platform !== "win32")(
       stateDir: namespacedState,
       config: {},
     });
-    // Older updaters captured rollback baselines with the namespaced spelling;
-    // versions-mode responses must keep that path identity.
     const namespacedDb =
       namespacedState +
       path.sep +
@@ -166,22 +153,13 @@ it.skipIf(process.platform !== "win32")(
       targetStateDir: target,
       config: {},
     });
-    // Snapshot mode reports the same legacy identities for the deduped copy.
     expect(versions).toEqual(inspected);
     const rebound = readRegisteredPath(target, "main");
     expect(path.isAbsolute(rebound)).toBe(false);
-    // The rebound registry entry must name exactly the one copied database.
     expectPreservedEvidence(path.join(target, rebound));
   },
 );
 
-// Released 2026.9.3/2026.9.4 workers reported every discovered spelling, so a
-// host whose registry carries both a relative row and a \\?\-prefixed row for
-// one database produced a mixed-alias versions baseline. The released Doctor
-// update path compares those exact paths against the candidate's response:
-// the candidate must publish every raw alias while still deduping the physical
-// snapshot copies, or the schema comparison fails on exactly the Windows
-// installs this fix targets.
 it.skipIf(process.platform !== "win32")(
   "keeps every raw alias in the versions response for a released mixed-alias baseline",
   async () => {
@@ -195,8 +173,6 @@ it.skipIf(process.platform !== "win32")(
       ["main", path.join("agents", "main", "agent", "openclaw-agent.sqlite")],
       ["main", namespaced],
     ]);
-    // Retain the released worker's raw aliases alongside this current profile's
-    // local credentials; neither comes from the response under test.
     const sharedDb = openNodeSqliteDatabase(shared, { readOnly: true });
     const releasedBaseline = [
       {
@@ -236,7 +212,6 @@ it.skipIf(process.platform !== "win32")(
       targetStateDir: target,
       config: {},
     });
-    // Snapshot mode publishes the same aliases but copies each database once.
     expect(versions).toEqual(inspected);
     const rebound = readRegisteredPath(target, "main");
     expect(path.isAbsolute(rebound)).toBe(false);

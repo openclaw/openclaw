@@ -105,13 +105,11 @@ describe("Doctor artifact hash and loading agreement", () => {
     for (const mode of ["source", "dist"]) {
       fs.mkdirSync(path.join(root, mode));
       fs.writeFileSync(path.join(root, mode, "owner.mjs"), output.contents);
-      // Async contract reads use the real prepared generation's declared companions.
       publishFixtureProcessEntrypoints(pathToFileURL(path.join(root, mode, "owner.mjs")).href);
       for (const schema of ["openclaw-agent-schema.sql", "openclaw-state-schema.sql"]) {
         fs.copyFileSync(path.resolve("src/state", schema), path.join(root, mode, schema));
       }
     }
-    // The same compiled bytes run from real source/dist locations. No host-mode override.
     const rows = [
       { name: "source host", mode: "source", expected: "extensions/demo/doctor-contract-api.ts" },
       {
@@ -270,7 +268,6 @@ describe("Doctor artifact hash and loading agreement", () => {
           JSON.stringify({ type: "module", openclaw: { extensions: [`./index${extension}`] } }),
         );
       }
-      // A broader contract must never replace the selected Doctor basename.
       contents.set(`${relativePluginRoot}/contract-api.js`, contract("broad", ".js"));
       if (row.local) {
         for (const localExtension of [".js", ".mjs", ".cjs"]) {
@@ -403,7 +400,6 @@ describe("Doctor artifact hash and loading agreement", () => {
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
     }
-    // Compiled ESM changes take effect after restart, not by evicting require.cache.
     const restarted = spawnNodeEvalSync(
       `
       import assert from "node:assert/strict";

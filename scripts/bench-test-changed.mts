@@ -1,4 +1,3 @@
-// Benchmarks `pnpm test:changed` planning/runtime behavior across repeated runs.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -222,10 +221,13 @@ function main() {
   const rootCommand: [string, ...string[]] = [
     process.execPath,
     "scripts/run-vitest.mjs",
-    "run",
+    ...(opts.mode === "worktree"
+      ? ["related", ...changedPaths, "--run"]
+      : ["run", "--changed", opts.ref]),
+    // Vitest's related command accepts empty selections by default; benchmarks need tests.
+    "--passWithNoTests=false",
     "--config",
     "vitest.config.ts",
-    ...changedPaths,
   ];
 
   const run = (label: string, command: BenchCommandParams["command"]) => {

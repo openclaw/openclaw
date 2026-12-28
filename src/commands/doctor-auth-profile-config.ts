@@ -89,12 +89,6 @@ export function ensureConfigAuthProfiles(
   return auth.profiles as Record<string, AuthProfileConfig>;
 }
 
-/**
- * Restores valid metadata for auth profiles still referenced by active model config.
- *
- * Doctor can rebuild or prune auth config; this guard keeps active profiles usable when their
- * provider/mode metadata can be inferred from the before/after config or profile id.
- */
 export function protectActiveAuthProfileConfig(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;

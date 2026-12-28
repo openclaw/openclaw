@@ -14,7 +14,6 @@ function readCacheToken(database: DatabaseSync): string | undefined {
   return revision === undefined || local === undefined ? undefined : `${revision}:${local}`;
 }
 
-/** Bracket rows on their existing connection; no extra source descriptors or writes. */
 export function prepareSqliteReadCache(
   database: DatabaseSync,
   databasePath: string,
@@ -33,7 +32,6 @@ export function prepareSqliteReadCache(
     if (isSqliteCorruptionError(error)) {
       throw error;
     }
-    // Cache admission is optional; the row read owns source errors.
   }
   return () => {
     if (before === undefined) {

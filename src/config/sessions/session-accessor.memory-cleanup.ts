@@ -19,7 +19,6 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type ReclaimInput = SessionActorMemoryEntryWrites["session.lifecycle.reclaim"]["input"];
 
-/** Incognito bulk cleanup retains the same actor and companion-deletion owners as single deletes. */
 export function applyMemorySessionEntryCleanup(
   params: SessionEntryLifecycleMutationParams,
   resolved: ResolvedSqliteReadScope & { env: NodeJS.ProcessEnv; path: string },
@@ -41,7 +40,6 @@ export function applyMemorySessionEntryCleanup(
     ) {
       throw new Error("Memory bulk cleanup does not support SQLite repair or upsert callbacks");
     }
-    // Removing a memory entry discards its retained windows; archiving preserves them.
     const empty: SessionEntryLifecycleMutationResult = {
       beforeCount: 0,
       removedEntries: 0,

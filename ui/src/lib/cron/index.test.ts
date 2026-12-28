@@ -62,6 +62,26 @@ it.each(["imperative", "declarative"] as const)(
   },
 );
 
+it.each(["imperative", "declarative"] as const)(
+  "reports a saved automation's reauthorization requirement with any other %s warning",
+  async (kind) => {
+    const { request, state, submit } = newJob("creator-scheduled");
+    const job = createCronJob("creator-scheduled", "Check the garden", {
+      reauthorizationRequired: true,
+    });
+    const warning = "The delivery target is unavailable.";
+    request.mockResolvedValueOnce(
+      kind === "imperative" ? { ...job, warning } : { created: true, job, warning },
+    );
+
+    expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
+    expect(state.cronNotice).toContain("Reauthorization required");
+    expect(state.cronNotice).toContain("creator’s authenticated turn in the original conversation");
+    expect(state.cronNotice).toContain(warning);
+    expect(state.cronError).toBeNull();
+  },
+);
+
 type Rejection = { form: Partial<CronState["cronForm"]>; field: string; error: string };
 
 function editJob(
@@ -79,6 +99,16 @@ function editJob(
   };
   return { request, state, submit };
 }
+
+it("shows a successful edit warning only as feedback for the saved job", async () => {
+  const job = makeJob();
+  const { request, state, submit } = editJob(job);
+  const warning = "Some waiting webhook notices may not be delivered.";
+  request.mockResolvedValueOnce({ ...job, warning });
+  await submit();
+  expect(getCronFeedback(state, "cronNotice")).toBe(warning);
+  expect(state.cronEditingJob).not.toHaveProperty("warning");
+});
 
 function cloneJob(source: CronJob, overrides: Partial<CronState> = {}) {
   const request = requestFor("clone");
@@ -526,7 +556,7 @@ it.each([
   }
 });
 
-it("round-trips hidden delivery destinations through clone and edit", async () => {
+it("clones hidden destinations and leaves failure routing untouched on edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
     enabled: false,
@@ -552,8 +582,12 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
 
   const { state, submit } = editJob(sourceJob);
   state.cronForm.deliveryThreadId = "thread-42";
-  expect(patchOf(await submit()).delivery).toEqual({
+  const patch = patchOf(await submit());
+  expect(patch).not.toHaveProperty("enabled");
+  expect(patch.delivery).not.toHaveProperty("failureDestination");
+  expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
+    failureDestination: undefined,
     threadId: "thread-42",
   });
 });
@@ -594,11 +628,13 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
 
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
   const { submit } = editFields(
-    { payload: { kind: "command", argv: ["node", "report.mjs"] }, failureAlert: {} },
+    {
+      payload: { kind: "command", argv: ["node", "report.mjs"] },
+      failureAlert: { after: 1, channel: "slack" },
+    },
     { description: "Only metadata changed" },
   );
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("payload");
-  // oxlint-disable-next-line unicorn/prefer-structured-clone -- hidden controls must not materialize defaults on the wire
-  expect(JSON.parse(JSON.stringify(patch.failureAlert))).toEqual({});
+  expect(patch.failureAlert).toEqual({ after: 1, channel: "slack" });
 });

@@ -74,7 +74,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export class WorkerConnection {
   readonly rpc: Pick<
     WorkerConnectionFrameDispatcher,
-    "request" | "onInferenceFrame" | "sendModelObservation"
+    "request" | "onInferenceFrame" | "sendModelObservation" | "sendTurnSteerReceipt"
   >;
   private stateValue: WorkerConnectionState = { kind: "idle" };
   private readiness: Deferred<WorkerHelloOk> | undefined;
@@ -172,12 +172,16 @@ export class WorkerConnection {
 
   async stop(): Promise<void> {
     this.finishTerminal({ kind: "stopped" });
-    // Fence first, then settle callback writes before the runtime removes its state.
     await Promise.allSettled(this.heartbeatWork);
   }
 
   fence(reason: WorkerFencedReason): void {
     this.finishTerminal({ kind: "fenced", reason });
+  }
+
+  /** Steering input for the connection's active turn; the caller filters by run identity. */
+  onTurnSteer(listener: Parameters<WorkerConnectionFrameDispatcher["onTurnSteer"]>[0]): () => void {
+    return this.frames.onTurnSteer(listener);
   }
 
   async invokeGatewayTool(
@@ -228,8 +232,6 @@ export class WorkerConnection {
   }
 
   requestComputer(params: WorkerComputerParams): Promise<WorkerComputerResponseFrame> {
-    // Desktop input is not a durable session operation. A lost response cannot
-    // automatically replay clicks or typing on a reconnected transport.
     return this.frames.request("computer", params, undefined, params.timeoutMs);
   }
 
@@ -258,7 +260,6 @@ export class WorkerConnection {
   }
 
   requestExecApproval(params: WorkerExecApprovalParams): Promise<WorkerExecApprovalResponseFrame> {
-    // Decisions never replay across connection replacement; the caller must start a new exec.
     this.captureExecApprovalAuthority()();
     return this.frames.request(
       "exec-approval",
@@ -276,7 +277,6 @@ export class WorkerConnection {
     params: WorkerToolAdmissionParams,
     options: { signal?: AbortSignal } = {},
   ): Promise<WorkerToolAdmissionResponseFrame> {
-    // Tool admission is non-replayable across connection replacement to avoid duplicate hooks.
     const assertAuthority = this.captureToolAdmissionAuthority();
     const interactive =
       this.stateValue.kind === "ready" &&
@@ -293,7 +293,6 @@ export class WorkerConnection {
               "tool-admission",
               params,
               undefined,
-              // The Gateway ends just this operation. Leave a transport window for its reply.
               WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
               undefined,
               options.signal,
@@ -317,8 +316,6 @@ export class WorkerConnection {
         if (!(error instanceof WorkerConnectionInterruptedError) || this.isTerminal()) {
           throw error;
         }
-        // Only tools whose owner retains settlement may replay a lost response.
-        // Reuse the call identity so reconnect cannot elect another operation.
         await racePromiseWithAbortSignal(this.waitForReady(), signal);
       }
     }
@@ -407,7 +404,6 @@ export class WorkerConnection {
         this.transition({ kind: "admitting", attempt });
       },
       onReady: (hello) => {
-        // Arm before notifying owners so a synchronous stop cancels the heartbeat.
         this.startHeartbeat(hello.policy.heartbeatIntervalMs);
         this.transition({ kind: "ready", hello });
         this.readiness?.resolve(hello);
@@ -463,7 +459,6 @@ export class WorkerConnection {
     this.stopHeartbeat();
     this.heartbeatTimer = setTimeout(() => {
       this.heartbeatTimer = undefined;
-      // Reconnect can start a newer heartbeat while an older callback still settles writes.
       void this.trackHeartbeat(this.sendHeartbeat());
     }, intervalMs);
     this.heartbeatTimer.unref?.();
@@ -485,11 +480,8 @@ export class WorkerConnection {
       });
       if (response.ok) {
         if (response.payload.ownerEpoch !== this.options.connectParams.admission.ownerEpoch) {
-          // Fenced: state is now terminal, so the trailing kind==="ready" guard skips re-arming.
           this.finishTerminal({ kind: "fenced", reason: "owner-epoch-mismatch" });
         } else if (generation === this.generation && this.stateValue.kind === "ready") {
-          // A hello alone does not establish a stable transport. The current
-          // Gateway's heartbeat response clears the retry streak and budget.
           this.retryWindow = undefined;
           const assertCurrent = () => {
             if (generation !== this.generation || this.stateValue.kind !== "ready") {
@@ -542,9 +534,7 @@ export class WorkerConnection {
   private reportConnectionFailure(error: Error | undefined): void {
     try {
       this.options.onConnectionFailure?.(error);
-    } catch {
-      // Diagnostics must never change connection retry or admission behavior.
-    }
+    } catch {}
   }
 
   private finishTerminal(state: WorkerConnectionExit): void {
@@ -554,10 +544,8 @@ export class WorkerConnection {
     const error = this.terminalError(state);
     const socket = this.socket;
     this.socket = undefined;
-    // Fence ownership before listeners or socket cleanup can reenter. The first exit stays final.
     this.exit.resolve(state);
     this.transition(state);
-    // Clearing the live set also ends readiness delivery if one of its observers stopped us.
     this.readyListeners.clear();
     this.reconnectAbort.abort(error);
     this.stopHeartbeat();

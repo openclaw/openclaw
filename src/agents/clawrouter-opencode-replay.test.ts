@@ -354,8 +354,6 @@ describe("qualified OpenCode replay and native thinking", () => {
               const before = structuredClone(foreign);
               await (await stream(model, foreign, options)).result();
               const foreignBody = await requests.at(-1)!.json();
-              // The native Claude contract may preserve a concrete responseModel across
-              // compatible Claude aliases; this wrapper must not weaken that policy.
               if (route[2] !== "anthropic-messages") {
                 expect(JSON.stringify(foreignBody)).not.toContain("synthetic-opaque-reasoning");
               }
@@ -558,12 +556,10 @@ describe("qualified OpenCode replay and native thinking", () => {
     });
   });
 
-  it("keeps explicit native false below catalog effort metadata and outside unrelated routes", async () => {
-    // Supply a false native fact at the existing resolver seam. The real bundled
-    // Qwen positive above independently exercises the actual manifest loader.
-    vi.spyOn(catalogRuntime, "loadBundledModelIdentityFactsResolver").mockResolvedValue(() => ({
-      reasoning: false,
-    }));
+  it("keeps explicit native false below catalog effort metadata and infers nothing from names", async () => {
+    vi.spyOn(catalogRuntime, "loadBundledModelIdentityFactsResolver").mockResolvedValue(
+      ({ provider }) => (provider === "unrelated" ? undefined : { reasoning: false }),
+    );
     await fixture(routes[1], async ({ model }) => expect(model.reasoning).toBe(false));
     clearLiveCatalogCacheForTests();
     await fixture(
@@ -575,7 +571,7 @@ describe("qualified OpenCode replay and native thinking", () => {
       { modelPatch: { supportedReasoningEfforts: ["low"] } },
     );
     clearLiveCatalogCacheForTests();
-    await fixture(routes[0], async ({ model }) => expect(model.reasoning).toBe(true), {
+    await fixture(routes[0], async ({ model }) => expect(model.reasoning).toBe(false), {
       providerPatch: { id: "unrelated" },
     });
   });

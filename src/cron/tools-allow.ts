@@ -9,7 +9,6 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 type CronToolRuntimeSpec = Pick<CronJob, "payload" | "trigger">;
 
-/** Returns whether a cron job can construct or execute OpenClaw agent tools. */
 export function cronJobUsesToolRuntime(job: {
   payload?: { kind?: unknown };
   trigger?: { script?: unknown };
@@ -21,20 +20,12 @@ export function cronJobUsesToolRuntime(job: {
   );
 }
 
-/** Stamps an explicit unrestricted cap without changing jobs that already carry one. */
 export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     job.payload.toolsAllow = ["*"];
   }
 }
 
-/**
- * Older builds froze an automatic snapshot of the creator's tools, which could miss
- * tools the creator had. Such an agent turn runs like a `*` job, with its owner
- * conversation's tools. Condition triggers keep their list (scripts reach MCP only
- * through named servers), as do jobs without a valid owner policy or whose Codex app
- * authority is bound to the captured list.
- */
 export function resolveCronRunToolsAllow(
   job: Pick<
     CronStoredJob,
@@ -60,12 +51,12 @@ export function resolveCronRunToolsAllow(
     : job.payload.toolsAllow;
 }
 
-/** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */
 export function cronScriptReferencesMcp(script: string): boolean {
   return /\bMCP\b/.test(script);
 }
 
 type CronCreatorReauthorizationJob = {
+  openClawIdSuspension?: CronStoredJob["openClawIdSuspension"];
   payload?: { kind?: unknown; toolsAllow?: string[] | undefined; script?: unknown };
   trigger?: { script?: unknown };
   scheduledToolPolicy?: unknown;
@@ -73,11 +64,6 @@ type CronCreatorReauthorizationJob = {
   toolsAllowProvenance?: { callerOrigin?: unknown };
 };
 
-/**
- * The isolated prompt executor admits an agent turn's scheduled account whatever
- * its cap. A script (payload or condition) admits it only while resolving its
- * capability profile: when its cap constructs agent tools, or when it names `MCP`.
- */
 function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): boolean {
   if (!cronJobUsesToolRuntime(job)) {
     return false;
@@ -97,21 +83,13 @@ function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): b
   );
 }
 
-/**
- * A job needs creator reauthorization when its account-scoped tool cap cannot
- * resolve a channel at run time. This mirrors the scheduled account liveness
- * guard for the runs that reach it: the owner account is named (not the
- * default), the recorded creator origin is unknown (an external origin carries
- * its channel and a local origin resolves via the delivery channel), and the
- * owner session key is not a group/channel ref (those parse to a channel). Such
- * jobs fail closed before the agent turn, script, or condition runs. Re-saving
- * the job's tool cap from the creator's authenticated turn records a fresh origin
- * and clears this state.
- */
 export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
 }): boolean {
   const { job } = params;
+  if (job.openClawIdSuspension) {
+    return true;
+  }
   if (job.payload?.toolsAllow === undefined || !cronJobRunAdmitsScheduledAccount(job)) {
     return false;
   }

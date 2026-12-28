@@ -4,12 +4,14 @@ import {
   captureTranscriptSql,
   seedTranscriptPlanStatsFixture,
 } from "../../../test/helpers/transcript-plan-stats.js";
+import { SOURCE_PAGE_MAX_MESSAGES } from "../../gateway/session-transcript-source-pages.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { withRecentSessionTranscriptActiveEventsInSnapshot } from "./session-accessor.sqlite-active-events-read.js";
+import { readSessionTranscriptSourcePageFromProjection } from "./session-accessor.sqlite-history-source.js";
 import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
@@ -57,6 +59,35 @@ function expectActiveProbes(read: () => unknown, select: (columns: string[]) => 
 
 describe.each(["none", "analyzed", "team"] as const)("%s statistics", (state) => {
   beforeAll(() => applyTranscriptPlanStatistics(db, state));
+  it("looks up a full source page by session and event ID", () => {
+    const messageIds = [
+      "event-19999",
+      "event-19991",
+      "event-19999",
+      ...Array.from({ length: SOURCE_PAGE_MAX_MESSAGES - 3 }, (_, index) => `missing-${index}`),
+    ];
+    const { result, queries } = captureTranscriptSql(db, () =>
+      readSessionTranscriptSourcePageFromProjection(projection, {
+        mode: "page",
+        includeOffPathMessages: true,
+        messageIds,
+      }),
+    );
+    expect(result).toMatchObject({ events: [{ eventSeq: 19991 }, { eventSeq: 19999 }] });
+    expect(result).not.toHaveProperty("nextCursor");
+    const lookups = queries.filter(
+      ({ sql, columns }) =>
+        columns.length === 1 && columns[0] === "seq" && sql.includes("transcript_event_identities"),
+    );
+    expect(lookups).toHaveLength(1);
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${lookups[0]!.sql}`).all();
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringMatching(/\(session_id=\? AND event_id=\?\)/u),
+      }),
+    );
+  });
+
   it.each([
     ["long", 3],
     ["dense", 9998],

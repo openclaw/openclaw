@@ -10,7 +10,6 @@ export type InternalHookSelection = {
   declaredNames: Set<string>;
 };
 
-/** Capture discovery and explicit selection from one config/install snapshot. */
 export async function resolveInternalHookSelection(
   config: OpenClawConfig,
 ): Promise<InternalHookSelection> {
@@ -57,7 +56,6 @@ export async function resolveInternalHookSelection(
   };
 }
 
-/** True when an explicit selection names this entry, by hook name or resolved hook key. */
 export function isHookNameSelected(
   names: Set<string> | undefined,
   entry: HookPolicyEntry,
@@ -65,7 +63,6 @@ export function isHookNameSelected(
   return Boolean(names?.has(entry.hook.name) || names?.has(resolveHookKey(entry.hook.name, entry)));
 }
 
-/** Shared selection and eligibility gate; importing handlers remains the loader's job. */
 export function isHookLoadable(params: {
   entry: HookPolicyEntry;
   config: OpenClawConfig;

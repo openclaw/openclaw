@@ -163,7 +163,6 @@ function sharingFixture(state: OpenClawTestState, authorizations: DisposableStac
       return {
         scope,
         shared,
-        identityId,
         capture: async (
           method = "chat.send",
           expectedTarget?: Request["expectedTarget"],
@@ -432,7 +431,6 @@ it.each([false, true])(
       const unrelatedParses = () =>
         parse.mock.calls.filter(([value]) => value.includes("unrelated-committed-probe-")).length;
       inWriterTransaction(owner.db, () => {
-        // The same writer's uncommitted edit cannot grant or revoke committed authority.
         owner.db
           .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
           .run(JSON.stringify({ ...shared, visibility: "draft" }), sessionKey);
@@ -484,7 +482,6 @@ it.each(["before", "after"] as const)(
         { agentId: "main" },
       );
 
-      // A policy change never makes this valid target depend on an invalid sibling.
       inWriterTransaction(owner.db, () => expectCurrent(authorization));
       owner.db
         .prepare("UPDATE session_nodes SET parent_session_key = NULL WHERE session_key = ?")

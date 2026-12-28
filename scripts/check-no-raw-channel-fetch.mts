@@ -11,8 +11,6 @@ import {
 
 const sourceRoots = ["src/channels", "src/routing", "src/line", "extensions"];
 
-// Temporary allowlist for legacy callsites. New raw fetch callsites in channel/plugin runtime
-// code should be rejected and migrated to fetchWithSsrFGuard/shared channel helpers.
 const allowedRawFetchCallsites = new Set([
   bundledPluginCallsite("browser", "src/browser/cdp.helpers.ts", 268),
   bundledPluginCallsite("browser", "src/browser/client-fetch.ts", 192),
@@ -47,7 +45,6 @@ const allowedRawFetchCallsites = new Set([
   bundledPluginCallsite("qa-lab", "src/gateway-child.ts", 489),
   bundledPluginCallsite("qa-lab", "src/suite.ts", 330),
   bundledPluginCallsite("qa-lab", "src/suite.ts", 341),
-  // The QA dashboard calls its same-origin local API from the browser, where server SSRF helpers do not run.
   bundledPluginCallsite("qa-lab", "web/src/http.ts", 20),
   bundledPluginCallsite("qa-lab", "web/src/http.ts", 31),
   bundledPluginCallsite("signal", "src/install-signal-cli.ts", 224),
@@ -85,6 +82,8 @@ async function main() {
     importMetaUrl: import.meta.url,
     sourceRoots,
     extraTestSuffixes: [".browser.test.ts", ".node.test.ts"],
+    // Escaped identifiers can spell fetch without containing its literal text.
+    shouldParseSource: (content) => content.includes("fetch") || content.includes("\\"),
     findCallLines: findRawFetchCallLines,
     skipRelativePath: (relPath) => relPath.includes("/test-support/"),
     allowCallsite: (callsite) => allowedRawFetchCallsites.has(callsite),

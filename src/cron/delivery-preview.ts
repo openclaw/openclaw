@@ -1,4 +1,3 @@
-/** Builds dry-run cron delivery labels for CLI/UI list surfaces. */
 import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -89,7 +88,6 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
     return { preview: { label: "not requested", detail: "not requested" } };
   }
   if (plan.mode === "webhook") {
-    // Webhook previews do not resolve channel targets; runtime only needs the configured URL.
     const target = plan.to ? `webhook:${plan.to}` : "webhook";
     return {
       preview: {
@@ -199,7 +197,6 @@ async function resolvePreparedCronDeliveryPreview(
   };
 }
 
-/** Builds the user-visible cron delivery preview for one job without sending anything. */
 export async function resolveCronDeliveryPreview(
   params: CronDeliveryPreviewParams,
 ): Promise<CronDeliveryPreview> {
@@ -210,7 +207,6 @@ export async function resolveCronDeliveryPreview(
   return preview;
 }
 
-/** Reuses the preview decision without adding successful-route bytes to update results. */
 export async function resolveCronDeliveryFailurePreview(
   params: CronDeliveryPreviewParams,
 ): Promise<CronDeliveryPreview | undefined> {
@@ -221,7 +217,6 @@ export async function resolveCronDeliveryFailurePreview(
   return failed ? preview : undefined;
 }
 
-/** Builds cron delivery previews keyed by job id. */
 export async function resolveCronDeliveryPreviews(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;

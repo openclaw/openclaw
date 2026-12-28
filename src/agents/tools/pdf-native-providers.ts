@@ -1,8 +1,3 @@
-/**
- * Direct SDK/HTTP calls for providers that support native PDF document input.
- * This bypasses shared model runtime's content type system which does not have a "document" type.
- */
-
 import {
   buildAnthropicClaudeCodeIdentity,
   buildAnthropicSystemBlocks,

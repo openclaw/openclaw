@@ -352,8 +352,6 @@ vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => {
           fallbackFlush: () => void,
         ) => {
           providerSession?.handleBargeIn(options);
-          // The mock provider never clears audio, so exercise the harness fallback directly.
-          // Discord passes a no-op for normal truncation and a real clear for forced paths.
           fallbackFlush();
         },
       };

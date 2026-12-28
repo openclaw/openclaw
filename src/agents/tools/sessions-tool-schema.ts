@@ -199,7 +199,6 @@ export const SessionRenameToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
-/** Restrict only the newly exposed Stop action; preserve pre-existing collector controls. */
 export function resolveSessionsToolSchema(stopAllowed: boolean) {
   if (stopAllowed) {
     return SessionsToolSchema;

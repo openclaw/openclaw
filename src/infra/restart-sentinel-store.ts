@@ -17,7 +17,6 @@ import type { EngineConnection } from "./sql-connection.js";
 export type RestartSentinel = {
   version: 1;
   payload: RestartSentinelPayload;
-  /** Optimistic-concurrency revision backed by gateway_restart_sentinel.updated_at_ms. */
   revision: number;
 };
 
@@ -164,8 +163,6 @@ function nextRevision(currentRevision: number | null): number {
   if (currentRevision !== null && !Number.isSafeInteger(currentRevision)) {
     throw new Error("Restart sentinel revision is outside the safe integer range");
   }
-  // Same-millisecond replacements still need distinct revisions, or a stale
-  // consumer could delete the newer singleton row after delivering the old one.
   const revision = Math.max(Date.now(), currentRevision === null ? 0 : currentRevision + 1);
   if (!Number.isSafeInteger(revision)) {
     throw new Error("Restart sentinel revision exhausted the safe integer range");
@@ -221,8 +218,6 @@ function upsertRestartSentinelRowSync(
 }
 
 function advanceRestartSentinelRevisionFloorSync(db: EngineConnection, revision: number): void {
-  // `current` is deleted after durable delivery. The reserved row survives that
-  // clear so a later same-millisecond write cannot reuse an idempotency revision.
   const payload: RestartSentinelPayload = { kind: "restart", status: "skipped", ts: revision };
   upsertRestartSentinelRowSync(
     db,
@@ -243,7 +238,6 @@ export function writeRestartSentinelRowSync(
   return { version: 1, payload, revision };
 }
 
-/** One statement owns the snapshot; the floor also identifies an absent, consumed notification. */
 export function readRestartSentinelSnapshotSync(db: EngineConnection): {
   state: RestartSentinelRowState;
   revision: number | null;
@@ -295,7 +289,6 @@ function isManagedHandoffSentinel(
   );
 }
 
-/** The floor identifies consumption even after the current notice has been deleted. */
 export function inspectManagedHandoffSentinelRowSync(
   db: EngineConnection,
   identity: ManagedHandoffSentinelIdentity,
@@ -313,7 +306,6 @@ export function inspectManagedHandoffSentinelRowSync(
   };
 }
 
-/** Caller owns the write transaction and revalidates the local handoff lease at commit. */
 export function recordManagedHandoffSentinelOutcomeRowSync(
   db: EngineConnection,
   input: ManagedHandoffSentinelOutcome,
@@ -333,7 +325,6 @@ export function recordManagedHandoffSentinelOutcomeRowSync(
   ) {
     return refused();
   }
-  // The child already attempted publication. An absent notice may have been consumed.
   if (input.completedStatus && !current) {
     return { kind: "unchanged", sentinel: null };
   }
@@ -430,7 +421,6 @@ export function writeUpdateInstallReceiptRowSync(
   return { version: 1, payload, revision };
 }
 
-/** The conditional write owns comparison; null requires an absent current row. */
 export function writeRestartSentinelRowIfRevisionSync(
   db: EngineConnection,
   rawPayload: RestartSentinelPayload,
@@ -487,8 +477,6 @@ export function deleteRestartSentinelRowSync(
     .where("sentinel_key", "=", RESTART_SENTINEL_KEY)
     .where("updated_at_ms", "=", expectedRevision);
   if (executeSqliteQuerySync(db, query).numAffectedRows !== 1n) {
-    // The outer write transaction owns both rows; fail closed so its rollback
-    // cannot leave a floor for a current row this call did not consume.
     throw new Error("Restart sentinel changed during guarded delete");
   }
   return true;

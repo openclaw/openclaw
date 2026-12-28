@@ -1,6 +1,6 @@
-/** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { withPluginExecCall } from "../agents/plugin-session-exec.js";
 import { captureToolReadReceipt, withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -12,7 +12,8 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
-import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
+import { markPluginToolRefusedBeforeEntry } from "./plugin-instance-error.js";
+import { capturePluginToolInvocation } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
@@ -44,7 +45,6 @@ function formatPluginToolFactoryTiming(timing: PluginToolFactoryTiming): string 
   ].join(" ");
 }
 
-/** Callback availability is captured once; missing records must never become a fallback after removal. */
 export function bindPluginToolCallbacks(
   entry: PluginToolRegistration,
   registry: PluginRegistry,
@@ -54,23 +54,27 @@ export function bindPluginToolCallbacks(
   runId?: string,
   readActions?: readonly string[],
 ): AnyAgentTool {
-  const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
-  const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
-  const invoke = <T>(run: () => T): T => {
-    if (!authority?.()) {
-      throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);
-    }
-    assertInvocationCurrent?.();
-    const result = run();
-    if (assertInvocationCurrent && isPromiseLike(result)) {
-      return Promise.resolve(result).then((value) => {
-        assertInvocationCurrent();
-        return value;
-      }) as T; // SAFETY: Only promise-like callback results enter this branch; the resolved value is unchanged.
-    }
-    assertInvocationCurrent?.();
-    return result;
-  };
+  const invokeGuarded = capturePluginToolInvocation(registry, entry.pluginId, () => {
+    throw markPluginToolRefusedBeforeEntry(
+      new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`),
+      toolName,
+    );
+  });
+  // Read while the plugin is admitted; a refused instance cannot serve a getter-backed name.
+  const toolName = tool.name;
+  const invoke = <T>(run: () => T): T =>
+    invokeGuarded(() => {
+      assertInvocationCurrent?.();
+      const result = run();
+      if (assertInvocationCurrent && isPromiseLike(result)) {
+        return Promise.resolve(result).then((value) => {
+          assertInvocationCurrent();
+          return value;
+        }) as T; // SAFETY: Only promise-like callback results enter this branch; the resolved value is unchanged.
+      }
+      assertInvocationCurrent?.();
+      return result;
+    });
   const verifyRead = readActions?.length ? entry.verifyRead : undefined;
   const executor = verifyRead ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
@@ -89,7 +93,6 @@ export function bindPluginToolCallbacks(
     if (pending) {
       await racePromiseWithAbortSignal(pending, signal);
     }
-    // Cancellation retains this context after the instance call has settled.
     const result = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
       () =>
@@ -98,7 +101,10 @@ export function bindPluginToolCallbacks(
             executor
               ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
-          return signal ? runWithTrackedCancellation(signal, execute) : execute();
+          const dispatch = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          return entry.contextVersion === 2 && entry.workspaceAccess === "execute"
+            ? withPluginExecCall(assertInvocationCurrent ?? entry, signal, dispatch)
+            : dispatch();
         }),
       registry,
     );
@@ -118,7 +124,6 @@ export function bindPluginToolCallbacks(
       ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
       : {}),
   };
-  // A shadow preserves frozen factory objects and caller-defined fixed properties without violating Proxy invariants.
   const wrapped = new Proxy<AnyAgentTool>(Object.create(Object.getPrototypeOf(tool)), {
     get(target, key, receiver) {
       if (Object.hasOwn(target, key)) {
@@ -208,8 +213,6 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resolved = entry.factory(ctx);
       } catch (err) {
         failed = true;
-        // Only the config producer can confirm its diagnostic was emitted;
-        // unlogged or wrapped tagged errors still need this resolver's report.
         if (!(isInvalidConfigError(err) && err.diagnosticEmitted)) {
           logError(`plugin tool failed (${entry.pluginId}): ${formatErrorMessage(err)}`);
         }

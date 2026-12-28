@@ -38,7 +38,6 @@ export function inferSignalStatus(signal: FailoverSignal): number | undefined {
   const message = stripErrorPrefix(signal.message?.trim() ?? "");
   return extractLeadingHttpStatus(message)?.code ?? extractProviderWrappedHttpStatus(message)?.code;
 }
-/** A refused socket never reached the provider. An HTTP rejection must still fail over. */
 export function isRefusedProviderRoute(
   reason: FailoverReason | null | undefined,
   signal?: FailoverSignal,
@@ -72,9 +71,6 @@ export function isUnclassifiedNoBodyHttpSignal(signal: FailoverSignal): boolean 
   return !message || isExplicitNoBodyHttpMessage(message, status);
 }
 type PaymentRequiredFailoverReason = Extract<FailoverReason, "billing" | "rate_limit">;
-// Provider SDKs often keep semantic error fields outside Error.message.
-// These bounded candidates feed classification only; user-facing copy still
-// comes from the normal sanitized formatter path.
 const BILLING_402_HINTS = [
   "insufficient credits",
   "insufficient quota",
@@ -281,13 +277,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     if (message && isAuthPermanentErrorMessage(message)) {
       return toReasonClassification("auth_permanent");
     }
-    // Provider-owned billing classifications on ambiguous 401/403 responses
-    // take precedence over generic auth.
     if (messageReason === "billing") {
       return toReasonClassification("billing");
     }
-    // Auth edges can wrap an upstream 5xx/429 or concurrency overload inside
-    // HTTP 401/403; treat it as transient rather than poisoning the credential.
     const wrappedTransientReason =
       classifyAuthWrappedTransientReason(message) ??
       opts?.details?.reduce<FailoverReason | null>(
@@ -304,7 +296,6 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageReason === "timeout" ? messageClassification : toReasonClassification("timeout");
   }
   if (status === 410) {
-    // Generic 410/no-body responses behave like transport failures, not session expiry.
     if (
       PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
       messageReason === "model_not_found" ||
@@ -314,7 +305,6 @@ export function classifyFailoverClassificationFromHttpStatus(
     }
     return toReasonClassification("timeout");
   }
-  // Context payloads can use 5xx; preserve the compaction decision before generic status mapping.
   if (messageClassification?.kind === "context_overflow") {
     return messageClassification;
   }
@@ -330,7 +320,6 @@ export function classifyFailoverClassificationFromHttpStatus(
       : toReasonClassification("overloaded");
   }
   if (status === 499 || (status >= 500 && status < 600)) {
-    // Gateways can wrap a deterministic request rejection in a 5xx response.
     if (
       messageReason === "overloaded" ||
       messageReason === "server_error" ||
@@ -346,16 +335,12 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageReason === reason ? messageClassification : toReasonClassification(reason);
   }
   if (status === 400 || status === 422) {
-    // 400/422 are ambiguous: inspect the payload first so provider-specific
-    // rate limits, auth failures, model-not-found errors, and billing signals
-    // are not collapsed into generic "format" failures.
     if (
       messageClassification &&
       (messageReason !== "server_error" || opts?.preserveProviderSignalClassification)
     ) {
       return messageClassification;
     }
-    // An empty or fully redacted body cannot establish request-format semantics.
     const diagnostic = stripErrorPrefix(message?.trim() ?? "");
     const body = extractLeadingHttpStatus(diagnostic)?.rest ?? diagnostic;
     if (
@@ -364,13 +349,10 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return null;
     }
-    // Other unclassified bodies retain the provider's request-format rejection.
     return toReasonClassification("format");
   }
   return null;
 }
-// Cross-provider and host-authored structured codes classify in core; provider-native
-// mappings belong to provider hooks.
 const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
   ["OPENAI_ACCESS_PROGRAM_UNAVAILABLE", "format"],
   ["UNKNOWN_PARAMETER", "format"],
@@ -409,8 +391,12 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
 ]);
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
+  if (requestBodyTooLarge && normalized === "invalid_request_error") {
+    return null;
+  }
   return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
@@ -450,11 +436,6 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
     (/\bthinking\b/i.test(raw) && THINKING_SIGNATURE_ERROR_RE.test(raw))
   );
 }
-// shared model runtime providers throw `Error("An unknown error occurred")` provider-agnostically
-// (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
-// stream ends with stopReason === "aborted" | "error" without specific info. Treat
-// it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }
@@ -462,8 +443,6 @@ export function isExactUnknownNoDetailsError(raw: string): boolean {
   return normalizeOptionalLowercaseString(raw) === "unknown error (no error details in response)";
 }
 export function isClaudeCliAuthError(raw: string, provider?: string): boolean {
-  // These upstream phrases overlap generic session/auth wording. Provider identity
-  // must come from runner metadata so other CLIs cannot inherit Claude policy.
   if (normalizeOptionalLowercaseString(provider) !== "claude-cli") {
     return false;
   }

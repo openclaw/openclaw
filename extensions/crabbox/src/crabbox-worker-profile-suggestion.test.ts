@@ -55,7 +55,7 @@ it.each([coordinatorConfig, directConfig("explicit")])("suggests Linux: %j", asy
 });
 
 it.each([
-  [null, []], // Missing CLI: reject before executing any command.
+  [null, []],
   [{ ...coordinatorConfig, providerSelected: false }, ["linux"]],
   [{ ...coordinatorConfig, brokerAuth: "missing" }, ["linux"]],
   [directConfig("defaults_only"), ["linux"]],

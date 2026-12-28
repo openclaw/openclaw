@@ -113,7 +113,6 @@ describeControlUiE2e("catalog-backed plugin removal", () => {
       packageName,
     });
     const connects = (await gateway.getRequests("connect")).length;
-    // Leave the admitting page before the Gateway returns: its local row messages no longer own the receipt.
     await page
       .locator(".sidebar-customize")
       .getByRole("link", { name: "Skills", exact: true })

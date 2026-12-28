@@ -309,7 +309,6 @@ function BoardAutomationLink(props: {
   onNavigate?: (event: MouseEvent) => void;
 }) {
   let link!: HTMLAnchorElement;
-  // Navigation admission must precede native listeners and the browser's default action.
   onSettled(() => listen(link, "click", (event) => props.onNavigate?.(event)));
   return (
     <a

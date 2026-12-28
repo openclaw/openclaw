@@ -11,7 +11,6 @@ import {
   validateSystemAgentPluginInstallSpec,
 } from "./plugin-install-spec.js";
 
-/** Adapt the shared installer to the host's source and capability proposals. */
 export async function executeSystemAgentPluginInstall(
   operation: Extract<SystemAgentOperation, { kind: "plugin-install" }>,
   runtime: RuntimeEnv,
@@ -43,9 +42,6 @@ export async function executeSystemAgentPluginInstall(
               warn: (message) => runtime.log(message),
               terminalLinks: false,
             },
-            // A retry approves these declarations for this plugin, not whichever
-            // capabilities a moving Git branch happens to return next. The source
-            // approval trusts its publisher; it is not an exact-byte approval.
             requireCapabilityConsent: Boolean(operation.capabilityReview),
             onCapabilityConsent: async (review) =>
               operation.capabilityReview?.pluginId === review.pluginId &&

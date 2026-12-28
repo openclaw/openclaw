@@ -378,7 +378,6 @@ describe("resolvePluginSkillRoots", () => {
       for (const name of blocked) {
         await fs.writeFile(path.join(f.m, name), "occupied");
       }
-      // Unrelated links fill the generated scan window while both direct candidates still fit.
       for (const name of ["0-extra", "1-extra", "2-extra"]) {
         await write(path.join(f.o, "skills", name), "---\ndescription: Extra\n---\n");
       }

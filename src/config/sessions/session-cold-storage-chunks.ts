@@ -28,7 +28,6 @@ const chunkMetadataColumns = [
   "archive_bytes",
 ] as const;
 
-/** Fixed field order binds the parent identity to every ordered chunk and its restore bounds. */
 export function hashSessionColdChunks(chunks: readonly SessionColdChunkMetadata[]): string {
   return createHash("sha256")
     .update(
@@ -85,7 +84,6 @@ export function readSessionColdChunks(
   return chunks;
 }
 
-/** The caller verifies the parent manifest once, then reads only selected immutable chunks. */
 export function readVerifiedSessionColdChunk(
   database: EngineConnection,
   storePath: string,
@@ -121,7 +119,6 @@ export function readVerifiedSessionColdChunk(
   };
 }
 
-/** Verify the parent manifest and each compressed payload before restoration admission. */
 export function* readVerifiedSessionColdChunks(
   database: EngineConnection,
   storePath: string,
@@ -143,7 +140,6 @@ export function* readVerifiedSessionColdChunks(
   }
 }
 
-/** Only one decompressed chunk and one parsed record are retained during restoration. */
 export function* iterateSessionColdRecords(
   database: EngineConnection,
   storePath: string,

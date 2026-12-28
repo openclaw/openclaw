@@ -1,13 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type WidgetInspection =
+type WidgetInspection =
   | { kind: "hover"; rect?: DOMRect }
   | { kind: "pick"; rect: DOMRect; label: string; frame: HTMLIFrameElement }
   | { kind: "cancel" };
 
 export type WidgetInspectionListener = (event: WidgetInspection) => void;
 
-/** Translate the opaque widget's viewport to CSS pixels in the admitted host frame. */
 function readWidgetInspection(
   data: Record<string, unknown>,
   frame: HTMLIFrameElement,
@@ -71,13 +70,11 @@ export function widgetInspectionAnchor(frame: HTMLIFrameElement, rect: DOMRect):
   );
 }
 
-/** The current Canvas owner admits this private port and retires it with the frame. */
 export function createWidgetInspection() {
   let ready = false;
   let sequence = 0;
   let active: { id: number; receive: WidgetInspectionListener; port: MessagePort } | undefined;
   const setMode = (port: MessagePort, inspection: number) => {
-    // MessagePort is paired with this wrapper instance, not a Window target.
     port.postMessage({ type: "openclaw:widget-inspect-mode", inspection });
   };
   function stop() {

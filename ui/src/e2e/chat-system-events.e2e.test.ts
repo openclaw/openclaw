@@ -40,7 +40,7 @@ function fallback(id: string, restored = false) {
   };
 }
 const events = [
-  recovery("recovery-1", "Gateway restarted. The conversation has been restored."),
+  recovery("recovery-1", "A connection was interrupted."),
   fallback("fallback-1"),
   recovery("delivery-1", warningText),
   recovery("recovery-2", connectedText),
@@ -115,6 +115,71 @@ const serverNoticeScenarios = [
 ];
 
 suite.define(() => {
+  it("opens a saved helper update without sending or repeating the task", async () => {
+    const child = "agent:main:subagent:sample-result";
+    const parent = "agent:main:main";
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parent,
+        sessions: [
+          {
+            key: parent,
+            sessionId: "report",
+            kind: "direct",
+            label: "Film edit",
+            childSessions: [child],
+            updatedAt: timestamp,
+          },
+          {
+            key: child,
+            sessionId: "plates",
+            kind: "direct",
+            label: "Motion clips",
+            parentSessionKey: parent,
+            spawnedBy: parent,
+            updatedAt: timestamp,
+          },
+        ],
+        sessionTranscripts: {
+          [child]: {
+            messages: [message("assistant", "All seven clips are ready.", "task-answer")],
+          },
+        },
+        historyMessages: [
+          message("user", "Prepare the clips for the edit.", "task-prompt"),
+          {
+            ...serverNotice("subagent-completion-notice", "Task update saved.", "helper-result"),
+            details: { runId: "saved-result", waiting: false, childSessionKey: child },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Prepare the clips for the edit.", { exact: true }).waitFor();
+      await thread.getByText("Task update saved.", { exact: true }).waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.getByRole("button", { name: "View update" }).waitFor();
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `helper-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      expect(await thread.textContent()).not.toMatch(
+        /Produce seven|sign in to the AI service|Work only/,
+      );
+      await page.reload();
+      await thread.getByRole("button", { name: "View update" }).click({ timeout: 5000 });
+      await expect.poll(() => page.url(), { timeout: 8000 }).toContain("sample-result");
+      await page
+        .getByText("All seven clips are ready.", { exact: true })
+        .waitFor({ timeout: 8000 });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it.each([false, true])(
     "appends events without losing disclosure state (grouped=%s)",
     async (grouped) => {
@@ -236,7 +301,7 @@ suite.define(() => {
     });
   });
 
-  it("shows server notices in SYSTEM rows, including types without their own renderer", async () => {
+  it("shows failures separately from quiet notices and keeps unknown notices visible", async () => {
     const prompt = {
       ...history[0]!,
       __openclaw: {
@@ -247,22 +312,24 @@ suite.define(() => {
       },
     };
     type Notices = Array<ReturnType<typeof serverNotice>>;
-    // Each transcript needs its own page: a reload restores the mock Gateway's first history.
     const withNotices = (
       notices: Notices,
       run: (thread: Locator, last: Locator, page: Page) => Promise<void>,
     ) =>
-      suite.withPage(pageOptions, async ({ page }) => {
-        await installMockGateway(page, {
-          historyMessages: [prompt, history.at(-1)!, ...notices],
-          presenceUsers: [{ ...viewer, self: true }],
-        });
-        await page.goto(suite.server.baseUrl + "chat");
-        const thread = page.locator(".chat-thread");
-        const last = thread.getByText(notices.at(-1)!.content, { exact: true });
-        await last.waitFor();
-        await run(thread, last, page);
-      });
+      suite.withPage(
+        { ...pageOptions, viewport: { ...pageOptions.viewport, height: 1400 } },
+        async ({ page }) => {
+          await installMockGateway(page, {
+            historyMessages: [prompt, history.at(-1)!, ...notices],
+            presenceUsers: [{ ...viewer, self: true }],
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-thread");
+          const last = thread.locator(".chat-notice, .chat-run-failure").last();
+          await last.waitFor();
+          await run(thread, last, page);
+        },
+      );
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       for (const scenario of serverNoticeScenarios) {
         await withNotices(scenario.notices, async (thread, last, page) => {
@@ -283,14 +350,38 @@ suite.define(() => {
       }
     }
     const notices = serverNoticeScenarios.flatMap((scenario) => scenario.notices);
+    notices.push(
+      serverNotice(
+        "cloud-workspace-history-note",
+        'These files exceed the 64 MiB limit and stayed in the sandbox.\n\n- "clips/video.mp4"\n- "mix \\"B\\".wav"\n- "draft/video.mp4"\n- "music/intro.wav"',
+        "skipped-files",
+      ),
+    );
     await withNotices(notices, async (thread) => {
-      const rows = thread.locator(".chat-notice");
-      await expect.poll(() => rows.count()).toBe(notices.length);
-      expect(await rows.locator(".chat-divider__title").allTextContents()).toEqual(
-        notices.map(() => "System"),
+      const failures = thread.locator("openclaw-chat-run-failure-notice");
+      await thread.getByText("Task update saved.", { exact: true }).waitFor();
+      await thread.getByText("A task needs your input.", { exact: true }).waitFor();
+      expect(await thread.textContent()).not.toContain("Fix the parser");
+      expect(await thread.getByRole("button", { name: "View update" }).count()).toBe(0);
+      await failures.getByText("Some files were too large to save", { exact: true }).waitFor();
+      await expect.poll(() => failures.count()).toBe(4);
+      expect(await failures.locator("button").count()).toBe(0);
+      const files = failures.getByLabel("Some files were too large to save");
+      expect(await files.isVisible()).toBe(false);
+      await failures.locator("summary", { hasText: "Show details" }).press("Enter");
+      await expect.poll(() => files.isVisible()).toBe(true);
+      expect(await files.textContent()).toBe(
+        'clips/video.mp4\nmix "B".wav\ndraft/video.mp4\nintro.wav',
       );
-      const bodies = await rows.locator(".chat-notice__body").allTextContents();
-      expect(bodies.map((body) => body.trim())).toEqual(notices.map((entry) => entry.content));
+      const text = await thread.textContent();
+      expect(text).toContain("needs your input");
+      expect(text).toContain("Send the missing images again.");
+      expect(text).toContain("Open the helper’s chat in Codex");
+      expect(text).toContain("Ask an admin to restore it");
+      expect(text).toContain("switched back to the previous model");
+      expect(text).toContain("The nightly export finished with 2 warnings.");
+      expect(text).not.toMatch(/System note:|Tell the user|child session key|turn-synthetic/u);
+      expect(await thread.locator(".chat-notice .chat-divider__title").count()).toBe(0);
       expect(await thread.locator(".chat-group.other").count()).toBe(0);
     });
   });
@@ -361,12 +452,12 @@ suite.define(() => {
         .locator(".chat-system-events__body > [data-chat-row-key]")
         .allTextContents();
       expect(contents.map((text) => text.replace(/\s+/gu, " ").trim())).toEqual([
-        "System · Gateway restartedGateway restarted. The conversation has been restored.",
+        "A connection was interrupted.",
         "Model fallback: Primary → BackupReason: capacity",
-        "System · Gateway restarted" + warningText,
-        "System · Gateway restartedThe workspace connection is available again.",
+        warningText,
+        "The workspace connection is available again.",
         "Returned to selected model: Backup → Primary",
-        "System · Gateway restartedRecovery checks finished. Your conversation is ready.",
+        "Recovery checks finished. Your conversation is ready.",
       ]);
       await summary.focus();
       await page.keyboard.press("Space");

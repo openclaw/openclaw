@@ -1,4 +1,3 @@
-// Preserve the same package/Git entry fixture and its external service boundaries.
 import "./update-command-execution.test-support.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";

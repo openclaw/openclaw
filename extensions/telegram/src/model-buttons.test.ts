@@ -76,7 +76,6 @@ describe("model buttons", () => {
         modelNames: model === longLabel ? undefined : new Map([[`test/${model}`, longLabel]]),
       });
       expect(result[0]?.[0]?.text, model).toBe(`…${"b".repeat(36)}`);
-      expect(result[0]?.[0]?.text.length, model).toBeLessThanOrEqual(38);
       expect(result[1]?.[0]?.text, model).toBe(untruncated);
     }
   });

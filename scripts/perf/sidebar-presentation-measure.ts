@@ -1,49 +1,3 @@
-/**
- * --surge runs a rate-paced synthetic session event mix at 470 logical events/s,
- * with eight live child sessions, their parents, and list subscribers polling at 10 Hz.
- * Use --sessions 15000 --page-size 100 --clients 6 --operations 4700.
- * --surge-detail instruments present/child/select/freeze/share using the churn probe;
- * run separately from uninstrumented timing and allocation. This uses real prepared
- * event and list owners and loopback WebSockets, without a Gateway process or model.
- * --entry-surge uses four physical agent stores and replaces 40% of logical events
- * with committed metadata changes. The mix is synthetic.
- * --transcript-surge adds durable transcript appends, including entry touches.
- * --refresh-counts counts row work separately from CPU and allocation runs.
- * --compare-replay <baseline.decoded.json> compares every decoded reply/event in order.
- *
- * Default: warm sessions.list owner benchmark with persisted synthetic rows and
- * recipient policy. No socket, model, or end-to-end Gateway latency claim.
- * Optional projection backfill remains enabled throughout, including warmup.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sidebar-presentation-measure.ts \
- *   --state-dir .local/sidebar/run-1 --output .local/sidebar/run-1.json
- * Add --owner-file <baseline/session-row-presentation.ts> to substitute only that
- * owner at load time. Repeat --source-file <saved/session-utils-display.ts> (original
- * basename required) to substitute additional Gateway/agent owners; sourceHashes records each.
- * --background-processes 50 seeds live registry records across the selected page,
- * split between canonical-key and sessionId scope matching, including agentless records.
- * Alternate baseline/candidate runs (at least five pairs),
- * with matched A/A controls before timing claims. Each run needs a fresh state dir.
- * Use separate --allocations runs for sampled bytes including collected objects;
- * use separate --trace-gc-nvp runs with --gc-log <redirected stdout> for promotion.
- * --max-presentation-bytes-per-call <bytes> adds an opt-in allocation regression budget
- * (requires --allocations). For scratch-fact packing, use 310000 with the default
- * 10k sessions / 100-row pages, 66 clients and 3000 operations; never a timing gate.
- * Timing and GC gates use untraced, unsampled runs. Defaults: 10k rows, 10 clients,
- * two identities, 100-row pages, 1,000 warm reads. --sessions 10 --operations 10
- * is a setup smoke. The clients are in-process recipients, not live sockets.
- * <output>.wire.json captures packed bytes with fixture profile IDs, avatar versions, and snapshotAt
- * normalized; packedGolden compares those bytes across revisions and preserves field order.
- * --page-size 200 --churn replaces one visible row before each measured read;
- * measures full-page packing under writes. Call latency excludes the write;
- * CPU/allocation include it. Use identical churn on both revisions.
- * --repeats N reuses fixture setup, writing <output>.<1-based repeat>.json.
- * --row-mode compact|full measures recipient diagnostics; --sandbox-required
- * selects a role that cannot read the fixture's unsandboxed host workspace.
- * With --barrier-dir <fresh directory> --side base|fix, publish <side>.ready
- * after warmup and wait for <repeat>.<side>.go before each measured repeat.
- * A controller can alternate the two prepared processes without overlapping measured reads.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -442,7 +396,6 @@ if (server) {
     receiver.on("message", (bytes) => {
       const frame = JSON.parse(rawDataToString(bytes));
       if (decodedFrames) {
-        // Compare decoded page rows, independent of the transport's shared field table.
         let decoded = JSON.stringify(
           frame.type === "res"
             ? expandSessionRowFacts(frame.payload.sessions, frame.payload.sharedFacts)
@@ -669,7 +622,6 @@ try {
     if (result.rowsRevision !== undefined) {
       revisions[slot] = result.rowsRevision;
     }
-    // The surge also delivers encoded responses over loopback WebSockets.
     const frame = serializeGatewayFrame({ type: "res", id: "sidebar", ok: true, payload: result });
     sockets[slot]?.send(frame.toString());
     listCalls++;
@@ -681,8 +633,6 @@ try {
   for (let index = 0; index < warmCalls; index++) {
     await list(index);
   }
-  // Only selected rows are materialized. Let their optional empty-transcript
-  // backfill acknowledge null before recording the stable warm response.
   const selectedPage = await list(0, false);
   const pendingBackfill = new Set(selectedPage.sessions.map((row) => row.key));
   if (values.surge) {
@@ -692,7 +642,6 @@ try {
   }
   const backfillDeadline = Date.now() + 120_000;
   while (pendingBackfill.size) {
-    // Keep admitting the live page while optional transcript facts settle.
     await list(0);
     for (const key of pendingBackfill) {
       const assistant = projection.capture({ agentId: parseAgentSessionKey(key)!.agentId, key })
@@ -767,8 +716,6 @@ try {
     const repeatOutput = repeats === 1 ? output : `${output}.${repeat}.json`;
     const profilePath = `${repeatOutput}.heapprofile`;
     global.gc();
-    // A process may wait while its peer prepares; restore the same warm workload
-    // immediately before sampling instead of measuring V8's idle heap shrinkage.
     if (values["transcript-surge"] && repeat > 1) {
       for (let index = 0; index < clients; index++) {
         await list(index, false);
@@ -816,7 +763,6 @@ try {
       }
     }
     if (values["refresh-counts"] || values["compare-replay"]) {
-      // Warm replies use the same sockets; drain them before arming the comparison.
       await Promise.all(
         sockets.map((socket, index) => {
           const pong = once(receivers[index]!, "ping");
@@ -843,8 +789,6 @@ try {
     start = performance.now();
     for (let index = 0; index < operations; index++) {
       if (values.surge) {
-        // Synthetic mix: 60% chat deltas, 20% activity, 10% model, 10% child run updates.
-        // Eight live children plus their parents exercise sixteen active sessions.
         fixtureNow =
           1_800_000_000_000 + Math.floor((((repeat - 1) * operations + index) * 1000) / 470);
         const mutationAt = performance.now();
@@ -890,8 +834,6 @@ try {
           );
           assert(result.messages[0]?.appended);
           if (eventKind === "touch") {
-            // The worker stamps atomic activity with wall time. Commit a separate timestamp
-            // receipt so the replay can compare that field as part of the published row.
             replaceSessionEntrySync(target, {
               ...projection!.capture({ key, agentId })!.storedEntry!,
               updatedAt: fixtureNow,
@@ -955,7 +897,6 @@ try {
             eventFrames++;
           }
         });
-        // Subscribers request the current page every 100 ms; events are not reordered.
         if (index % 47 === 0) {
           if (values["refresh-counts"]) {
             refreshPhase = { kind: "sidebar" };
@@ -1136,8 +1077,6 @@ try {
         assert.equal(digest, golden[index], "warm recipient facts changed without a publication");
       }
       if (values.churn || values.surge) {
-        // Replacing the row changes snapshotAt and can regroup shared facts even after
-        // its label is restored. Compare these exact normalized bytes across revisions.
         churnPackedGolden.push(packedDigest(result));
       } else {
         assert.equal(packedDigest(result), packedGolden[index], "warm packed wire bytes changed");

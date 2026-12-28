@@ -22,7 +22,7 @@ import {
 import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { AVATAR_MAX_BYTES, isSupportedLocalAvatarExtension } from "../shared/avatar-policy.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
-import { TEMPLATE_BOOTSTRAP_FILE_NAMES } from "./manifest-contract.js";
+import { TEMPLATE_BOOTSTRAP_FILE_NAMES, TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import { buildTemplateProject, extractBuiltTemplateArtifact } from "./project-build.js";
 import { TemplateProjectError } from "./project.js";
 import { parseTemplateMarkdown } from "./reader.js";
@@ -36,10 +36,8 @@ import { parseTemplateManifest, type TemplateManifest } from "./schema.js";
 export const MAX_TEMPLATE_DRAFT_BYTES = 1_000_000;
 const DRAFT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-/** ClawHub reads a package's listing icon only from `assets/icon.png`, as a PNG of at most 512 KiB. */
 const TEMPLATE_ICON_MAX_BYTES = 512 * 1024;
 const TEMPLATE_ICON_SIDES = [512, 384, 256, 192, 128];
-/** Where Add writes the packaged avatar in the new agent's workspace. */
 const TEMPLATE_AVATAR_WORKSPACE_PATH = "avatars/avatar.png";
 const TEMPLATE_AVATAR_ITEM_ID = `file:${PORTABLE_PLUGIN_ICON_PATH}`;
 const RASTER_AVATAR_FORMATS: Record<string, string> = {
@@ -61,7 +59,6 @@ export function templateDraftRelativePath(draftId: string): string {
   return `.openclaw/template-drafts/${draftId}.json`;
 }
 
-/** The agent edits a private proposal. No source workspace files are copied. */
 export async function createTemplateDraft(workspaceDir: string, assertCurrent?: () => void) {
   const draftId = randomUUID();
   const relativePath = templateDraftRelativePath(draftId);
@@ -136,7 +133,7 @@ function parseProposal(content: string): TemplateDraftDocument {
       "The draft must contain a name, semantic version, scope, CLAW.md manifest, and text files. An avatar, when present, must be a workspace-relative image path.",
     );
   }
-  if (Object.values(value.scope).some((item) => !item.trim())) {
+  if (value.scope && Object.values(value.scope).some((item) => !item.trim())) {
     throw new TemplateProjectError(
       "incomplete_draft",
       "Describe the input, job, output, and authority boundary before reviewing.",
@@ -145,10 +142,6 @@ function parseProposal(content: string): TemplateDraftDocument {
   return value;
 }
 
-/**
- * Read the one image a draft may name and re-encode it as the package icon.
- * Only decoded pixels are published, so the workspace file's metadata stays private.
- */
 async function readDraftAvatarIcon(workspaceDir: string, path: string): Promise<Buffer> {
   const invalid = (problem: string) =>
     new TemplateProjectError(
@@ -191,8 +184,6 @@ async function readDraftAvatarIcon(workspaceDir: string, path: string): Promise<
       throw invalid("is not a self-contained SVG image.");
     }
     try {
-      // Accepted edge: a pathological SVG rasterizes on the Gateway thread. The file is the
-      // administrator's own bounded workspace avatar, and a slow review is visible and recoverable.
       const { Resvg } = await import("@resvg/resvg-js");
       const font = { loadSystemFonts: false };
       const { width, height } = new Resvg(svg, { font });
@@ -247,7 +238,6 @@ function packageReviewId(kind: "skill" | "plugin", pkg: TemplateManifest["skills
     : `package:${kind}:clawhub:${pkg.ref}`;
 }
 
-/** Build a disposable, immutable publication snapshot from authored text and one optional avatar. */
 export async function prepareTemplateDraft(params: {
   workspaceDir: string;
   draftId: string;
@@ -283,7 +273,6 @@ export async function prepareTemplateDraft(params: {
     }
   }
   if (authored.avatar !== undefined) {
-    // Without this, the manifest's own avatar would be replaced silently.
     if (draftManifest.agent.identity?.avatar) {
       throw new TemplateProjectError(
         "invalid_draft_avatar",
@@ -337,10 +326,8 @@ export async function prepareTemplateDraft(params: {
     );
   }
   const draftName = choices?.name ?? authored.name;
-  // Only the slug-derived default is title-cased; a CLAW.md agent name is the author's text.
   const displayName =
     choices?.displayName?.trim() || draftManifest.agent.name || titleCaseTemplateName(draftName);
-  // New drafts start with `description: ""`; that must not erase the CLAW.md description.
   const description = (
     choices?.description ??
     (authored.description || draftManifest.agent.description) ??
@@ -372,8 +359,6 @@ export async function prepareTemplateDraft(params: {
   draftManifest.automations = draftManifest.automations.filter(
     (job) => !excluded.has(`cron:${job.id}`),
   );
-  // One reviewed image is both the ClawHub listing icon and the new agent's avatar, so
-  // excluding it removes the file and both manifest references together.
   const icon =
     authored.avatar !== undefined && !excluded.has(TEMPLATE_AVATAR_ITEM_ID)
       ? await readDraftAvatarIcon(params.workspaceDir, authored.avatar)
@@ -413,12 +398,14 @@ export async function prepareTemplateDraft(params: {
     files: selectedFiles,
   };
   const name = `@${params.publisher}/${proposal.name}`;
-  const manifest = `${proposal.manifest.trimEnd()}\n\n## Portable workflow\n\n${Object.entries(
-    proposal.scope,
-  )
-    .map(([key, value]) => `### ${key.charAt(0).toUpperCase()}${key.slice(1)}\n\n${value.trim()}`)
-    .join("\n\n")}\n`;
-  const files: Array<{ path: string; content: string | Buffer }> = [
+  const manifest = proposal.scope
+    ? `${proposal.manifest.trimEnd()}\n\n## Portable workflow\n\n${Object.entries(proposal.scope)
+        .map(
+          ([key, value]) => `### ${key.charAt(0).toUpperCase()}${key.slice(1)}\n\n${value.trim()}`,
+        )
+        .join("\n\n")}\n`
+    : proposal.manifest;
+  const files: Array<{ path: string; content: string | Buffer; executable?: true }> = [
     {
       path: "package.json",
       content: `${JSON.stringify({ name, version: proposal.version, openclaw: { template: "CLAW.md" } }, null, 2)}\n`,
@@ -452,16 +439,21 @@ export async function prepareTemplateDraft(params: {
     await mkdir(project, { mode: 0o700 });
     const root = await fsSafeRoot(project);
     for (const file of files) {
-      await root.create(file.path, file.content, { mkdir: true, mode: 0o600 });
+      await root.create(file.path, file.content, {
+        mkdir: true,
+        mode: file.executable ? 0o700 : 0o600,
+      });
     }
-    const built = await buildTemplateProject(project, staging.path("template.tgz"));
+    const built = await buildTemplateProject(project, staging.path("template.tgz"), "clawhub");
     await using extracted = await extractBuiltTemplateArtifact(built.artifact);
     const archiveRoot = await fsSafeRoot(extracted.packageRoot);
     const workspaceFiles = [
       ...Object.entries(draftManifest.workspace.bootstrapFiles).flatMap(([path, entry]) =>
         entry ? [{ path, source: entry.source }] : [],
       ),
-      ...draftManifest.workspace.files,
+      ...draftManifest.workspace.files.filter(
+        (file) => !built.files.includes(TEMPLATE_SCRIPTS + "/" + file.path),
+      ),
     ];
     const publishedFiles: TemplatesDraftsReviewResult["files"] = [];
     for (const path of built.files) {
@@ -472,7 +464,6 @@ export async function prepareTemplateDraft(params: {
         workspacePaths.push(path);
       }
       const mapped = workspacePaths.length ? { workspacePaths } : {};
-      // The icon is the archive's only binary file; the review shows it through iconUrl.
       if (icon && path === PORTABLE_PLUGIN_ICON_PATH) {
         publishedFiles.push({ path, ...mapped });
         continue;
@@ -482,7 +473,9 @@ export async function prepareTemplateDraft(params: {
         symlinks: "reject",
         hardlinks: "reject",
       });
-      const content = new TextDecoder("utf-8", { fatal: true }).decode(read.buffer);
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        read.buffer,
+      );
       assertPortableContent(path, content);
       publishedFiles.push({ path, content, ...mapped });
     }
@@ -490,6 +483,7 @@ export async function prepareTemplateDraft(params: {
       name,
       version: proposal.version,
       scope: proposal.scope,
+      skippedBinaryFiles: proposal.skippedBinaryFiles,
       description,
       displayName,
       items,

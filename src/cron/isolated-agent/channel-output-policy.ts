@@ -1,4 +1,3 @@
-/** Reads channel plugin output/threading policy for isolated cron delivery. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 
@@ -8,7 +7,6 @@ const channelPluginRuntimeLoader = createLazyImportLoader<ChannelPluginRuntime>(
   () => import("../../channels/plugins/index.js"),
 );
 
-/** Resolves channel-specific cron output preferences from loaded channel plugins. */
 export async function resolveCronChannelOutputPolicy(
   channel: string | undefined,
   opts?: { deliveryRequested?: boolean },
@@ -26,7 +24,6 @@ export async function resolveCronChannelOutputPolicy(
   };
 }
 
-/** Resolves the provider-specific current-thread target for a delivery address. */
 export async function resolveCurrentChannelTarget(params: {
   channel?: string;
   to?: string;

@@ -4,7 +4,6 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-// Whatsapp tests cover agent tools login plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
 import { registerWhatsAppLoginTool } from "./agent-tools-login.js";
@@ -70,7 +69,8 @@ describe("createWhatsAppLoginTool", () => {
         ).rejects.toMatchObject({
           name: "ToolAuthorizationError",
           status: 403,
-          message: expect.stringContaining("It needs the Gateway owner's authority"),
+          message:
+            "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to run it. Do not retry whatsapp_login.",
         });
       }
       expect(startWebLoginWithQrMock).not.toHaveBeenCalled();
@@ -132,8 +132,6 @@ describe("createWhatsAppLoginTool", () => {
       .properties.currentQrDataUrl?.pattern;
 
     expect(pattern).toBe("^data:image/png;base64,.+$");
-    expect(pattern?.startsWith("^")).toBe(true);
-    expect(pattern?.endsWith("$")).toBe(true);
 
     const expression = new RegExp(pattern ?? "");
     expect(expression.test("data:image/png;base64,YQ==")).toBe(true);
@@ -185,6 +183,7 @@ describe("createWhatsAppLoginTool", () => {
   it.each([
     { label: "explicit start", args: { action: "start" } },
     { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
   ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,

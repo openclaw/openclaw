@@ -12,7 +12,6 @@ function installReceipt(event: TemplateInstallEvent): {
   block: AutomationCreationEvent | TemplatePluginInstallNotice;
   key: string;
 } {
-  // Add creates one ordinary agent per installation. Retry uses that same agent and transcript.
   const planId = `template:${event.agentId}`;
   switch (event.kind) {
     case "plugin-install":
@@ -47,7 +46,6 @@ function installReceipt(event: TemplateInstallEvent): {
   }
 }
 
-/** Both transports publish installer facts through the ordinary transcript owner, never a model. */
 export async function publishTemplateInstallEvent(
   context: GatewayAssistantInjectionContext,
   event: TemplateInstallEvent,

@@ -76,6 +76,11 @@ extension OpenClawChatSQLiteTranscriptCache {
         // Sidebar enrichment is live-only. Decoding more Gateway facts must not
         // expand the existing offline payload or replay process-current placement.
         var row = session
+        #if os(iOS)
+        row.lifecycleRevision = nil
+        #endif
+        row.lastRunId = nil
+        row.yieldWaitReasons = nil
         row.lastMessagePreview = nil
         row.icon = nil
         row.channel = nil
@@ -86,6 +91,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         row.participantCount = nil
         row.visibility = nil
         row.sharingRole = nil
+        row.invitedAccess = nil
         row.hiddenFromInvolvingMe = nil
         row.incognito = nil
         row.archivedBy = nil

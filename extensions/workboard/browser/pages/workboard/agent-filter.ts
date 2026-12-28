@@ -1,3 +1,4 @@
+/// <reference lib="es2024.collection" />
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -147,7 +148,14 @@ export function buildAssignableAgentPickerOptions(
   const hasCurrent = currentId
     ? configuredAgents.some((agent) => agent.id === currentId) || currentIsSystem
     : true;
-  return [
+  const agentsById = new Map<string, WorkboardAgentRow>();
+  for (const agent of agentsList?.agents ?? []) {
+    const id = agent.id;
+    if (!agentsById.has(id)) {
+      agentsById.set(id, agent);
+    }
+  }
+  const options = [
     {
       id: "",
       label: t("workboard.agentFilterUnassigned", {
@@ -172,7 +180,7 @@ export function buildAssignableAgentPickerOptions(
         ]),
   ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
-    const agent = agentsList?.agents.find((entry) => entry.id === effectiveId);
+    const agent = agentsById.get(effectiveId);
     return {
       value: option.id,
       label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),
@@ -181,6 +189,25 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => choice.value).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = choice.value || defaultAgentId;
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
+    }
+  }
+  return options;
 }
 
 export function normalizeActiveAgentFilter(

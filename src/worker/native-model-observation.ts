@@ -23,8 +23,6 @@ function isSafeGoogleModelId(id: string): boolean {
   return id.length > 0 && !id.includes("..") && !id.includes("?") && !id.includes("&");
 }
 
-// SDKs run HTTP retries below the model stream boundary. Bind the complete stream
-// to one call so concurrent turns can never borrow another stream's call ID.
 export function createNativeModelObservation(
   model: Pick<Model, "api" | "baseUrl" | "id">,
   observe: WorkerModelObserver,
@@ -35,7 +33,6 @@ export function createNativeModelObservation(
     try {
       observe(event);
     } catch {
-      // Reporting is optional. A broken observer must never fail a provider request.
       process.emitWarning("Worker model observation could not be sent");
     }
   };
@@ -62,8 +59,6 @@ export function createNativeModelObservation(
 }
 
 function isInferencePath(call: Call, target: URL): boolean {
-  // Providers can normalize a trailing slash or insert a version in the path.
-  // Compare the original origin and allowed route, never the raw base URL text.
   if (!call.configuredOrigin || target.origin !== call.configuredOrigin) {
     return false;
   }
@@ -79,7 +74,6 @@ function isInferencePath(call: Call, target: URL): boolean {
     case "openai-responses":
       return relative === "/responses";
     case "anthropic-messages":
-      // The SDK always appends /v1/messages. The direct transport reuses a versioned base.
       return relative === "/v1/messages" || (root.endsWith("/v1") && relative === "/messages");
     case "openai-chatgpt-responses":
       if (root.endsWith("/codex/responses")) {
@@ -96,8 +90,6 @@ function isInferencePath(call: Call, target: URL): boolean {
           relative === "/v1beta/interactions")
       );
     case "google-vertex": {
-      // The Vertex SDK preserves resource names and expands bare or publisher/model IDs.
-      // Match the selected resource exactly so probes and other models cannot add attempts.
       const id = call.modelId;
       if (!isSafeGoogleModelId(id)) {
         return false;
@@ -133,8 +125,6 @@ function isInferencePath(call: Call, target: URL): boolean {
   }
 }
 
-/** Observe only the admitted provider fetch. SDK probes, tools and other HTTP
- * traffic cannot create an attempt. Nothing reads the headers or request body. */
 export function observeNativeModelFetch(
   target: URL,
   method: string,

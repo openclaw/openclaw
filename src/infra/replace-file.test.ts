@@ -1,4 +1,3 @@
-// Tests atomic file replacement helpers and permission handling.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";
