@@ -26,6 +26,7 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
@@ -40,6 +41,7 @@ import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
@@ -372,36 +374,30 @@ export async function continueSessionQueuedInputs(
   let through = -1;
   let replayActive = false;
   let settlingStops = 0;
-  const cancellations = new Map<string, Promise<void>>();
-  let stopped: { id: string; uncertain: boolean } | undefined;
+  const cancellations = new Map<string, { settlement: Promise<void>; release?: () => void }>();
+  let stopped: { id: string; uncertain: boolean; release?: () => void } | undefined;
   const cancelInput = async (row: SessionPendingInputRow) => {
     const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
     if (withdrawn !== row.input_id) {
       throw new Error("Could not confirm cancellation of the recovering message.");
     }
   };
-  const settleStop = async (id: string, settlement: Promise<void>) => {
-    try {
-      await settlement;
-    } catch (error) {
-      stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
-      throw error;
-    }
-  };
   const settleCancellations = async (preparing?: string) => {
-    for (const [id, settlement] of cancellations) {
+    for (const [id, { settlement, release }] of cancellations) {
       if (id === preparing) {
         break;
       }
       cancellations.delete(id);
       try {
-        await settleStop(id, settlement);
+        await settlement;
       } catch (error) {
+        stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error), release };
         if (!preparing) {
           throw error;
         }
         return false;
       }
+      release?.();
       assertCurrent();
     }
     return true;
@@ -581,7 +577,7 @@ export async function continueSessionQueuedInputs(
             },
             cancelBeforeAdoption: () => {
               const settlement = cancelInput(row);
-              cancellations.set(row.input_id, settlement);
+              cancellations.set(row.input_id, { settlement });
               return settlement;
             },
             pendingStop: () => pendingStop(row.input_id),
@@ -594,8 +590,9 @@ export async function continueSessionQueuedInputs(
                   settlingStops--;
                 });
               }
-              cancellations.set(row.input_id, settlement);
-              return undefined;
+              const hold = createDeferredCore();
+              cancellations.set(row.input_id, { settlement, release: hold.resolve });
+              return waitForAbortSignal(options.signal, hold.promise);
             },
             onAdmitted: () => {
               awaitingAdmission = false;
@@ -768,6 +765,7 @@ export async function continueSessionQueuedInputs(
     try {
       if (stopped) {
         await reconcileStop(stopped);
+        stopped.release?.();
         stopped = undefined;
       }
       failure = await continuePage();
