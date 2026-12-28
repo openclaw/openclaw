@@ -1,8 +1,15 @@
-import { type Component, CURSOR_MARKER, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  CURSOR_MARKER,
+  stripTerminalSequences,
+  Text,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { getSlashCommands } from "../commands.js";
 import { editorTheme, withScreenReaderTheme } from "../theme/theme.js";
 import { createTuiAutocompleteProvider } from "../tui-autocomplete.js";
+import { createTuiReferences } from "../tui-references.js";
 import { ComposerLayout } from "./composer-layout.js";
 import { CustomEditor } from "./custom-editor.js";
 
@@ -21,7 +28,7 @@ function setup(history: string[], terminalRows = 24, attachment = "", screenRead
   const background: Component = { render: () => history, invalidate: () => {} };
   const layout = new ComposerLayout({
     composerStart: attachments,
-    suggestionRowsAbove: () => editor.renderedEmojiSuggestionRows(),
+    suggestionRowsAbove: () => editor.renderedInlineSuggestionRows(),
     terminalRows: () => terminal.rows,
   });
   for (const component of [background, attachments, editor]) {
@@ -44,6 +51,45 @@ function setup(history: string[], terminalRows = 24, attachment = "", screenRead
 const messages = (count: number) => Array.from({ length: count }, (_, index) => `message ${index}`);
 
 describe("ComposerLayout", () => {
+  it("inserts references without sending, shifting the input, or putting styles in history", async () => {
+    const { editor, open, cursorRow, row } = setup(messages(20));
+    const refs = createTuiReferences(
+      [{ name: "status" }],
+      [{ name: "review", source: "skill", skillReferenceable: true, description: "Check a patch" }],
+      [{ id: "writer" }],
+    );
+    editor.references = refs;
+    editor.setAutocompleteProvider(
+      createTuiAutocompleteProvider([], "/nonexistent-tui-fixture", undefined, {
+        references: refs,
+      }),
+    );
+    const send = vi.fn();
+    editor.onSubmit = send;
+    const position = cursorRow();
+    await open("ask @wri");
+    expect(row("@writer")).toBeGreaterThanOrEqual(0);
+    expect(row("@writer")).toBeLessThan(position);
+    expect(cursorRow()).toBe(position);
+    editor.handleInput("\t");
+    await open("to $rev");
+    editor.handleInput("\r");
+    expect(send).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("ask @writer to $review ");
+    editor.handleInput("\u001b[D");
+    editor.handleInput("\u001b[D");
+    const rendered = editor.render(13);
+    expect(rendered.join("").split(CURSOR_MARKER)).toHaveLength(2);
+    expect(
+      rendered
+        .slice(1, -1)
+        .map((line) => stripTerminalSequences(line).trim())
+        .join(" "),
+    ).toBe("ask @writer to $review");
+    editor.handleInput("\r");
+    expect(send).toHaveBeenCalledWith("ask @writer to $review ");
+  });
+
   it("draws emoji suggestions over the rows above an input that stays put", async () => {
     const { editor, layout, type, open, cursorRow, row } = setup(messages(20));
     type("ship :h");

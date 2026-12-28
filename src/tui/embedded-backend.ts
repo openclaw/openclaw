@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
+  CommandEntry,
+  CommandsListParams,
   ErrorShape,
   QuestionResolveParams,
   SessionsPatchResult,
@@ -15,7 +17,12 @@ import {
   isDefinitiveRunLifecycle,
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
+import {
+  resolveAgentVerboseDefault,
+  resolveConfiguredAgentId,
+  resolveDefaultAgentId,
+  resolveSessionAgentIdStrict,
+} from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
@@ -54,8 +61,10 @@ import {
   capLiveAssistantText,
   shouldSuppressAssistantEventForLiveChat,
 } from "../gateway/live-chat-projector.js";
+import { buildCommandsListResult } from "../gateway/server-methods/commands-list-result.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
+import { resolveRequestedSessionAgentId } from "../gateway/session-request-agent.js";
 import { performGatewaySessionReset } from "../gateway/session-reset-service.js";
 import {
   createSessionRowProjection,
@@ -547,6 +556,58 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async listAgents(): Promise<TuiAgentsList> {
     return await listAgentsForGateway(getRuntimeConfig());
+  }
+
+  async listCommands(opts?: CommandsListParams): Promise<CommandEntry[]> {
+    await this.ready;
+    const signal = this.scheduler.signal;
+    signal.throwIfAborted();
+    const {
+      agentId: requestedAgent,
+      sessionKey,
+      projectId,
+      provider,
+      scope,
+      includeArgs,
+    } = opts ?? {};
+    if (projectId !== undefined) {
+      throw new Error("Project command previews require a Gateway connection.");
+    }
+    const cfg = getRuntimeConfig();
+    let agentId: string;
+    let sessionEntry: SessionEntry | undefined;
+    if (sessionKey) {
+      const selected = resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgent, "read");
+      if (!selected.ok) {
+        throw new Error(selected.error.message);
+      }
+      agentId = resolveConfiguredAgentId(cfg, selected.agentId);
+      ({ entry: sessionEntry } = await loadGatewaySessionEntryReadOnlyInWorker({
+        cfg,
+        key: sessionKey,
+        agentId,
+        pointRead: true,
+        readOnly: true,
+        signal,
+      }));
+    } else {
+      agentId = resolveConfiguredAgentId(
+        cfg,
+        resolveSessionAgentIdStrict({ config: cfg, agentId: requestedAgent }),
+      );
+    }
+    signal.throwIfAborted();
+    const { commands } = await buildCommandsListResult({
+      cfg,
+      agentId,
+      sessionEntry,
+      sessionKey: sessionEntry ? sessionKey : undefined,
+      provider,
+      scope,
+      includeArgs,
+    });
+    signal.throwIfAborted();
+    return commands;
   }
 
   async patchSession(

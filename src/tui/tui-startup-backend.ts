@@ -240,6 +240,9 @@ export function createDeferredTuiBackend(params: {
     async listModels(opts) {
       return await (await awaitReadyBackend()).listModels(opts);
     },
+    async listCommands(opts) {
+      return await callOptional("listCommands", (backend) => backend.listCommands!(opts));
+    },
     async listPluginApprovals() {
       return await callOptional("listPluginApprovals", (backend) => backend.listPluginApprovals!());
     },
@@ -269,8 +272,6 @@ export function createDeferredTuiBackend(params: {
       await callOptional("startFirstRunWelcome", (backend) =>
         backend.startFirstRunWelcome!(sessionKey),
       );
-    facade.listCommands = async (opts) =>
-      await callOptional("listCommands", (backend) => backend.listCommands!(opts));
     facade.getTaskSuggestionActionCapabilities = () =>
       readyBackend?.getTaskSuggestionActionCapabilities?.() ?? {
         canAccept: false,

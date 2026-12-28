@@ -142,6 +142,7 @@ export function createSessionActions(context: SessionActionContext) {
     state.agents = result.agents.map((agent) => ({
       id: normalizeAgentId(agent.id),
       kind: agent.kind,
+      status: agent.status,
       name: normalizeOptionalString(agent.name),
     }));
     agentNames.clear();

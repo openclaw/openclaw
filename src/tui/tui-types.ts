@@ -170,7 +170,7 @@ export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
 
 export type { SessionScope } from "../config/types.base.js";
 
-type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name">;
+type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name" | "status">;
 
 export type GatewayStatusSummary = {
   runtimeVersion?: string | null;

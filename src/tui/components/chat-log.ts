@@ -4,6 +4,7 @@ import type { AgentActivityItem as AgentItemEventData } from "../../../packages/
 import { tuiTheme as theme } from "../theme/theme.js";
 import { sanitizeRenderableText } from "../tui-formatters.js";
 import type { TuiImageSource } from "../tui-images.js";
+import type { TuiReferences } from "../tui-references.js";
 import { BtwInlineMessage } from "./btw-inline-message.js";
 import { MarkdownMessageComponent } from "./markdown-message.js";
 import { TuiImageRenderer, type TuiImageRendererOptions } from "./message-images.js";
@@ -368,12 +369,26 @@ export class ChatLog extends Container {
     return this.pendingUsers.size;
   }
 
+  private references?: TuiReferences;
+
+  setReferences(references: TuiReferences) {
+    this.references = references;
+    if (!this.screenReader) {
+      for (const child of this.children) {
+        if (child instanceof MarkdownMessageComponent && child.role === "user") {
+          child.invalidate();
+        }
+      }
+    }
+  }
+
   private newMessage(role: "user" | "assistant", text: string, streaming: boolean) {
     return new MarkdownMessageComponent(
       role,
       text,
       this.imageRenderer,
       this.screenReader ? { streaming } : undefined,
+      role === "user" ? (line) => this.references?.highlight(line) ?? line : undefined,
     );
   }
 

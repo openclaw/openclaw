@@ -104,6 +104,7 @@ import { createOverlayHandlers } from "./tui-overlays.js";
 import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
+import { createTuiReferences } from "./tui-references.js";
 import { createSessionActions } from "./tui-session-actions.js";
 import { matchesTuiSessionSelection } from "./tui-session-events.js";
 import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
@@ -896,7 +897,7 @@ async function runConfiguredTui(
     ]);
   const root = new ComposerLayout({
     composerStart: queuedMessages,
-    suggestionRowsAbove: () => editor.renderedEmojiSuggestionRows(),
+    suggestionRowsAbove: () => editor.renderedInlineSuggestionRows(),
     terminalRows: () => tui.terminal.rows,
   });
   for (const component of [
@@ -923,12 +924,25 @@ async function runConfiguredTui(
       model: state.sessionInfo.model,
       agentRuntime: state.sessionInfo.agentRuntime?.id,
       thinkingLevels: state.sessionInfo.thinkingLevels,
-      dynamicCommands: dynamicSlashCommandsKey === state.currentAgentId ? dynamicSlashCommands : [],
+      dynamicCommands: dynamicSlashCommandsKey === generationKey() ? dynamicSlashCommands : [],
     };
     const slashCommands = loadedCommandsModule
       ? loadedCommandsModule.getSlashCommands(commandOptions)
       : getBootstrapSlashCommands(commandOptions);
     const emojiShortcodesEnabled = state.emojiShortcodesEnabled !== false;
+    const references = createTuiReferences(
+      slashCommands,
+      commandOptions.dynamicCommands,
+      state.agents.filter(
+        (agent) =>
+          agent.id !== state.currentAgentId &&
+          agent.kind !== "system" &&
+          agent.status !== "degraded",
+      ),
+    );
+    editor.references = references;
+    chatLog.setReferences(references);
+    queuedMessages.setReferences(references);
     editor.emojiShortcodesEnabled = emojiShortcodesEnabled;
     for (const cachedEditor of sessionEditors.values()) {
       cachedEditor.emojiShortcodesEnabled = emojiShortcodesEnabled;
@@ -937,6 +951,7 @@ async function runConfiguredTui(
       shouldSubmitExactArgumentCompletion(text, slashCommands);
     editor.setAutocompleteProvider(
       createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath, {
+        references,
         emojiShortcodesEnabled,
       }),
     );
@@ -974,7 +989,7 @@ async function runConfiguredTui(
 
   const refreshDynamicSlashCommands = () => {
     clearDynamicSlashCommandsRefreshTimer();
-    const key = state.currentAgentId;
+    const key = generationKey();
     if (
       exitRequested ||
       !state.isConnected ||
@@ -988,17 +1003,19 @@ async function runConfiguredTui(
     const requestId = ++dynamicSlashCommandsRequestId;
     void client
       .listCommands({
-        agentId: key,
+        agentId: state.currentAgentId,
+        sessionKey: state.currentSessionKey,
         scope: "text",
         includeArgs: false,
       })
       .then((commands) => {
-        if (requestId !== dynamicSlashCommandsRequestId || key !== state.currentAgentId) {
+        if (requestId !== dynamicSlashCommandsRequestId || key !== generationKey()) {
           return;
         }
         dynamicSlashCommands = commands;
         dynamicSlashCommandsKey = key;
         applyAutocompleteProvider();
+        tui.requestRender();
       })
       .catch(() => undefined)
       .finally(() => {
@@ -1012,7 +1029,7 @@ async function runConfiguredTui(
     if (
       !state.isConnected ||
       dynamicSlashCommandsRefreshTimer ||
-      dynamicSlashCommandsKey === state.currentAgentId
+      dynamicSlashCommandsKey === generationKey()
     ) {
       return;
     }

@@ -11,11 +11,13 @@ import {
   getTuiEmojiSuggestions,
 } from "./tui-emoji.js";
 import { isTerminalSafeAutocompleteValue, sanitizeRenderableLine } from "./tui-formatters.js";
+import { applyReference, isReferenceCompletion, type TuiReferences } from "./tui-references.js";
 
 const originalSafeItem = Symbol("originalSafeItem");
 const emojiCompletionValue = Symbol("emojiCompletionValue");
 
 export type TuiAutocompleteOptions = {
+  references?: TuiReferences;
   emojiShortcodesEnabled?: boolean;
 };
 
@@ -61,8 +63,12 @@ export function createTuiAutocompleteProvider(
   const inner = new CombinedAutocompleteProvider(commands, basePath, fdPath);
   const emojiShortcodesEnabled = options.emojiShortcodesEnabled ?? true;
   const emojiResolver = emojiShortcodesEnabled ? createTuiEmojiResolver() : null;
+  const triggerCharacters = emojiShortcodesEnabled ? [":"] : [];
+  if (options.references?.hasSkills) {
+    triggerCharacters.push("$");
+  }
   return {
-    triggerCharacters: emojiShortcodesEnabled ? [":"] : [],
+    triggerCharacters,
     async getSuggestions(lines, cursorLine, cursorCol, requestOptions) {
       if (emojiResolver) {
         const emojiSuggestions = getTuiEmojiSuggestions(
@@ -75,6 +81,16 @@ export function createTuiAutocompleteProvider(
         if (emojiSuggestions) {
           return sanitizeSuggestions(emojiSuggestions, true);
         }
+      }
+      const references = options.references?.suggest(lines, cursorLine, cursorCol);
+      if (references) {
+        if (references.prefix.startsWith("@")) {
+          const files = await inner.getSuggestions(lines, cursorLine, cursorCol, requestOptions);
+          if (files?.prefix === references.prefix) {
+            references.items.push(...files.items);
+          }
+        }
+        return requestOptions.signal.aborted ? null : sanitizeSuggestions(references);
       }
       const textBeforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
       const isAttachment = /(?:^|[\s='"])@(?:"[^"]*|[^\s='"]*)$/u.test(textBeforeCursor);
@@ -89,6 +105,9 @@ export function createTuiAutocompleteProvider(
       return sanitizeSuggestions(suggestions);
     },
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+      if (isReferenceCompletion(item)) {
+        return applyReference(lines, cursorLine, cursorCol, item.value, prefix);
+      }
       const emoji: unknown = Reflect.get(item, emojiCompletionValue);
       if (typeof emoji === "string" && emoji && emojiResolver) {
         return applyTuiEmojiCompletion(emojiResolver, lines, cursorLine, cursorCol, emoji, prefix);

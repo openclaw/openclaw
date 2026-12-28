@@ -25,6 +25,7 @@ export class MarkdownMessageComponent extends Container {
     text: string,
     imageRenderer?: TuiImageRenderer,
     plain?: { streaming: boolean },
+    highlight?: (text: string) => string,
   ) {
     super();
     if (plain) {
@@ -39,7 +40,10 @@ export class MarkdownMessageComponent extends Container {
         user ? 1 : 0,
         markdownTheme,
         user
-          ? { bgColor: (line) => theme.userBg(line), color: (line) => theme.userText(line) }
+          ? {
+              bgColor: (line) => theme.userBg(line),
+              color: (line) => theme.userText(highlight?.(line) ?? line),
+            }
           : { color: (line) => theme.assistantText(line) },
         user ? { preserveOrderedListMarkers: true, preserveBackslashEscapes: true } : undefined,
       );

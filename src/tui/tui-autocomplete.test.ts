@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
+import { createTuiReferences } from "./tui-references.js";
 
 describe("createTuiAutocompleteProvider", () => {
   it("only scans ordinary paths after explicit completion", async () => {
@@ -20,13 +21,65 @@ describe("createTuiAutocompleteProvider", () => {
     ).resolves.not.toBeNull();
   });
 
-  async function completeAttachment(path: string, prefix: string) {
+  const references = createTuiReferences(
+    [],
+    [
+      {
+        name: "review_patch",
+        source: "skill",
+        skillReferenceable: true,
+        description: "Inspect a change",
+        skillDisplayName: "Patch review",
+      },
+      { name: "hidden", source: "skill", skillReferenceable: false, description: "Template" },
+    ],
+    [{ id: "review", name: "Code reviewer" }],
+  );
+
+  it("completes referenceable skills mid-message without eating the next word or punctuation", async () => {
+    const provider = createTuiAutocompleteProvider([], process.cwd(), undefined, {
+      references,
+      emojiShortcodesEnabled: false,
+    });
+    const opts = { signal: new AbortController().signal };
+    for (const query of ["$", "$review-p", "$patch", "$inspect"]) {
+      const lines = ["Please", `use ${query}atch, then report`];
+      const col = 4 + query.length;
+      const result = await provider.getSuggestions(lines, 1, col, opts);
+      expect(result?.items.map((item) => item.value)).toEqual(["$review_patch"]);
+      expect(provider.applyCompletion(lines, 1, col, result!.items[0]!, query)).toEqual({
+        lines: ["Please", "use $review_patch, then report"],
+        cursorLine: 1,
+        cursorCol: 17,
+      });
+    }
+    for (const text of [
+      "`use $rev",
+      "```sh\n$rev",
+      "!echo $rev",
+      "/model $rev",
+      "cost $12",
+      "$HOME",
+      "https://host/$rev",
+      "literal \\$rev",
+      "x$rev",
+    ]) {
+      const lines = text.split("\n");
+      expect(
+        await provider.getSuggestions(lines, lines.length - 1, lines.at(-1)!.length, opts),
+      ).toBeNull();
+    }
+  });
+
+  async function completeAttachment(path: string, prefix: string, withAgents = false) {
     const fixture = await mkdtemp(join(tmpdir(), "openclaw-tui-autocomplete-"));
     onTestFinished(() => rm(fixture, { recursive: true, force: true }));
     const fdPath = join(fixture, "fd");
     await writeFile(fdPath, `#!/bin/sh\nprintf '${path}\\n'\n`);
     await chmod(fdPath, 0o755);
-    const provider = createTuiAutocompleteProvider([], fixture, fdPath);
+    const provider = createTuiAutocompleteProvider([], fixture, fdPath, {
+      references: withAgents ? references : undefined,
+    });
     return provider.getSuggestions([prefix], 0, prefix.length, {
       signal: new AbortController().signal,
     });
@@ -38,6 +91,18 @@ describe("createTuiAutocompleteProvider", () => {
       items: [{ label: "needle.txt", value: "@nested/needle.txt" }],
       prefix: "@needle",
     });
+  });
+
+  it("keeps agent and attachment picks distinct for a shared prefix", async () => {
+    const options = await completeAttachment("review.md", "@rev", true);
+    expect(options?.items.map((item) => item.value)).toEqual(["@review", "@review.md"]);
+    const provider = createTuiAutocompleteProvider([], process.cwd(), undefined, { references });
+    for (const item of options!.items) {
+      expect(provider.applyCompletion(["ask @rev"], 0, 8, item, "@rev").lines).toEqual([
+        `ask ${item.value} `,
+      ]);
+    }
+    expect(await completeAttachment("review.md", "reviewer@example", true)).toBeNull();
   });
 
   it("supports quoted attachment prefixes", async () => {

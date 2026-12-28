@@ -3,6 +3,7 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { tuiTheme as theme } from "../theme/theme.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
 import type { TuiQueuedEntry } from "../tui-message-queue.js";
+import type { TuiReferences } from "../tui-references.js";
 
 const MAX_VISIBLE_QUEUED_ENTRIES = 3;
 const MAX_PREVIEW_SOURCE_CHARS = 1_000;
@@ -15,6 +16,12 @@ function formatPreview({ text, attachments }: TuiQueuedEntry): string {
 
 export class QueuedMessages implements Component {
   private rows: readonly string[] = [];
+  private references?: TuiReferences;
+
+  setReferences(references: TuiReferences) {
+    this.references = references;
+    this.invalidate();
+  }
   private rendered: { width: number; rows: string[] } | undefined;
 
   setEntries(entries: readonly TuiQueuedEntry[], paused = false): boolean {
@@ -45,7 +52,13 @@ export class QueuedMessages implements Component {
       const rowWidth = Math.max(1, width - 2);
       this.rendered = {
         width,
-        rows: this.rows.map((row) => ` ${theme.dim(truncateToWidth(row, rowWidth))}`),
+        rows: this.rows.map((row) => {
+          const text =
+            this.references && row.startsWith("› ")
+              ? `› ${this.references.highlight(row.slice(2))}`
+              : row;
+          return ` ${theme.dim(truncateToWidth(text, rowWidth))}`;
+        }),
       };
     }
     return this.rendered.rows;

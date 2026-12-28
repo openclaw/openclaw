@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { CommandEntry } from "../../packages/gateway-protocol/src/index.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { TuiBackend } from "./tui-backend.js";
@@ -86,6 +87,42 @@ describe("createDeferredTuiBackend", () => {
       "TUI backend does not support getQuestion",
     );
   });
+
+  it.each(["local", "gateway"] as const)(
+    "lists the selected session's commands in %s mode",
+    async (mode) => {
+      const review: CommandEntry = {
+        name: "review",
+        description: "Review changes",
+        source: "skill",
+        scope: "text",
+        acceptsArgs: false,
+        skillReferenceable: true,
+      };
+      const backend = createFakeBackend();
+      backend.listCommands = async (opts) =>
+        opts?.agentId === "work" &&
+        opts.sessionKey === "agent:work:main" &&
+        opts.scope === "text" &&
+        opts.includeArgs === false
+          ? [review]
+          : [];
+      const deferred = createDeferredTuiBackend({
+        mode,
+        initialUrl: mode,
+        load: async () => backend,
+      });
+
+      await expect(
+        deferred.listCommands?.({
+          agentId: "work",
+          sessionKey: "agent:work:main",
+          scope: "text",
+          includeArgs: false,
+        }),
+      ).resolves.toEqual([review]);
+    },
+  );
 
   it("stops cleanly while backend load is still pending with zero unhandled rejections", async () => {
     const gate = createDeferredCore<TuiBackend>();
