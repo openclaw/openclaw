@@ -119,7 +119,9 @@ type UsageOverviewSqlReport = {
   creatorScoped?: boolean;
   population: number;
   instances: number;
+  familyRows?: number;
   pending: number;
+  pendingRows?: Map<string, number>;
   refreshedAt: number;
   counted: number;
   longestDurationMs: number;
@@ -1269,7 +1271,7 @@ UNION ALL SELECT ${columns({
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 `
 }
-UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx`, num: sql`max(pop.state)` })}
+UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k2: sql`min(pop.row_id)`, k3: sql`pop.file_idx`, num: sql`max(pop.state)` })}
   FROM pop WHERE (pop.state > 0 OR (pop.file_idx IS NULL AND pop.mtime_ms IS NOT NULL AND pop.source_id IN (
     SELECT q.source_id FROM range_quarter_sources q JOIN session_usage_sources s ON s.source_id = q.source_id
     WHERE (s.pricing_fingerprint = ${UNPRICED_ROWS_FINGERPRINT} AND q.missing > 0)
@@ -1287,6 +1289,7 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
+  const pendingRows = new Map<string, number>();
   const pricingFiles: string[] = [];
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
@@ -1299,6 +1302,11 @@ UNION ALL SELECT ${columns({
     }
     switch (row.kind) {
       case "refresh":
+        if (row.num === 2) {
+          const file =
+            row.k3 === null ? params.sessionFileOf(row.k1!) : files[Number(row.k3)]!.sessionFile;
+          pendingRows.set(file, Number(row.k2));
+        }
         if (row.k3 === null) {
           if (row.num === 0) {
             pricingFiles.push(params.sessionFileOf(row.k1!));
@@ -1380,7 +1388,11 @@ UNION ALL SELECT ${columns({
     ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
+    ...(params.grouping === "family" && !params.page.creatorsOnly
+      ? { familyRows: of("creator").reduce((sum, row) => sum + row.sessions, 0) }
+      : {}),
     pending: summary?.pending ?? 0,
+    ...(pendingRows.size ? { pendingRows } : {}),
     refreshedAt: summary?.latest ?? 0,
     counted: summary?.counted ?? 0,
     longestDurationMs: Math.max(0, summary?.longest ?? 0),

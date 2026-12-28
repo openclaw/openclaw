@@ -785,7 +785,7 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
   },
 );
 
-it("only reports admitted missing rows as computing in filtered Overview", async () => {
+it("only reports admitted missing rows as computing in filtered and SQL Overview", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const config = mainConfig();
     setRuntimeConfigSnapshot(config);
@@ -808,6 +808,14 @@ it("only reports admitted missing rows as computing in filtered Overview", async
     expect.soft(partial.partial?.reason).not.toBe("summarizing");
     expect.soft(partial.sessions).toMatchObject([{ sessionId: held.sessionId, usage: null }]);
     expect.soft(partial.sessions[0]?.computing).not.toBe(true);
+    const sqlOverview = (offset = 0) =>
+      readUsageReport(held, config, { projection: "overview", offset });
+    const heldOnly = await sqlOverview();
+    expect
+      .soft(heldOnly.cacheStatus)
+      .toMatchObject({ status: "partial", pendingFiles: 0, cachedFiles: 0 });
+    expect.soft(heldOnly.partial?.reason).not.toBe("summarizing");
+    expect.soft(heldOnly.sessions).toMatchObject([{ sessionId: held.sessionId, usage: null }]);
     expect(refresh).toHaveBeenCalledOnce();
 
     const queued = seedUsage("repair-queued");
@@ -829,7 +837,14 @@ it("only reports admitted missing rows as computing in filtered Overview", async
         await work.drain();
       }
     };
-    const active = await readWhileQueued(() => read(held, queued));
+    const active = await readWhileQueued(async () => {
+      const repairing = await sqlOverview(2);
+      expect
+        .soft(repairing.cacheStatus)
+        .toMatchObject({ status: "refreshing", pendingFiles: 1, cachedFiles: 0 });
+      expect.soft(repairing.partial?.message).toContain("1 of 2");
+      return read(held, queued);
+    });
     expect
       .soft(active.cacheStatus)
       .toMatchObject({ status: "refreshing", pendingFiles: 1, staleFiles: 2 });
@@ -862,6 +877,37 @@ it("only reports admitted missing rows as computing in filtered Overview", async
     expect(family.sessions[0]?.usage).toMatchObject({ totalTokens: 20, refreshing: true });
     expect(family.sessions[0]?.computing).not.toBe(true);
     expect(family.partial?.reason).not.toBe("summarizing");
+
+    publishPrice(state.agentDir(), 30_000);
+    const repricing = await readWhileQueued(sqlOverview);
+    expect.soft(repricing.cacheStatus).toMatchObject({ pendingFiles: 1, cachedFiles: 1 });
+    expect.soft(repricing.partial?.reason).not.toBe("summarizing");
+  });
+});
+
+it("counts one SQL Overview repair per missing family, not per transcript", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const prior = seedUsage("prior", "main", "family");
+    await appendUsage(prior, Date.now() - 2_000, 10, "assistant", "file-only");
+    const current = { ...prior, sessionId: "current" };
+    replaceSessionEntrySync(current, {
+      sessionId: current.sessionId,
+      updatedAt: Date.now(),
+      usageFamilyKey: current.sessionKey,
+      usageFamilySessionIds: [prior.sessionId, current.sessionId],
+    });
+    await appendUsage(current, Date.now() - 1_000, 20, "assistant", "file-only");
+    const work = new AsyncWorkScope();
+    const report = await work.track(() =>
+      readUsageReport(current, config, { projection: "overview", groupBy: "family" }),
+    );
+    await work.runWhenIdle(() => {});
+    await work.drain();
+    expect(report.sessions).toHaveLength(1);
+    expect(report.cacheStatus?.pendingFiles).toBe(2);
+    expect(report.partial?.message).toContain("1 of 1");
   });
 });
 

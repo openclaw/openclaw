@@ -45,6 +45,7 @@ export type UsageOverviewSqlSummary = {
   creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
   cachedFiles: number;
   pending: number;
+  summarizing: { count: number; of: number };
   queued: number;
   pricingFailed?: boolean;
   refreshedAt: number;
@@ -270,6 +271,7 @@ export function summarizeUsageOverviewSql(params: {
     creatorOptions: [],
     cachedFiles: 0,
     pending: 0,
+    summarizing: { count: 0, of: 0 },
     queued: 0,
     pricingFailed: params.agents.some(({ report }) => report.pricingFailed),
     refreshedAt: 0,
@@ -299,6 +301,16 @@ export function summarizeUsageOverviewSql(params: {
     summary.population += report.population;
     summary.cachedFiles += report.instances;
     summary.pending += report.pending;
+    summary.summarizing.of += report.familyRows ?? report.instances;
+    if (report.pendingRows) {
+      const repairing = new Set<number>();
+      for (const [file, row] of report.pendingRows) {
+        if (agent.admitted.has(file)) {
+          repairing.add(row);
+        }
+      }
+      summary.summarizing.count += repairing.size;
+    }
     summary.queued += agent.queued;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;

@@ -471,7 +471,7 @@ export const usageHandlers: GatewayRequestHandlers = {
               }
             : loadedSummaries.cacheStatus;
           const unsummarized = summed
-            ? { count: summed.pending, of: summed.cachedFiles }
+            ? summed.summarizing
             : overviewSummaries?.summarizing
               ? { count: overviewSummaries.summarizing, of: mergedEntries.length }
               : undefined;
@@ -920,7 +920,8 @@ export const usageHandlers: GatewayRequestHandlers = {
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
         : (result.partial ?? result.cacheStatus?.partial);
-      const markPartial = partial && (!result.overviewUsage || partial.reason !== "summarizing");
+      const markPartial =
+        partial && (params.projection !== "overview" || partial.reason !== "summarizing");
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
