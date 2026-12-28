@@ -50,6 +50,17 @@ export function getSandboxBenchmarkPreparationOutcome(record) {
   );
 }
 
+export function assertSandboxBenchmarkPreparationLog(log, backend, label) {
+  assert(
+    !log.includes(`The ${backend} sandbox failed to start after its turn began.`),
+    `${label}: the Gateway reported a sandbox startup failure`,
+  );
+  assert(
+    !log.includes("The check of a reused sandbox workspace failed after its turn began:"),
+    `${label}: the Gateway reported that a reused workspace check failed`,
+  );
+}
+
 export function getSandboxBenchmarkEngineFailures(
   commands,
   preparationWindows,

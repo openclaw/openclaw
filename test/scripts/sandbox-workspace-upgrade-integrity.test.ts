@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 import { stopProcessGroup } from "../../scripts/e2e/lib/stop-process-group.mjs";
 import { inspectManagedProcessGroup } from "../../scripts/lib/managed-child-process.mts";
 import {
+  assertSandboxBenchmarkPreparationLog,
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
@@ -139,6 +140,25 @@ it("rejects a failed managed preparation after a successful text-only reply", ()
     ),
   ).toThrow(/SandboxStateOwnerRequiredError.*unattributed/u);
   expect(() => getSandboxBenchmarkPreparationOutcome(completion("unknown", {}))).toThrow();
+});
+
+it("rejects background workspace checks that fail after the preparation record", () => {
+  const completed = "managed worktree preparation kind=sandbox outcome=returned";
+  expect(() => assertSandboxBenchmarkPreparationLog(completed, "docker", "warm")).not.toThrow();
+  expect(() =>
+    assertSandboxBenchmarkPreparationLog(
+      `${completed}\nThe check of a reused sandbox workspace failed after its turn began: fixture error`,
+      "docker",
+      "warm",
+    ),
+  ).toThrow("workspace check failed");
+  expect(() =>
+    assertSandboxBenchmarkPreparationLog(
+      `${completed}\nThe podman sandbox failed to start after its turn began.`,
+      "podman",
+      "warm",
+    ),
+  ).toThrow("sandbox startup failure");
 });
 
 it("reports engine failures hidden by foreground completion", () => {

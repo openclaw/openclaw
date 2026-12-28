@@ -21,6 +21,7 @@ import {
   verifySandboxBenchmarkDockerDaemon,
 } from "./sandbox-benchmark-docker.mjs";
 import {
+  assertSandboxBenchmarkPreparationLog,
   assertSandboxUpgradeRegistration,
   getSandboxBenchmarkDistribution as stats,
   getSandboxBenchmarkEngineFailures,
@@ -587,10 +588,7 @@ async function waitForPreparations(offset, expectedCount, label) {
   );
   assert.equal(records.length, expectedCount, `${label}: unexpected number of preparation records`);
   const outcomes = records.map(getSandboxBenchmarkPreparationOutcome);
-  assert(
-    !log.includes(`The ${backend} sandbox failed to start after its turn began.`),
-    `${label}: the Gateway reported a sandbox startup failure`,
-  );
+  assertSandboxBenchmarkPreparationLog(log, backend, label);
   return outcomes;
 }
 async function measured(name, sessionKey, expected, waitForPreparation = true) {
@@ -1056,6 +1054,11 @@ for line in sys.stdin:
         : undefined;
       const preparationFinishedAtMs = performance.timeOrigin + performance.now();
       await stop(gateway, true);
+      assertSandboxBenchmarkPreparationLog(
+        await fs.readFile(gatewayLog, "utf8"),
+        backend,
+        `Gateway ${arm}-${sample}`,
+      );
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
       if (!contention && backend === "docker") {
