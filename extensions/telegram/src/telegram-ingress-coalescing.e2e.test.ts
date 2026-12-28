@@ -1180,6 +1180,42 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("keeps plain text out of a question that is waiting for a queued forward", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_611, messageId: 1, text: "Typed question" }),
+        second: textUpdate({ updateId: 1_612, messageId: 2, text: "Later text" }),
+      });
+      await writeTelegramSpooledUpdate({
+        stateDir,
+        update: forwardedTextUpdate({ updateId: 1_613, messageId: 3, text: "Forwarded note" }),
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      monitor.start();
+      const turn = await dispatched;
+      expect(turn.RawBody).toBe("Typed question");
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      await monitor.waitForDeferredClaims();
+      await tombstones(1_611, 1_612, 1_613);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
   it("does not hold typed text for a forwarded album member pending on the lane", async () => {
     const update = forwardedPhotoUpdate({ updateId: 1_702, messageId: 2 });
     const forwardedAlbumUpdate = {

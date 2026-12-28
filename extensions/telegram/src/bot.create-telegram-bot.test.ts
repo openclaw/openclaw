@@ -1900,7 +1900,7 @@ describe("createTelegramBot", () => {
         work.push(requireValue(replay.deferredWork, "buffered participant").task);
       }
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(3_500);
       vi.useRealTimers();
       await Promise.all(work);
 

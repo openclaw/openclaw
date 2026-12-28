@@ -205,6 +205,12 @@ export function createTelegramInboundBuffers({
     };
     return batch;
   };
+  const quietClosed = new WeakSet<TelegramDebounceEntry>();
+  const fitsBatch = (pending: readonly TelegramDebounceEntry[], msg: Message) =>
+    pending.length < 12 &&
+    pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+      getTelegramTextParts(msg).text.length <=
+      50_000;
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
@@ -240,6 +246,10 @@ export function createTelegramInboundBuffers({
       if (!forwardPending && entries.some(isNearLimit)) {
         return false;
       }
+      if (!forwardPending) {
+        quietClosed.add(last);
+      }
+      const limited = entries.some((entry) => entry.debounceLane === "default");
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
@@ -254,6 +264,7 @@ export function createTelegramInboundBuffers({
           msg.chat.id === first.msg.chat.id &&
           isRecord(msg.from) &&
           msg.from.id === first.msg.from?.id &&
+          (!limited || fitsBatch(entries, msg as unknown as Message)) &&
           (forwardPending ||
             (typeof msg.date === "number" && sentWithinTextWindow(last.msg, msg.date)))
         );
@@ -262,11 +273,7 @@ export function createTelegramInboundBuffers({
     canAppend: (entry, pending) => {
       const previous = pending.at(-1);
       const followsForward = previous?.debounceLane === "forward";
-      const withinLimits = () =>
-        pending.length < 12 &&
-        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-          getTelegramTextParts(entry.msg).text.length <=
-          50_000;
+      const withinLimits = () => fitsBatch(pending, entry.msg);
       if (entry.debounceLane === "forward") {
         if (followsForward) {
           return !pending.some((item) => item.debounceLane === "default") || withinLimits();
@@ -281,6 +288,7 @@ export function createTelegramInboundBuffers({
       const startedAt = pending[0] && textStartedAt.get(pending[0]);
       return (
         !followsForward &&
+        !(previous && quietClosed.has(previous)) &&
         (startedAt === undefined || performance.now() - startedAt < textDeadlineMs()) &&
         withinLimits()
       );
