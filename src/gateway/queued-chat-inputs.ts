@@ -24,10 +24,18 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/trans
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../infra/agent-events.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -137,6 +145,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
+  stop?: { replayGeneration: string; onTransaction: () => void },
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable") {
@@ -159,7 +168,7 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    await store.mutate(
+    const receipt = await store.mutate(
       {
         kind: "finish",
         sessionKey: target.sessionKey,
@@ -168,12 +177,17 @@ async function failQueuedInput(
         runId: row.run_id,
         requestHash: row.request_hash,
         lifecycleGeneration: row.lifecycle_generation,
+        replayGeneration: stop?.replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
-      assertCurrent,
+      () => {
+        stop?.onTransaction();
+        assertCurrent();
+      },
     );
+    return receipt.withdrawnInputId === row.input_id;
   } finally {
     await store.release();
   }
@@ -498,6 +512,7 @@ export async function continueSessionQueuedInputs(
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
+        const replayGeneration = getAgentEventLifecycleGeneration();
         await queuedChatInputAdmission.run(
           {
             target: {
@@ -506,6 +521,35 @@ export async function continueSessionQueuedInputs(
               runId: row.run_id,
               message,
               requestHash: row.request_hash,
+            },
+            stopQueuedInput: async (assertStopCurrent) => {
+              let entered = false;
+              const withdraw = () =>
+                failQueuedInput(
+                  context,
+                  target,
+                  row,
+                  () => {
+                    assertCurrent();
+                    assertAgentRunLifecycleGenerationCurrent(replayGeneration);
+                    assertStopCurrent();
+                  },
+                  "user-stop",
+                  {
+                    replayGeneration,
+                    onTransaction: () => {
+                      entered = true;
+                    },
+                  },
+                );
+              try {
+                return await withdraw();
+              } catch (error) {
+                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
+                  throw error;
+                }
+                return withdraw();
+              }
             },
             onAdmitted: () => {
               awaitingAdmission = false;
