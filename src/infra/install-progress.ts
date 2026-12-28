@@ -11,6 +11,7 @@ export async function withInstallActivity<T>(
   run: () => Promise<T>,
   succeeded: (result: T) => boolean = (result) =>
     !(result && typeof result === "object" && "ok" in result && result.ok === false),
+  deferred?: (error: unknown) => boolean,
 ): Promise<T> {
   if (!observer?.activity) {
     return await run();
@@ -27,7 +28,9 @@ export async function withInstallActivity<T>(
     emit(succeeded(result) ? "completed" : "failed");
     return result;
   } catch (error) {
-    emit("failed");
+    if (!deferred?.(error)) {
+      emit("failed");
+    }
     throw error;
   }
 }

@@ -396,11 +396,12 @@ export async function reloadGatewayPlugins(
           const owner = entry && resolvePluginManifestInstallOwner(entry);
           if (
             !owner ||
-            !params.changedPaths.some(
-              (path) =>
-                path === `plugins.installs.${owner}` ||
-                path.startsWith(`plugins.installs.${owner}.`),
-            )
+            (!pluginRuntimeGeneration.updates.has(id) &&
+              !params.changedPaths.some(
+                (path) =>
+                  path === `plugins.installs.${owner}` ||
+                  path.startsWith(`plugins.installs.${owner}.`),
+              ))
           ) {
             continue;
           }
@@ -439,7 +440,12 @@ export async function reloadGatewayPlugins(
           facts.releaseResourceHandoff = assertResourceHandoff(
             drainPluginIds,
             !params.pluginLifecycle || (saved.size > 0 && !params.pluginLifecycle.waitForDrain),
-            saved.size ? undefined : params.drainedPluginInstances,
+            params.drainedPluginInstances &&
+              new Set(
+                [...params.drainedPluginInstances].filter(
+                  (instance) => !saved.has(instance.pluginId),
+                ),
+              ),
           );
         }
         const configEffects = params.prepareConfigEffects({
@@ -896,12 +902,20 @@ export async function reloadGatewayPlugins(
             .waitForRetirement()
             .catch(onCleanupFailure("Previous plugin cache cleanup failed"));
         }
+        if (!saved.size && !facts.committed) {
+          for (const id of changedPluginIds) {
+            const update = pluginRuntimeGeneration.updates.get(id);
+            if (update?.status === "waiting") {
+              saved.set(id, update);
+            }
+          }
+        }
         const waiting =
           saved.size > 0 && !facts.committed && failure instanceof PluginAdmittedWorkDeferredError
             ? failure
             : undefined;
         if (waiting) {
-          waiting.waitUntilIdle = true;
+          waiting.waitUntilIdle = new Set(saved.keys());
         }
         if (!(error instanceof GatewayConfigReloadSupersededError)) {
           for (const [id, versions] of saved) {
@@ -924,11 +938,7 @@ export async function reloadGatewayPlugins(
           }
           if (saved.size) {
             try {
-              broadcast?.(
-                "plugins.changed",
-                { generation: getPluginRuntimeGeneration() },
-                { dropIfSlow: true },
-              );
+              broadcast?.("plugins.update.changed", {}, { dropIfSlow: true });
             } catch (notificationError) {
               log.warn(
                 `Could not announce plugin update status: ${formatErrorMessage(notificationError)}`,

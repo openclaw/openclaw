@@ -52,7 +52,7 @@ function logRetainedReferences(
 }
 
 export class PluginAdmittedWorkDeferredError extends Error {
-  waitUntilIdle = false;
+  waitUntilIdle?: ReadonlySet<string>;
   constructor(
     message: string,
     readonly instances: readonly PluginInstanceHandle[],

@@ -190,6 +190,7 @@ export type ManagedGatewayConfigReloaderParams = Omit<
   configRevisionProjector: import("./config-revision-token.js").GatewayConfigRevisionProjector;
   minimalTestGateway: boolean;
   onReloadEnabledChange?: (enabled: boolean) => void;
+  onPluginInstallsApplied?: (records: Record<string, PluginInstallRecord>) => void;
   initialConfig: OpenClawConfig;
   initialPluginInstallRecords?: Record<string, PluginInstallRecord>;
   initialCompareConfig?: OpenClawConfig;

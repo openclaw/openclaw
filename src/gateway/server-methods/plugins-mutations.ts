@@ -107,7 +107,17 @@ function lifecycleHandler<T>(
             }
           : undefined;
       const applyCapturedRuntime: PluginLifecycleRuntimeApply = logger
-        ? (change) => withInstallActivity(logger, "runtime", () => applyRuntime(change))
+        ? (change) =>
+            withInstallActivity(
+              logger,
+              "runtime",
+              () => applyRuntime(change),
+              undefined,
+              (error) =>
+                client?.connect?.caps?.includes("plugin-update-status") === true &&
+                projectPluginRuntimeFailure(error).retryActivation === true &&
+                change.pluginIds.some((id) => context.getPluginUpdate?.(id)?.status === "waiting"),
+            )
         : applyRuntime;
       beforePersistentApply();
       let newlyInstalled: readonly string[] | undefined;

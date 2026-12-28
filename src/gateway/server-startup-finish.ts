@@ -515,23 +515,38 @@ export async function finishGatewayStartup(params: {
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
+  function reconcileUpdates(records?: import("./config-reload.types.js").PluginInstallRecords) {
+    const updates = kernel.pluginRuntimeGeneration.updates;
+    let changed = false;
+    for (const [id, update] of updates) {
+      if (update.status !== "waiting") {
+        continue;
+      }
+      if (!records) {
+        update.status = "manual";
+      } else if (
+        records[update.owner]?.version === update.runningVersion &&
+        update.installedVersion === update.runningVersion
+      ) {
+        updates.delete(id);
+      } else {
+        continue;
+      }
+      changed = true;
+    }
+    if (changed) {
+      broadcast("plugins.update.changed", {}, { dropIfSlow: true });
+    }
+  }
   const configReloaderParams: Parameters<typeof startManagedGatewayConfigReloader>[0] = {
     scheduler: runtime.scheduler,
     onReloadEnabledChange: (enabled) => {
       tlsRenewal?.setEnabled(enabled);
       if (!enabled) {
-        let changed = false;
-        for (const update of kernel.pluginRuntimeGeneration.updates.values()) {
-          if (update.status === "waiting") {
-            update.status = "manual";
-            changed = true;
-          }
-        }
-        if (changed) {
-          broadcast("plugins.changed", {}, { dropIfSlow: true });
-        }
+        reconcileUpdates();
       }
     },
+    onPluginInstallsApplied: reconcileUpdates,
     configRevisionProjector: gatewayRequestContext.configRevisionProjector,
     resolveGatewayContext: resolvePluginGatewayContext,
     minimalTestGateway,

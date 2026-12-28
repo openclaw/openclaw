@@ -450,7 +450,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             }
             if (handsOver ? instance.pinnedWorkCount : instance.retainedWorkCount) {
               const cause = new PluginAdmittedWorkDeferredError("busy", [instance]);
-              cause.waitUntilIdle = waitUntilIdle;
+              if (waitUntilIdle) {
+                cause.waitUntilIdle = new Set([instance.pluginId]);
+              }
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
                 { ...codexRuntime("held"), phase: "drain", committed: false },

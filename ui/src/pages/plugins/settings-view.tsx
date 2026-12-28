@@ -243,6 +243,13 @@ function PluginNotices(props: DetailProps) {
     <>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
       <PluginInspectionStatus {...props} />
+      <Show when={plugin()?.update}>
+        {(update) => (
+          <InlineAlert tone={update().status === "failed" ? "danger" : "info"}>
+            {formatUiExternalText(update().message)}
+          </InlineAlert>
+        )}
+      </Show>
       {plugin()?.error ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}
@@ -513,7 +520,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
           catalog() || plugin().version || props.inspection?.overview || props.catalogLoading
             ? renderPluginMetadata(
                 catalog(),
-                plugin().version,
+                plugin().update?.installedVersion ?? plugin().version,
                 props.inspection?.overview,
                 props.catalogLoading,
               )

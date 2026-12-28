@@ -49,17 +49,25 @@ export function createGatewayPluginRuntimeGeneration(params: {
     },
     updates,
     getPluginUpdate: (id: string) => {
-      const update = updates.get(id) ?? [...updates.values()].find((entry) => entry.owner === id);
+      const entryId = updates.has(id)
+        ? id
+        : [...updates].find(([, entry]) => entry.owner === id)?.[0];
+      const update = entryId && updates.get(entryId);
       if (!update) {
         return undefined;
       }
+      const retirement = [...blocked].find((entry) => entry.pluginId === entryId)?.retirement.state;
       const reason =
         update.status === "waiting"
           ? "Waiting for active work or cleanup to finish"
           : update.status === "manual"
             ? "Automatic reload is off. Reload the plugin after active work finishes"
             : update.runningVersion === update.installedVersion
-              ? "New version published, but startup or cleanup failed. Wait for cleanup; if retirement failed, restart the Gateway before retrying"
+              ? retirement === "pending"
+                ? "New version published. Wait for previous cleanup to finish"
+                : retirement === "failed"
+                  ? "Previous cleanup failed. Restart the Gateway before retrying"
+                  : "New version published with errors. Check plugin diagnostics and reload after correcting the problem"
               : "Update failed to start. Check the plugin before retrying";
       return {
         owner: update.owner,

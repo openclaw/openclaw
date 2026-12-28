@@ -333,17 +333,8 @@ export function createPluginsPage(options: {
       ),
   );
   onSettled(() => {
-    const stopUpdates = context.gateway.subscribeEvents(({ event, payload }) => {
-      if (event !== "plugins.changed" || surface !== "settings" || activeRoutePluginId()) {
-        return;
-      }
-      if (
-        pluginGeneration === undefined ||
-        !payload ||
-        typeof payload !== "object" ||
-        !("generation" in payload) ||
-        payload.generation === pluginGeneration
-      ) {
+    const stopUpdates = context.gateway.subscribeEvents(({ event }) => {
+      if (event === "plugins.update.changed" && surface === "settings") {
         void refreshCatalog();
       }
     });

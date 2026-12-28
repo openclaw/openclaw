@@ -106,8 +106,9 @@ function InstalledRows(
         <For each={visible.items()} keyed={(plugin) => plugin.id}>
           {(plugin) => {
             const state = createMemo(() => plugin().state);
+            const updateStatus = createMemo(() => plugin().update);
             const description = () => {
-              const update = plugin().update;
+              const update = updateStatus();
               return update
                 ? t("pluginsPage.updateVersions", {
                     installed: update.installedVersion,
@@ -156,7 +157,7 @@ function InstalledRows(
                     const value = state();
                     return value === "not-installed"
                       ? null
-                      : renderPluginStateWord(value, plugin().update);
+                      : renderPluginStateWord(value, updateStatus());
                   })()}
                   <span class="settings-row__chevron" aria-hidden="true">
                     <i
