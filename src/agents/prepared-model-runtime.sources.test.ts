@@ -11,18 +11,26 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { createConfigIO } from "../config/io.js";
+import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import type { Model } from "../llm/types.js";
 import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-live-runtime.js";
 import * as ssrfRuntime from "../plugin-sdk/ssrf-runtime.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerDiscovery from "../plugins/provider-discovery.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import {
+  loadBundledPluginFacade,
+  resolveBundledPluginPublicModulePath,
+} from "../test-utils/bundled-plugin-public-surface.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import type { AgentCredentialMap } from "./agent-auth-credentials.js";
 import * as ambientAuth from "./agent-auth-discovery.js";
 import * as modelDiscovery from "./agent-model-discovery.js";
@@ -37,7 +45,9 @@ import { ensureOpenClawModelsJson } from "./models-config.js";
 import * as modelsPlan from "./models-config.plan.js";
 import * as implicitCatalog from "./models-config.providers.implicit.js";
 import * as catalogAuth from "./plugin-model-catalog-auth.js";
+import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import * as catalogReads from "./plugin-model-catalog-read.js";
+import * as catalogPersistence from "./plugin-model-catalog.js";
 import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
@@ -668,6 +678,170 @@ describe("prepared catalog source composition", () => {
       }
     },
   );
+});
+
+it("retains saved Messages limits through materialized config and read-only planning", async () => {
+  const state = await createOpenClawTestState({
+    label: "saved-messages-planning",
+    env: { SYNTHETIC_API_KEY: "fixture-key" },
+  });
+  onTestFinished(() => state.cleanup());
+  onTestFinished(clearLiveCatalogCacheForTests);
+  clearLiveCatalogCacheForTests();
+  const id = "syn:small:vision";
+  const baseUrl = "https://api.synthetic.new/anthropic";
+  const manifestPath = resolveBundledPluginPublicModulePath({
+    pluginId: "synthetic",
+    artifactBasename: "openclaw.plugin.json",
+  });
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        ...JSON.parse(fs.readFileSync(manifestPath, "utf8")),
+        rootDir: path.dirname(manifestPath),
+        manifestPath,
+        source: resolveBundledPluginPublicModulePath({
+          pluginId: "synthetic",
+          artifactBasename: "index.js",
+        }),
+      },
+    ],
+  });
+  const { default: plugin } = await loadBundledPluginFacade<{
+    default: Parameters<typeof registerSingleProviderPlugin>[0];
+  }>({ pluginId: "synthetic", artifactBasename: "index.js" });
+  const synthetic = await registerSingleProviderPlugin(plugin);
+  vi.spyOn(providerDiscovery, "resolveRuntimePluginDiscoveryProviders").mockResolvedValue([
+    synthetic,
+  ]);
+  const fetch = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => ({
+    response: Response.json({
+      data: [
+        {
+          id,
+          input_modalities: ["text"],
+          output_modalities: ["text"],
+          context_length: 262144,
+          supported_features: ["tools", "reasoning"],
+        },
+      ],
+    }),
+    finalUrl: url,
+    release: async () => {},
+  }));
+  const parsed = validateConfigObjectRaw({
+    models: {
+      providers: {
+        custom: {
+          api: "anthropic-messages",
+          baseUrl: "https://models.example.test/v1",
+          models: [{ id: "saved-budget", name: "Saved budget", reasoning: true }],
+        },
+        synthetic: {
+          api: "anthropic-messages",
+          baseUrl,
+          models: [{ id, name: "Configured synthetic model", reasoning: true }],
+        },
+      },
+    },
+  });
+  assert(parsed.ok);
+  const config = materializeRuntimeConfig(parsed.config, {
+    manifestRegistry: metadata.manifestRegistry,
+  });
+  const custom = config.models!.providers!.custom!;
+  expect(custom.models[0]!.maxTokens).toBe(32768);
+  const agentDir = state.agentDir();
+  const rootPath = path.join(agentDir, "models.json");
+  fs.mkdirSync(agentDir, { recursive: true });
+  const rootBytes = `${JSON.stringify({ providers: { custom } }, null, 2)}\n`;
+  fs.writeFileSync(rootPath, rootBytes);
+  const credentials: AgentCredentialMap = { synthetic: { type: "api_key", key: "fixture-key" } };
+  const authStorage = AuthStorage.inMemory(credentials);
+  const budgets = async (modelRegistry: ModelRegistry, provider: string, modelId: string) => {
+    const resolved = await resolveModelAsync(provider, modelId, agentDir, config, {
+      authStorage,
+      modelRegistry,
+      skipProviderRuntimeHooks: true,
+    });
+    assert(resolved.model?.api === "anthropic-messages", resolved.error);
+    expect(resolved.modelRegistry.find(provider, modelId)).toEqual(
+      modelRegistry.find(provider, modelId),
+    );
+    const selected = resolved.model as Model<"anthropic-messages">;
+    const requests = [];
+    for (const reasoning of ["off", "max"] as const) {
+      const { params } = await buildAnthropicRequest(
+        selected,
+        { messages: [] },
+        resolveAnthropicTransportOptions(selected, { reasoning }),
+        "transport",
+        false,
+        false,
+      );
+      requests.push(params.max_tokens);
+    }
+    return requests;
+  };
+  const rootRegistry = await ModelRegistry.createAsync(authStorage, rootPath, {
+    config,
+    pluginCatalogs: [],
+    pluginMetadataSnapshot: metadata,
+  });
+  await rootRegistry.refreshAsync();
+  expect(await budgets(rootRegistry, "custom", "saved-budget")).toEqual([32768, 32768]);
+  expect(fs.readFileSync(rootPath, "utf8")).toBe(rootBytes);
+
+  const save = vi.spyOn(catalogPersistence, "replacePersistedPluginModelCatalogs");
+  await ensureOpenClawModelsJson(config, agentDir, {
+    env: state.env,
+    pluginMetadataSnapshot: metadata,
+    providerDiscoveryProviderIds: ["synthetic"],
+  });
+  const savedCatalogs = await loadPersistedPluginModelCatalogs(agentDir, undefined, state.env);
+  const saved = savedCatalogs.find((entry) => entry.pluginId === "synthetic");
+  assert(saved);
+  expect(JSON.parse(saved.contents)).toMatchObject({
+    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+    providers: { synthetic: { models: [{ id, maxTokens: 32768 }] } },
+  });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  save.mockClear();
+  clearLiveCatalogCacheForTests();
+  resetModelsJsonReadyCacheForTest();
+  const facts: PreparedModelRuntimeAgentFacts = {
+    input: { config, agentDir, env: state.env, readOnly: true },
+    env: state.env,
+    authStore: { version: 1, profiles: {} },
+    credentials,
+    templateAuthStorage: authStorage,
+    providerIds: ["custom", "synthetic"],
+    configuredModelRefs: [],
+    configuredRuntimeModels: [],
+    runtimeCapabilityModels: [],
+    configuredGeneratedCatalogPluginIds: ["synthetic"],
+  };
+  const generation = {
+    pluginMetadataSnapshot: metadata,
+    providerStaticModels: [],
+    preparedStaticProviderCatalog: { providers: [], entries: [] },
+  };
+  const source = await prepareAgentCatalogSource(facts, generation, "live", false, {
+    refresh: true,
+    providerDiscoveryProviderIds: ["synthetic"],
+  });
+  assert(source.plannedCatalogs);
+  const full = await prepareFullCatalogFacts(facts, generation, "live", source, {
+    includeNative: false,
+  });
+  expect(await budgets(full.templateModelRegistry, "synthetic", id)).toEqual([32768, 32768]);
+  expect(fs.readFileSync(rootPath, "utf8")).toBe(rootBytes);
+  expect(await loadPersistedPluginModelCatalogs(agentDir, undefined, state.env)).toEqual(
+    savedCatalogs,
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it("keeps a Vercel listing without max_tokens conservative through read-only admission", async () => {

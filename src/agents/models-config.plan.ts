@@ -38,6 +38,7 @@ import {
   modelForChangedRoute,
   normalizeProviderMapKeys,
   type ExistingProviderConfig,
+  type ProviderModelCatalog,
   type SourceModelFields,
 } from "./models-config.merge.js";
 import {
@@ -401,16 +402,15 @@ function reconcilePluginModels(
     }
     configured.set(row.id, model);
     if (originals?.get(row.id) === null) {
-      originals.set(
-        row.id,
-        originalMatches
-          ? row
-          : {
-              ...row,
-              ...route,
-              inheritedRoute: { api: !row.api, baseUrl: !row.baseUrl },
-            },
-      );
+      const source = originalMatches
+        ? row
+        : {
+            ...row,
+            ...route,
+            inheritedRoute: { api: !row.api, baseUrl: !row.baseUrl },
+          };
+      copyModelOutputLimit(row, source);
+      originals.set(row.id, source);
     }
     return modelMatches ? [row] : [];
   });
@@ -610,7 +610,7 @@ export async function planOpenClawModelsJson(params: {
       const configuredOnlyModelIds: Record<string, string[]> = {};
       const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
       for (const id of Object.keys(catalogProviders)) {
-        const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
+        const defaults = new Map<string, NonNullable<ProviderModelCatalog["models"]>[number]>();
         for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
           if (source === null) {
             (configuredOnlyModelIds[id] ??= []).push(modelId);
@@ -627,7 +627,17 @@ export async function planOpenClawModelsJson(params: {
           }
         }
         if (defaults.size) {
-          pluginModelDefaults[id] = Object.fromEntries(defaults);
+          const retained = preserveSavedOutputLimits(
+            { [id]: { ...catalogProviders[id], models: [...defaults.values()] } },
+            generatedCatalogProviders,
+            "discovered",
+            context.pluginMetadataSnapshot?.owners,
+          );
+          pluginModelDefaults[id] = Object.fromEntries(
+            Object.values(retained).flatMap(({ models }) =>
+              models.map((model) => [model.id, model]),
+            ),
+          );
         }
       }
       const catalog = {

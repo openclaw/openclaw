@@ -625,14 +625,18 @@ export function mergeWithExistingProviderSecrets(params: {
   return mergedProviders;
 }
 
-export function preserveSavedOutputLimits(
-  providers: Record<string, ProviderConfig>,
+export function preserveSavedOutputLimits<
+  TProvider extends ProviderModelCatalog & {
+    models: NonNullable<ProviderModelCatalog["models"]>;
+  },
+>(
+  providers: Record<string, TProvider>,
   savedProviders: Record<string, ExistingProviderConfig>,
   source: "configured" | "discovered",
   owners?: PluginMetadataSnapshotOwnerMaps,
-): Record<string, ProviderConfig> {
+): Record<string, TProvider> {
   return Object.fromEntries(
-    Object.entries(providers).map(([id, provider]): [string, ProviderConfig] => {
+    Object.entries(providers).map(([id, provider]): [string, TProvider] => {
       const saved = savedProviders[id];
       if (!Array.isArray(saved?.models) || saved.models.length === 0) {
         return [id, provider];

@@ -9,16 +9,10 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { getApiProvider } from "@openclaw/ai/internal/runtime";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { applyModelDefaults } from "../../config/defaults.js";
-import { validateConfigObjectRaw } from "../../config/validation-core.js";
-import type { Model } from "../../llm/types.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
-import { resolveModelAsync } from "../embedded-agent-runner/model.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
@@ -117,53 +111,6 @@ describe("ModelRegistry", () => {
     options: Parameters<typeof ModelRegistry.create>[2] = {},
     auth = AuthStorage.inMemory(),
   ) => ModelRegistry.create(auth, modelsPath, options);
-  it("reloads a legacy saved Messages limit through materialized config without rewriting bytes", async () => {
-    const parsed = validateConfigObjectRaw({
-      models: {
-        providers: {
-          custom: {
-            api: "anthropic-messages",
-            baseUrl: "https://models.example.test/v1",
-            models: [{ id: "saved-budget", name: "Saved budget", reasoning: true }],
-          },
-        },
-      },
-    });
-    assert(parsed.ok);
-    const cfg = applyModelDefaults(parsed.config);
-    const provider = cfg.models!.providers!.custom!;
-    expect(provider.models[0]!.maxTokens).toBe(32_768);
-    const modelsPath = writeRoot({ custom: provider });
-    const savedBytes = readFileSync(modelsPath, "utf8");
-    const authStorage = AuthStorage.inMemory();
-    const modelRegistry = await ModelRegistry.createAsync(authStorage, modelsPath, {
-      config: cfg,
-      pluginCatalogs: [],
-    });
-    await modelRegistry.refreshAsync();
-    const resolved = await resolveModelAsync("custom", "saved-budget", dirname(modelsPath), cfg, {
-      authStorage,
-      modelRegistry,
-      skipProviderRuntimeHooks: true,
-    });
-    assert(resolved.model?.api === "anthropic-messages", resolved.error);
-    const selected = resolved.model as Model<"anthropic-messages">;
-    const budgets = [];
-    for (const reasoning of ["off", "max"] as const) {
-      const { params } = await buildAnthropicRequest(
-        selected,
-        { messages: [] },
-        resolveAnthropicTransportOptions(selected, { reasoning }),
-        "transport",
-        false,
-        false,
-      );
-      budgets.push(params.max_tokens);
-    }
-    expect(budgets).toEqual([32_768, 32_768]);
-    expect(readFileSync(modelsPath, "utf8")).toBe(savedBytes);
-  });
-
   const exampleCatalog = (apiKey?: string) =>
     writeRoot({
       custom: providerConfig([{ id: "example-model" }], { api: "openai-responses", apiKey }),
