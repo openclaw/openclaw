@@ -640,13 +640,18 @@ describe("control command parsing", () => {
     expect(hasInlineCommandTokens("stop")).toBe(false);
   });
 
-  it.each(["!", "! poll", "!(echo fixture)", "@bot ! poll", "@bot !(echo fixture)"])(
-    "requests authorization for bash input without granting mention bypass: %s",
-    (body) => {
-      expect(shouldComputeCommandAuthorized(body)).toBe(true);
-      expect(hasControlCommand(body)).toBe(false);
-    },
-  );
+  it.each([
+    "!",
+    "! poll",
+    "!(echo fixture)",
+    "@bot ! poll",
+    "@bot !(echo fixture)",
+    "![ -f a.json ] && jq '.[0][1]' a.json",
+    '![ -f x ] && printf "%s" "a[0](1)"',
+  ])("requests authorization for bash input without granting mention bypass: %s", (body) => {
+    expect(shouldComputeCommandAuthorized(body)).toBe(true);
+    expect(hasControlCommand(body)).toBe(false);
+  });
 
   it.each([
     "![diagram](https://example.com/diagram.png)",
