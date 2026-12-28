@@ -6,7 +6,6 @@ import type {
 } from "openclaw/plugin-sdk/control-ui";
 import { createEffect, getOwner, onSettled, runWithOwner } from "solid-js";
 
-type Section = Parameters<ControlUiSettingsComponents["mountSection"]>[1];
 type Row = Parameters<ControlUiSettingsComponents["mountRow"]>[1];
 
 export function createSettingsComponents(components: ControlUiSettingsComponents) {
@@ -37,16 +36,6 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
     node.style.display = "contents";
     return node;
   };
-  function SettingsSection(props: { title: string; children?: JSX.Element }) {
-    const content = contentNode();
-    const mount = bridge<Section>(() => ({ title: props.title, content }), components.mountSection);
-    return (
-      <>
-        <Portal mount={content}>{props.children}</Portal>
-        <span style={{ display: "contents" }} ref={mount} />
-      </>
-    );
-  }
   function SettingsRows(props: { children?: JSX.Element }) {
     const content = contentNode();
     return (
@@ -99,14 +88,6 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
       />
     );
   }
-  function SettingsNavRow(props: Parameters<ControlUiSettingsComponents["mountNavigation"]>[1]) {
-    return (
-      <span
-        style={{ display: "contents" }}
-        ref={bridge(() => ({ ...props }), components.mountNavigation)}
-      />
-    );
-  }
   function Lobster(props: Parameters<ControlUiSettingsComponents["mountLobster"]>[1]) {
     return (
       <span
@@ -116,12 +97,10 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
     );
   }
   return {
-    SettingsSection,
     SettingsRows,
     SettingsRow,
     SettingsStatus,
     SettingsValue,
-    SettingsNavRow,
     Lobster,
   };
 }
