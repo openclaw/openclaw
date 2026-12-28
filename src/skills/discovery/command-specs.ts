@@ -16,7 +16,7 @@ import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { readBundleCommandPaths } from "../../plugins/bundle-manifest.js";
+import { readBundleCommandPaths, readBundleNamedCommands } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -343,6 +343,56 @@ function assembleWorkspaceSkillCommandSpecs(
             sourceFilePath: filePath,
           });
         }
+      }
+      for (const command of readBundleNamedCommands(record.rootDir, record.bundleFormat)) {
+        const filePath = path.resolve(record.rootDir, command.source);
+        if (
+          !fs.existsSync(filePath) ||
+          !isPathInsideWithRealpath(record.rootDir, filePath, { requireRealpath: true })
+        ) {
+          continue;
+        }
+        let raw: string;
+        try {
+          raw = readRegularFileSync({
+            filePath,
+            maxBytes: BUNDLE_COMMAND_MAX_BYTES,
+          }).buffer.toString("utf-8");
+        } catch (error) {
+          bundleCommandsLogger.warn(
+            `skipping unreadable bundle command file ${filePath}: ${formatErrorMessage(error)}`,
+          );
+          continue;
+        }
+        const frontmatter = parseFrontmatterBlock(raw);
+        const promptTemplate = stripFrontmatterBlock(raw);
+        if (!promptTemplate || !parseFrontmatterBool(frontmatter["user-invocable"], true)) {
+          continue;
+        }
+        const listedPath = canonicalizePath(filePath);
+        const listed = specs.findIndex(
+          (spec) => spec.sourceFilePath && canonicalizePath(spec.sourceFilePath) === listedPath,
+        );
+        if (listed >= 0) {
+          used.delete(specs[listed]!.name);
+          specs.splice(listed, 1);
+        }
+        const name = claimName(command.name, true);
+        if (skillFilter && !skillFilter.includes(command.name)) {
+          continue;
+        }
+        specs.push({
+          name,
+          skillName: command.name,
+          description:
+            command.description ??
+            (normalizeOptionalString(frontmatter.description) ||
+              toDefaultDescription(promptTemplate)),
+          modelVisible: false,
+          promptTemplate,
+          bundleFormat: record.bundleFormat,
+          sourceFilePath: filePath,
+        });
       }
     }
   }

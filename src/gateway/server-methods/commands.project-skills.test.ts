@@ -312,3 +312,47 @@ test("project previews keep the registry's file host", async () => {
     expect(node.executionRoots).not.toContain(project);
   });
 });
+
+test("claude bundle named command maps name listed files and keep unlisted commands", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "actions"));
+      await fs.mkdir(path.join(bundle, "commands"));
+      await fs.writeFile(
+        path.join(bundle, ".claude-plugin", "plugin.json"),
+        JSON.stringify({
+          name: "review-bundle",
+          commands: {
+            triage: { source: "./actions/triage.md", description: "Triage an issue" },
+            "check-in": { source: "./commands/status.md" },
+          },
+        }),
+      );
+      await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
+      await fs.writeFile(
+        path.join(bundle, "commands", "status.md"),
+        "---\ndescription: Report status\n---\nReport status.",
+      );
+      await fs.writeFile(path.join(bundle, "commands", "unlisted.md"), "Not in the map.");
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: ["review-bundle"],
+        load: { paths: [bundle] },
+        entries: { "review-bundle": { enabled: true } },
+      };
+      const result = await listCommands(cfg, {});
+      expect(skillCommands(result)).toEqual([
+        { name: "check_in", description: "Report status" },
+        { name: "triage", description: "Triage an issue" },
+        { name: "unlisted", description: "Not in the map." },
+      ]);
+      const commands = (result.payload as CommandsListResult).commands;
+      expect(commands.find((command) => command.name === "triage")).toMatchObject({
+        skillModelVisible: false,
+        skillReferenceable: false,
+      });
+    }),
+  );
+});
