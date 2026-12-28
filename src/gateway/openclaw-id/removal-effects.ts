@@ -1,4 +1,7 @@
-import { stopRestoredExecServices } from "../../agents/bash-process-control.js";
+import {
+  listServicesWithoutRequester,
+  stopRestoredExecServices,
+} from "../../agents/bash-process-control.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import {
   getRpcSourceIdentity,
@@ -92,7 +95,8 @@ export function createOpenClawIdRemovalEffects(params: {
         ),
         stopRestoredExecServices(
           (source) => source.kind === "gateway" && source.snapshot.profileId === profileId,
-        ).then((units) => {
+        ),
+        listServicesWithoutRequester().then((units) => {
           if (units.length > 0) {
             params
               .context()

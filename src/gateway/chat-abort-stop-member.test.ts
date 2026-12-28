@@ -29,7 +29,7 @@ it("asks a removed person's restored commands to stop even while another command
     const session = createProcessSessionFixture({ id, backgrounded: true });
     const cancel = vi.fn(async () => {});
     // SAFETY: stopping reads only the requester and the durable cancel function.
-    Object.assign(session, { durable: { cancel }, ...extra });
+    Object.assign(session, { durable: { cancel, observe: async () => {} }, ...extra });
     addSession(session);
     return { cancel, session };
   };
@@ -62,6 +62,8 @@ it("asks a removed person's restored commands to stop even while another command
   });
   const stopping = effects.stopRemovedMember!("removed-person");
   await vi.waitFor(() => expect(removed.cancel).toHaveBeenCalledOnce());
+  // Logged while the stops are still waiting, so one that fails can't hide it.
+  await vi.waitFor(() => expect(context.logGateway.warn).toHaveBeenCalledOnce());
   for (const { session } of [stuck, removed]) {
     markExited(session, null, "SIGTERM", "killed");
   }

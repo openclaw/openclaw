@@ -288,13 +288,10 @@ export function resetRestoredServices(): void {
 
 /**
  * Stops services restored after a restart, whose requester is known only from their saved record.
- * Waits until all of them are restored. Returns the units still running that name no requester.
+ * Waits until all of them are restored.
  */
-export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<string[]> {
+export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<void> {
   await restoration.promise;
-  const withoutRequester = [...servicesWithoutRequester]
-    .filter(([session]) => !session.exited && !session.finalizing)
-    .map(([, unitName]) => unitName);
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>
@@ -307,7 +304,23 @@ export async function stopRestoredExecServices(startedBy: RestoredRequester): Pr
     () => {},
     "Service",
   );
-  return withoutRequester;
+}
+
+/** The units of restored services that still run and whose record doesn't say who started them. */
+export async function listServicesWithoutRequester(): Promise<string[]> {
+  await restoration.promise;
+  const running = await Promise.all(
+    [...servicesWithoutRequester].map(async ([session, unitName]) => {
+      const ended = () =>
+        session.exited || session.finalizing || session.processActivity?.resultSettled;
+      if (!ended()) {
+        // One that can't be checked may still run.
+        await session.durable?.observe().catch(() => {});
+      }
+      return ended() ? [] : [unitName];
+    }),
+  );
+  return running.flat();
 }
 
 function collectExecRequestOwners(
