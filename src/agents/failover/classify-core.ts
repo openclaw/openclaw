@@ -265,7 +265,7 @@ function hasIndependentTransientMessage(
 }
 
 function isServerFailure(reason: FailoverReason | null) {
-  return reason === "server_error" || reason === "timeout";
+  return reason === "server_error" || reason === "timeout" || reason === "overloaded";
 }
 
 function proxyProseReason(raw: string, provider: string | undefined) {
@@ -287,6 +287,7 @@ function classifySelectedProxyFailure(
   input: FailoverSignal,
   signal: FailoverSignal,
   rejectedInput: boolean,
+  currentReason: FailoverReason | null,
 ): FailoverClassification | null {
   const captured = readProviderFailure(input, input.message ?? "");
   if (!rejectedInput && !captured?.proxy) {
@@ -304,22 +305,33 @@ function classifySelectedProxyFailure(
   if (!rejectedInput && text === selected.message) {
     return null;
   }
-  const wrapperReason = signal.message ? proxyProseReason(signal.message, signal.provider) : null;
-  if (wrapperReason === "format") {
+  const classification = text
+    ? classifyFailoverClassificationFromMessage(text, signal.provider)
+    : null;
+  const echoedValue = !classification && text && text !== selected.message;
+  // Revisit an overload only when the selected attempt merely echoed input.
+  // A separate overload on the selected attempt keeps its existing precedence.
+  if (currentReason === "overloaded" && !echoedValue) {
+    return null;
+  }
+  const proseReason = (raw: string) => proxyProseReason(raw, signal.provider);
+  const wrapperReason =
+    (signal.message && proseReason(signal.message)) ??
+    (selected.proxy.message && proseReason(selected.proxy.message));
+  if (wrapperReason === "format" || failoverReasonFromClassification(classification) === "format") {
     return toReasonClassification("format");
   }
-  if (text) {
-    const classification = classifyFailoverClassificationFromMessage(text, signal.provider);
-    const isOutage = (detail: string) => isServerFailure(proxyProseReason(detail, signal.provider));
-    // A quoted rejection alone cannot override independent service diagnostics.
-    // Explicit format messages and parameter codes remain terminal.
-    const validation = classification
-      ? failoverReasonFromClassification(classification) === "format"
-      : text !== selected.message &&
-        !isServerFailure(wrapperReason) &&
-        !selected.proxy.details?.some(isOutage) &&
-        !signal.details?.some(isOutage);
-    if (validation) {
+  // An echoed value alone cannot override a separate connection failure,
+  // timeout or overload. Explicit parameter codes still win below.
+  let outage: FailoverReason | null = null;
+  if (echoedValue) {
+    outage =
+      wrapperReason && isServerFailure(wrapperReason)
+        ? wrapperReason
+        : ([...(selected.proxy.details ?? []), ...(signal.details ?? [])]
+            .map(proseReason)
+            .find(isServerFailure) ?? null);
+    if (!outage) {
       return toReasonClassification("format");
     }
   }
@@ -341,7 +353,7 @@ function classifySelectedProxyFailure(
   return classifyFailoverClassificationFromHttpStatus(
     selected.proxy.status,
     signal.message,
-    null,
+    outage === "overloaded" ? toReasonClassification(outage) : null,
     signal.status,
     signal.provider,
   );
@@ -485,7 +497,7 @@ export function classifyFailoverSignalCore(
     inferredStatus < 600 &&
     (!reason || reason === "format" || isServerFailure(reason))
   ) {
-    const selected = classifySelectedProxyFailure(input, signal, rejectedInput);
+    const selected = classifySelectedProxyFailure(input, signal, rejectedInput, reason);
     if (selected) {
       return selected;
     }

@@ -242,19 +242,22 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
 
 function proxyFailure(payload: ErrorPayload, status: number) {
   const wrapper = asOptionalRecord(payload.error) ?? payload;
-  const details: string[] = [];
-  // A long attempt list can push independent wrapper prose beyond the preview.
-  // Only carry the two diagnostic fields, never the list of prior attempts.
-  for (const value of status >= 500 ? [wrapper.detail, wrapper.body] : []) {
+  // Keep bounded wrapper diagnostics before the preview can cut them off.
+  // Attempts are deliberately excluded. Only the selected attempt is current.
+  const diagnostic = (value: unknown) => {
     const text =
       typeof value === "string" ? value : readStringField(asOptionalRecord(value), "message");
-    if (text) {
-      details.push(truncateUtf16Safe(withoutRejectedInput(text), 1_000));
-    }
-  }
+    return text ? truncateUtf16Safe(withoutRejectedInput(text), 1_000) : undefined;
+  };
+  const message = status >= 500 && diagnostic(wrapper.message);
+  const details =
+    status >= 500
+      ? [wrapper.detail, wrapper.body].map(diagnostic).filter((v) => v !== undefined)
+      : [];
   return {
     status,
     code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
+    ...(message && { message }),
     ...(details.length > 0 && { details: Object.freeze(details) }),
   };
 }
@@ -392,7 +395,7 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
-  proxy?: { status: number; code?: string; details?: readonly string[] };
+  proxy?: { status: number; code?: string; message?: string; details?: readonly string[] };
   rejection?: {
     message: string;
     codePrefixed?: boolean;
