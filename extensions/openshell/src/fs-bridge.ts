@@ -413,7 +413,9 @@ fi`,
       }
     }
 
-    throw new Error(`Path escapes sandbox root (${workspaceRoot}): ${params.filePath}`);
+    throw Object.assign(new Error("Path escapes sandbox root"), {
+      code: "SANDBOX_OUTSIDE_ROOT",
+    });
   }
 }
 

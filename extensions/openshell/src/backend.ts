@@ -559,6 +559,11 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     const session = await createOpenShellSshSession({
       context: this.params.execContext,
+    }).catch((cause: unknown) => {
+      params.signal?.throwIfAborted();
+      throw Object.assign(new Error("Sandbox backend setup failed", { cause }), {
+        code: "SANDBOX_BACKEND_SETUP",
+      });
     });
     try {
       return await runSshSandboxCommand({

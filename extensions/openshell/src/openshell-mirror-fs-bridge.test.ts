@@ -317,6 +317,13 @@ it.each([
   }
 });
 
+it("refuses an out-of-root mirror listing before guest execution without exposing host paths", async () => {
+  await expect(
+    bridge.resolveDirectoryReadPolicyPath({ filePath: "/unmounted/reports" }),
+  ).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT", message: "Path escapes sandbox root" });
+  expect(backend.runRemoteShellScript).not.toHaveBeenCalled();
+});
+
 it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
   backend.runRemoteShellScript.mockRejectedValueOnce(
     new Error("sandbox ssh-config: private.example /secret"),

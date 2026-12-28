@@ -370,6 +370,30 @@ describe("openshell backend manager", () => {
     },
   );
 
+  it("classifies remote SSH setup failure before the guest command without exposing diagnostics", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    const cause = new Error("sandbox ssh-config: private.example /secret");
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
+    sandboxMocks.runSshSandboxCommand.mockClear();
+    await expect(
+      backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_BACKEND_SETUP",
+      message: "Sandbox backend setup failed",
+      cause,
+    });
+    expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
+
   it("checks runtime status with config override from OpenClaw config", async () => {
     cliMocks.runOpenShellCli.mockResolvedValue({
       code: 0,
