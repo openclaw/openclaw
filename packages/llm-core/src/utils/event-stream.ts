@@ -489,7 +489,7 @@ export class AssistantMessageEventStream
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
         event.type === "toolcall_end") &&
-      observedToolStreams.has(this)
+      (observedToolStreams.has(this) || toolInterest?.getStore())
     ) {
       const observed = assistantEventTimes.get(event);
       if (observed && !observed.pendingOutput && observed.toolPreview === undefined) {

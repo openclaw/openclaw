@@ -2257,7 +2257,103 @@ it.each(
 );
 
 it.each([
+  "dropped",
+  "retained",
+  "interrupted",
+  "admitted stop",
+  "admitted error",
+  "rejected error",
+  "mismatched error",
+  "text bound",
+])("tool reply authority: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const tool: ToolCall = {
+    type: "toolCall",
+    id: "call",
+    name: "read",
+    async: true,
+    arguments: { q: "draft" },
+  };
+  const partial = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
+  const error = mode.endsWith("error");
+  const result =
+    mode === "retained"
+      ? partial
+      : makeAssistantMessageFixture({ stopReason: error ? "error" : "stop", content: [] });
+  const readResult = vi.fn(async () => result);
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    (_model, _ctx, options) => {
+      const observation = providerRequestObservation.get(options);
+      if (observation && (mode.startsWith("admitted") || error)) {
+        observation.allowsToolTiming = () => true;
+        observation.admittedToolAt = () =>
+          mode === "mismatched error" ? { ...tool, arguments: { q: "other" } } : tool;
+      }
+      const source = createAssistantMessageEventStream();
+      clock.mockReturnValue(start + 40);
+      source.push(
+        { type: "toolcall_delta", contentIndex: 0, partial, delta: JSON.stringify(tool.arguments) },
+        mode === "rejected error" ? { toolAcceptance: { confirmed: false } } : undefined,
+      );
+      clock.mockReturnValue(start + 60);
+      source.push(
+        { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool },
+        mode === "rejected error" ? { toolAcceptance: { confirmed: false } } : undefined,
+      );
+      if (mode === "text bound") {
+        clock.mockReturnValue(start + 70);
+        source.push({ type: "text_delta", contentIndex: 1, delta: "live", buffered: true });
+      }
+      clock.mockReturnValue(start + 100);
+      if (error) {
+        source.push({ type: "error", reason: "error", error: result });
+      } else {
+        source.push({ type: "done", reason: "toolUse", message: partial });
+      }
+      source.end(result);
+      return { result: readResult, [Symbol.asyncIterator]: () => source[Symbol.asyncIterator]() };
+    },
+    {
+      runId: "authority",
+      provider: openRouterModel.provider,
+      model: openRouterModel.id,
+      api: openRouterModel.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model",
+    },
+  );
+  const stream = await invoke(openRouterModel, { messages: [] });
+  const ends = [];
+  for await (const event of stream) {
+    if (event.type === "toolcall_end") {
+      ends.push(event.toolCall);
+    }
+    if (event.type === "done" && mode === "interrupted") {
+      break;
+    }
+  }
+  expect(ends).toEqual([tool]);
+  if (mode === "interrupted") {
+    expect(readResult).not.toHaveBeenCalled();
+  }
+  expect(await stream.result()).toBe(result);
+  const accepted = mode === "retained" || mode === "admitted stop";
+  expect(await exportedTiming()).toEqual({
+    first: accepted ? 40 : undefined,
+    bound:
+      mode === "text bound"
+        ? 70
+        : mode === "interrupted" || mode === "admitted error"
+          ? 40
+          : undefined,
+    generation: accepted ? 60 : undefined,
+  });
+});
+
+it.each([
   "eager mutation",
+  "prebuilt mutation",
   "delayed mutation",
   "bound mutation",
   "empty name",
@@ -2349,8 +2445,11 @@ it.each([
       if (mode === "delayed mutation") {
         await Promise.resolve();
       }
-      const source = mode === "bound mutation" ? before : createAssistantMessageEventStream();
-      if (source !== before) {
+      const source =
+        mode === "bound mutation" || mode === "prebuilt mutation"
+          ? before
+          : createAssistantMessageEventStream();
+      if (mode !== "bound mutation") {
         emit(source);
       }
       return override

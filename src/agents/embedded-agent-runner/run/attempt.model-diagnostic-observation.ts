@@ -48,6 +48,8 @@ type ModelCallObservationState = {
   pendingOutputBoundMs?: number;
   retainedTools?: Map<number, string>;
   previews?: ModelToolPreviews;
+  resultObserved?: boolean;
+  terminalBoundMs?: number;
   pendingTools?: Map<
     { confirmed?: boolean },
     {
@@ -55,6 +57,7 @@ type ModelCallObservationState = {
       buffered: boolean;
       snapshotsSeen?: number;
       contentIndex: number;
+      implicit: boolean;
     }
   >;
   timeToFirstTokenMs?: number;
@@ -323,7 +326,7 @@ function observeOutputMessageContent(
       state.timeToFirstTokenUpperBoundMs === undefined &&
       modelCallResultOutput(message)
     ) {
-      state.timeToFirstTokenUpperBoundMs = elapsed;
+      state.terminalBoundMs = elapsed;
     }
     if (state.contentCapture?.outputMessages) {
       state.outputMessages = [cloneDiagnosticContentValue(message)];
@@ -410,6 +413,7 @@ function observeModelResponse(
               value.buffered === true,
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
+            implicit: typeof timing?.pendingOutput !== "object",
           });
         }
       }
@@ -575,9 +579,11 @@ export function createModelObserver(params: {
         params.captureByteStats,
       );
       const output = modelCallResultOutput(result);
+      state.resultObserved = true;
       if (output && state.timeToFirstTokenMs === undefined) {
-        state.timeToFirstTokenUpperBoundMs ??= elapsed;
+        state.timeToFirstTokenUpperBoundMs ??= state.terminalBoundMs ?? elapsed;
       }
+      state.terminalBoundMs = undefined;
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
@@ -614,11 +620,10 @@ export function createModelObserver(params: {
     },
     terminalFields(startedAt: number, completed: boolean) {
       const settled = completed && state.terminalSucceeded;
-      state.previews?.settle(
-        !settled && request.requireToolAdmission ? request.admittedToolAt : undefined,
-      );
+      state.previews?.settle(request.admittedToolAt);
       state.previews = undefined;
       let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
+      timeToFirstTokenUpperBoundMs ??= state.terminalBoundMs;
       let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
       const eligible = (index: number | undefined) => {
         if (index === undefined) {
@@ -635,14 +640,16 @@ export function createModelObserver(params: {
       };
       let selectedToolAt: number | undefined;
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
-        if (!eligible(candidate.contentIndex)) {
+        const admitted =
+          candidate.implicit && request.admittedToolAt?.(candidate.contentIndex) !== undefined;
+        if (!admitted && !eligible(candidate.contentIndex)) {
           continue;
         }
         const confirmed = acceptance.confirmed;
         if (confirmed === false || (settled && !confirmed)) {
           continue;
         }
-        if (!settled) {
+        if (!settled || (candidate.implicit && !state.resultObserved)) {
           interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
         } else if (selectedToolAt === undefined || candidate.elapsed < selectedToolAt) {
           selectedToolAt = candidate.elapsed;
