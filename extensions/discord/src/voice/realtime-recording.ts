@@ -69,10 +69,16 @@ export class DiscordRealtimeRecordingInput {
       });
   }
 
+  /** Leaves out this speech. Its reply can still be saved, for example after a failed transcription. */
   exclude(): void {
     this.eligible = false;
-    this.replyCapture = undefined;
     this.onChange?.();
+  }
+
+  /** Leaves out this speech and any reply to it. */
+  reject(): void {
+    this.replyCapture = undefined;
+    this.exclude();
   }
 
   seal(input: "audio" | "batch"): void {

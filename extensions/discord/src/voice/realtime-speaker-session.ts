@@ -448,13 +448,13 @@ export class DiscordRealtimeSpeakerSession {
         this.lastActivityAt = Date.now();
         try {
           if (reason === "incomplete-input") {
-            recordingInput?.exclude();
+            recordingInput?.reject();
             this.params.onTerminalError(new Error("Discord realtime received incomplete speech."));
           } else {
             turn.close();
           }
         } catch (error) {
-          recordingInput?.exclude();
+          recordingInput?.reject();
           throw error;
         } finally {
           recordingInput?.seal("audio");

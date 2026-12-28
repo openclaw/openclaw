@@ -185,9 +185,21 @@ it("drops a waiting reply when its speech is rejected", async () => {
   recording.attach(input, { id: "owner", label: "Owner" });
   input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
   recording.reply("Thursday at two.");
-  input.exclude();
+  input.reject();
   await stop();
   expect(saved).toEqual([]);
+});
+
+it("saves a reply when transcribing its question failed", async () => {
+  const { saved, capture, session, stop } = meeting();
+  const recording = session();
+  const input = new DiscordRealtimeRecordingInput(true);
+  recording.attach(input, { id: "owner", label: "Owner" });
+  input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
+  recording.reply("Thursday at two.");
+  input.exclude();
+  await stop();
+  expect(saved).toEqual(["Thursday at two."]);
 });
 
 it("drops a waiting reply when another recording replaces its own", async () => {
@@ -221,7 +233,7 @@ it("records an answer that a voice change moved, whatever is said meanwhile", as
   const input = new DiscordRealtimeRecordingInput(true);
   after.attach(input, { id: "owner", label: "Owner" });
   input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
-  input.exclude();
+  input.reject();
   after.reply("Thursday at two.", { text: "Thursday at two.", recordable: true, capture });
   after.reply("Not recorded.", { text: "Not recorded.", recordable: false });
   await stop();
