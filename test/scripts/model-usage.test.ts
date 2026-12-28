@@ -42,24 +42,27 @@ describe("bundled model-usage helper", () => {
   it.each([
     { bins: ["codexbar", "node"], eligible: true },
     { bins: ["codexbar", "bun"], eligible: true },
-    { bins: ["codexbar"], eligible: false },
+    { bins: ["codexbar"], eligible: true },
     { bins: ["node", "bun"], eligible: false },
-  ])("declares its runtime requirements for $bins", ({ bins, eligible }) => {
-    const available = new Set(bins);
-    const metadata = resolveSkillManifestMetadata(
-      parseSkillFrontmatter(fs.readFileSync("skills/model-usage/SKILL.md", "utf8")),
-    );
-    expect(metadata).toBeDefined();
-    expect(
-      evaluateRuntimeEligibility({
-        ...metadata,
-        platform: "darwin",
-        hasBin: (bin) => available.has(bin),
-        hasEnv: () => false,
-        isConfigPathTruthy: () => false,
-      }),
-    ).toBe(eligible);
-  });
+  ])(
+    "retains CodexBar eligibility across runtime installations for $bins",
+    ({ bins, eligible }) => {
+      const available = new Set(bins);
+      const metadata = resolveSkillManifestMetadata(
+        parseSkillFrontmatter(fs.readFileSync("skills/model-usage/SKILL.md", "utf8")),
+      );
+      expect(metadata).toBeDefined();
+      expect(
+        evaluateRuntimeEligibility({
+          ...metadata,
+          platform: "darwin",
+          hasBin: (bin) => available.has(bin),
+          hasEnv: () => false,
+          isConfigPathTruthy: () => false,
+        }),
+      ).toBe(eligible);
+    },
+  );
   it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
     const result = run(
       ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],

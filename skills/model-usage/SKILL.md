@@ -7,7 +7,7 @@ metadata:
       {
         "emoji": "📊",
         "os": ["darwin", "linux"],
-        "requires": { "bins": ["codexbar"], "anyBins": ["node", "bun"] },
+        "requires": { "bins": ["codexbar"] },
         "install":
           [
             {
@@ -28,7 +28,7 @@ metadata:
 
 Get per-model usage cost from CodexBar's local cost logs. Supports "current model" (most recent daily entry) or "all models" summaries for Codex or Claude.
 
-CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` and either `node` or `bun` on `PATH`. Its JavaScript helper also accepts exported CodexBar JSON through `--input`. A standalone OpenClaw installation without either script runtime needs one before this skill is available.
+CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` on `PATH`. Its JavaScript helper runs with Node.js, Bun, or the full runtime embedded in a normal standalone OpenClaw executable. It also accepts exported CodexBar JSON through `--input`.
 
 ## Quick start
 
@@ -46,6 +46,14 @@ For a Bun-only installation, replace `node` with `bun --no-install` in these exa
 ```bash
 bun --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
+
+With a normal JIT standalone OpenClaw installation, use the compiled executable's embedded Bun instead. This does not require `node` or `bun` on `PATH`:
+
+```bash
+BUN_BE_BUN=1 openclaw --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+```
+
+Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.
 
 ## Current model logic
 
