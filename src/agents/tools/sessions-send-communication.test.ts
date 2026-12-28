@@ -721,7 +721,7 @@ describe("sessions_send communication boundary", () => {
         { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
       ]);
       endpoint("creator", { communication: { [direction]: "never" } });
-      await denied(input(), `${direction} is disabled for agent:main:second`);
+      await denied(input(), `${direction} is disabled for agent:main:creator`);
       state.rows.delete("agent:main:creator");
       await denied(input(), "a session it was created from was deleted or replaced");
     },
