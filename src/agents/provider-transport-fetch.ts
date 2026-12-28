@@ -13,6 +13,7 @@ import {
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
+  withTrustedExplicitProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
@@ -58,7 +59,7 @@ import {
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 import { requestBodyHasStreamTrue } from "./provider-transport-request-body.js";
-import { swapSecretSentinelsForEgress } from "./provider-transport-secret-egress.js";
+import { resolveModelSecretEgress } from "./provider-transport-secret-egress.js";
 import {
   cancelReaderBestEffort,
   findSseEventEnd,
@@ -304,7 +305,7 @@ export function buildGuardedModelFetch(
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
   const { requestConfig, proxyEnv } = resolveModelRequestPolicy(model);
-  const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
+  const configuredDispatcher = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
   return async (input, init) => {
     assertAuthCurrent?.();
@@ -321,10 +322,13 @@ export function buildGuardedModelFetch(
               throw new Error("Unsupported fetch input for transport-aware model request");
             })());
     const rawHeaders = request?.headers ?? init?.headers;
-    const swappedEgress = swapSecretSentinelsForEgress({
+    const swappedEgress = resolveModelSecretEgress({
       url: rawUrl,
       headers: rawHeaders,
+      model,
+      allowEnvProxy: !configuredDispatcher && !proxyEnv,
     });
+    const dispatcherPolicy = swappedEgress.proxy ?? configuredDispatcher;
     const url = swappedEgress.url;
     const policy = resolveProviderTransportSsrFPolicy({
       baseUrl: model.baseUrl,
@@ -401,9 +405,11 @@ export function buildGuardedModelFetch(
         await wait;
       }
       result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
+        swappedEgress.proxy
+          ? withTrustedExplicitProxyGuardedFetchMode({ ...guardedFetchOptions, maxRedirects: 0 })
+          : useEnvProxy
+            ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+            : guardedFetchOptions,
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
@@ -418,6 +424,16 @@ export function buildGuardedModelFetch(
         baseSignal,
       );
       localServiceLease?.release();
+      if (
+        swappedEgress.proxy &&
+        remediatedError instanceof TypeError &&
+        remediatedError.message === "fetch failed"
+      ) {
+        throw new TypeError(
+          "Google request through the Gateway secret egress proxy failed. Start a new Gateway exec command or use view_image for images.",
+          { cause: error },
+        );
+      }
       throw remediatedError;
     }
     let response = result.response;

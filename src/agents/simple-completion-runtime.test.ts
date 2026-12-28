@@ -1,9 +1,16 @@
+import { readFile } from "node:fs/promises";
+import tls from "node:tls";
 import { createApiRegistry } from "@openclaw/ai";
 import { assignTransportErrorDetails } from "@openclaw/ai/transports";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { streamGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { ensureSecretEgressProxyCa } from "../proxy-capture/ca.js";
+import { createSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
 import * as authProfileRecords from "./auth-profiles/profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -13,6 +20,9 @@ import {
   fingerprintResolvedProviderAuth,
 } from "./execution-auth-binding.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
+import * as transport from "./provider-transport-dispatcher-pool.js";
+import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { completeWithAuthProfileFailover } from "./simple-completion-profile-failover.js";
 import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js";
@@ -434,6 +444,130 @@ describe("prepareSimpleCompletionModel", () => {
     expect(looksLikeSecretSentinel(result.auth.apiKey ?? "")).toBe(true);
     expect(resolveSecretSentinel(result.auth.apiKey ?? "")).toBe("bedrock-runtime-token");
   });
+});
+
+describe("Google Interactions with a Gateway exec key", () => {
+  const key = "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end";
+  const model = makeProviderModelFixture({
+    provider: "google",
+    api: "google-interactions",
+    id: "gemini-3.6-flash",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  });
+  const url = model.baseUrl + "/interactions?alt=sse";
+
+  afterEach(restoreMocksAndEnvs);
+
+  async function prepare() {
+    vi.stubEnv("GEMINI_API_KEY", key);
+    hoisted.resolveModelAsyncMock.mockResolvedValue({ model, ...modelStores() });
+    hoisted.getApiKeyForModelMock.mockResolvedValue({
+      apiKey: key,
+      source: "env: GEMINI_API_KEY",
+      mode: "api-key",
+    });
+    const prepared = await prepareSimpleCompletionModel({
+      preparedModelRuntime: {
+        ...preparedModelRuntime,
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: "google",
+              providers: ["google"],
+              setup: { providers: [{ id: "google", envVars: ["GEMINI_API_KEY"] }] },
+            },
+          ],
+        }),
+      },
+      cfg: undefined,
+      provider: model.provider,
+      modelId: model.id,
+      transport: "provider-stream",
+    });
+    assertPrepared(prepared);
+    return prepared;
+  }
+
+  it("refuses a copied placeholder without printing it or attempting direct inference", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:9000");
+    const result = prepare();
+    await expect(result).rejects.toThrow(/secret egress proxy.*view_image/);
+    await expect(result).rejects.not.toThrow(key);
+    expect(hoisted.setRuntimeApiKeyMock).not.toHaveBeenCalled();
+  });
+
+  it("restores only the prepared Google header on the authenticated proxy route", async () =>
+    withTestDir({ prefix: "infer-egress-" }, async (dir) => {
+      const { certPath } = await ensureSecretEgressProxyCa(dir);
+      const ca = await readFile(certPath, "utf8");
+      vi.spyOn(tls, "getCACertificates").mockReturnValue([ca]);
+      const proxyUrl = "http://openclaw:fixture@127.0.0.1:9000";
+      const env = createSecretEgressProxyEnvironment(
+        proxyUrl,
+        "/secret-egress-proxy/gateway-test/trust-bundle.pem",
+      );
+      for (const [name, value] of Object.entries(env)) {
+        vi.stubEnv(name, value);
+      }
+      vi.stubEnv("NO_PROXY", "");
+      vi.stubEnv("no_proxy", undefined);
+      const guard = vi.spyOn(transport, "fetchWithProviderHttpGuard").mockResolvedValue({
+        response: new Response(
+          'data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}\n\n',
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+        finalUrl: url,
+        release: async () => {},
+      });
+      const prepared = await prepare();
+      const marker = prepared.auth.apiKey;
+      const reply = await streamGoogleInteractions(
+        { ...prepared.model, api: "google-interactions", compat: undefined },
+        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+        { apiKey: marker },
+      ).result();
+      expect(reply.errorMessage).toBeUndefined();
+      expect(marker).toBeTruthy();
+      expect(marker).not.toBe(key);
+      const headers = new Headers({ "x-goog-api-key": marker ?? "" });
+      const send = buildGuardedModelFetch({ ...prepared.model });
+      expect(guard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url,
+          mode: "trusted_explicit_proxy",
+          maxRedirects: 0,
+          dispatcherPolicy: {
+            mode: "explicit-proxy",
+            proxyUrl,
+            allowPrivateProxy: true,
+            proxyTls: { ca, rejectUnauthorized: true },
+          },
+        }),
+      );
+      expect(new Headers(guard.mock.calls[0]?.[0].init?.headers).get("x-goog-api-key")).toBe(key);
+      await expect(send("https://other.test/", { headers })).rejects.toThrow(/secret egress proxy/);
+      await expect(send(url, { headers: { "x-goog-api-key": "other" } })).rejects.toThrow(
+        /secret egress proxy/,
+      );
+      const overridden = attachModelProviderRequestTransport(prepared.model, {
+        proxy: { mode: "explicit-proxy", url: "http://other.test" },
+      });
+      await expect(buildGuardedModelFetch(overridden)(url, { headers })).rejects.toThrow(
+        /secret egress proxy/,
+      );
+      vi.stubEnv("NO_PROXY", "googleapis.com");
+      await expect(send(url, { headers })).rejects.toThrow(/secret egress proxy/);
+      expect(guard).toHaveBeenCalledTimes(1);
+      vi.stubEnv("NO_PROXY", "");
+      const failure = new TypeError("fetch failed");
+      guard.mockRejectedValueOnce(failure);
+      await expect(send(url, { headers })).rejects.toMatchObject({
+        message: expect.stringContaining("secret egress proxy"),
+        cause: failure,
+      });
+    }));
 });
 
 describe("acquireSimpleCompletionModelForAgent", () => {

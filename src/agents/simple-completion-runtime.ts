@@ -50,6 +50,7 @@ import {
 import { resolveProviderModelAuthRoutes } from "./provider-model-route-fence.js";
 import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
+import { bindSecretEgressProxyKey } from "./provider-transport-secret-egress.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 import {
@@ -424,8 +425,13 @@ async function prepareModelWithCredentialsCore(
       preparedAuth: runtimeAuth,
     });
     authValue = preparedAuth?.apiKey?.trim() || rawApiKey;
-    resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
     resolvedModel = applyPreparedRuntimeAuthToModel(resolvedModel, preparedAuth);
+    const proxyKey = bindSecretEgressProxyKey(resolvedModel, authValue);
+    if (proxyKey) {
+      resolvedModel = proxyKey.model;
+      authValue = proxyKey.apiKey;
+    }
+    resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
   }
 
   let resolvedAuth: ResolvedProviderAuth = {
