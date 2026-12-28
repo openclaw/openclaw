@@ -234,7 +234,9 @@ it.each([
       if (refused) {
         await expect(publication).rejects.toMatchObject({
           reason: "gateway-stop-unverified",
-          message: expect.stringMatching(/then rerun openclaw update[^]*lock may still be held/u),
+          message: expect.stringMatching(
+            /then rerun openclaw update[^]*lock may still be held[^]*recover-lock --json[^]*recover-lock --confirm/u,
+          ),
         });
       } else {
         await expect(publication).resolves.toBeUndefined();
