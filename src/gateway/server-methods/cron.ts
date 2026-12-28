@@ -123,7 +123,7 @@ function changesWhatCronJobDoes(
   patch: CronJobPatch,
   options: Parameters<typeof applyJobPatch>[2],
 ): boolean {
-  if (cronUpdateRequiresStreamExecAuthority(patch, job)) {
+  if (patch.state?.triggerState !== undefined) {
     return true;
   }
   const next = structuredClone(job);
@@ -280,6 +280,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       patch.ownerProfileId = human.profileId;
     }
     const keepsOwnerSource = othersJob && !adminRewrite && !ownerChange;
+    if (keepsOwnerSource && cronUpdateRequiresStreamExecAuthority(patch, currentJob)) {
+      respondUpdateError(new AutomationEditError("ownerProcess"));
+      return;
+    }
     if (
       keepsOwnerSource &&
       patch.enabled === true &&
@@ -599,7 +603,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           throw new AutomationEditError("takeOwnership");
         }
         keepExecutionSource = true;
-        if (nextJob.name !== currentJob.name) {
+        if (patch.name !== undefined) {
           keepPromptName(currentJob, definitionPatch);
           nextJob = await validateUpdate(currentJob);
         }

@@ -301,8 +301,10 @@ export function keepPromptName(job: CronStoredJob, patch: CronJobPatch): void {
     return;
   }
   const label = patch.name.trim();
-  if (label !== job.name && patch.displayName === undefined) {
+  if (patch.displayName === undefined && label !== job.name) {
     patch.displayName = label;
+  } else if (patch.displayName === undefined && job.displayName) {
+    patch.displayName = null;
   }
   delete patch.name;
 }
@@ -315,17 +317,14 @@ export function isAnotherPersonsCronJob(
   if (!owner || owner === GATEWAY_OWNER_PROFILE_ID) {
     return false;
   }
-  if (!editorProfileId) {
-    return true;
+  const resolve = isUserProfileCatalogReady()
+    ? (id: string) => readResidentUserProfileId(id)
+    : (id: string) => id;
+  const resident = resolve(owner);
+  if (!resident) {
+    return false;
   }
-  if (!isUserProfileCatalogReady()) {
-    return editorProfileId !== owner;
-  }
-  const resident = readResidentUserProfileId(owner);
-  return (
-    resident !== undefined &&
-    (readResidentUserProfileId(editorProfileId) ?? editorProfileId) !== resident
-  );
+  return !editorProfileId || (resolve(editorProfileId) ?? editorProfileId) !== resident;
 }
 
 export function assertHumanCronExecutionAccess(

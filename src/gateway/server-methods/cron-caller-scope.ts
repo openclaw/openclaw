@@ -47,6 +47,7 @@ import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
+  isAnotherPersonsCronJob,
   matchesSharedCronOwner,
   type HumanCronAccess,
 } from "./cron-human-owner.js";
@@ -566,7 +567,11 @@ export function cronJobMatchesDeclarationScope(params: {
     }
     return (
       (Boolean(params.callerScope.manageAll) ||
-        params.job.scheduledToolPolicy?.mode !== "trusted") &&
+        (params.job.scheduledToolPolicy?.mode !== "trusted" &&
+          !isAnotherPersonsCronJob(
+            params.job,
+            params.callerScope.personalProfileId ?? params.creatorProfileId,
+          ))) &&
       cronJobMatchesCallerScope(params)
     );
   }

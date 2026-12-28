@@ -172,10 +172,7 @@ it("runs a script copy only with the cloner’s authority across another operato
       for (const [patch, refusal] of [
         [{ enabled: true, payload: { kind: "script", script: "return {};" } }, /take ownership/],
         [{ enabled: true, payload: { kind: "script", toolsAllow: ["*"] } }, /take ownership/],
-        [
-          { enabled: true, state: { triggerState: { target: "other" } } },
-          /script manages its own state/,
-        ],
+        [{ enabled: true, state: { triggerState: { target: "other" } } }, /take ownership/],
       ] as const) {
         await expect(rpc(manager, "cron.update", { id, patch })).rejects.toThrow(refusal);
       }

@@ -396,9 +396,30 @@ it("edits the requester’s personal automations from any conversation without b
     );
   }
   expect(await stored()).toEqual(before);
+  const declared = {
+    declarationKey: "alice-declared",
+    enabled: false,
+    payload: { ...timedPayload, toolsAllow: [] },
+  };
+  await turn(alice, byAlice, async (tools) => {
+    await addJob(tools, "Alice declared", declared);
+  });
+  const aliceDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice declared"),
+    "Alice declared",
+  );
+  await turn(bob, byAlice, async (tools) => {
+    await addJob(tools, "Bob's declaration", {
+      ...declared,
+      payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+    });
+  });
+  expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(aliceDeclared);
   const admin = ["operator.admin", "operator.write"];
   for (const job of [
     { enabled: true },
+    { name: "Admin's label" },
+    { name: original.name },
     { schedule: { kind: "every", everyMs: 120_000 } },
     { enabled: false },
   ]) {
@@ -409,7 +430,7 @@ it("edits the requester’s personal automations from any conversation without b
       executionRevision: resolveCronOperatorExecutionRevision(kept),
     });
   }
-  await prepareUserProfileCatalog();
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
   pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
   await dispatchGatewayRequestInProcess(
@@ -422,19 +443,21 @@ it("edits the requester’s personal automations from any conversation without b
     source: before.operatorSource?.source,
     executionRevision: resolveCronOperatorExecutionRevision(rescheduled),
   });
-  await expect(
-    ask(
-      bob,
-      { action: "update", job: { payload: { kind: "agentTurn", message: "Admin's words" } } },
-      admin,
-    ),
-  ).rejects.toThrow("take ownership of it on the Automations page");
+  for (const job of [
+    { payload: { kind: "agentTurn", message: "Admin's words" } },
+    { state: { triggerState: { seen: "Admin's value" } } },
+  ]) {
+    await expect(ask(bob, { action: "update", job }, admin), JSON.stringify(job)).rejects.toThrow(
+      "take ownership of it on the Automations page",
+    );
+  }
   expect(await stored()).toMatchObject({
     ownerProfileId: alice,
     payload: before.payload,
     schedule: { everyMs: 180_000 },
     enabled: false,
   });
+  expect((await stored()).displayName).toBeUndefined();
   await ensureMcpLoopbackServer();
   try {
     await turn(
