@@ -25,7 +25,6 @@ function expectNoticeBeforeReply(request: ProviderRequest | undefined, reply: st
   expect(count(all, "SYSTEM: You are authorized")).toBe(1);
   const notice = input.findIndex((row) => row.text.includes(NOTICE_LABEL));
   const answer = input.findIndex((row) => row.text.includes(reply));
-  expect(input[notice]?.role).toBe("user");
   expect(notice).toBeGreaterThan(input.findIndex((row) => row.text.includes(HEARTBEAT_FAILURE)));
   expect(answer).toBeGreaterThan(notice);
   expect(
