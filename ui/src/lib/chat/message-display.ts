@@ -54,7 +54,7 @@ export function prepareChatMessageRender(message: unknown) {
     record?.role === "assistant" &&
     record.excludeFromContext === true &&
     metadata?.contextFreeCommand === true &&
-    displayMarkdown.startsWith("🦞 OpenClaw ")
+    displayMarkdown.includes("🦞 OpenClaw ")
       ? "status"
       : true;
   return { message, normalizedMessage, displayMarkdown, humanMentions, sessionLinks };

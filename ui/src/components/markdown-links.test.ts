@@ -660,17 +660,20 @@ describe("session navigation", () => {
         return host;
       };
       const diagnostic = reply(status, true);
+      const prefixed = reply(`[Bot] ${status}`, true);
       const ordinary = reply(label);
       const quoted = reply(status);
       const otherCommand = reply(label, true);
       for (const title of ["Research", "Revised"]) {
         row.displayName = title;
         titler.refresh();
-        expect(diagnostic.querySelectorAll("p")[1]?.textContent).toBe(line);
-        expect(diagnostic.querySelectorAll("a")).toHaveLength(1);
+        for (const host of [diagnostic, prefixed]) {
+          expect(host.querySelectorAll("p")[1]?.textContent).toBe(line);
+          expect(host.querySelectorAll("a")).toHaveLength(1);
+        }
         expect(ordinary.textContent?.trim()).toBe(`🧵 Session: ${title}`);
         expect(quoted.querySelectorAll("a")).toHaveLength(2);
-        for (const host of [diagnostic, ordinary, quoted, otherCommand]) {
+        for (const host of [diagnostic, prefixed, ordinary, quoted, otherCommand]) {
           const link = host.querySelector("a");
           expect(link?.textContent).toBe(title);
           expect(link?.getAttribute("data-session-key")).toBe(key);
