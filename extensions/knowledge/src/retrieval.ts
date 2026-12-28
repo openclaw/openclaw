@@ -682,6 +682,7 @@ export function keywordSearch(
         const related = new Map<string, number>();
         if (semantic && current && (input.mode === undefined || input.mode === "any")) {
           const floor = Math.max(semantic.minimum, minScore ?? 0);
+          const queryNormSquared = semantic.vector.reduce((sum, value) => sum + value * value, 0);
           for (const record of selected) {
             const saved = semantic.entries.get(record.id);
             if (
@@ -693,10 +694,15 @@ export function keywordSearch(
               building = true;
               continue;
             }
-            let similarity = 0;
+            let dot = 0;
+            let recordNormSquared = 0;
             for (let i = 0; i < saved.vector.length; i++) {
-              similarity += saved.vector[i]! * semantic.vector[i]!;
+              const a = saved.vector[i]!;
+              const b = semantic.vector[i]!;
+              dot += a * b;
+              recordNormSquared += a * a;
             }
+            const similarity = dot / Math.sqrt(recordNormSquared * queryNormSquared);
             if (similarity >= floor) {
               related.set(record.id, Math.min(1, similarity));
             }

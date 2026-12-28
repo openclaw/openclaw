@@ -306,6 +306,34 @@ export class VaultScanner {
       return false;
     }
   }
+  private matchesEvidence(evidence: Map<string, string>) {
+    const descriptorStamp = sourceDescriptorStamper(this.root);
+    return [...evidence].every(([file, stamp], index) => {
+      if (index % 256 === 0) {
+        this.assertCurrent?.();
+      }
+      return (
+        settledStamp(stamp) &&
+        (file.startsWith("artifacts/sources/")
+          ? descriptorStamp(file)
+          : fileStamp(this.root, file)) === stamp
+      );
+    });
+  }
+  private matchingEntry(tree: ScanTree | null) {
+    const hit = this.cache?.entry;
+    return tree && hit?.tree === tree.stamp && this.matchesEvidence(hit.evidence) ? hit : undefined;
+  }
+  isCurrentSnapshot(snapshot: ScanResult): boolean {
+    const hit = this.cache?.entry;
+    return (
+      hit !== undefined &&
+      !this.cache?.published &&
+      !hit.installed &&
+      hit.data === snapshot &&
+      this.matchingEntry(this.treeStamp()) === hit
+    );
+  }
   async scan(overlay?: Overlay): Promise<ScanResult> {
     if (!this.cache || this.empty) {
       return catalogWithLinks((await this.load(overlay)).data, !overlay);
@@ -333,22 +361,9 @@ export class VaultScanner {
       return catalogWithLinks(data, false);
     }
     const tree = this.treeStamp(),
-      hit = this.cache.entry,
-      published = this.cache.published,
-      descriptorStamp = sourceDescriptorStamper(this.root);
-    const matchesEvidence = (evidence: Map<string, string>) =>
-      [...evidence].every(([file, stamp], index) => {
-        if (index % 256 === 0) {
-          this.assertCurrent?.();
-        }
-        return (
-          settledStamp(stamp) &&
-          (file.startsWith("artifacts/sources/")
-            ? descriptorStamp(file)
-            : fileStamp(this.root, file)) === stamp
-        );
-      });
-    if (tree && hit?.tree === tree.stamp && matchesEvidence(hit.evidence)) {
+      hit = this.matchingEntry(tree),
+      published = this.cache.published;
+    if (hit) {
       if (!hit.installed) {
         return hit.data;
       }
@@ -365,7 +380,7 @@ export class VaultScanner {
       verified &&
       published &&
       verifiesPublication(verified, published) &&
-      matchesEvidence(published.evidence.stamps)
+      this.matchesEvidence(published.evidence.stamps)
     ) {
       const settled = settledStamp(published.stamp);
       if (await this.verifiesInstalledRecord(published)) {

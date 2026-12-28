@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile, rm, rename, link, symlink } from "node:fs/promises";
 import path from "node:path";
 import { constants, DatabaseSync } from "node:sqlite";
+import {
+  listRegisteredEmbeddingProviders,
+  registerEmbeddingProvider,
+  restoreRegisteredEmbeddingProviders,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { stringify } from "yaml";
@@ -13,6 +18,7 @@ import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
+  afterTest,
   apiFor,
   useTestTempDirs,
   defaultOrder,
@@ -944,6 +950,92 @@ it("finds an inflected preference ahead of a partial title hit", async () => {
   expect(ids(await search("any", 1))).toEqual(["show_note"]);
   await f.put("stay_note", "Withdrawn", "Changed.", { revision: 3, lifecycle: "withdrawn" });
   expect((await search("any")).total).toBe(2);
+});
+
+it("admits identical rounded vectors at a cosine floor of one but rejects near matches", async () => {
+  const f = await fixture();
+  await f.put("same_note", "Trip", "Hotel");
+  await f.put("near_note", "Trip", "Museum");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  const batch = { identity: "cosine", after: "", limit: 2, updates: [] };
+  const rows = await storage.semanticDocuments(batch, access);
+  const vector = new Float32Array([Math.SQRT1_2, Math.SQRT1_2]);
+  const near = Float32Array.from([1, 1.0001], (value) => value / Math.hypot(1, 1.0001));
+  const updates = rows.map(({ id, hash, revision }) => ({
+    id,
+    hash,
+    revision,
+    vector: id === "same_note" ? vector.slice() : near,
+  }));
+  await storage.semanticDocuments({ ...batch, updates }, access);
+  const index = { vault: f.config.vaultId, identity: batch.identity, minimum: 1, vector };
+  const result = await storage.search({ query: "lodging" }, access, undefined, index);
+  expect(ids(result)).toEqual(["same_note"]);
+});
+
+it("withholds dependent text when a source is withdrawn between embedding batches", async () => {
+  const f = await fixture();
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  await f.put("a_source", "Trip", "Original");
+  await f.put("b_summary", "Summary", "Private", { dependencies: ["a_source"] });
+  await f.put("c_derived", "Derived", "Private", { dependencies: ["b_summary"] });
+  await f.put("d_other_note", "Weather", "Rain");
+  const batch = { identity: "dependencies", after: "", limit: 1, updates: [] };
+  const first = await storage.semanticDocuments(batch, access);
+  expect(first.map((row) => row.id)).toEqual(["a_source"]);
+  const next = { ...batch, limit: 3, after: "a_source" };
+  expect((await storage.semanticDocuments(next, access)).map((row) => row.id)).toEqual([
+    "b_summary",
+    "c_derived",
+    "d_other_note",
+  ]);
+  const previous = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+  const sent: string[] = [];
+  const provider = "test-withdrawal";
+  registerEmbeddingProvider({
+    id: provider,
+    create: async ({ model }) => ({
+      provider: {
+        id: provider,
+        model,
+        maxInputsPerRequest: 1,
+        embed: async () => [1, 0],
+        embedBatch: async (inputs) => {
+          sent.push(...inputs.map(String));
+          if (sent.length === 1) {
+            await f.put("a_source", "Trip", "Removed", { revision: 2, lifecycle: "withdrawn" });
+          }
+          return inputs.map(() => [1, 0]);
+        },
+      },
+    }),
+  });
+  const policy = { provider, model: "fixture", minScore: 0.8 };
+  const service = createKnowledgeService({
+    ...f.api,
+    pluginConfig: { semanticSearch: { [f.config.vaultId]: policy } },
+  });
+  expect((await service.grep({ query: "lodging" }, f.owner)).semantic).toBe("building");
+  await vi.waitFor(() => expect(sent).toContain("Weather\nRain"));
+  expect(sent).toEqual(["Trip\nOriginal", "Weather\nRain"]);
+});
+
+it("withholds a pending standalone note when its ID becomes ambiguous between batches", async () => {
+  const f = await fixture();
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  await f.put("a_first_note", "First", "Start");
+  const note = await f.put("b_next_note", "Next", "Private");
+  await f.put("c_last_note", "Last", "Public");
+  const batch = { identity: "duplicate", after: "", limit: 1, updates: [] };
+  const first = await storage.semanticDocuments(batch, access);
+  expect(first.map((row) => row.id)).toEqual(["a_first_note"]);
+  await writeFile(path.join(path.dirname(note), "duplicate.md"), await readFile(note));
+  const next = await storage.semanticDocuments({ ...batch, after: "a_first_note" }, access);
+  expect(next.map((row) => row.id)).toEqual(["c_last_note"]);
 });
 
 it("skips edited records while applying vectors and selecting the next batch", async () => {

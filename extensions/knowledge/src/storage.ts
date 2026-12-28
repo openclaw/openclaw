@@ -1,4 +1,3 @@
-import path from "node:path";
 import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Static } from "typebox";
@@ -132,7 +131,6 @@ export class KnowledgeStorage extends StorageConversations {
   private embeddingIdentity?: string;
   private semanticPass?: {
     snapshot: ScanResult;
-    records: Map<string, ReturnType<typeof eligible>[number]>;
     pending: string[];
     next: number;
     after: string;
@@ -147,7 +145,6 @@ export class KnowledgeStorage extends StorageConversations {
     return this.run(access, async (vault) => {
       const files = new PublicationFiles(this.config.root);
       const scope = scopeKey(access.scope);
-      const cache = this.real.scanCache(path.join(files.root, scope));
       const binding = this.retrievalBinding(access);
       if (this.embeddingIdentity !== input.identity) {
         this.embeddingIdentity = input.identity;
@@ -155,19 +152,16 @@ export class KnowledgeStorage extends StorageConversations {
         this.semanticPass = undefined;
       }
       let pass = this.semanticPass;
-      if (
-        !pass ||
-        !input.after ||
-        pass.after !== input.after ||
-        cache.published ||
-        cache.entry?.data !== pass.snapshot
-      ) {
-        const snapshot = await vault.scan();
-        access.assertCurrent();
-        const eligibleRecords = this.store.withDatabase((db) =>
-          eligible(snapshot, withdrawnIds(db, binding), false),
-        );
-        const records = new Map(eligibleRecords.map((record) => [record.id, record]));
+      if (!input.after || pass?.after !== input.after || !vault.isCurrentSnapshot(pass.snapshot)) {
+        pass = undefined;
+      }
+      const snapshot = pass?.snapshot ?? (await vault.scan());
+      access.assertCurrent();
+      const eligibleRecords = this.store.withDatabase((db) =>
+        eligible(snapshot, withdrawnIds(db, binding), false),
+      );
+      const records = new Map(eligibleRecords.map((record) => [record.id, record]));
+      if (!pass) {
         for (const [id, entry] of this.vectors) {
           const record = records.get(id);
           if (!record || entry.hash !== record.hash || entry.revision !== record.revision) {
@@ -177,11 +171,11 @@ export class KnowledgeStorage extends StorageConversations {
         const pending = [...records.keys()]
           .filter((id) => id > input.after && !this.vectors.has(id))
           .toSorted();
-        pass = { snapshot, records, pending, next: 0, after: input.after };
+        pass = { snapshot, pending, next: 0, after: input.after };
       }
       // A record may have changed while its vector was being computed.
       const current = (id: string) => {
-        const record = pass.records.get(id);
+        const record = records.get(id);
         if (
           !record ||
           !activeNow(record.metadata) ||
