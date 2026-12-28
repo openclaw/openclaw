@@ -382,8 +382,6 @@ async function buildResponsesPayload(
   const currentPrompt = splitMockConversationContext(prompt).current;
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
-  // A continuation may send only the result. Resolve its call ID in this session
-  // so the scenario doesn't issue another wait for an already completed tool.
   const completion = readScenarioToolCompletion(
     toolDeclarationBody,
     input,
