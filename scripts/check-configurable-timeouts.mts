@@ -167,9 +167,6 @@ function rustCallArguments(text: string) {
         }
       }
     } else {
-      if (prev === "." && next === "=") {
-        consumed.add(i);
-      }
       if (next === ":") {
         group.fields?.add(i);
       }
@@ -266,9 +263,6 @@ function nativeCallArguments(text: string, python: boolean) {
     } else {
       assignment.lastIndex = index;
       const match = assignment.exec(text);
-      if (match && /\.\s*$/u.test(text.slice(lineStart, index))) {
-        offsets.add(index);
-      }
       if (groups.at(-1) === "call") {
         offsets.add(index);
         if (
@@ -290,6 +284,60 @@ function nativeCallArguments(text: string, python: boolean) {
           bindings.delete(token);
         }
       }
+    }
+  }
+  return offsets;
+}
+
+function swiftDeadlineAssignments(code: string) {
+  const offsets = new Set<number>();
+  const owners = new Map<string, string>();
+  const localTypes = new Set(
+    Array.from(
+      code.matchAll(
+        /\b(?:actor|class|enum|func|let|protocol|struct|typealias|var)\s+(URLRequest|URLSessionConfiguration)\b/gu,
+      ),
+      (match) => match[1],
+    ),
+  );
+  for (const { 0: statement, index } of code.matchAll(/[{}]|[^{};\n]+/gu)) {
+    if (!statement.trim()) {
+      continue;
+    }
+    const member = /^\s*(\w+)\s*\.\s*(\w+)\s*=(?!=)/u.exec(statement);
+    if (member) {
+      const owner = owners.get(member[1]!);
+      const field = member[2]!;
+      if (
+        (owner === "URLRequest" && field === "timeoutInterval") ||
+        (owner === "URLSessionConfiguration" &&
+          /^timeoutIntervalFor(?:Request|Resource)$/u.test(field))
+      ) {
+        offsets.add(index + member[0].lastIndexOf(field));
+      }
+      continue;
+    }
+    const declaration = /^\s*(?:let|var)\s+(\w+)\s*(?::\s*([\w.]+)\s*)?=\s*(.*?)\s*$/u.exec(
+      statement,
+    );
+    if (!declaration) {
+      owners.clear();
+      continue;
+    }
+    const [, name, annotation, initializer] = declaration;
+    const type =
+      annotation ??
+      /^((?:Foundation\.)?(?:URLRequest|URLSessionConfiguration))\((?:[^()]|\([^()]*\))*\)$/u.exec(
+        initializer!,
+      )?.[1] ??
+      /^((?:Foundation\.)?URLSessionConfiguration)\.(?:default|ephemeral)$/u.exec(
+        initializer!,
+      )?.[1];
+    const owner = type?.replace(/^Foundation\./u, "");
+    if (owner && (type !== owner || !localTypes.has(owner))) {
+      owners.set(name!, owner);
+    } else {
+      owners.delete(name!);
     }
   }
   return offsets;
@@ -561,6 +609,8 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
       : language === "rust"
         ? rustCallArguments(code)
         : nativeCallArguments(code, language === "python");
+  const provenMembers = language === "swift" && code ? swiftDeadlineAssignments(code) : undefined;
+  const memberAssignment = /(?<=\.\s*)\w+\s*=(?!=)/uy;
   let offset = 0;
   const fixed =
     /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
@@ -572,7 +622,12 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
       if (!(Number.parseFloat((hit[1] ?? hit[2]!).replaceAll("_", "")) > 0)) {
         continue;
       }
-      const operand = operands?.has(lineStart + hit.index);
+      const at = lineStart + hit.index;
+      memberAssignment.lastIndex = at;
+      const operand =
+        code !== undefined && memberAssignment.test(code)
+          ? (provenMembers?.has(at) ?? false)
+          : operands?.has(at);
       if (commentLine && !operand) {
         continue;
       }

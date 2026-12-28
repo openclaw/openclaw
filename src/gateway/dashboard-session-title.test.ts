@@ -482,6 +482,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   it.each([
     ["opening reply", "excerpt"],
     ["before retry", "excerpt"],
+    ["before retry", "write rejected"],
     ["skill commands", "excerpt"],
     ["transcript", "saved title"],
     ["skill commands", "new occurrence"],
@@ -697,23 +698,37 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it("reports a rejected interim fallback without blocking a successful model retry", async () => {
-    const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
-    mocks.patch.mockRejectedValueOnce(new Error("interim write refused"));
-    mocks.generate.mockResolvedValueOnce(null);
-    try {
-      await expect(
-        maybeGenerateDashboardSessionTitle({ ...titleParams(), retryAfter: Promise.resolve() }),
-      ).resolves.toBe(true);
-      expect(mocks.load().displayName).toBe("Release Planning");
-      expectCalls(2, mocks.generate, mocks.patch);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("interim write refused"),
-      );
-    } finally {
-      warn.mockRestore();
-    }
-  });
+  it.each([
+    ["Release Planning", undefined],
+    [null, undefined],
+    [null, 0],
+  ] as const)(
+    "recovers from an interim write rejection when the model retry returns %s (budget: %s)",
+    async (retriedTitle, budget) => {
+      const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
+      mocks.patch.mockRejectedValueOnce(new Error("interim write refused"));
+      mocks.generate.mockResolvedValueOnce(null).mockResolvedValueOnce(retriedTitle);
+      try {
+        await expect(
+          maybeGenerateDashboardSessionTitle({
+            ...titleParams(),
+            cfg: budget === undefined ? cfg : { ...cfg, timeouts: { "session-title": budget } },
+            retryAfter: Promise.resolve(),
+          }),
+        ).resolves.toBe(retriedTitle !== null);
+        expect(mocks.load()).toEqual({
+          ...baseEntry,
+          ...(retriedTitle ? { displayName: retriedTitle } : { titleFallbackReady: true }),
+        });
+        expectCalls(2, mocks.generate, mocks.patch);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("interim write refused"),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("retries after a long opening turn when no title deadline was configured", async () => {
     vi.useFakeTimers();
@@ -762,12 +777,26 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it("does not write into a reset session generation", async () => {
-    mockSessionUpdate({ ...baseEntry, sessionId: "session-2" });
-
-    await expect(maybeGenerateDashboardSessionTitle(titleParams())).resolves.toBe(false);
-
-    expect(mocks.generate).toHaveBeenCalledOnce();
+  it.each([
+    { sessionId: "session-2" },
+    { lifecycleRevision: "newer" },
+    { label: "My custom name" },
+    { displayName: "Newer generated name" },
+  ])("leaves an ineligible row unchanged when delivery is late: %o", async (changes) => {
+    vi.useFakeTimers();
+    const row = { ...baseEntry, ...changes };
+    mockSessionUpdate(async () => {
+      await vi.advanceTimersByTimeAsync(1_250);
+      return row;
+    });
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      }),
+    ).resolves.toBe(false);
+    expectCalls(1, mocks.generate, mocks.patch);
+    expect(mocks.load()).toEqual(row);
   });
 
   it.each([
@@ -938,11 +967,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       });
 
       expect(named).toBe(writesTitle);
-      const fallbackReady = stage === "model start" && !writesTitle;
       expect(mocks.load()).toEqual({
         ...baseEntry,
-        ...(writesTitle ? { displayName: "Release Planning" } : {}),
-        ...(fallbackReady ? { titleFallbackReady: true } : {}),
+        ...(writesTitle ? { displayName: "Release Planning" } : { titleFallbackReady: true }),
       });
       expect(mocks.generate).toHaveBeenCalledTimes(calls);
       expect(grants).toEqual(
@@ -961,6 +988,53 @@ describe("maybeGenerateDashboardSessionTitle", () => {
               [700, stage === "persistence" ? elapsed : 300],
             ],
       );
+    },
+  );
+
+  it.each([
+    [1_000, 999, false],
+    [1_000, 1_000, true],
+    [0, 1_250, false],
+    [undefined, 1_250, false],
+  ] as const)(
+    "bounds a Dashboard join without ending the opening reply wait (budget: %s, elapsed: %i)",
+    async (budget, elapsed, joinExpired) => {
+      vi.useFakeTimers();
+      const reply = createDeferredCore<string>();
+      const params = titleParams();
+      const owner = maybeGenerateDashboardSessionTitle({
+        ...params,
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        userMessage: "https://example.test/release",
+        openingReply: reply.promise,
+      });
+      const shared = sessionTitleRequests.get(params);
+      let joined: Promise<boolean> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        joined = maybeGenerateDashboardSessionTitle({
+          ...params,
+          cfg: budget === undefined ? cfg : { ...cfg, timeouts: { "session-title": budget } },
+        });
+        await vi.advanceTimersByTimeAsync(elapsed);
+        await expect(Promise.race([joined, Promise.resolve("waiting")])).resolves.toBe(
+          joinExpired ? false : "waiting",
+        );
+        expect(shared).toBeDefined();
+        expect(sessionTitleRequests.get(params)).toBe(shared);
+        expect(mocks.generate).not.toHaveBeenCalled();
+        reply.resolve("A release checklist");
+        await expect(owner).resolves.toBe(true);
+        await expect(joined).resolves.toBe(false);
+        expect(mocks.load().displayName).toBe("Release Planning");
+        expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ userMessage: expect.stringContaining("A release checklist") }),
+        );
+      } finally {
+        reply.resolve("Late reply");
+        await Promise.allSettled([owner, joined]);
+      }
     },
   );
 

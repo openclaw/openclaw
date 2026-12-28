@@ -553,26 +553,31 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
   const existing = sessionTitleRequests.get(requestTarget);
   if (existing) {
-    const deadline = params.retryFailedJoin
-      ? (params.deadline ?? sessionTitleModelDeadline(params.cfg))
-      : undefined;
-    const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
+    const deadline =
+      params.deadline ??
+      (params.retryFailedJoin ? sessionTitleModelDeadline(params.cfg) : undefined);
+    const persisted = await awaitWithinDeadline(
+      () => (params.retryFailedJoin ? existing.catch(() => false) : existing),
+      deadline,
+      monotonicNow,
+    );
     assertMemoryCurrent();
-    return !persisted &&
+    return persisted === false &&
       params.retryFailedJoin &&
       (deadline === undefined || remainingMonotonicMs(deadline) > 0)
       ? await maybeGenerateSessionTitle({ ...params, deadline, retryFailedJoin: false })
       : false;
   }
 
+  const sessionKind = autoTitleSessionKind(sessionKey);
+  const dashboard = sessionKind === "dashboard";
   let deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
   const sourceAcquisition = () =>
     deadline === undefined
       ? undefined
       : { waitMs: Math.max(0, Math.ceil(remainingMonotonicMs(deadline))) };
   const persistTitle = async (entry: SessionEntry, title: string | null, signal?: AbortSignal) => {
-    const displayName =
-      title ?? (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
+    const displayName = title ?? (sessionKind === "native" ? createCrustaceanSlug() : null);
     if (!displayName && entry.titleFallbackReady) {
       return false;
     }
@@ -589,21 +594,25 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       if (assertSourceCurrent) {
         assertCommitAllowed?.();
       }
-      if (displayName && titleExpired()) {
+      if (displayName && !dashboard && titleExpired()) {
         return false;
       }
-      let persisted = false;
+      let persisted: "title" | "fallback" | false = false;
       const committed = await patchSessionEntryCore(
         scope,
         (current) => {
           if (!isSameSessionOccurrence(current, entry) || hasExplicitSessionName(current)) {
             return null;
           }
-          if (displayName ? titleExpired() : current.titleFallbackReady) {
+          if (displayName && !titleExpired()) {
+            persisted = "title";
+            return { displayName };
+          }
+          if ((displayName && !dashboard) || current.titleFallbackReady) {
             return null;
           }
-          persisted = true;
-          return displayName ? { displayName } : { titleFallbackReady: true };
+          persisted = "fallback";
+          return { titleFallbackReady: true };
         },
         {
           signal,
@@ -612,7 +621,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           ...sessionEntryCommitGuardOptions(assertCommitAllowed),
         },
       );
-      return persisted && committed ? (displayName ? "title" : "fallback") : false;
+      return committed ? persisted : false;
     };
     return params.withSource
       ? await params.withSource((source) => persist(source.assertCurrent), sourceAcquisition())
@@ -633,7 +642,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
     const deferred = Boolean(params.openingReply);
-    const dashboard = autoTitleSessionKind(sessionKey) === "dashboard";
     const warnFallback = (error: unknown) => {
       sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
     };
@@ -669,6 +677,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return beforeRetry && !memory && !params.commitGuard
         ? work.catch((error: unknown) => {
             getAsyncWorkSignal()?.throwIfAborted();
+            fallback = undefined;
             warnFallback(error);
           })
         : work;

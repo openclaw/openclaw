@@ -28,7 +28,7 @@ it("only blocks native timeout operands in code, not examples beside them", asyn
     ["apps/ios/Detail.swift", 'let detail = "Expected withTimeout(5000)"', []],
     [
       "apps/ios/Client.swift",
-      'let detail = #"Expected "withTimeout(51)""#; request.timeoutInterval = 52; // withTimeout(53)',
+      'let detail = #"Expected "withTimeout(51)""#; var request = URLRequest(url: url); request.timeoutInterval = 52; // withTimeout(53)',
       ["1 fixed timeoutInterval = 52"],
     ],
     [
@@ -68,6 +68,104 @@ it("only blocks native timeout operands in code, not examples beside them", asyn
         file,
       )
       .toEqual(expected.map((hit) => file + ":" + hit));
+  }
+});
+
+it("requires a known deadline owner for native member assignments", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    [
+      "scripts/Telemetry.swift",
+      [
+        ["sample.timeoutInterval = 52", false],
+        ["var request = DiagnosticSample(); request.timeoutInterval = 53", false],
+        [
+          "let settings: DiagnosticSample = load(); settings.timeoutIntervalForResource = 54",
+          false,
+        ],
+        ["var packet = URLRequest(url: url); packet.timeoutInterval = 55", true],
+        [
+          "let limits: URLSessionConfiguration = load(); limits.timeoutIntervalForRequest = 56",
+          true,
+        ],
+        [
+          "let policy = URLSessionConfiguration.ephemeral; policy.timeoutIntervalForResource = 57",
+          true,
+        ],
+        ["var outgoing: URLRequest = makeRequest(); outgoing.timeoutInterval = 58", true],
+        ['let note = "var marker = URLRequest(url: url)"; marker.timeoutInterval = 59', false],
+        ["func prepare() { var local = URLRequest(url: url) }", null],
+        ["func display(local: DiagnosticSample) { local.timeoutInterval = 60 }", false],
+        ["var candidate = URLRequest(url: url)", null],
+        ["do { let candidate = DiagnosticSample(); candidate.timeoutInterval = 61 }", false],
+        ["var rebound: Any = URLRequest(url: url); rebound = DiagnosticSample()", null],
+        ["(rebound as! DiagnosticSample).timeoutInterval = 62", false],
+        ["var replaceable = URLRequest(url: url); replaceable = replacement", null],
+        ["replaceable.timeoutInterval = 65", false],
+        [
+          "let connection = URLSessionConfiguration.default; record.connection.timeoutIntervalForRequest = 63",
+          false,
+        ],
+        ["let snapshot = URLRequest(url: url).diagnostics(); snapshot.timeoutInterval = 64", false],
+        ["let defaults = URLRequest.default; defaults.timeoutInterval = 67", false],
+      ],
+    ],
+    [
+      "scripts/LocalRequest.swift",
+      [
+        ["struct URLRequest { var timeoutInterval = 0 }", null],
+        ["var local = URLRequest(); local.timeoutInterval = 66", false],
+      ],
+    ],
+    [
+      "scripts/telemetry.kt",
+      [
+        ["val connection = Telemetry(); connection.readTimeout = 71", false],
+        ["withTimeout(72) { fetch() }", true],
+      ],
+    ],
+    [
+      "scripts/telemetry.py",
+      [
+        ["request = Diagnostic(); request.timeout = 81", false],
+        ["requests.get(url, timeout=82)", true],
+      ],
+    ],
+    [
+      "crates/example/src/telemetry.rs",
+      [
+        ["let mut client = Diagnostic::default(); client.read_timeout = 91;", false],
+        ["transport.timeout(Duration::from_secs(92));", true],
+      ],
+    ],
+  ] as const;
+  for (const [file, rows] of cases) {
+    write(file, rows.map(([source]) => source).join("\n"));
+  }
+  const advisory: string[] = [];
+  const blocking = await findNewFixedTimeouts(root, ["--base", "HEAD"], (hit) =>
+    advisory.push(hit),
+  );
+  for (const [file, rows] of cases) {
+    for (const [i, [source, blocks]] of rows.entries()) {
+      if (blocks === null) {
+        continue;
+      }
+      const line = file + ":" + (i + 1) + " fixed ";
+      expect
+        .soft(
+          blocking.some((hit) => hit.startsWith(line)),
+          source,
+        )
+        .toBe(blocks);
+      expect
+        .soft(
+          advisory.some((hit) => hit.startsWith(line)),
+          source,
+        )
+        .toBe(!blocks);
+    }
   }
 });
 
@@ -1508,7 +1606,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request(Object.freeze({ timeoutMs: 1700 }));",
     ].join("\n"),
   );
-  write("apps/ios/Client.swift", "request.timeoutInterval = 42\nsend(\n    timeout: 12\n)");
+  write(
+    "apps/ios/Client.swift",
+    "var request = URLRequest(url: url); request.timeoutInterval = 42\nsend(\n    timeout: 12\n)",
+  );
   write(
     "apps/android/Client.kt",
     "withTimeout(2_000L) { fetch() }\nsend(\n    timeout = 13\n)\nsend(Runnable {\n    val timeout = 14\n})",
