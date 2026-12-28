@@ -11,6 +11,7 @@ import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.chat.currentToolScope
 import ai.openclaw.app.chat.dispatcherTargetName
 import ai.openclaw.app.chat.isToolDispatcher
+import ai.openclaw.app.chat.retainsDispatcher
 import ai.openclaw.app.chat.toolScopes
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -141,13 +142,16 @@ internal fun prepareChatHistory(
     val runId = message.runId ?: continue
     for (part in message.content) {
       val tool = part.toolActivity ?: continue
-      val unpairedResult = tool.dispatcher && part.type.equals("toolResult", ignoreCase = true) && message.activity?.any { it.toolCallId == tool.toolCallId && it.unpairedCall } == true
+      val result = part.type.equals("toolResult", ignoreCase = true)
+      val prepared = if (tool.dispatcher) message.activity?.firstOrNull { it.toolCallId == tool.toolCallId } else null
+      val unpairedResult = result && prepared?.unpairedCall == true
       toolLinks.record(
         runId,
         tool.toolCallId,
         tool.dispatcher,
         tool.parentToolCallId.takeIf { message.role == "custom" },
         savedDispatcher = tool.takeIf { it.dispatcher && !unpairedResult },
+        retain = if (!unpairedResult && (result || prepared != null)) prepared.retainsDispatcher(tool.isError) else null,
       )
     }
   }
@@ -707,7 +711,7 @@ private fun projectTranscriptToolActivity(
     message.content.forEach { content ->
       val raw = content.toolActivity ?: return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
-      if (raw.dispatcher && toolLinks.hasChild(toolIdentity(message.runId, raw.toolCallId))) return@forEach
+      if (raw.dispatcher && toolLinks.hidesDispatcher(toolIdentity(message.runId, raw.toolCallId))) return@forEach
       val requested =
         if (!result && raw.parentToolCallId != null && raw.arguments == null && raw.detail == null) {
           toolLinks.requestedCommand(toolIdentity(message.runId, raw.toolCallId), raw.name)
@@ -719,6 +723,7 @@ private fun projectTranscriptToolActivity(
         raw.copy(
           name = if (raw.dispatcher || isToolDispatcher(raw.name)) prepared.dispatcherTargetName() ?: raw.name else raw.name,
           requestedCommand = requested,
+          hasRecordedCommand = !result && message.role == "custom" && raw.parentToolCallId != null && raw.arguments.commandArgument() != null,
           activity = prepared,
           activityPrepared = message.activity != null,
         )

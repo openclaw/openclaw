@@ -791,6 +791,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.18778a3705ef448c","source":"Refresh this chat before changing permissions."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.0bba7f5a7f536bfc","source":"Refreshing"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.1da980212b1bf9c8","source":"Remove attachment"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.2a29050ebdaf960a","source":"Requested:"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.7dcd219c88de7154","source":"Requires operator.admin"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.f48f5f2e61a7282d","source":"Retry"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.9ab8f013717a7061","source":"Review changes"},

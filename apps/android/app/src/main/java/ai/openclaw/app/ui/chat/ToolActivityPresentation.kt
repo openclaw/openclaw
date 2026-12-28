@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.toolArgumentText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.nonBlankString
 import kotlinx.serialization.json.JsonArray
@@ -41,9 +42,9 @@ internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
   }
 }
 
-internal fun JsonObject?.commandArgument(): String? = nonBlankString("command") ?: nonBlankString("cmd")
+internal fun JsonObject?.commandArgument(): String? = toolArgumentText("command") ?: toolArgumentText("cmd")
 
-private fun ChatToolActivity.recordedCommand(): String? =
+private fun ChatToolActivity.commandInput(): String? =
   arguments.commandArgument()
     ?: detail?.takeIf { it.startsWith("command: ") || it.startsWith("cmd: ") }?.substringAfter(": ")?.takeIf(String::isNotBlank)
 
@@ -53,7 +54,7 @@ internal fun completedCommandText(
   tool: ChatToolActivity,
   singleLine: Boolean = true,
 ): String? {
-  val raw = tool.recordedCommand() ?: tool.requestedCommand
+  val raw = tool.commandInput() ?: tool.requestedCommand
   var command = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
   command = command.replace(Regex("^(?:/bin/)?(?:bash|zsh|sh)\\s+-lc\\s+"), "").trim()
   if (command.length >= 2 && command.first() == command.last() && command.first() in charArrayOf('\'', '"')) {
@@ -79,7 +80,7 @@ internal data class CompletedToolResultPresentation(
   val shellCommand: String?,
   val inputRequest: String?,
 ) {
-  val commandCaption: String? get() = inputRequest ?: commandSummary
+  val commandCaption: String? get() = inputRequest?.let(::requestedLabel) ?: commandSummary
 }
 
 internal val ChatToolActivity.hasFailedOutcome: Boolean
@@ -92,8 +93,9 @@ internal fun completedToolResultPresentation(
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
   val command = completedToolKind(tool.name) == CompletedToolKind.Command
-  val input = if (command) tool.recordedCommand() else null
-  val shellCommand = if (input != null && !tool.dispatcher) completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank) else null
+  val input = if (command) tool.commandInput() else null
+  val recorded = tool.hasRecordedCommand && !tool.dispatcher && !tool.isError && tool.activity?.unpairedCall != true && tool.activity?.status !in setOf("blocked", "skipped")
+  val shellCommand = if (input != null && recorded) completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank) else null
   val hasDetail = if (command) input != null else tool.detail?.isNotBlank() == true
   val summary =
     if (command && input == null) {
@@ -107,7 +109,7 @@ internal fun completedToolResultPresentation(
     expandable = result != null || hasDetail || summary != null || isError,
     commandSummary = summary,
     shellCommand = shellCommand,
-    inputRequest = if (tool.dispatcher) input?.let(::requestedLabel) else null,
+    inputRequest = input.takeIf { shellCommand == null },
     output = result ?: if (isError) nativeString("No output — tool failed.") else null,
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =

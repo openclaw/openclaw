@@ -10018,11 +10018,22 @@ private fun mergeToolArgs(
   return JsonObject(existing + incoming)
 }
 
+internal fun JsonObject?.toolArgumentText(key: String): String? =
+  if (key == "command" || key == "cmd") {
+    this
+      ?.get(key)
+      .asJsonStringOrNull()
+      ?.trim()
+      ?.takeIf(String::isNotEmpty)
+  } else {
+    nonBlankString(key)
+  }
+
 internal fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
   val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->
-    boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
+    boundedToolText(args.toolArgumentText(key), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
   }
 }
 
@@ -10031,7 +10042,7 @@ internal fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   val projected =
     buildJsonObject {
       listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
-        boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
+        boundedToolText(args.toolArgumentText(key), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
       }
       (args["plan"] as? JsonArray)?.let { plan ->
         put(

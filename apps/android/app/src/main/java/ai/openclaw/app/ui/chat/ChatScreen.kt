@@ -3043,7 +3043,7 @@ private fun ToolActivityItem(
       ?.trim()
   val summary =
     if (kind == CompletedToolKind.Command) {
-      command ?: resultPresentation.commandCaption ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      command ?: resultPresentation.inputRequest ?: resultPresentation.commandSummary ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3072,17 +3072,21 @@ private fun ToolActivityItem(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(
-          imageVector =
-            if (isError) {
-              Icons.Default.Close
-            } else {
-              toolDisplayConfig.iconForTool(tool.name, kind)
-            },
-          contentDescription = null,
-          modifier = Modifier.size(16.dp),
-          tint = if (isError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
-        )
+        if (running && !isError && !tool.dispatcher && resultPresentation.inputRequest != null) {
+          Box(
+            modifier = Modifier.size(16.dp).border(1.dp, ClawTheme.colors.textMuted, RoundedCornerShape(3.dp)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(text = nativeString("\$"), style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace), maxLines = 1)
+          }
+        } else {
+          Icon(
+            imageVector = if (isError) Icons.Default.Close else toolDisplayConfig.iconForTool(tool.name, kind),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = if (isError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
+          )
+        }
         outcome?.let {
           Text(text = it, style = ClawTheme.type.caption, color = if (isError || tool.activity?.status == "blocked") ClawTheme.colors.danger else ClawTheme.colors.textMuted)
         }
@@ -3090,11 +3094,11 @@ private fun ToolActivityItem(
           modifier = Modifier.weight(1f),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          if (command != null) {
+          if (command != null || resultPresentation.inputRequest != null) {
             Text(
-              text = nativeString("\$"),
+              text = if (command != null) nativeString("\$") else nativeString("Requested:"),
               modifier = Modifier.alignByBaseline().padding(end = 2.dp),
-              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+              style = if (command != null) ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace) else ClawTheme.type.caption,
               color = ClawTheme.colors.textMuted,
             )
           }

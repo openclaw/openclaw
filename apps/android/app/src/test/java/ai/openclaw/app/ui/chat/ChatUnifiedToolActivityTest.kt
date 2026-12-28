@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.LiveToolActivityBridge
+import ai.openclaw.app.chat.parseChatMessageContent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -198,6 +199,108 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun directInputStaysARequestWhenACommandIsRewrittenOrRefused() {
+    val args = Json.parseToJsonElement("""{"command":"wc -l draft.txt"}""").jsonObject
+    val call = second.copy(args = args)
+    val finished = call.copy(isComplete = true, isError = true, result = "checked.txt: missing")
+    val block = ChatToolActivity("exec", "exec", null, null, false, arguments = args)
+    val invocation = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = block)), 1, runId = "run")
+    val saved = result("exec", output = "checked.txt: missing")
+
+    fun checkRequest(
+      history: List<ChatMessage>,
+      live: List<ChatPendingToolCall>,
+      output: String?,
+    ) {
+      val group = timeline(listOf(user) + history, live).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val display = completedToolResultPresentation(group.tools.single().activity)
+      assertEquals(output, display.output)
+      assertNull(display.shellCommand)
+      assertEquals("Requested: wc -l draft.txt", display.commandCaption)
+    }
+    checkRequest(emptyList(), listOf(call), null)
+    checkRequest(emptyList(), listOf(finished.copy(result = "Refused")), "Refused")
+    checkRequest(listOf(saved), listOf(finished), "checked.txt: missing")
+    checkRequest(listOf(invocation, saved), emptyList(), "checked.txt: missing")
+  }
+
+  @Test fun directInputUsesOnlyStringCommandFields() {
+    for (field in listOf("command", "cmd")) {
+      val args = Json.parseToJsonElement("""{"$field":42}""").jsonObject
+      val block = checkNotNull(parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","name":"exec","id":"exec","arguments":$args}""")))
+      val history = ChatMessage("call", "assistant", listOf(block), 1, runId = "run")
+      val live = timeline(listOf(user), listOf(second.copy(args = args)))
+      val saved = timeline(listOf(user, history), emptyList())
+      for (frame in listOf(live, saved)) {
+        val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        val tool = group.tools.single().activity
+        assertNull(completedCommandText(tool))
+        assertNull(completedToolResultPresentation(tool).commandCaption)
+      }
+    }
+  }
+
+  @Test fun linkedDispatcherRetainsItsOwnPreparedOutcomeBesideTheChild() {
+    val wrapper = ChatToolActivity("dispatch", "exec", null, null, false, dispatcher = true)
+    val child = ChatToolActivity("exec", "exec", null, "3 lines", false, parentToolCallId = "dispatch")
+    val nested = ChatMessage("inner", "custom", listOf(ChatMessageContent(type = "toolCall", toolActivity = child)), 2, runId = "run")
+    val end = ChatAgentActivity("tool:dispatch", "tool", "end", "Exec", toolCallId = "dispatch", name = "exec")
+    val live = second.copy(toolCallId = "dispatch", dispatcher = true, isComplete = true, isError = true, result = "earlier error")
+
+    fun rows(items: List<ChatAgentActivity>): List<ChatToolActivity> {
+      val invocation = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = wrapper)), 1, runId = "run", activity = items)
+      val receipt = ChatMessageContent(type = "toolResult", toolActivity = wrapper.copy(result = "Could not save the report"))
+      val outer = result("dispatch").copy(content = listOf(receipt), activity = items)
+      val history = listOf(user, invocation, nested, outer)
+
+      fun project(calls: List<ChatPendingToolCall>) = timeline(history, calls).items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { row -> row.tools.map { it.activity } }
+      val saved = project(emptyList())
+      assertEquals(saved, project(listOf(live)))
+      assertEquals("3 lines", saved.single { it.toolCallId == "exec" }.result)
+      return saved
+    }
+    assertEquals("exec", rows(emptyList()).single().toolCallId)
+    for ((status, label) in listOf("failed" to "Failed", "blocked" to "Blocked", "skipped" to "Skipped")) {
+      val retained = rows(listOf(end.copy(status = status)))
+      assertEquals(2, retained.size)
+      val display = completedToolResultPresentation(retained.single { it.toolCallId == "dispatch" })
+      assertEquals(label, display.outcome)
+      assertEquals("Could not save the report", display.output)
+    }
+  }
+
+  @Test fun linkedDispatcherKeepsAnUnsettledFailureAcrossAFollowup() {
+    val prompt = user.copy(runId = "run")
+    val next = user.copy(id = "next", runId = "next-run")
+    val failed = second.copy(toolCallId = "dispatch", dispatcher = true, isError = true, result = "Save failed", originalScope = "user", isComplete = true)
+    val child = second.copy(parentToolCallId = "dispatch", result = "3 lines", isComplete = true)
+    val recorded = ChatToolActivity("exec", "exec", null, "3 lines", false, parentToolCallId = "dispatch")
+    val saved = ChatMessage("inner", "custom", listOf(ChatMessageContent(type = "toolCall", toolActivity = recorded)), 2, runId = "run")
+    val bridge = LiveToolActivityBridge()
+    val live = bridge.update("user", listOf(failed, child), messages = listOf(prompt))
+    val history = listOf(prompt, saved, next)
+    val retained = bridge.update("next", emptyList(), messages = history)
+    for (frame in listOf(timeline(listOf(prompt), live), timeline(history, retained))) {
+      val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals(
+        2,
+        group.tools
+          .map(group::rowKey)
+          .distinct()
+          .size,
+      )
+      val outer = group.tools.single { it.key == "run:dispatch" }.activity
+      assertTrue(outer.hasFailedOutcome)
+      assertEquals("Save failed", outer.result)
+      assertEquals(
+        "3 lines",
+        group.tools
+          .single { it.key == "run:exec" }
+          .activity.result,
+      )
+    }
+  }
+
   @Test fun commandProvenanceSeparatesDescriptionFromShellInput() {
     val args = Json.parseToJsonElement("""{"description":"Count the draft"}""").jsonObject
     val invalid = second.copy(args = args, isComplete = true, isError = true, result = "Missing command")
@@ -300,6 +403,7 @@ class ChatUnifiedToolActivityTest {
     }
 
     assertEquals("saved preview", receipt(placeholder).result)
+    assertEquals(omitted, receipt(placeholder, dispatcher.copy(result = "Save failed", isError = true)).result)
     assertEquals(omitted, receipt(placeholder, dispatcher.copy(result = null)).result)
     assertEquals(omitted, receipt(placeholder, dispatcher.copy(name = "exec", dispatcher = false)).result)
     assertEquals("live preview", receipt(placeholder, dispatcher.copy(result = null), listOf(failed)).result)

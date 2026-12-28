@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.dispatcherTargetName
 import ai.openclaw.app.chat.isToolDispatcher
+import ai.openclaw.app.chat.retainsDispatcher
 import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.toolPresentationArguments
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
@@ -16,6 +17,7 @@ internal class ChatToolLinks(
   private val dispatchers = mutableMapOf<ToolKey, ToolKey>()
   private val parents = mutableMapOf<ToolKey, ToolKey>()
   private val nested = mutableMapOf<ToolKey, ToolKey?>()
+  private val retained = mutableMapOf<ToolKey, Boolean>()
   private val previews = mutableMapOf<ToolKey, String?>()
   private val requests = mutableMapOf<ToolKey, String?>()
 
@@ -26,11 +28,13 @@ internal class ChatToolLinks(
     parentId: String?,
     presentationKey: ToolKey? = null,
     savedDispatcher: ChatToolActivity? = null,
+    retain: Boolean? = null,
   ) {
     if (runId == null || id == null || (!dispatcher && parentId == null)) return
     val key = toolIdentity(runId, id)
     if (dispatcher) {
       dispatchers[key] = presentationKey ?: key
+      if (retain != null) retained[key] = retain
       if (savedDispatcher?.result != null) previews[key] = savedDispatcher.result.takeUnless { key in previews }
       if (savedDispatcher?.arguments != null) requests[key] = savedDispatcher.arguments.commandArgument()?.takeUnless { key in requests }
     }
@@ -41,11 +45,11 @@ internal class ChatToolLinks(
     }
   }
 
-  fun hasChild(key: ToolKey): Boolean = key in nested || history?.nested?.containsKey(key) == true
+  fun hidesDispatcher(key: ToolKey): Boolean = (key in nested || history?.nested?.containsKey(key) == true) && (history?.retained?.get(key) ?: retained[key]) != true
 
   private fun singleParent(key: ToolKey): ToolKey? = parents[key]?.takeIf { nested[it] == key }
 
-  fun omittedResultPreview(key: ToolKey): String? = singleParent(key)?.let(previews::get)
+  fun omittedResultPreview(key: ToolKey): String? = singleParent(key)?.takeUnless { retained[it] == true }?.let(previews::get)
 
   fun requestedCommand(
     key: ToolKey,
@@ -95,12 +99,12 @@ internal fun PreparedChatHistory.projectToolActivity(
 ): List<ChatTimelineItem> {
   val links = if (live.isEmpty()) toolLinks else ChatToolLinks(toolLinks)
   for (call in live) {
-    links.record(call.runId, call.toolCallId, call.dispatcher, call.parentToolCallId, if (call.dispatcher) call.presentationKey() else null)
+    links.record(call.runId, call.toolCallId, call.dispatcher, call.parentToolCallId, if (call.dispatcher) call.presentationKey() else null, retain = call.retainsDispatcher)
   }
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
   items.asReversed().filterIsInstance<ChatTimelineItem.ToolActivity>().forEach { source ->
-    val group = if (live.isEmpty()) source else source.copy(tools = source.tools.filterNot { it.activity.dispatcher && links.hasChild(it.identity) })
+    val group = if (live.isEmpty()) source else source.copy(tools = source.tools.filterNot { it.activity.dispatcher && links.hidesDispatcher(it.identity) })
     val previous = groups[group.disclosureKey]
     groups[group.disclosureKey] =
       if (previous == null) {
@@ -124,7 +128,7 @@ internal fun PreparedChatHistory.projectToolActivity(
 
   val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
-    if (call.dispatcher && links.hasChild(toolIdentity(call.runId, call.toolCallId))) return@forEach
+    if (call.dispatcher && links.hidesDispatcher(toolIdentity(call.runId, call.toolCallId))) return@forEach
     val original = call.historyScope()
     val recorded = call.runId?.let(toolScopesByRun::get) ?: original
     val canClaim = if (original == toolScope) !parallelToolRuns else call.ownerlessReceiptScope == original

@@ -9,6 +9,11 @@ internal data class ChatToolPresentation(
   val hadParallelRuns: Boolean,
 )
 
+internal fun ChatAgentActivity?.retainsDispatcher(rawError: Boolean): Boolean = if (this?.phase == "end") isVisible else rawError
+
+internal val ChatPendingToolCall.retainsDispatcher: Boolean
+  get() = dispatcher && activity?.status != "completed" && activity.retainsDispatcher(isError == true)
+
 internal class LiveToolActivityBridge(
   private var scope: String = "root",
 ) {
@@ -80,9 +85,10 @@ internal class LiveToolActivityBridge(
           linkedParents.add(run to tool.parentToolCallId)
         }
         if (!part.type.equals("toolResult", ignoreCase = true)) continue
-        if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
+        val prepared = message.activity?.firstOrNull { it.toolCallId == id }
+        if (prepared?.unpairedCall == true) continue
         if (run != null) {
-          saved.putIfAbsent(run to id, tool)
+          saved.putIfAbsent(run to id, if (tool.dispatcher) tool.copy(activity = prepared) else tool)
         } else {
           ownerless.add(scopes[index] to id)
         }
@@ -108,13 +114,22 @@ internal class LiveToolActivityBridge(
       if (matched || receipt != null || linkedDispatcher) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)
-        val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
+        val pendingFailure = linkedDispatcher && receipt == null && !matched && call.retainsDispatcher
+        val outcome = call.activity?.takeIf { it.phase == "end" && (pendingFailure || it.status in setOf("failed", "blocked", "skipped")) }
         val preview =
-          if (receipt?.resultOmitted == true && receipt.parentToolCallId != null) {
-            val parent = saved[run to receipt.parentToolCallId]
-            call.result.takeUnless { parent?.dispatcher == true && parent.result != null }
-          } else {
-            null
+          when {
+            pendingFailure -> {
+              call.result
+            }
+
+            receipt?.resultOmitted == true && receipt.parentToolCallId != null -> {
+              val parent = saved[run to receipt.parentToolCallId]
+              call.result.takeUnless { parent?.dispatcher == true && parent.result != null && !parent.activity.retainsDispatcher(parent.isError) }
+            }
+
+            else -> {
+              null
+            }
           }
         if (!matched && !linkedDispatcher && args == null && outcome == null && preview == null && call.commandSummary == null) return@removeAll true
         entry.setValue(
@@ -122,7 +137,7 @@ internal class LiveToolActivityBridge(
             name = display.name,
             args = args,
             result = preview,
-            isError = null,
+            isError = call.isError.takeIf { pendingFailure },
             exitedNonzero = false,
             activity = outcome,
             liveDiff = null,
