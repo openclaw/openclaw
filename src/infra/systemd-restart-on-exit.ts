@@ -23,6 +23,9 @@ const UNIT_PROPERTIES = [
   "ExecStop",
   "ExecStopPost",
   "BoundBy",
+  "ConsistsOf",
+  "RequiredBy",
+  "RequisiteOf",
   "StartLimitBurst",
   "StartLimitIntervalUSec",
   "JobTimeoutUSec",
@@ -70,7 +73,8 @@ function restartOwnSystemdUserUnit(): void {
     (unit.exittype ?? "main") !== "main" ||
     Boolean(unit.execstop) ||
     Boolean(unit.execstoppost) ||
-    Boolean(unit.boundby) ||
+    // An explicit restart also restarts dependent units, the automatic one does not.
+    Boolean(unit.boundby || unit.consistsof || unit.requiredby || unit.requisiteof) ||
     // A queued restart job can expire while cgroup cleanup is still stopping the unit.
     unit.jobtimeoutusec !== "infinity" ||
     unit.jobrunningtimeoutusec !== "infinity" ||
