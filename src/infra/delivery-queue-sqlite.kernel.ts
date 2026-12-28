@@ -144,6 +144,28 @@ export function readCompletedCronDeliveryInDatabase(
   return undefined;
 }
 
+/** Drops a cron job's prepared reports that no platform send has started and no live run owns. */
+export function discardUnsentCronDeliveriesInDatabase(
+  database: OpenClawStateDatabase,
+  storeKey: string,
+  jobId: string,
+  liveReceiptId: string | undefined,
+): void {
+  const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}cron:${jobId}`;
+  for (const queueName of OUTBOUND_EXECUTABLE_QUEUE_NAMES) {
+    const query = deliveryQueueEntriesQuery(database, [queueName], "pending")
+      .where("id", ">=", `${prefix}:`)
+      .where("id", "<", `${prefix};`)
+      .where("recovery_state", "=", "producer_claimed");
+    for (const entry of inflateDeliveryQueueRows(executeSqliteQuerySync(database.db, query).rows)) {
+      const run = entry.cronRunReceipt;
+      if (run?.storeKey === storeKey && run.jobId === jobId && run.receiptId !== liveReceiptId) {
+        deleteDeliveryQueueEntryInDatabase(database, queueName, entry.id);
+      }
+    }
+  }
+}
+
 function selectDeliveryQueueEntryOwners(
   database: OpenClawStateDatabase,
   queueNames: readonly string[],

@@ -388,7 +388,7 @@ export async function waitForCronDeliveryConversation(
     "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
   >,
   timeoutMs = 5 * 60_000,
-): Promise<"idle" | "waited" | "timed-out"> {
+): Promise<"idle" | "waited" | "timed-out" | "interrupted"> {
   if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
     return "idle";
   }
@@ -398,17 +398,16 @@ export async function waitForCronDeliveryConversation(
   }
   params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });
   try {
-    const settled = await raceWithTimeout(
-      Promise.all(pending).then(() => true),
+    return await raceWithTimeout(
+      Promise.all(pending).then(() => "waited" as const),
       timeoutMs,
-      () => false,
+      () => "timed-out" as const,
       {
         signal: params.abortSignal,
-        onAbort: () => false,
+        onAbort: () => "interrupted" as const,
         ref: false,
       },
     );
-    return settled ? "waited" : "timed-out";
   } finally {
     params.onLaneWait?.({ waiting: false, stage: "delivery-conversation" });
   }

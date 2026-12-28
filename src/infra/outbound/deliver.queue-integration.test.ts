@@ -33,6 +33,7 @@ import { CronService } from "../../cron/service.js";
 import { saveCronStore } from "../../cron/store.js";
 import {
   claimCronRunReceiptForTest,
+  finishCronRunReceiptAsync,
   receiptFenceForTest,
 } from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
@@ -138,128 +139,212 @@ describe("durable outbound queue delivery", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  it.each(["crash", "restart", "cancel"])(
-    "keeps a waiting cron report in queue custody through %s",
-    async (mode) => {
-      const target = { channel: "matrix", to: "!room:example" };
-      const sessionKey = "agent:main:matrix:group:room";
-      const turn = createReplyOperation({
-        sessionKey,
-        sessionId: "matrix-turn",
-        resetTriggered: false,
-      });
-      trackReplyDestination(turn, target);
-      const job = makeJob({ kind: "agentTurn", message: "Daily report" });
-      job.agentId = "main";
-      job.delivery = { mode: "announce", ...target };
-      const storePath = path.join(tmpDir, "cron", "jobs.json");
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const started = Date.now();
-      const handle = claimCronRunReceiptForTest(storePath, job, started);
-      const send = vi.fn().mockResolvedValue({ messageId: "report" });
-      const waiting = createDeferred();
-      const params = makeBaseParams({ synthesizedText: "Prepared report", runStartedAt: started });
-      const controller = new AbortController();
-      params.abortSignal = controller.signal;
-      params.job = job;
-      params.deps = { matrix: send };
-      params.deliveryAttemptFence = receiptFenceForTest(handle);
-      params.onLaneWait = (info) => {
-        if (info?.waiting) {
-          waiting.resolve();
-        }
-      };
-      params.resolvedDelivery = makeResolvedDelivery({
-        ...target,
-        sessionRoute: {
-          sessionKey,
-          baseSessionKey: sessionKey,
-          peer: { kind: "group", id: target.to },
-          chatType: "group",
-          from: target.to,
-          to: target.to,
-        },
-      });
-      const pending = dispatchCronDelivery(params);
-      try {
-        await Promise.race([waiting.promise, pending]);
-        expect(send).not.toHaveBeenCalled();
-        const [row] = await loadPendingDeliveries(tmpDir);
-        if (!row) {
-          throw new Error("Expected a queued report before delivery");
-        }
-        expect(row).toMatchObject({
-          recoveryState: "producer_claimed",
-          cronRunReceipt: { receiptId: handle.receiptId },
-        });
-        expect(acceptedPreparedOutboundEntries(row.preparedBatch)[0]?.payload.text).toContain(
-          "Prepared report",
-        );
-        const recover = () =>
-          recoverPendingDeliveries({
-            stateDir: tmpDir,
-            cfg: {},
-            log: createRecoveryLog(),
-            deliver: (delivery) => deliverOutboundPayloads({ ...delivery, deps: { matrix: send } }),
-          });
-        await recover();
-        expect(send).not.toHaveBeenCalled();
-        if (mode === "cancel") {
-          controller.abort(new Error("cancelled by operator"));
-          expect((await pending).delivered).not.toBe(true);
-          expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
-          await recover();
-          expect(send).not.toHaveBeenCalled();
-          return;
-        }
-        if (mode === "restart") {
-          controller.abort(createAgentRunRestartAbortError());
-          expect((await pending).delivered).not.toBe(true);
-          expect(send).not.toHaveBeenCalled();
-        }
-        if (!row.availableAt) {
-          throw new Error("Expected a renewable producer claim");
-        }
-        const restarted = createDeliveryRecoveryCoordinator<QueuedDelivery>({
-          maxConcurrentLanes: 4,
-        });
-        vi.spyOn(recoveryCoordinator, "scan").mockImplementation(restarted.scan.bind(restarted));
-        updateDeliveryQueueEntryInDatabase(
-          openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir } }),
-          OUTBOUND_DELIVERY_QUEUE_NAME,
-          row.id,
-          (entry) => ({ ...entry, availableAt: Date.now() - 1 }),
-        );
-        closeOpenClawStateDatabaseForTest();
-        await expect(recover()).resolves.toMatchObject({ recovered: 1 });
-        expect(send).toHaveBeenCalledOnce();
-        const receipt = await inspectDeliveryQueueReceipt(
-          OUTBOUND_DELIVERY_QUEUE_NAME,
-          row.id,
-          false,
-          captureDeliveryQueueStateContext(),
-        );
-        expect(receipt).toMatchObject({
-          status: "completed",
-          cronRunReceipt: { receiptId: handle.receiptId },
-        });
-        await recover();
-        turn.complete();
-        await pending;
-        const retry = await dispatchCronDelivery({
-          ...params,
-          abortSignal: new AbortController().signal,
-          deliveryAttemptFence: receiptFenceForTest(handle),
-        });
-        expect(retry).toMatchObject({ delivered: true, deliveryError: undefined });
-        expect(send).toHaveBeenCalledOnce();
-      } finally {
-        vi.restoreAllMocks();
-        turn.complete();
-        await pending;
+  it.each([
+    { mode: "crash", edit: "no edit" },
+    { mode: "restart", edit: "no edit" },
+    { mode: "cancel", edit: "no edit" },
+    { mode: "restart", edit: "retarget" },
+    { mode: "restart", edit: "disable" },
+    { mode: "restart", edit: "remove" },
+    { mode: "crash", edit: "remove" },
+  ])("settles a waiting cron report through $mode, then $edit", async ({ mode, edit }) => {
+    const target = { channel: "matrix", to: "!room:example" };
+    const sessionKey = "agent:main:matrix:group:room";
+    const turn = createReplyOperation({
+      sessionKey,
+      sessionId: "matrix-turn",
+      resetTriggered: false,
+    });
+    trackReplyDestination(turn, target);
+    const job = makeJob({ kind: "agentTurn", message: "Daily report" });
+    job.agentId = "main";
+    job.delivery = { mode: "announce", ...target };
+    const storePath = path.join(tmpDir, "cron", "jobs.json");
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const started = Date.now();
+    const handle = claimCronRunReceiptForTest(storePath, job, started);
+    const send = vi.fn().mockResolvedValue({ messageId: "report" });
+    const waiting = createDeferred();
+    const params = makeBaseParams({ synthesizedText: "Prepared report", runStartedAt: started });
+    const controller = new AbortController();
+    params.abortSignal = controller.signal;
+    params.job = job;
+    params.deps = { matrix: send };
+    params.deliveryAttemptFence = receiptFenceForTest(handle);
+    params.onLaneWait = (info) => {
+      if (info?.waiting) {
+        waiting.resolve();
       }
-    },
-  );
+    };
+    params.resolvedDelivery = makeResolvedDelivery({
+      ...target,
+      sessionRoute: {
+        sessionKey,
+        baseSessionKey: sessionKey,
+        peer: { kind: "group", id: target.to },
+        chatType: "group",
+        from: target.to,
+        to: target.to,
+      },
+    });
+    const pending = dispatchCronDelivery(params);
+    try {
+      await Promise.race([waiting.promise, pending]);
+      expect(send).not.toHaveBeenCalled();
+      const [row] = await loadPendingDeliveries(tmpDir);
+      if (!row) {
+        throw new Error("Expected a queued report before delivery");
+      }
+      expect(row).toMatchObject({
+        recoveryState: "producer_claimed",
+        cronRunReceipt: { receiptId: handle.receiptId },
+      });
+      expect(acceptedPreparedOutboundEntries(row.preparedBatch)[0]?.payload.text).toContain(
+        "Prepared report",
+      );
+      const recover = () =>
+        recoverPendingDeliveries({
+          stateDir: tmpDir,
+          cfg: {},
+          log: createRecoveryLog(),
+          deliver: (delivery) => deliverOutboundPayloads({ ...delivery, deps: { matrix: send } }),
+        });
+      await recover();
+      expect(send).not.toHaveBeenCalled();
+      if (mode === "cancel") {
+        controller.abort(new Error("cancelled by operator"));
+        expect((await pending).delivered).not.toBe(true);
+        expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+        await recover();
+        expect(send).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === "restart") {
+        controller.abort(createAgentRunRestartAbortError());
+        expect((await pending).delivered).not.toBe(true);
+        expect(send).not.toHaveBeenCalled();
+      }
+      if (!row.availableAt) {
+        throw new Error("Expected a renewable producer claim");
+      }
+      if (edit !== "no edit") {
+        await finishCronRunReceiptAsync({
+          handle,
+          status: "interrupted",
+          finishedAtMs: Date.now(),
+        });
+        const cron = new CronService(cronTestDeps({ storePath, cronEnabled: false }));
+        try {
+          if (edit === "remove") {
+            await cron.remove(job.id);
+          } else if (edit === "disable") {
+            await cron.update(job.id, { enabled: false });
+          } else {
+            await cron.update(job.id, {
+              delivery: { mode: "announce", channel: "matrix", to: "!other:example" },
+            });
+          }
+        } finally {
+          cron.stop();
+        }
+        expect(await loadPendingDeliveries(tmpDir)).toHaveLength(edit === "retarget" ? 1 : 0);
+      }
+      if (edit === "remove" || edit === "disable") {
+        await expect(recover()).resolves.toMatchObject({ recovered: 0 });
+        expect(send).not.toHaveBeenCalled();
+        return;
+      }
+      const restarted = createDeliveryRecoveryCoordinator<QueuedDelivery>({
+        maxConcurrentLanes: 4,
+      });
+      vi.spyOn(recoveryCoordinator, "scan").mockImplementation(restarted.scan.bind(restarted));
+      updateDeliveryQueueEntryInDatabase(
+        openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir } }),
+        OUTBOUND_DELIVERY_QUEUE_NAME,
+        row.id,
+        (entry) => ({ ...entry, availableAt: Date.now() - 1 }),
+      );
+      closeOpenClawStateDatabaseForTest();
+      await expect(recover()).resolves.toMatchObject({ recovered: 1 });
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0]).toBe(target.to);
+      const receipt = await inspectDeliveryQueueReceipt(
+        OUTBOUND_DELIVERY_QUEUE_NAME,
+        row.id,
+        false,
+        captureDeliveryQueueStateContext(),
+      );
+      expect(receipt).toMatchObject({
+        status: "completed",
+        cronRunReceipt: { receiptId: handle.receiptId },
+      });
+      await recover();
+      turn.complete();
+      await pending;
+      const retry = await dispatchCronDelivery({
+        ...params,
+        abortSignal: new AbortController().signal,
+        deliveryAttemptFence: receiptFenceForTest(handle),
+      });
+      expect(retry).toMatchObject({ delivered: true, deliveryError: undefined });
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      turn.complete();
+      await pending;
+    }
+  });
+
+  it.each([
+    { name: "a one-shot", schedule: { kind: "at" as const, at: "2030-01-01T00:00:00.000Z" } },
+    { name: "a recurring report to an idle chat", idle: true },
+    { name: "a recurring report to a lookup recipient", to: "#ops:example" },
+  ])("does not keep $name when a restart lands before its send", async (testCase) => {
+    const target = { channel: "matrix", to: testCase.to ?? "!room:example" };
+    const turn = createReplyOperation({
+      sessionKey: "agent:main:matrix:group:room",
+      sessionId: "matrix-turn",
+      resetTriggered: false,
+    });
+    trackReplyDestination(turn, {
+      channel: "matrix",
+      to: testCase.idle ? "!elsewhere:example" : "!room:example",
+    });
+    const job = makeJob({ kind: "agentTurn", message: "Daily report" });
+    job.agentId = "main";
+    job.delivery = { mode: "announce", ...target };
+    job.schedule = testCase.schedule ?? job.schedule;
+    const storePath = path.join(tmpDir, "cron", "jobs.json");
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const started = Date.now();
+    const send = vi.fn().mockResolvedValue({ messageId: "report" });
+    const controller = new AbortController();
+    const params = makeBaseParams({ synthesizedText: "Prepared report", runStartedAt: started });
+    params.abortSignal = controller.signal;
+    params.job = job;
+    params.deps = { matrix: send };
+    params.deliveryAttemptFence = receiptFenceForTest(
+      claimCronRunReceiptForTest(storePath, job, started),
+    );
+    params.resolvedDelivery = makeResolvedDelivery(target);
+    let queued = 0;
+    vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted").mockImplementation(
+      async () => {
+        queued = (await loadPendingDeliveries(tmpDir)).length;
+        controller.abort(createAgentRunRestartAbortError());
+        throw controller.signal.reason;
+      },
+    );
+    try {
+      expect((await dispatchCronDelivery(params)).delivered).not.toBe(true);
+      expect(queued).toBe(1);
+      expect(send).not.toHaveBeenCalled();
+      expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+    } finally {
+      vi.restoreAllMocks();
+      turn.complete();
+    }
+  });
 
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {
     const deliveryIntentId = "permanent-matrix-active-producer";

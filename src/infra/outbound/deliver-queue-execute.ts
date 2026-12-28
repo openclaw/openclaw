@@ -337,11 +337,12 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     },
   };
   let platformResultsReturned = false;
+  let holdInterrupted = false;
 
   try {
     throwIfProducerLeaseLost();
     if (queueOwner && params.beforeQueuedSend) {
-      await params.beforeQueuedSend(params.abortSignal);
+      holdInterrupted = await params.beforeQueuedSend(params.abortSignal);
       throwIfProducerLeaseLost();
       throwIfAborted(params.abortSignal);
     }
@@ -556,11 +557,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         if (queueOwner.custody === "released") {
           await runCommitHooksAfterAck();
           emitFailedTerminals(platformSendFailureStage);
-        } else if (
-          params.beforeQueuedSend &&
-          !hasPlatformSendEvidence &&
-          isAgentRunRestartAbortReason(params.abortSignal?.reason)
-        ) {
+        } else if (holdInterrupted && isAgentRunRestartAbortReason(params.abortSignal?.reason)) {
           log.info(`kept unsent delivery ${queueId} for recovery after the Gateway restarts`);
         } else if (params.abortSignal?.aborted) {
           if (

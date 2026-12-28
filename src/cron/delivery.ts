@@ -305,8 +305,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
         cronRunReceipt,
         beforeQueuedSend &&
           (async (signal) => {
-            await beforeQueuedSend?.(signal);
+            const interrupted = (await beforeQueuedSend?.(signal)) ?? false;
             beforeQueuedSend = undefined;
+            return interrupted;
           }),
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {

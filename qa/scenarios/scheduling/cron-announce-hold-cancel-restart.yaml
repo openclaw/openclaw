@@ -16,6 +16,7 @@ scenario:
     - A scheduled report is queued and unsent while its destination chat is still answering.
     - Stopping the run or removing the job during the hold cancels the report. The finished answer and a later Gateway start do not send it.
     - After a graceful restart or a killed Gateway during the hold, the replacement Gateway delivers the report exactly once.
+    - Removing the job after a graceful restart, while the replacement Gateway still waits to recover the report, cancels it.
     - The run receipt is terminal, the queued delivery is completed and the job records the delivery. Another Gateway start sends nothing more.
   docsRefs:
     - docs/automation/cron-jobs/delivery.md
@@ -32,7 +33,7 @@ scenario:
     channel: qa-channel
     retryCount: 0
     timeoutMs: 900000
-    summary: Stop and remove two held reports, then restart and kill the Gateway during other scheduled and forced holds.
+    summary: Stop and remove held reports, remove one after a restart, and restart and kill the Gateway during other scheduled and forced holds.
     config:
       requiredProviderMode: mock-openai
       room: qa-held-report-room
@@ -70,7 +71,7 @@ flow:
         - set: outcomes
           value: []
         - forEach:
-            items: [stop, remove, restart, restart-forced, kill]
+            items: [stop, remove, restart, restart-forced, restart-remove, kill]
             item: holdCase
             actions:
               - set: tag
@@ -78,7 +79,7 @@ flow:
                   expr: "`${holdCase}-${randomUUID().slice(0, 8)}`"
               - set: cancelled
                 value:
-                  expr: "['stop', 'remove'].includes(holdCase)"
+                  expr: "['stop', 'remove', 'restart-remove'].includes(holdCase)"
               - set: room
                 value:
                   expr: "`${config.room}-${holdCase}`"
@@ -152,7 +153,25 @@ flow:
                 value:
                   expr: Date.now() - startedAt
               - if:
-                  expr: cancelled
+                  expr: "holdCase === 'restart-remove'"
+                  then:
+                    - call: env.gateway.restartAfterStateMutation
+                      args: [{ lambda: { async: true, expr: undefined } }]
+                    - set: kept
+                      value:
+                        expr: "(await readState(added.id)).queue"
+                    - assert:
+                        expr: "kept.length === 1 && kept[0].status === 'pending' && kept[0].sendStartedAt === null"
+                        message: The restart did not keep the held report for recovery.
+                    - call: env.gateway.call
+                      args:
+                        - cron.remove
+                        - id: { expr: added.id }
+                        - timeoutMs: 30000
+                    - call: sleep
+                      args: [75000]
+              - if:
+                  expr: "cancelled && holdCase !== 'restart-remove'"
                   then:
                     - call: env.gateway.call
                       args:
@@ -165,7 +184,9 @@ flow:
                             expr: "sentWith('QA-BUSY-CHAT-ANSWER')[0]"
                         - 60000
                         - 100
-                  else:
+              - if:
+                  expr: "!cancelled"
+                  then:
                     - if:
                         expr: "holdCase === 'kill'"
                         then:
@@ -195,7 +216,7 @@ flow:
                 args: [5000]
               - set: lastDelivery
                 value:
-                  expr: "holdCase === 'remove' ? 'removed' : (await env.gateway.call('cron.get', { id: added.id })).state.lastDeliveryStatus"
+                  expr: "holdCase.endsWith('remove') ? 'removed' : (await env.gateway.call('cron.get', { id: added.id })).state.lastDeliveryStatus"
               - set: reports
                 value:
                   expr: "sentWith('QA-BUSY-CHAT-REPORT')"

@@ -353,9 +353,9 @@ export async function dispatchCronDelivery(
         payload: deliveryPayloads,
         admittedReasoning: true,
         dropReplyMedia: params.dropReplyMedia,
-        beforeQueuedSend: async (signal) => {
-          await waitForCronDeliveryConversation({ ...params, abortSignal: signal });
-        },
+        beforeQueuedSend: async (signal) =>
+          (await waitForCronDeliveryConversation({ ...params, abortSignal: signal })) ===
+          "interrupted",
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {
