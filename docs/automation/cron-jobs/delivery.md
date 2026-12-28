@@ -169,11 +169,11 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 A job with a failure route alerts from its first failure. The route is a configured failure destination or the job's primary announce target. Jobs without one stay quiet unless a per-job or global `failureAlert` object turns alerts on.
 
-- The same unresolved failure repeats at most once a day. A different failure can alert again after the cooldown (default 1 hour). A successful run clears the failure silently.
+- An unresolved failure repeats at most daily. A different failure can alert again after the cooldown (default 1 hour). A successful run clears it silently.
 - A run whose reply says the task is blocked is a successful run. It follows normal delivery and sends no failure alert. Provider failures and execution timeouts do.
 - When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
 - Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time.
-- The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
+- "Times in a row" counts same-cause failures. Quiet checks reset this and `failureAlert.after` progress, but failed runs still count toward later ones.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
 - Failure webhook URLs must be HTTP or HTTPS. An HTTP rejection records **Not delivered** and triggers an in-app notification. A lost response records **Unknown** and does not.

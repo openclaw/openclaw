@@ -1132,6 +1132,8 @@ describe("cron failure incident startup recovery", () => {
 
   it("keeps a replayed failure without script detail unresolved through a quiet trigger check", async () => {
     const { state, job, clock, sendCronFailureAlert } = createFixture();
+    job.trigger = { script: "return { fire: false }" };
+    job.state.conditionCheckReceiptId = "check-receipt";
     await applyJobResultAndDrainNotifications(state, job, {
       status: "error",
       error: "plugin refresh failed",
@@ -1139,6 +1141,8 @@ describe("cron failure incident startup recovery", () => {
       startedAt: clock.now,
       endedAt: clock.now,
     });
+    expect(job.state.consecutiveRunErrors).toBeUndefined();
+    delete job.state.conditionCheckReceiptId;
     const notifications: DeferredCronNotifications = [];
     restoreFinalizedStartupRun({
       state,
@@ -1154,6 +1158,7 @@ describe("cron failure incident startup recovery", () => {
       },
       deferredNotifications: notifications,
     });
+    job.state.conditionCheckReceiptId = "quiet-check-receipt";
     applyTriggerNoFireResult(
       state,
       job,
@@ -1166,6 +1171,7 @@ describe("cron failure incident startup recovery", () => {
     );
     expect(notifications).toEqual([]);
     expect(job.state.failureAlertIncident?.scope).toBe("run");
+    expect(job.state.consecutiveRunErrors).toBe(1);
     expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   });
 });

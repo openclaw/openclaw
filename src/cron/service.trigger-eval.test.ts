@@ -562,6 +562,110 @@ describe("cron trigger evaluation", () => {
     expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
   });
 
+  it.each([
+    // J job fails, P provider error, T job throws, C check fails, Q quiet check, S job succeeds,
+    // / Gateway restarts.
+    { after: 2, order: "J Q / J", counts: [1, 0, 1], alerts: { 2: "failed" } },
+    { after: 2, order: "T Q C T", counts: [1, 0, 1, 2], alerts: { 3: "failed" } },
+    {
+      after: 3,
+      order: "C J Q J J",
+      counts: [1, 2, 0, 1, 2],
+      alerts: { 4: "failed 2 times in a row" },
+    },
+    { after: 2, order: "J S J Q C Q", counts: [1, 0, 1, 0, 1, 0], alerts: {} },
+    { after: 2, order: "P Q P Q P Q P", counts: [1, 0, 1, 0, 1, 0, 1], alerts: { 6: "failed" } },
+  ])("alerts on failed runs across quiet checks: $order", async (example) => {
+    let step = "";
+    const alerts: Record<number, string> = {};
+    const counts: (number | undefined)[] = [];
+    const h = await createHarness({
+      evaluateCronTrigger: async () =>
+        step === "C"
+          ? { kind: "error", code: "timeout", error: "deadline exceeded" }
+          : evaluated(step !== "Q"),
+      runIsolatedAgentJob: async () => {
+        if (step === "T") {
+          throw new Error("job crashed");
+        }
+        return step === "S"
+          ? { status: "ok" }
+          : { status: "error", error: step === "P" ? "503 service unavailable" : "job failed" };
+      },
+      sendCronFailureAlert: async ({ payload }) => {
+        alerts[counts.length] =
+          payload.text?.split("\n")[0]?.replace('Automation "watcher" ', "") ?? "";
+      },
+    });
+    const job = await h.cron.add(
+      watcher({
+        delivery: { mode: "none" },
+        failureAlert: { after: example.after, channel: "telegram", to: "1" },
+      }),
+    );
+    for (step of example.order.split(" ")) {
+      if (step === "/") {
+        await h.restart();
+        continue;
+      }
+      await runWhenDue(h.cron, job.id);
+      counts.push((await readStoredJob(h.storePath, job.id))?.state.consecutiveErrors);
+    }
+    expect(counts).toEqual(example.counts);
+    expect(alerts).toEqual(example.alerts);
+  });
+
+  it("does not count an ungated failure when a trigger is added while it runs", async () => {
+    const started = createDeferred();
+    const release = createDeferred();
+    let fire = false;
+    let firstRun = true;
+    const sendCronFailureAlert = vi.fn(async () => {});
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(fire),
+      runIsolatedAgentJob: async () => {
+        if (firstRun) {
+          firstRun = false;
+          started.resolve();
+          await release.promise;
+        }
+        return { status: "error", error: "job failed" };
+      },
+      sendCronFailureAlert,
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: undefined,
+        delivery: { mode: "none" },
+        failureAlert: { after: 2, channel: "telegram", to: "1" },
+      }),
+    );
+    const first = runWhenDue(h.cron, job.id);
+    h.beforeStop.push(async () => {
+      release.resolve();
+      await first.catch(() => {});
+    });
+    await started.promise;
+    await h.cron.update(job.id, { trigger: { script: "json({ fire: false })" } });
+    release.resolve();
+    await first;
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBeUndefined();
+
+    fire = false;
+    await runWhenDue(h.cron, job.id);
+    fire = true;
+    await runWhenDue(h.cron, job.id);
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBe(1);
+    expect(sendCronFailureAlert).not.toHaveBeenCalled();
+
+    fire = false;
+    await runWhenDue(h.cron, job.id);
+    fire = true;
+    await runWhenDue(h.cron, job.id);
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBe(2);
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+  });
+
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
     const operatorSource = {
       version: 1,

@@ -799,6 +799,47 @@ it("notifies setup timeout while execution settlement is pending", async () => {
   }
 });
 
+it.each(["check", "job"] as const)(
+  "keeps a deadline that hits the %s as a failed run only for the job",
+  async (slow) => {
+    const job = dueJob("trigger-deadline", {
+      schedule: { kind: "every", everyMs: 30_000 },
+      trigger: { script: "return { fire: true }" },
+    });
+    const runner = pendingRunner();
+    const { state, advance, jobState } = await fixture(job, {
+      nowMs: Date.now,
+      evaluateCronTrigger: vi
+        .fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>()
+        .mockImplementationOnce(async ({ abortSignal }) => {
+          if (slow === "check") {
+            runner.started.resolve(abortSignal);
+            await runner.result.promise;
+          }
+          return { kind: "evaluated", fire: slow === "job" };
+        })
+        .mockResolvedValue({ kind: "evaluated", fire: false }),
+      runIsolatedAgentJob: runner.run,
+    });
+    const timer = onTimer(state);
+    try {
+      await runner.started.promise;
+      await advance(60_100);
+      await timer;
+      await settleRunner(state, job, runner);
+      expect(jobState().consecutiveErrors).toBe(1);
+      vi.setSystemTime(jobState().nextRunAtMs!);
+      await onTimer(state);
+      expect(jobState().consecutiveErrors).toBe(0);
+      expect(jobState().consecutiveRunErrors).toBe(slow === "job" ? 1 : undefined);
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+    }
+  },
+);
+
 it.each(["finite", "unlimited", "trigger evaluating"] as const)(
   "keeps the correct execution deadline: %s",
   async (mode) => {

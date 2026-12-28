@@ -26,6 +26,7 @@ import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
+  triggerFired,
 } from "./failure-alerts.js";
 import {
   computeJobNextRunAtMs,
@@ -105,6 +106,8 @@ export function applyJobResult(
     triggeredCronRetryAfterMs?: number;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    admittedJob?: CronJob;
+    triggerOwnership?: CronTriggerOwnership;
     replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
@@ -209,6 +212,11 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const firedTrigger = triggerFired(job, {
+    admittedJob: opts.admittedJob,
+    triggerOwnership: opts.triggerOwnership,
+  });
+  const countedPayloadFailure = runFailed && !opts.replacedOneShot && firedTrigger;
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -242,6 +250,9 @@ export function applyJobResult(
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      if (countedPayloadFailure) {
+        job.state.consecutiveRunErrors = (job.state.consecutiveRunErrors ?? 0) + 1;
+      }
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
@@ -251,6 +262,7 @@ export function applyJobResult(
     job.state.consecutiveErrors = 0;
     job.state.consecutiveSkipped = 0;
     if (completionStatus === "succeeded") {
+      delete job.state.consecutiveRunErrors;
       job.state.lastFailureAlertAtMs = undefined;
     }
   }
@@ -326,6 +338,7 @@ export function applyJobResult(
         alertConfig,
         result,
         completionStatus,
+        countedPayloadFailure,
         terminalOneShot,
         pendingTransientRetry,
         previousAlertNotDelivered,
@@ -495,7 +508,12 @@ export function applyJobResult(
             sameOccurrence = true;
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
-              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+              holdsFailureNotificationForRetry(
+                job,
+                result,
+                retryDecision.retryCategory,
+                firedTrigger,
+              );
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -600,7 +618,7 @@ export function applyJobResult(
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
         retryFloorMs <= result.endedAt + retryDecision.backoffMs &&
-        holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+        holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory, firedTrigger);
       let normalNext: number | undefined;
       let normalNextComputed = false;
       const computeNormalNext = () => {
@@ -925,6 +943,8 @@ export function applyOutcomeToAuthoritativeJob(
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    admittedJob: result.job,
+    triggerOwnership,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     oneShotFailedAttempts: opts.oneShotFailedAttempts,

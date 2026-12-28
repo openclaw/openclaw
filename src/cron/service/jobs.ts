@@ -59,6 +59,7 @@ type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 function resetJobFailureState(job: CronStoredJob): void {
   delete job.state.autoDisabled;
   job.state.consecutiveErrors = 0;
+  delete job.state.consecutiveRunErrors;
   job.state.scheduleErrorCount = 0;
   if (job.schedule.kind === "stream") {
     job.state.streamRestartExhausted = undefined;
@@ -395,6 +396,7 @@ export function applyJobPatch(
   if ("trigger" in patch) {
     if (patch.trigger === null || patch.trigger === undefined) {
       delete job.trigger;
+      delete job.state.consecutiveRunErrors;
     } else {
       job.trigger = structuredClone(patch.trigger);
     }
@@ -638,6 +640,7 @@ export function applyDeclarativeJobSpec(
     job.trigger = structuredClone(input.trigger);
   } else {
     delete job.trigger;
+    delete job.state.consecutiveRunErrors;
   }
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     if (previousToolsAllow !== undefined) {
