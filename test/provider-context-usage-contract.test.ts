@@ -197,6 +197,142 @@ it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
   },
 );
 
+it.each(
+  ["immediate", "queued"].flatMap((schedule) =>
+    ["keep", "literal", "pattern", "remove live", "unmodified"].map((rewrite) => ({
+      schedule,
+      rewrite,
+    })),
+  ),
+)("times the first retained Ollama append: $schedule / $rewrite", async ({ schedule, rewrite }) => {
+  const started = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  const target = model("ollama", "ollama", "kimi-k2.6:cloud");
+  const prefix = "Hello " + "Visible text that crosses the sanitizer window. ".repeat(14);
+  const removed = rewrite === "literal" || rewrite === "pattern" || rewrite === "remove live";
+  const replacements =
+    rewrite === "unmodified"
+      ? []
+      : [
+          {
+            from:
+              rewrite === "pattern"
+                ? /^Hello (?:Visible text that crosses the sanitizer window[.] ){14}/u
+                : removed
+                  ? prefix
+                  : "absent",
+            to: "",
+          },
+          ...(rewrite === "remove live" ? [{ from: "Ready", to: "" }] : []),
+        ];
+  let input: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      input = controller;
+    },
+  });
+  upstream.guardedFetch.mockResolvedValue({
+    response: new Response(body),
+    release: async () => {},
+  });
+  const send = (content: string, done = false) => {
+    input.enqueue(
+      new TextEncoder().encode(
+        JSON.stringify({
+          model: target.id,
+          message: { role: "assistant", content },
+          done,
+          ...(done ? { done_reason: "stop" } : {}),
+        }) + "\n",
+      ),
+    );
+    if (done) {
+      input.close();
+    }
+  };
+  const { signal } = new AbortController();
+  const arrivals = [30, 60, 80, 90, 100];
+  const stopClock = onLlmRequestActivity(signal, () =>
+    clock.mockReturnValue(started + (arrivals.shift() ?? 100)),
+  );
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const timings: unknown[] = [];
+  const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
+    if (event.type === "model.call.completed" && event.runId === "ollama-append") {
+      timings.push([
+        event.timeToFirstTokenMs,
+        event.timeToFirstTokenUpperBoundMs,
+        event.generationDurationMs,
+      ]);
+    }
+  });
+  try {
+    const native = createOllamaStreamFn("http://127.0.0.1:11434");
+    let produced: Promise<unknown> | undefined;
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: async (...args) => {
+          const raw = await native(...args);
+          produced = raw.result();
+          return raw;
+        },
+        output: replacements,
+      }),
+      {
+        runId: "ollama-append",
+        provider: target.provider,
+        model: target.id,
+        api: target.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "append",
+      },
+    );
+    const stream = await call(target, context, { signal });
+    const iterator = stream[Symbol.asyncIterator]();
+    const delivered: string[] = [];
+    const readDelta = async () => {
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) {
+          return false;
+        }
+        if (next.value.type === "text_delta") {
+          delivered.push(next.value.delta);
+          return true;
+        }
+      }
+    };
+    send("Hello ");
+    for (const content of [prefix.slice(6), "Ready", "!"]) {
+      send(content);
+      if (schedule === "immediate") {
+        expect(await readDelta()).toBe(true);
+      }
+    }
+    send("", true);
+    await produced;
+    while (await readDelta()) {}
+    const expected = [removed ? "" : prefix, rewrite === "remove live" ? "" : "Ready", "!"];
+    expect(delivered).toEqual(schedule === "queued" ? [expected.join("")] : expected);
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: expected.join("") },
+    ]);
+    await waitForDiagnosticEventsDrained();
+    expect(timings).toEqual([
+      removed
+        ? rewrite === "remove live"
+          ? [90, undefined, 10]
+          : [80, undefined, 20]
+        : [undefined, 60, undefined],
+    ]);
+  } finally {
+    stopClock();
+    unsubscribe();
+    setDiagnosticsEnabledForProcess(enabled);
+  }
+});
+
 it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
   "keeps Ollama producer times before delayed EOF when restoring tool aliases (%s)",
   async (order) => {

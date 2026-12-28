@@ -631,6 +631,7 @@ function createRawOllamaStreamFn(
           let finalResponse: OllamaChatResponse | undefined;
           let finalRecordAt: number | undefined;
           let toolTiming: { snapshotAt: number; provisional: true } | undefined;
+          const trackTextAppends = providerRequestObservation.tracksTextAppends(options);
           let pendingFinalVisibleContent: string | undefined;
           const modelInfo = {
             api: model.api,
@@ -753,7 +754,7 @@ function createRawOllamaStreamFn(
                   ? { buffered: true }
                   : {}),
               },
-              toolTiming,
+              trackTextAppends ? { ...toolTiming, trackTextAppends: true } : toolTiming,
             );
           };
 

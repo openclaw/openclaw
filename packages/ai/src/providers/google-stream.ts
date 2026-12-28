@@ -135,6 +135,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     thoughtsTokenCount: 0,
   };
   const toolCallIds = new Set<string>();
+  const toolAcceptance: { confirmed?: boolean } = {};
   for (const block of blocks) {
     if (block.type === "toolCall") {
       toolCallIds.add(block.id);
@@ -213,6 +214,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     const candidate = chunk.candidates?.[0];
     const promptFeedback = chunk.promptFeedback;
     if (!candidate && promptFeedback) {
+      toolAcceptance.confirmed = false;
       const blockReason =
         (preserveParts
           ? promptFeedback.blockReason
@@ -353,28 +355,35 @@ export async function consumeGoogleGenerateContentStream(params: {
             partial: params.output,
           });
           const streamingCall = { ...toolCall, partialJson: JSON.stringify(toolCall.arguments) };
-          params.stream.push({
-            type: "toolcall_delta",
-            contentIndex: blockIndex(),
-            delta: streamingCall.partialJson,
-            buffered: true,
-            partial: {
-              ...params.output,
-              content: [...params.output.content.slice(0, -1), streamingCall],
+          params.stream.push(
+            {
+              type: "toolcall_delta",
+              contentIndex: blockIndex(),
+              delta: streamingCall.partialJson,
+              buffered: true,
+              partial: {
+                ...params.output,
+                content: [...params.output.content.slice(0, -1), streamingCall],
+              },
             },
-          });
-          params.stream.push({
-            type: "toolcall_end",
-            contentIndex: blockIndex(),
-            toolCall,
-            partial: params.output,
-          });
+            { toolAcceptance },
+          );
+          params.stream.push(
+            {
+              type: "toolcall_end",
+              contentIndex: blockIndex(),
+              toolCall,
+              partial: params.output,
+            },
+            { toolAcceptance },
+          );
         }
       }
     }
 
     if (candidate?.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED") {
       terminalAt ??= Date.now();
+      toolAcceptance.confirmed = false;
       params.output.stopReason = (params.resolveStopReason ?? mapStopReason)(
         candidate.finishReason,
       );
@@ -393,6 +402,7 @@ export async function consumeGoogleGenerateContentStream(params: {
       ) {
         params.output.stopReason = "toolUse";
       }
+      toolAcceptance.confirmed = !terminalGenerationError && params.output.stopReason === "toolUse";
     }
   }
 

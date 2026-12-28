@@ -353,6 +353,7 @@ export class AssistantMessageEventStream
     timing?:
       | number
       | { snapshotAt: number; provisional?: true }
+      | { trackTextAppends: true; snapshotAt?: number; provisional?: true }
       | { toolAcceptance: { confirmed?: boolean } },
   ): void {
     let event = input;
@@ -372,6 +373,10 @@ export class AssistantMessageEventStream
         last: now,
         snapshotAt: snapshot?.snapshotAt,
         provisional: snapshot?.provisional,
+        trackTextAppends:
+          typeof timing === "object" && "trackTextAppends" in timing
+            ? timing.trackTextAppends
+            : undefined,
         pendingOutput:
           typeof timing === "object"
             ? "toolAcceptance" in timing

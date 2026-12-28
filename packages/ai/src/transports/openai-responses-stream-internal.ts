@@ -886,7 +886,6 @@ export async function processResponsesStream<TApi extends Api>(
       throw rejectedToolCall.error;
     }
     if (streamingToolCalls.hasActive()) {
-      rejectActiveArguments();
       throw new Error("Responses stream ended with unresolved tool calls");
     }
     if (!terminalResult) {

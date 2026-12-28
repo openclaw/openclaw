@@ -20,6 +20,7 @@ import { streamAgentResponse } from "../packages/agent-core/src/agent-stream-res
 import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
 import { anthropicModel } from "../packages/ai/src/provider-transport-parity.test-support.js";
 import { streamGoogleInteractions } from "../packages/ai/src/providers/google-interactions.js";
+import { consumeGoogleGenerateContentStream } from "../packages/ai/src/providers/google-stream.js";
 import { streamMistral } from "../packages/ai/src/providers/mistral.js";
 import { finalizeOpenAICompletionsToolCalls } from "../packages/ai/src/providers/openai-completions-tool-calls.js";
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
@@ -1126,6 +1127,10 @@ it.each(
     "return",
     "error",
     "live return",
+    "live eof",
+    "live suffix eof",
+    "buffered eof",
+    "live failed",
     "live incomplete",
     "live rejected",
     "live suffix return",
@@ -1168,7 +1173,9 @@ it.each(
   const argumentDelta = ending.startsWith("live ");
   const readerReturn = ending.endsWith("return");
   const projected = ending === "projected return";
-  const rejected = ending.endsWith("incomplete") || ending.endsWith("rejected");
+  const eof = ending.endsWith("eof");
+  const failed = ending === "live failed";
+  const rejected = failed || ending.endsWith("incomplete") || ending.endsWith("rejected");
   const suffix = ending.includes("suffix") ? '"draft"}' : undefined;
   const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
   const tool = {
@@ -1258,6 +1265,20 @@ it.each(
       await read();
     }
     now = start + 100;
+    if (eof) {
+      return;
+    }
+    if (failed) {
+      yield {
+        type: "response.failed",
+        response: {
+          id: "resp",
+          status: "failed",
+          error: { code: "server_error", message: "rejected response" },
+        },
+      };
+      return;
+    }
     if (rejected) {
       if (ending === "live rejected") {
         yield {
@@ -1289,7 +1310,15 @@ it.each(
       requestObservation: providerRequestObservation.get(options),
       projectSnapshotText: projected ? (text) => text : undefined,
     }),
-  ).rejects.toThrow(rejected ? /tool call/i : "interrupted");
+  ).rejects.toThrow(
+    eof
+      ? "unresolved tool calls"
+      : failed
+        ? "rejected response"
+        : rejected
+          ? /tool call/i
+          : "interrupted",
+  );
   const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
   source.push({ type: "error", reason: "error", error });
   source.end(error);
@@ -2133,6 +2162,105 @@ it.each([true, false].flatMap((seed) => [true, false].map((accepted) => ({ seed,
       first: accepted && !seed ? 60 : undefined,
       generation: accepted && !seed ? 40 : undefined,
       bound: accepted && seed ? 60 : undefined,
+    });
+  },
+);
+
+it.each(
+  (["sdk", "managed"] as const).flatMap((profile) =>
+    [
+      "STOP",
+      "MAX_TOKENS",
+      "CONTINUATION",
+      "SAFETY",
+      "blocked",
+      "eof",
+      "disconnect",
+      "MAX_TOKENS disconnect",
+      "SAFETY disconnect",
+    ].flatMap((ending) => [false, true].map((text) => ({ profile, ending, text }))),
+  ),
+)(
+  "GenerateContent tool decision: $profile / $ending / text=$text",
+  async ({ profile, ending, text }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeProviderModelFixture({
+      api: "google-generative-ai",
+      provider: "google",
+      id: "fixture",
+      baseUrl: "https://example.test",
+    });
+    const args = { q: "ready" };
+    const interrupted = ending === "eof" || ending === "disconnect";
+    const accepted = ending === "STOP";
+    const length = ending === "MAX_TOKENS" || ending === "CONTINUATION";
+    async function* chunks() {
+      clock.mockReturnValue(start + 60);
+      yield {
+        candidates: [
+          { content: { parts: [{ functionCall: { name: "read", id: "call", args } }] } },
+        ],
+      };
+      if (text) {
+        clock.mockReturnValue(start + 80);
+        yield { candidates: [{ content: { parts: [{ text: "visible" }] } }] };
+      }
+      clock.mockReturnValue(start + 100);
+      if (ending === "blocked") {
+        yield { promptFeedback: { blockReason: "SAFETY" } };
+      } else if (!interrupted) {
+        yield { candidates: [{ finishReason: ending.split(" ")[0] }] };
+      }
+      if (ending.endsWith("disconnect")) {
+        throw new Error("wire interrupted");
+      }
+    }
+    const source = createAssistantMessageEventStream();
+    const output = makeAssistantMessageFixture({
+      content: [],
+      stopReason: "stop",
+      errorMessage: undefined,
+    });
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
+      runId: "generate",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model-call",
+    });
+    const stream = await invoke(model, { messages: [] });
+    await consumeGoogleGenerateContentStream({
+      chunks: chunks(),
+      stream: source,
+      output,
+      model,
+      profile,
+      nextToolCallId: () => "generated",
+    }).catch((error: unknown) => failTransportStream({ stream: source, output, error }));
+    const delivered = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_end") {
+        delivered.push(event.toolCall.arguments);
+      }
+      if (event.type === "text_delta") {
+        delivered.push(event.delta);
+      }
+    }
+    const reply = await stream.result();
+    expect(delivered).toEqual(text ? [args, "visible"] : [args]);
+    expect(reply.stopReason, reply.errorMessage).toBe(
+      accepted ? "toolUse" : length ? "length" : "error",
+    );
+    expect(reply.content.filter((item) => item.type === "text").map((item) => item.text)).toEqual(
+      text ? ["visible"] : [],
+    );
+    const first = text && !accepted && !interrupted ? 80 : undefined;
+    expect(await exportedTiming()).toEqual({
+      first,
+      bound: accepted || interrupted ? 60 : undefined,
+      generation: length && text ? 20 : undefined,
     });
   },
 );

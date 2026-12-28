@@ -71,6 +71,9 @@ type ObservationCarrier = object & {
 };
 
 export const providerRequestObservation = {
+  tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
+    return Boolean(options?.[observationKey] && options[snapshotTextKey]);
+  },
   trackToolAdmissions(options: ObservationCarrier, allowsToolTiming: ToolAdmission): void {
     options[admissionsKey] = allowsToolTiming;
   },
