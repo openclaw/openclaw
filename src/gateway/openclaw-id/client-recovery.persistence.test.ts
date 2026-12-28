@@ -2922,9 +2922,13 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
   };
   const cleanup = Promise.withResolvers<void>();
   const unknown = runUnknownCommand();
+  let stuck = false;
   const stopPredecessorWork = vi.fn(async (lineage: ScheduleLineage) => {
     if (interrupted) {
       await cleanup.promise;
+    }
+    if (stuck) {
+      return { status: "unconfirmed" as const };
     }
     return unknown.effects.stopPredecessorWork!(lineage);
   });
@@ -3072,7 +3076,28 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
       );
       expect((await readStoredClaw())!.client_trust!.pendingReset).toBeTruthy();
       expect(sends).toEqual([]);
+      stuck = true;
       cleanup.resolve();
+      await vi.waitFor(() => expect(service.stopUnconfirmed()).toBe(true));
+      const respond = vi.fn();
+      const params = { action: "status" };
+      await openclawIdHandlers["openclawId.reset"]!({
+        req: { id: "status", type: "req", method: "openclawId.reset", params },
+        params,
+        client: { connect: gatewayConnect(["operator.admin"]), internal: { isLocalClient: true } },
+        isWebchatConnect: () => false,
+        respond,
+        context: {
+          ...createContext([], () => ({ gateway: { openclawId: { enabled: true } } })),
+          openclawIdService: service,
+        },
+      });
+      expect(respond).toHaveBeenCalledWith(true, {
+        ...pending.reset.status(),
+        error: expect.stringContaining("OpenClaw keeps trying"),
+      });
+      expect(sends).toEqual([]);
+      stuck = false;
     } else {
       clearCronJobActive(oldJob.id, activeJob);
       activeJob = undefined;
@@ -3093,7 +3118,8 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
     const recovering = await restart("third");
     await waitForState(recovering.reset, "published");
     expect(unknown.cancel).not.toHaveBeenCalled();
-    expect(await service.unknownCommands()).toMatchObject({ count: 1 });
+    expect(service.stopUnconfirmed()).toBe(false);
+    expect(await service.unknownCommands()).toEqual({ count: 1, endedAccess: "g1" });
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");

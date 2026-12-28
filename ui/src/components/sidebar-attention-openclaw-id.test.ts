@@ -199,13 +199,13 @@ it.each([
 });
 
 it("counts unknown commands after remote access ended, until they're dismissed", async () => {
-  let endedAtMs = 1;
+  let endedAccess = "g1";
   let count = 2;
   const h = setup(async () => ({
     ...status,
     link: { linked: false },
     status: { state: "on" },
-    unknownCommands: { count, endedAtMs },
+    unknownCommands: { count, endedAccess },
   }));
   const shown = () =>
     (store?.entries ?? []).flatMap((entry) =>
@@ -228,7 +228,7 @@ it("counts unknown commands after remote access ended, until they're dismissed",
   await waitForFast(() => expect(h.request.mock.calls.length).toBeGreaterThan(reads));
   await Promise.resolve();
   expect(shown()).toEqual([]);
-  endedAtMs = 2;
+  endedAccess = "g2";
   h.requestsChanged({});
   await waitForFast(() => expect(shown()).toHaveLength(1));
 });

@@ -198,7 +198,7 @@ const service = {
   unavailableV2Status: async () => undefined,
   protocolStatus: async () => ({ protocol: { active: "v1", offered: "v1" }, upgrade: null }),
   pendingSetup: () => null,
-  unknownCommands: vi.fn(async () => ({ count: 2, endedAtMs: 1 })),
+  unknownCommands: vi.fn(async () => ({ count: 2, endedAccess: "g1" })),
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 

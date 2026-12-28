@@ -249,7 +249,7 @@ it.each([
     "Background commands may still be running. OpenClaw couldn’t check them. Restart the Gateway, then check them. How to check and stop them",
   ],
 ])("says that %s unknown commands are still running after the reset", async (count, text) => {
-  open({ state: "published", unknownCommands: { count, endedAtMs: 1 } });
+  open({ state: "published", unknownCommands: { count, endedAccess: "g1" } });
   const notice = await waitForSolid(() => {
     const element = document.querySelector(".id-reset .callout.warning");
     expect(element).not.toBeNull();

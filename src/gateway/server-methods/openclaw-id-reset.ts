@@ -59,7 +59,15 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
           const status = live.reset.status();
           const unknownCommands =
             status.state === "published" ? await service.unknownCommands() : undefined;
-          opts.respond(true, unknownCommands ? { ...status, unknownCommands } : status);
+          const error =
+            status.state === "publication_pending" && service.stopUnconfirmed()
+              ? "A background command that remote access started couldn't be stopped. OpenClaw keeps trying. Check the Gateway log."
+              : undefined;
+          opts.respond(true, {
+            ...status,
+            ...(unknownCommands ? { unknownCommands } : {}),
+            ...(error ? { error } : {}),
+          });
         }
         return;
       case "cancel":

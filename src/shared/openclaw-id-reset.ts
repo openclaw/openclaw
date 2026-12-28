@@ -11,9 +11,9 @@ export type ResetImpact = {
 
 /**
  * Running commands that a reset or unlink didn't stop, because nothing shows who started them.
- * The count is null if the Gateway couldn't check.
+ * The count is null if the Gateway couldn't check. `endedAccess` identifies the reset or unlink.
  */
-export type UnknownCommands = { count: number | null; endedAtMs: number };
+export type UnknownCommands = { count: number | null; endedAccess: string };
 
 type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
 

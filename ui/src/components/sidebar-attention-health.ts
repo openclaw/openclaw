@@ -95,7 +95,7 @@ function buildOpenClawIdStandbyAttention(
 
 function unknownCommandsAttention(unknown: UnknownCommands): SidebarAttentionItem {
   const text = unknownCommandsText(unknown.count);
-  const signature = JSON.stringify([unknown.endedAtMs]);
+  const signature = unknown.endedAccess;
   return {
     type: "attention",
     category: "system",

@@ -56,7 +56,7 @@ suite.define(() => {
           },
         };
         let status: ResetStatus = { state: "idle" };
-        const unknownCommands = { count: 3, endedAtMs: 1 };
+        const unknownCommands = { count: 3, endedAccess: "g1" };
         let firstPreview = true;
         const preview = Promise.withResolvers<void>();
         const gateway = await installMockGateway(page, scenario, {

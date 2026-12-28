@@ -140,6 +140,7 @@ export function createOpenClawIdRemovalEffects(params: {
       if (!("v" in openclawIdLineage)) {
         return running;
       }
+      void warnAboutServicesWithoutRequester("remote access ended");
       const [result, restored] = await Promise.all([
         running,
         stopRestoredServicesOfGeneration(openclawIdLineage).then(
@@ -151,7 +152,6 @@ export function createOpenClawIdRemovalEffects(params: {
             return couldNotRestoreServices();
           },
         ),
-        warnAboutServicesWithoutRequester("remote access ended"),
       ]);
       return restored ? result : { ...result, status: "unconfirmed" };
     },

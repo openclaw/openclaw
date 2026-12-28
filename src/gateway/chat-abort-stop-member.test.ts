@@ -297,6 +297,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
     });
     const local = restored("local");
     const unknownCancel = vi.fn();
+    const observed = Promise.withResolvers<void>();
     if (source !== "known") {
       const unknown = createProcessSessionFixture({
         id: "unattributable",
@@ -305,7 +306,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
       });
       Object.assign(unknown, {
         unitWithoutRequester: "unattributable-unit",
-        durable: { cancel: unknownCancel, observe: async () => {} },
+        durable: { cancel: unknownCancel, observe: () => observed.promise },
         ...(source === "unavailable"
           ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
           : {}),
@@ -330,8 +331,13 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();
     expect(unknownCancel).not.toHaveBeenCalled();
+    observed.resolve();
     if (source !== "known") {
-      expect(logGateway.warn).toHaveBeenCalledWith(expect.stringContaining("unattributable-unit"));
+      await vi.waitFor(() =>
+        expect(logGateway.warn).toHaveBeenCalledWith(
+          expect.stringContaining("unattributable-unit"),
+        ),
+      );
     }
     expect(JSON.stringify(logGateway.warn.mock.calls)).not.toContain("private-command-marker");
     expect(

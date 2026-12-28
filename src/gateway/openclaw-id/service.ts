@@ -596,7 +596,8 @@ export function createOpenClawIdService(params: {
     return removal ? { ...result, removal } : result;
   };
 
-  let remoteAccessEndedAtMs: number | undefined;
+  let endedAccess: string | undefined;
+  let stopUnconfirmed = false;
   const stopGenerationWork = async (lineage: ScheduleLineage) => {
     const stopping = Promise.resolve(getEffects()).then((effects) => {
       if (!effects?.stopPredecessorWork) {
@@ -608,11 +609,16 @@ export function createOpenClawIdService(params: {
       Promise.resolve(stopping),
       authorityLifetime.signal,
     );
-    if (result?.status === "unconfirmed") {
+    const unconfirmed = result?.status === "unconfirmed";
+    const ended = "v" in lineage ? lineage.generation : lineage.rootPub;
+    if (unconfirmed !== stopUnconfirmed || (!unconfirmed && ended !== endedAccess)) {
+      stopUnconfirmed = unconfirmed;
+      endedAccess = unconfirmed ? endedAccess : ended;
+      peopleChanged();
+    }
+    if (unconfirmed) {
       throw new Error("a stop was not confirmed");
     }
-    remoteAccessEndedAtMs = Date.now();
-    peopleChanged();
   };
 
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
@@ -1718,14 +1724,17 @@ export function createOpenClawIdService(params: {
         : rebindOwner.run(...args);
     },
 
+    /** Work of the ended access couldn't be stopped, which holds up the reset or unlink. */
+    stopUnconfirmed: () => stopUnconfirmed,
+
     /** Commands that a reset or unlink left running because nothing shows who started them. */
     async unknownCommands(): Promise<UnknownCommands | undefined> {
-      const endedAtMs = remoteAccessEndedAtMs;
-      if (endedAtMs === undefined) {
+      const ended = endedAccess;
+      if (ended === undefined) {
         return undefined;
       }
       const count = await (await getEffects())?.countUnknownCommands?.();
-      return count === 0 || count === undefined ? undefined : { count, endedAtMs };
+      return count === 0 || count === undefined ? undefined : { count, endedAccess: ended };
     },
 
     async resetImpact(channel: Channel | undefined) {
