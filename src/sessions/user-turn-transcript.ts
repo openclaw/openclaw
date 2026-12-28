@@ -587,7 +587,7 @@ export function createUserTurnTranscriptRecorder(
   };
   const recorder: UserTurnTranscriptRecorder = {
     get message() {
-      return message;
+      return pendingInput ? applyMessageOverrides(pendingInput.message) : message;
     },
     recordAudioApiKeyFailures: audioKeyFailures.record,
     resolveMessage: async () =>

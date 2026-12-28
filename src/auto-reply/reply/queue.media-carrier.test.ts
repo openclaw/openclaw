@@ -153,8 +153,9 @@ it("keeps participant evidence out of sender-scoped collect routing", () => {
   );
 });
 
-it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", async (kind) => {
+it.each(["same", "mixed", "staged"] as const)("preserves deferred %s media", async (kind) => {
   const mixed = kind === "mixed";
+  const staged = kind === "staged";
   const audit = admission.createChannelAdmissionAudit({ enabled: true });
   evidenceCleanups.add(() => audit.close());
   const q = trackedQueue({ mode: "collect", debounceMs: 0 }, 2);
@@ -180,8 +181,9 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
     isCurrent: () => true,
   };
   for (const [skillName, label, path, contentType] of turns) {
-    const prompt = `[media attached: ${path} (${contentType})]\n${label}`;
-    const run = createQueueTestRun({ prompt });
+    const mediaNote = `[media attached: ${path} (${contentType})]`;
+    const prompt = mediaNote + "\n" + (staged ? "private caption" : label);
+    const run = createQueueTestRun({ prompt, mediaNote });
     run.toolsAllow = policy.attachToolAllowlistIntersection(
       ["exec"],
       [["exec"], ["exec", "message"]],
@@ -205,6 +207,14 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
     run.images = [image(path, contentType)];
     run.imageOrder = ["inline"];
     run.media = [{ path, contentType }];
+    if (staged) {
+      const recorder = createUserTurnTranscriptRecorder({
+        target: createTestUserTurnTranscriptTarget(),
+        input: { text: skillName === "a" ? label : "", media: run.media },
+      });
+      recorder.getPendingInputMessage = () => recorder.message;
+      run.userTurnTranscriptRecorder = recorder;
+    }
     run.explicitSkillSelections = [
       skill(skillName),
       skill(`shared-${skillName === "a" ? "first" : "last"}`, "shared"),
@@ -229,7 +239,7 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
     "[Queued messages while agent was busy]",
     ...turns.map(
       ([, label, path, type], i) =>
-        `---\nQueued #${i + 1}${senderSuffix}\n[media attached: ${path} (${type})]\n${label}`,
+        `---\nQueued #${i + 1}${senderSuffix}\n[media attached: ${path} (${type})]${staged && i === 1 ? "" : `\n${label}`}`,
     ),
   ].join("\n\n");
   expect(q.calls.map((run) => run.prompt)).toEqual([expectedPrompt, expectedPrompt]);
@@ -279,7 +289,7 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
       });
     }
   }
-  if (kind === "same") {
+  if (!mixed) {
     expect(
       admission.compareChannelAdmissionParticipants(
         q.calls.map((run) => run.channelAdmissionEvidence),
@@ -289,7 +299,7 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
   expect(
     admission.consumeChannelAdmissionEvidence(q.calls[1]?.channelAdmissionEvidence),
   ).toMatchObject(
-    kind === "same"
+    !mixed
       ? { ingressState: "present", invoker: { state: "present", kind: "person" } }
       : { ingressState: "unknown", invoker: { state: "unknown" } },
   );

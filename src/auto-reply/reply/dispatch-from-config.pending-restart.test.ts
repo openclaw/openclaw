@@ -20,6 +20,9 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import * as mailbox from "../../sessions/session-controller.mailbox.js";
 import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
@@ -82,6 +85,186 @@ async function seedSource(
       input: { text, timestamp, idempotencyKey: `${runId}:user` },
     });
 }
+
+it.each(["admit", "abort", "fail", "chat.send", "rotate", "rotate-busy"])(
+  "records one waiting mailbox input: %s",
+  async (end) => {
+    await withOpenClawTestState({ label: "channel-mailbox" }, async (state) => {
+      const cfg = await configureRestart(state);
+      const gateway = end === "chat.send";
+      const rotates = end === "rotate" || end === "rotate-busy";
+      const admitted = gateway || end === "admit" || rotates;
+      const sessionKey = gateway ? "agent:main:dashboard:queued" : "agent:main:telegram:direct:42";
+      const sessionId = "channel-mailbox";
+      const storePath = resolveDefaultSessionStorePath("main");
+      const target = { agentId: "main", sessionKey, sessionId, storePath, config: cfg };
+      const createRecorder = await seedSource(target, "chat-send", "Queued text");
+      const supplied = gateway ? createRecorder() : undefined;
+      const stage = supplied && vi.spyOn(supplied, "stageApproved");
+      await supplied?.stageApproved?.({ runId: "chat-send", assertCurrent() {} });
+      const start = (id: string, mailboxClaim?: mailbox.SessionControllerMailboxClaim) => {
+        const operation = createReplyOperation({
+          sessionKey,
+          sessionId: id,
+          mailboxClaim,
+          resetTriggered: false,
+          target: captureSessionTarget({ agentId: "main", sessionKey, storeScope: storePath }),
+        });
+        operation.setPhase("running");
+        return operation;
+      };
+      const active = start(sessionId);
+      let successor: typeof active | undefined;
+      const waitingAgain = Promise.withResolvers<void>();
+      let successorClaim: mailbox.SessionControllerMailboxClaim | undefined;
+      const controller = new AbortController();
+      const waiting = Promise.withResolvers<mailbox.SessionControllerInput>();
+      const claim = mailbox.claimSessionControllerTask;
+      using observed = vi
+        .spyOn(mailbox, "claimSessionControllerTask")
+        .mockImplementation((input, ...args) => {
+          const selected = claim(input, ...args);
+          if (successor) {
+            waitingAgain.resolve();
+          } else if (end === "rotate-busy") {
+            void selected
+              .then(() => {
+                const priority = mailbox.reserveSessionControllerSource(sessionKey, {
+                  policy: { mode: "interrupt" },
+                  target: input.target,
+                });
+                return claim(priority, (next) => {
+                  successorClaim = next;
+                  successor = start("successor", next);
+                });
+              })
+              .catch(waitingAgain.reject);
+          }
+          waiting.resolve(input);
+          return selected;
+        });
+      const ctx = createRoutedTestCtx(
+        gateway ? "webchat" : "telegram",
+        gateway ? sessionKey : "telegram:42",
+        {
+          SessionKey: sessionKey,
+          From: "telegram:42",
+          SenderId: "42",
+          MessageSid: "7",
+          MessageSidFull: "42:7",
+          Body: "Queued text",
+          BodyForAgent: "Queued text",
+          RawBody: "Queued text",
+          CommandBody: "Queued text",
+          CommandSource: undefined,
+        },
+      );
+      resetInboundDedupe();
+      const dispatch = dispatchReplyFromConfig({
+        ctx,
+        cfg,
+        dispatcher: createReplyDispatcher({ deliver: async () => {} }),
+        replyOptions: { abortSignal: controller.signal, userTurnTranscriptRecorder: supplied },
+        replyResolver: async (_ctx, opts) => {
+          if (end === "fail") {
+            throw new Error("synthetic resolver failure");
+          }
+          await opts?.userTurnTranscriptRecorder?.persistApproved();
+          return { text: "Delivered" };
+        },
+      });
+      try {
+        const input = await Promise.race([
+          waiting.promise,
+          dispatch.then(() => {
+            throw new Error("dispatch did not wait");
+          }),
+        ]);
+        expect(observed).toHaveBeenCalledOnce();
+        expect((await listSessionPendingInputs(target)).items).toMatchObject([
+          {
+            state: "queued",
+            message: {
+              content: "Queued text",
+              ...(gateway
+                ? { idempotencyKey: "chat-send:user" }
+                : {
+                    idempotencyKey: expect.stringMatching(/^channel-user:v1:/u),
+                    __openclaw: { transport: { channel: "telegram", messageId: "42:7" } },
+                  }),
+            },
+          },
+        ]);
+        expect(await loadTranscriptEvents(target)).toEqual([]);
+        if (rotates) {
+          active.updateSessionId("successor");
+          await replaceSessionEntry(target, { sessionId: "successor", updatedAt: Date.now() });
+        }
+        if (end === "abort") {
+          controller.abort();
+        } else {
+          active.complete();
+        }
+        if (end === "rotate-busy") {
+          await Promise.race([
+            waitingAgain.promise,
+            dispatch.then(() => {
+              throw new Error("Missed the second wait");
+            }),
+          ]);
+          expect(observed).toHaveBeenCalledTimes(2);
+          expect(
+            (await listSessionPendingInputs(target)).items.some((row) => row.state === "queued"),
+          ).toBe(false);
+          expect(
+            (await listSessionPendingInputs({ ...target, sessionId: "successor" })).items,
+          ).toMatchObject([{ state: "queued", message: { content: "Queued text" } }]);
+          successor?.complete();
+          if (successorClaim) {
+            mailbox.releaseSessionControllerClaim(successorClaim);
+          }
+        }
+        if (end === "fail") {
+          await expect(dispatch).rejects.toThrow("synthetic resolver failure");
+        } else {
+          await dispatch;
+        }
+        if (end === "fail" || end === "abort") {
+          await Promise.allSettled([input.settlement.promise]);
+        } else {
+          await input.settlement.promise;
+        }
+        if (rotates) {
+          expect(
+            (await listSessionPendingInputs(target)).items.some((row) => row.state === "queued"),
+          ).toBe(false);
+          target.sessionId = "successor";
+        }
+        if (stage) {
+          expect(stage).toHaveBeenCalledOnce();
+        }
+        expect((await listSessionPendingInputs(target)).items.map((row) => row.state)).toEqual(
+          admitted ? [] : ["cancelled"],
+        );
+        expect(
+          (await loadTranscriptEvents(target)).filter(
+            (event) => asOptionalRecord(event)?.type === "message",
+          ),
+        ).toHaveLength(admitted ? 1 : 0);
+      } finally {
+        controller.abort();
+        active.complete();
+        successor?.complete();
+        if (successorClaim) {
+          mailbox.releaseSessionControllerClaim(successorClaim);
+        }
+        await Promise.allSettled([dispatch]);
+        await cancel(supplied);
+        resetInboundDedupe();
+      }
+    });
+  },
+);
 
 it("dispatches an explicitly retried input despite its prior inbound dedupe receipt", async () => {
   await withOpenClawTestState({ label: "pending-input-live-retry" }, async (state) => {

@@ -8,6 +8,7 @@ import {
   readModelPromptProjection,
 } from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
+import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
 import type {
@@ -130,7 +131,17 @@ export function isMissingOwedExecRequester(source: unknown): boolean {
   return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
 }
 
-export function restagePendingInputMessageJson(stored: string, next: string): string {
+export function restagePendingInputMessageJson(
+  stored: string,
+  next: string,
+  editedFrom?: string,
+): string {
+  if (editedFrom !== undefined) {
+    if (stored !== editedFrom) {
+      throw new SessionPendingInputCustodyError("Queued channel message changed before editing");
+    }
+    return next;
+  }
   const row = asOptionalRecord(JSON.parse(stored));
   if (!row || readOwedKind(stored) === undefined) {
     return stored;

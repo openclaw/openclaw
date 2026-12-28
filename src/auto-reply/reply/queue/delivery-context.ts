@@ -9,6 +9,7 @@ import { normalizeChatType } from "../../../channels/chat-type.js";
 import { combineChannelAdmissionEvidence } from "../../../channels/message-access/admission-evidence.js";
 import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
@@ -105,10 +106,14 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
 export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
   const execution = run.run;
   const provenance = execution.inputProvenance;
+  const recorder = run.userTurnTranscriptRecorder;
   return JSON.stringify([
     resolveFollowupReplyDeliveryKey(run),
     hasPreparedCurrentTurnImages(run),
-    Boolean(run.userTurnTranscriptRecorder?.getPendingInputMessage?.()),
+    recorder?.getPendingInputMessage?.()
+      ? (getUserTurnTranscriptAdmissionOwner(recorder)?.pendingInput()?.sessionId ??
+        execution.sessionId)
+      : null,
     run.originatingChatId ?? "",
     resolveFollowupAuthorizationKey(run),
     run.turnAdoptionLifecycle?.ownerKey ?? "",

@@ -10,6 +10,7 @@ import {
   appendTranscriptMessage,
   listSessionPendingInputs,
   loadTranscriptEvents,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import * as pendingInputs from "../../config/sessions/session-accessor.pending-inputs.js";
@@ -38,7 +39,11 @@ import {
   type FollowupRun,
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
-import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import {
+  clearFollowupQueue,
+  getExistingFollowupQueue,
+  refreshQueuedFollowupSession,
+} from "./queue/state.js";
 import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { createTypingController } from "./typing.js";
 
@@ -86,14 +91,14 @@ describe("followup queue durable input consumption", () => {
     clearRuntimeConfigSnapshot();
   });
 
-  const createStagedRun = async (runId: string) => {
+  const createStagedRun = async (runId: string, stagedSessionId = sessionId) => {
     const beforeMessageWrite = vi.fn((params: { message: PersistedUserTurnMessage }) => ({
       ...params.message,
       content: `${runId} approved`,
     }));
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: `${runId} private source`, idempotencyKey: `${runId}:user` },
-      target: { ...scope(), sessionEntry: undefined, config },
+      target: { ...scope(), sessionId: stagedSessionId, sessionEntry: undefined, config },
       beforeMessageWrite,
       updateMode: "none",
     });
@@ -108,7 +113,7 @@ describe("followup queue durable input consumption", () => {
         turnAdoptionLifecycle: { admission: "cancel-only", onAdopted: async () => {} },
       } satisfies Partial<FollowupRun>,
     );
-    Object.assign(run.run, { agentId: "main", sessionKey, sessionId, config });
+    Object.assign(run.run, { agentId: "main", sessionKey, sessionId: stagedSessionId, config });
     return { run, beforeMessageWrite };
   };
 
@@ -376,6 +381,39 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
+  it.each(["collect", "summarize"])(
+    "separates staged sessions after rotation in %s",
+    async (mode) => {
+      const settings =
+        mode === "collect"
+          ? ({ mode: "collect", debounceMs: 0 } as const)
+          : ({ mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const);
+      const first = await createStagedRun("first");
+      expect(enqueueFollowupRun(sessionKey, first.run, settings)).toBe(true);
+      const nextSessionId = "queue-successor";
+      await replaceSessionEntry(scope(), { sessionId: nextSessionId, updatedAt: 2 });
+      const target = first.run.controllerInput?.mailbox.owner.target;
+      assert(target, "Queued message needs a bound session target");
+      refreshQueuedFollowupSession({
+        target,
+        previousSessionId: sessionId,
+        nextSessionId,
+      });
+      expect(first.run.run.sessionId).toBe(nextSessionId);
+      const ids = mode === "collect" ? ["second"] : ["second", "third"];
+      for (const id of ids) {
+        const next = await createStagedRun(id, nextSessionId);
+        expect(enqueueFollowupRun(sessionKey, next.run, settings)).toBe(true);
+      }
+      const calls = await drain(async (run) => {
+        await run.userTurnTranscriptRecorder?.resolveMessage();
+      });
+      expect(calls.map((run) => run.prompt)).toEqual(
+        ["first", ...ids].map((id) => id + " approved"),
+      );
+    },
+  );
+
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");
     const unstaged: FollowupRun = {
@@ -484,7 +522,9 @@ describe("followup queue durable input consumption", () => {
   );
 
   it("retains every overflow source until the combined turn commits", async () => {
-    const sources = await Promise.all(["first", "second", "third"].map(createStagedRun));
+    const sources = await Promise.all(
+      ["first", "second", "third"].map((id) => createStagedRun(id)),
+    );
     const settings = { mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const;
     for (const source of sources) {
       source.run.summaryLine = `${source.run.messageId} private summary`;

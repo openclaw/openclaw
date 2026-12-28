@@ -49,14 +49,13 @@ export function resolveOriginRoutingMetadata(items: FollowupRun[]): OriginRoutin
   return getFollowupOriginRouting(source);
 }
 
-export function renderCollectItem(item: FollowupRun, idx: number): string {
+export function renderCollectItem(item: InternalFollowupRun, idx: number): string {
+  const staged = item.userTurnTranscriptRecorder?.getPendingInputMessage?.();
+  const text = resolveCollectedSourceText(staged, item.prompt);
   return renderCollectItemPrompt(
     item,
     idx,
-    resolveCollectedSourceText(
-      item.userTurnTranscriptRecorder?.getPendingInputMessage?.(),
-      item.prompt,
-    ),
+    staged && item.mediaNote ? [item.mediaNote, text].filter(Boolean).join("\n") : text,
   );
 }
 

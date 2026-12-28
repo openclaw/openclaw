@@ -244,7 +244,9 @@ export function createSessionActorMemoryPending(
         if (
           row?.input_id !== input.expected.existing?.input_id ||
           row?.run_id !== input.expected.existing?.run_id ||
-          row?.state !== input.expected.existing?.state
+          row?.state !== input.expected.existing?.state ||
+          (input.replaceChannelMessage &&
+            row?.request_hash !== input.expected.existing?.request_hash)
         ) {
           throw new SessionPendingInputCustodyError(
             "Pending input changed before staging committed",
@@ -299,7 +301,12 @@ export function createSessionActorMemoryPending(
           ? {
               ...row,
               state: "queued",
-              message_json: restagePendingInputMessageJson(row.message_json, input.messageJson),
+              ...(input.replaceChannelMessage ? { request_hash: input.requestHash } : {}),
+              message_json: restagePendingInputMessageJson(
+                row.message_json,
+                input.messageJson,
+                input.replaceChannelMessage ? input.expected.existing?.message_json : undefined,
+              ),
               run_id: input.runId,
               lifecycle_generation: input.lifecycleGeneration,
               end_cause: null,

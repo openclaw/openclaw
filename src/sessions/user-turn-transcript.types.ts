@@ -172,6 +172,7 @@ export type UserTurnTranscriptRecorder = {
   stageApproved?: (options: {
     runId: string;
     voiceRedelivery?: VoiceTranscriptRedelivery;
+    onCancelledSourceMismatch?: () => void;
     recoverySource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;
     scriptWakeOrigin?: import("../auto-reply/reply/session-event-contract.js").ScriptWakeOrigin;
     recoverQueuedInput?: Pick<

@@ -1,4 +1,7 @@
-import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
+import {
+  identifyChannelInputMedia,
+  stageSessionPendingInput,
+} from "../config/sessions/session-accessor.pending-inputs.js";
 import { resolveSessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.transcript-target.js";
 import { readQueuedChatInputAdmission } from "../gateway/queued-chat-input-admission.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -43,15 +46,9 @@ export async function stageUserTurnPendingInput(
   phase.mark("persist.stage.custody");
   const replay = readQueuedChatInputAdmission(options.runId);
   try {
-    const media = options.message["__openclaw"]?.media;
     const sourceMedia =
-      options.reclaimCancelledSourceTurn &&
-      !options.requestFingerprint &&
-      Array.isArray(media) &&
-      media.length
-        ? await (
-            await import("../media/inbound-media-identity.js")
-          ).identifyInboundMedia(media, target.cwd)
+      options.reclaimCancelledSourceTurn && !options.requestFingerprint
+        ? await identifyChannelInputMedia(options.message, target.cwd)
         : undefined;
     return await stageSessionPendingInput(
       { ...target, ...runtimeTarget },

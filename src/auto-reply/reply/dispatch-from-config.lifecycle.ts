@@ -4,7 +4,10 @@ import {
   combineAgentRunTerminalOutcomes,
   type AgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
+import {
+  isSessionWorkStartInvalidatedError,
+  SessionWorkStartChangedError,
+} from "../../config/sessions/lifecycle.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -20,6 +23,7 @@ import {
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
 import type { SessionEffectRef } from "../../sessions/session-controller.lifecycle.js";
+import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
 import {
   claimSessionControllerTask,
   releaseSessionControllerClaim,
@@ -40,6 +44,11 @@ import {
 } from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
+import {
+  clearMailboxChannelInput,
+  stageMailboxChannelInput,
+  readMailboxChannelInput,
+} from "./channel-queued-input.js";
 import {
   createAbortAwareDispatcher,
   DispatchReplyOperationAbortedError,
@@ -343,6 +352,14 @@ export function createDispatchReplyOperationCoordinator(
     if (input && (input.custody.enqueued || input.phase === "consumed" || input.injection)) {
       return { status: "ready" };
     }
+    const stageWaitingChannel = () =>
+      input &&
+      phase === "dispatch" &&
+      !dispatchResetTriggered &&
+      !commandRequiresTurn &&
+      !explicitQueueCommandTurn
+        ? stageMailboxChannelInput(params, input, assertRequestCurrent)
+        : true;
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
     if (input && phase === "dispatch" && allowQueuePreparation) {
       while (!mailboxClaim) {
@@ -362,6 +379,9 @@ export function createDispatchReplyOperationCoordinator(
         );
         if (!predecessors.length) {
           break;
+        }
+        if (!(await stageWaitingChannel())) {
+          return { status: "aborted" };
         }
         const resumed = await createReplyTurnAdmissionWaiter(input.mailbox.owner, {
           sessionKey: dispatchOperationSessionKey,
@@ -390,10 +410,18 @@ export function createDispatchReplyOperationCoordinator(
         return { status: "ready" };
       }
       if (!mailboxClaim) {
-        await params.replyOptions?.userTurnTranscriptRecorder?.stageApproved?.({
-          runId: params.replyOptions?.runId ?? input.instance.id,
-          assertCurrent: assertRequestCurrent,
-        });
+        const recorder = params.replyOptions?.userTurnTranscriptRecorder;
+        if (recorder && !recorder.getPendingInputMessage?.() && !recorder.hasPersisted()) {
+          await recorder.stageApproved?.({
+            runId: params.replyOptions?.runId ?? input.instance.id,
+            assertCurrent: assertRequestCurrent,
+          });
+        } else if (
+          (!recorder || readMailboxChannelInput(input)?.recorder === recorder) &&
+          !(await stageWaitingChannel())
+        ) {
+          return { status: "aborted" };
+        }
         const selected = claimSessionControllerTask(input, () => {}, replyTurnKind);
         try {
           using _ = observeDiagnosticsTimelinePhases("reply.admission.mailbox_wait");
@@ -456,6 +484,24 @@ export function createDispatchReplyOperationCoordinator(
         }
         admittedDatabaseIncarnation ??= deferred.databaseIncarnation;
         return await ensureDispatchReplyOperation(phase, hasPluginOwnedBinding);
+      }
+      const waiting = readMailboxChannelInput(input);
+      if (
+        phase === "dispatch" &&
+        replyTurnKind === "visible" &&
+        mailboxClaim &&
+        waiting &&
+        error instanceof SessionWorkStartChangedError &&
+        !params.replyOptions?.expectedExistingSessionId &&
+        activeReplyOperation?.result &&
+        activeReplyOperation.sessionId !== operationSessionId &&
+        activeReplyOperation.captureOwnedSessionIds().has(operationSessionId) &&
+        deferSessionControllerClaimBeforeExecution(mailboxClaim)
+      ) {
+        releaseSessionControllerClaim(mailboxClaim);
+        await mailboxClaim.settlement.promise;
+        await clearMailboxChannelInput(waiting, params.replyOptions);
+        throw new DispatchSessionRefreshRequiredError(error);
       }
       if (mailboxClaim) {
         releaseSessionControllerClaim(mailboxClaim);
@@ -522,6 +568,13 @@ export function createDispatchReplyOperationCoordinator(
     }
     dispatchReplyOperation = admission.operation;
     dispatchAbortOperation = admission.operation;
+    if (
+      input &&
+      (readMailboxChannelInput(input) || (input.putBack && phase === "pre_dispatch")) &&
+      !(await stageMailboxChannelInput(params, input, assertRequestCurrent, admission.sessionEntry))
+    ) {
+      return { status: "aborted" };
+    }
     params.replyOptions?.onReplyOperationOwned?.(admission.operation);
     return { status: "ready" };
   };

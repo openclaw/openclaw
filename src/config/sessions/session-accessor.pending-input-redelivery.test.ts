@@ -16,6 +16,7 @@ import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { getMediaDir } from "../../media/store-path.js";
 import { saveMediaBuffer } from "../../media/store.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
@@ -142,6 +143,30 @@ const attempt = (
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
+it("reclaims finalized mailbox media by content after a failed turn and a fresh download", async () => {
+  const raw = attempt("busy", undefined, "/think high what is in this photo?");
+  expect(await raw.stage()).toBe(true);
+  const first = await download();
+  const prepared = attempt("prepared", [first.fact]).recorder.message;
+  const receipt = getUserTurnTranscriptAdmissionOwner(raw.recorder)?.pendingInput();
+  assert(prepared && receipt?.refreshChannelMessage);
+  await receipt.refreshChannelMessage(
+    prepared,
+    path.resolve(fixture.sessionsDir(), "../../../workspace"),
+  );
+  await settleUserTurnPendingInput(raw.recorder, undefined, new Error("before admission"));
+  const cancelled = storedRow();
+  expect(cancelled?.state).toBe("cancelled");
+  await first.remove();
+  const next = await download();
+  const retry = attempt("idle", [next.fact]);
+  expect(await retry.stage()).toBe(true);
+  expect(storedRow()?.input_id).toBe(cancelled?.input_id);
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+});
+
 const failFirstAppend = async (
   media?: MediaFact[],
   endCause?: "user-stop",

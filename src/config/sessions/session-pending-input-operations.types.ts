@@ -61,6 +61,7 @@ export type PendingInputMutation =
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
+      replaceChannelMessage?: true;
       originSourceJson?: string;
       absorbedIdempotencyKeys?: readonly string[];
     })

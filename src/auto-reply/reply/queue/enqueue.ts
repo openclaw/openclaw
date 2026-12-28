@@ -76,6 +76,64 @@ function isRunAlreadyQueued(run: FollowupRun, items: FollowupRun[]): boolean {
   return false;
 }
 
+function recentSourceKey(key: string, run: FollowupRun) {
+  const messageId = normalizeOptionalString(run.messageId);
+  return messageId
+    ? JSON.stringify(["queue", key, followupMessageRouteIdentityKey(run), messageId])
+    : undefined;
+}
+
+function isRecentSource(
+  queue: ReturnType<typeof getFollowupQueue> | undefined,
+  key: string | undefined,
+) {
+  const record = key && queue?.recentSources.get(key);
+  return Boolean(record && record.expires > Date.now());
+}
+
+function planQueueOverflow(
+  queue: ReturnType<typeof getFollowupQueue>,
+  run: FollowupRun,
+  steerCandidate?: boolean,
+  settings?: QueueSettings,
+) {
+  const cap =
+    typeof settings?.cap === "number" && settings.cap > 0 ? Math.floor(settings.cap) : queue.cap;
+  const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
+  const supersededGoals = isAutomatic(run)
+    ? []
+    : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
+  const deferOverflow = steerCandidate || queue.entries.some((item) => item.injection);
+  const refuseNew =
+    !deferOverflow &&
+    (settings?.dropPolicy ?? queue.dropPolicy) === "new" &&
+    cap > 0 &&
+    countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= cap &&
+    (isDiscardableRoomEvent(run) ||
+      !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)));
+  return { supersededGoals, deferOverflow, refuseNew };
+}
+
+export function shouldStageFollowupRun(
+  key: string,
+  run: FollowupRun,
+  settings: QueueSettings,
+  steerCandidate: boolean,
+  mailbox: ReturnType<typeof getFollowupQueue>,
+) {
+  if (
+    isRecentSource(mailbox, recentSourceKey(key, run)) ||
+    isRunAlreadyQueued(run, mailbox.items)
+  ) {
+    return false;
+  }
+  return (
+    steerCandidate ||
+    (settings.dropPolicy ?? mailbox.dropPolicy) !== "new" ||
+    !planQueueOverflow(mailbox, run, false, settings).refuseNew
+  );
+}
+
 export function enqueueFollowupRun(
   key: string,
   run: FollowupRun,
@@ -98,20 +156,15 @@ export function enqueueFollowupRun(
   if (options.position === "front") {
     run.protectFromQueueOverflow = true;
   }
-  const messageId = dedupeMode !== "none" ? normalizeOptionalString(run.messageId) : undefined;
-  const recentMessageIdKey = messageId
-    ? JSON.stringify(["queue", key, followupMessageRouteIdentityKey(run), messageId])
-    : undefined;
-  if (recentMessageIdKey) {
-    const mailbox = findSessionControllerSourceMailbox(key, run, options.storePath);
-    const now = Date.now();
-    const record = mailbox?.recentSources.get(recentMessageIdKey);
-    if (record) {
-      if (record.expires > now) {
-        return false;
-      }
-      mailbox?.recentSources.delete(recentMessageIdKey);
-    }
+  const recentMessageIdKey = dedupeMode !== "none" ? recentSourceKey(key, run) : undefined;
+  if (
+    recentMessageIdKey &&
+    isRecentSource(
+      findSessionControllerSourceMailbox(key, run, options.storePath),
+      recentMessageIdKey,
+    )
+  ) {
+    return false;
   }
   const input = submitSessionControllerInput(key, run, settings, { storePath: options.storePath });
   if (
@@ -131,19 +184,12 @@ export function enqueueFollowupRun(
       }
       return false;
     }
-    const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
-    const supersededGoals = isAutomatic(run)
-      ? []
-      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
-    const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
-    if (
-      !deferOverflow &&
-      queue.dropPolicy === "new" &&
-      queue.cap > 0 &&
-      countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= queue.cap &&
-      (isDiscardableRoomEvent(run) ||
-        !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)))
-    ) {
+    const { supersededGoals, deferOverflow, refuseNew } = planQueueOverflow(
+      queue,
+      run,
+      options.steerCandidate,
+    );
+    if (refuseNew) {
       if (isDiscardableRoomEvent(run)) {
         discardOverflowRoomEvent(run, "queue-cap-new", queue);
       } else {

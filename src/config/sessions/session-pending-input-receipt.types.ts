@@ -7,11 +7,16 @@ export type SessionPendingInputState = "queued" | "interrupted" | "cancelled";
 export type SessionPendingInputReceipt = {
   state: "queued" | "consumed";
   inputId: string;
+  readonly sessionId?: string;
   message: PersistedUserTurnMessage;
   run: <T>(operation: () => T) => T;
   runAsync?: <T>(operation: () => T) => Promise<Awaited<T>>;
   assertLifetimeCurrent?: () => void;
   validateCommittedReplay?: () => Promise<void>;
+  refreshChannelMessage?: (
+    replacement: string | PersistedUserTurnMessage,
+    cwd?: string,
+  ) => Promise<void>;
   finish: (
     disposition: Exclude<SessionPendingInputState, "queued">,
     endCause: SessionPendingInputEndCause,

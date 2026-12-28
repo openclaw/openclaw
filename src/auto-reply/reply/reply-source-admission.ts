@@ -25,6 +25,24 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { FollowupRun, InternalFollowupRun } from "./queue/types.js";
 
+export function replyVoiceRedelivery(followupRun: InternalFollowupRun) {
+  const transcript = followupRun.voiceTranscript;
+  return transcript &&
+    followupRun.prompt === formatAudioTranscriptForAgent(transcript) &&
+    followupRun.transcriptPrompt === formatAudioTranscriptForDisplay({ transcript })
+    ? {
+        transcript,
+        restore(original: string) {
+          followupRun.prompt = formatAudioTranscriptForAgent(original);
+          followupRun.transcriptPrompt = formatAudioTranscriptForDisplay({
+            transcript: original,
+          });
+          followupRun.restoredVoicePrompt = true;
+        },
+      }
+    : undefined;
+}
+
 export async function prepareReplySourceAdmission(params: {
   operation: ReplyOperation;
   followupRun: InternalFollowupRun;
@@ -77,26 +95,13 @@ export async function prepareReplySourceAdmission(params: {
         },
       });
     }
-    const transcript = followupRun.voiceTranscript;
-    await recorder.stageApproved?.({
-      runId: params.runId ?? randomUUID(),
-      assertCurrent,
-      voiceRedelivery:
-        transcript &&
-        followupRun.prompt === formatAudioTranscriptForAgent(transcript) &&
-        followupRun.transcriptPrompt === formatAudioTranscriptForDisplay({ transcript })
-          ? {
-              transcript,
-              restore(original) {
-                followupRun.prompt = formatAudioTranscriptForAgent(original);
-                followupRun.transcriptPrompt = formatAudioTranscriptForDisplay({
-                  transcript: original,
-                });
-                followupRun.restoredVoicePrompt = true;
-              },
-            }
-          : undefined,
-    });
+    if (!recorder.getPendingInputMessage?.()) {
+      await recorder.stageApproved?.({
+        runId: params.runId ?? randomUUID(),
+        assertCurrent,
+        voiceRedelivery: replyVoiceRedelivery(followupRun),
+      });
+    }
     assertCurrent();
     return release;
   } catch (error) {

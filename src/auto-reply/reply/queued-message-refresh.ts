@@ -1,6 +1,7 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import type { MsgContext } from "../templating.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
@@ -23,7 +24,9 @@ export function bindQueuedMessageRefresh(
     return;
   }
   recorder.prepareQueuedMessage = async (signal, batchStartedAt = performance.now()) => {
-    if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+    const refresh =
+      getUserTurnTranscriptAdmissionOwner(recorder)?.pendingInput()?.refreshChannelMessage;
+    if (recorder.hasPersisted() || (recorder.getPendingInputMessage?.() && !refresh)) {
       return undefined;
     }
     const render = (body: string) =>
@@ -84,9 +87,12 @@ export function bindQueuedMessageRefresh(
             ? undefined
             : update(emptyTranscript ? prefix : transcript, offset),
       };
-      recorder.replaceTextBeforePersistence?.(
-        (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),
-      );
+      const text = (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim();
+      if (refresh) {
+        await refresh(text);
+      } else {
+        recorder.replaceTextBeforePersistence?.(text);
+      }
     }
     return {
       edited,

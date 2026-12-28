@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
@@ -5,18 +6,40 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import {
+  listSessionPendingInputs,
+  loadSessionEntry,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
+import * as pending from "../../config/sessions/session-accessor.pending-inputs.js";
 import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { detachSessionControllerSources } from "../../sessions/session-controller.mailbox.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { attachSteerBackend } from "./agent-runner-steer-adoption.test-support.js";
+import {
+  stageMailboxChannelInput,
+  readMailboxChannelInput,
+  finalizeMailboxChannelInput,
+} from "./channel-queued-input.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import { clearFollowupQueue } from "./queue/state.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   prepareReplySourceInput,
   releaseReplyInputLane,
   retireUnadoptedReplySource,
 } from "./reply-source-binding.js";
 import { bindReplyInputLane } from "./reply-source-binding.types.js";
+import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
 
 const preparation = vi.hoisted(() => ({
   hold: undefined as (() => Promise<void>) | undefined,
@@ -41,7 +64,10 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   })),
 }));
 
-async function setupReply(mode: "interrupt" | "followup") {
+async function setupReply(
+  mode: "interrupt" | "followup" | "steer" | "collect",
+  drop?: "old" | "new" | "summarize",
+) {
   const state = await createOpenClawTestState({
     label: "cancelled-interrupt",
     env: { OPENCLAW_TEST_FAST: "0" },
@@ -62,7 +88,7 @@ async function setupReply(mode: "interrupt" | "followup") {
       },
     },
     plugins: { enabled: false },
-    messages: { queue: { mode } },
+    messages: { queue: { mode, ...(drop ? { cap: 1, drop } : {}) } },
   });
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
@@ -146,6 +172,429 @@ it("returns the direct SDK reply while a cost report is pending", async () => {
     });
   } finally {
     retireUnadoptedReplySource(cost.input);
+  }
+});
+
+it.each(["empty", "busy-first", "idle-first"])(
+  "finalizes a waiting channel source: %s",
+  async (mode) => {
+    const { cfg } = await setupReply("followup");
+    const sessionKey = "agent:main:telegram:direct:101";
+    const sessionId = "mailbox-redelivery";
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const sessionEntry = { sessionId, updatedAt: Date.now() };
+    const target = { sessionKey, sessionId, storePath, agentId: "main", sessionEntry, config: cfg };
+    await replaceSessionEntry(target, sessionEntry);
+    const ctx = finalizeInboundContext({
+      Provider: "telegram",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+      SenderId: "101",
+      From: "telegram:101",
+      To: "telegram:101",
+      MessageSid: "19",
+      RawBody: mode === "empty" ? "" : "/think high Question",
+      BodyForAgent: "/think high Question",
+      Body: "/think high Question",
+    });
+    const idempotencyKey = buildChannelSourceTurnId({
+      provider: "telegram",
+      conversationId: "telegram:101",
+      messageId: "19",
+    });
+    setChannelSourceTurnId(ctx, idempotencyKey);
+    const input = { text: "Question", idempotencyKey };
+    const idle = () =>
+      createUserTurnTranscriptRecorder({ input, target, reclaimCancelledSourceTurn: true });
+    const source = await prepareReplySourceInput(ctx, cfg, {});
+    if (!source.input) {
+      throw new Error("Missing mailbox source");
+    }
+    try {
+      if (mode === "idle-first") {
+        const first = idle();
+        expect(await first.stageApproved?.({ runId: "idle", assertCurrent() {} })).toBe(true);
+        await settleUserTurnPendingInput(first, undefined, new Error("before start"));
+      }
+      expect(
+        await stageMailboxChannelInput(
+          {
+            ctx,
+            cfg,
+            agentId: "main",
+            dispatchOperationSessionKey: sessionKey,
+            operationSessionStoreEntry: { entry: sessionEntry, storePath },
+            replyOptions: source.options,
+            dispatcher: createReplyDispatcher({ deliver: async () => {} }),
+            resolveOperationExpectedSessionId: () => sessionId,
+          },
+          source.input,
+          () => {},
+        ),
+      ).toBe(true);
+      const waiting = readMailboxChannelInput(source.input);
+      if (mode === "idle-first") {
+        expect(waiting).toBeUndefined();
+        expect(source.options.userTurnTranscriptRecorder).toBeUndefined();
+        expect((await listSessionPendingInputs(target)).items).toMatchObject([
+          { state: "cancelled", endCause: "failed" },
+        ]);
+      } else {
+        if (!waiting) {
+          throw new Error("Raw input was not staged");
+        }
+        expect(waiting.recorder.message?.content).toBe("/think high Question");
+        const recorder = await finalizeMailboxChannelInput(
+          waiting,
+          mode === "empty" ? undefined : input,
+          target,
+          source.options,
+        );
+        if (mode === "empty") {
+          expect(recorder).toBeUndefined();
+          expect(source.options.userTurnTranscriptRecorder).toBeUndefined();
+          expect(readMailboxChannelInput(source.input)).toBeUndefined();
+          expect((await listSessionPendingInputs(target)).items).toMatchObject([
+            { state: "cancelled" },
+          ]);
+          return;
+        }
+        await settleUserTurnPendingInput(recorder, undefined, new Error("before start"));
+      }
+      const retry = idle();
+      expect(await retry.stageApproved?.({ runId: "retry", assertCurrent() {} })).toBe(true);
+      expect((await retry.persistApproved())?.message.content).toBe("Question");
+      await settleUserTurnPendingInput(retry);
+      expect((await listSessionPendingInputs(target)).items).toEqual([]);
+    } finally {
+      retireUnadoptedReplySource(source.input);
+      await source.input.settlement.promise;
+    }
+  },
+);
+
+it.each([
+  "new",
+  "idle",
+  "followup",
+  "explicit",
+  "no-id",
+  "steer",
+  "absorb",
+  "prepared",
+  "rotate-queue",
+  "collect",
+  "summarize",
+  "reset",
+  "detached",
+  "old",
+  "drop-new",
+  "edit",
+] as const)("records Telegram queue lifecycle: %s", async (mode) => {
+  const mixed = mode === "collect" || mode === "summarize";
+  const { cfg } = await setupReply(
+    mode === "absorb" || mode === "steer"
+      ? "steer"
+      : mixed || mode === "reset"
+        ? "collect"
+        : "followup",
+    mode === "drop-new" ? "new" : mode === "old" || mode === "summarize" ? mode : undefined,
+  );
+  const parked = Promise.withResolvers<void>();
+  const adoption = createEnteredGate();
+  const sessionKey = "agent:main:telegram:direct:123";
+  const sessionId = "telegram-followup";
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const scope = { agentId: "main", sessionKey, sessionId, storePath };
+  if (mode !== "new") {
+    await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
+  }
+  const active =
+    mode === "idle" || mode === "new"
+      ? undefined
+      : createReplyOperation({
+          sessionKey,
+          sessionId,
+          resetTriggered: false,
+          target: captureSessionTarget({ agentId: "main", sessionKey, storeScope: storePath }),
+        });
+  if (mode === "steer") {
+    active?.attachBackend({ kind: "embedded", cancel() {} });
+  }
+  active?.setPhase("running");
+  const controller = new AbortController();
+  const inbound = (id: string | undefined, body: string, bot = false) =>
+    finalizeInboundContext({
+      SenderIsBot: bot,
+      Provider: "telegram",
+      Surface: "telegram",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+      SenderId: "123",
+      From: "telegram:123",
+      To: "telegram:123",
+      OriginatingChannel: "telegram",
+      OriginatingTo: "telegram:123",
+      MessageSid: id,
+      Body: body,
+      RawBody: body,
+      ...(mode === "explicit"
+        ? {
+            CommandBody: "/followup Follow up",
+            CommandAuthorized: true,
+            CommandSource: "text" as const,
+          }
+        : {}),
+    });
+  const ctx = inbound(
+    mode === "no-id" ? undefined : "99",
+    mode === "explicit" ? "/followup Follow up" : "Follow up",
+  );
+  const source = await prepareReplySourceInput(ctx, cfg, {
+    abortSignal: controller.signal,
+    turnAdoptionLifecycle:
+      mode === "detached"
+        ? { admission: "exclusive", onAdopted: adoption.wait }
+        : mode === "edit"
+          ? { admission: "exclusive", onAdopted() {}, readQueuedEdit: async () => "New text" }
+          : mode === "absorb"
+            ? { admission: "exclusive", onAdopted() {}, onDeferred: () => parked.resolve() }
+            : undefined,
+  });
+  if (mode === "prepared" || mode === "rotate-queue") {
+    if (!source.input) {
+      throw new Error("Missing channel input");
+    }
+    const raw = inbound("99", "/think high Follow up");
+    const id = buildChannelSourceTurnId({
+      provider: "telegram",
+      conversationId: "telegram:123",
+      messageId: "99",
+    });
+    setChannelSourceTurnId(raw, id);
+    setChannelSourceTurnId(ctx, id);
+    await stageMailboxChannelInput(
+      {
+        ctx: raw,
+        cfg,
+        agentId: "main",
+        dispatchOperationSessionKey: sessionKey,
+        operationSessionStoreEntry: { storePath, entry: loadSessionEntry(scope) },
+        replyOptions: source.options,
+        dispatcher: createReplyDispatcher({ deliver: async () => {} }),
+        resolveOperationExpectedSessionId: () => sessionId,
+      },
+      source.input,
+      () => {},
+    );
+    expect(source.options.userTurnTranscriptRecorder?.message?.content).toBe(
+      "/think high Follow up",
+    );
+    if (mode === "rotate-queue") {
+      active?.updateSessionId("next");
+      await replaceSessionEntry(scope, { sessionId: "next", updatedAt: Date.now() });
+      scope.sessionId = "next";
+    } else {
+      ctx.InboundAccessAuthorized = true;
+      ctx.Transcript = "Spoken words";
+      ctx.media = [{ path: "voice.ogg", contentType: "audio/ogg", transcribed: true }];
+      source.options.media = [
+        { path: "photo.png", contentType: "image/png", hydrationSuppressed: true },
+      ];
+    }
+  }
+  const reply = getReplyFromConfig(ctx, source.options, cfg);
+  try {
+    if (mode === "absorb") {
+      await Promise.race([
+        parked.promise,
+        reply.then(() => {
+          throw new Error("No parked steer");
+        }),
+      ]);
+    } else {
+      await reply;
+    }
+    if (active) {
+      expect(source.input?.custody.enqueued).toBe(true);
+      if (mode === "rotate-queue") {
+        expect(readMailboxChannelInput(source.input)).toBeUndefined();
+        expect(
+          (await listSessionPendingInputs({ ...scope, sessionId })).items.some(
+            (row) => row.state === "queued",
+          ),
+        ).toBe(false);
+      }
+      if (mode === "prepared") {
+        const recorder = source.input?.source?.userTurnTranscriptRecorder;
+        expect(recorder).toBe(source.options.userTurnTranscriptRecorder);
+        expect(recorder?.message).toMatchObject({
+          content: "Transcript:\nSpoken words\n\nFollow up",
+          __openclaw: {
+            senderId: "123",
+            media: [{ transcribed: true }, { contentType: "image/png" }],
+            mediaImageLayout: { suppressedFactIndexes: [1] },
+          },
+        });
+        expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+          { state: "queued", message: recorder?.message },
+        ]);
+        active.complete();
+        await source.input?.settlement.promise;
+        expect((await listSessionPendingInputs(scope)).items).toEqual([]);
+        return;
+      }
+      expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+        {
+          state: "queued",
+          message: {
+            content: "Follow up",
+            ...(mode === "no-id"
+              ? { idempotencyKey: expect.any(String) }
+              : {
+                  idempotencyKey: expect.stringMatching(/^channel-user:v1:/u),
+                  __openclaw: { transport: { messageId: "99" } },
+                }),
+          },
+        },
+      ]);
+      const send = async (id: string, body: string, bot = false) => {
+        const next = inbound(id, body, bot);
+        const other = await prepareReplySourceInput(next, cfg, { abortSignal: controller.signal });
+        try {
+          await getReplyFromConfig(next, other.options, cfg);
+          return other.input;
+        } finally {
+          retireUnadoptedReplySource(other.input);
+        }
+      };
+      if (mixed) {
+        const bot = await send("100", "Bot reply", true);
+        expect(bot?.source?.userTurnTranscriptRecorder?.getPendingInputMessage?.()).toBeUndefined();
+        expect(bot?.custody.enqueued).toBe(true);
+        const tail = mode === "summarize" ? await send("101", "Tail") : undefined;
+        if (tail) {
+          expect(tail.mailbox.summarySources).toHaveLength(2);
+        }
+        active.complete();
+        await Promise.all([
+          source.input?.settlement.promise,
+          bot?.settlement.promise,
+          tail?.settlement.promise,
+        ]);
+        expect((await listSessionPendingInputs(scope)).items).toEqual([]);
+        const messages = (await loadTranscriptEvents(scope)).flatMap((event) => {
+          const message = asOptionalRecord(asOptionalRecord(event)?.message);
+          return message?.role === "user" ? [message.content] : [];
+        });
+        expect(messages).toEqual(["Follow up", ...(tail ? ["Tail"] : []), "Bot reply"]);
+        return;
+      }
+      if (mode === "detached" || mode === "followup" || mode === "old" || mode === "drop-new") {
+        const run = source.input?.source;
+        if (!run) {
+          throw new Error("Missing queued message");
+        }
+        if (mode === "detached") {
+          active.complete();
+          await adoption.waitForEntry(
+            source.input!.settlement.promise,
+            "Follow-up settled before adoption",
+          );
+          expect(source.input?.mailbox.inFlight.has(run)).toBe(true);
+          detachSessionControllerSources([run]);
+          expect(source.input?.mailbox.items).not.toContain(run);
+        }
+        if (mode === "old") {
+          await send("100", "Replacement");
+          await source.input?.settlement.promise;
+          expect((await listSessionPendingInputs(scope)).items).toContainEqual(
+            expect.objectContaining({ state: "cancelled", endCause: "overflow" }),
+          );
+        }
+        const before = await listSessionPendingInputs(scope);
+        using stage = vi.spyOn(pending, "stageSessionPendingInput");
+        if (mode === "drop-new") {
+          await send("100", "Refused");
+        } else {
+          await send("99", "Follow up");
+        }
+        expect(await listSessionPendingInputs(scope)).toEqual(before);
+        expect(stage).not.toHaveBeenCalled();
+        if (mode === "detached") {
+          adoption.release();
+          await source.input?.settlement.promise;
+          expect((await listSessionPendingInputs(scope)).items).toEqual([]);
+          return;
+        }
+        if (mode === "old") {
+          clearFollowupQueue(sessionKey, "reset", source.input?.mailbox);
+          return;
+        }
+      }
+      if (mode === "absorb") {
+        const run = source.input?.source;
+        if (!run) {
+          throw new Error("Missing steer source");
+        }
+        await active.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+        const fingerprint = await active.bindToolAuthorityRouteAsync(run.run);
+        attachSteerBackend(active, fingerprint, {
+          runId: "active-channel-run",
+          async queueMessage() {
+            throw new Error("Expected awaited steering");
+          },
+          async queueMessageAsync(_text, options, injection) {
+            await injection.prepareCurrent();
+            injection.assertCurrent();
+            options?.onQueueAccepted?.(true);
+            await options?.userTurnTranscriptRecorder?.persistApproved();
+          },
+        });
+        await reply;
+        expect(source.input?.consumingTurnSettlement).toBe(active.ownerSettlement);
+      } else if (
+        mode === "followup" ||
+        mode === "rotate-queue" ||
+        mode === "drop-new" ||
+        mode === "edit" ||
+        mode === "no-id" ||
+        mode === "explicit"
+      ) {
+        active.complete();
+      } else if (mode === "reset") {
+        clearFollowupQueue(sessionKey, "reset", source.input?.mailbox);
+      } else {
+        controller.abort();
+      }
+    }
+    retireUnadoptedReplySource(source.input);
+    await source.input?.settlement.promise;
+    if (mode === "new") {
+      const created = loadSessionEntry({ agentId: "main", sessionKey, storePath });
+      if (!created) {
+        throw new Error("First message did not create a session");
+      }
+      scope.sessionId = created.sessionId;
+    }
+    const cancelled = mode === "steer" || mode === "reset";
+    expect((await listSessionPendingInputs(scope)).items.map((row) => row.state)).toEqual(
+      cancelled ? ["cancelled"] : [],
+    );
+    if (mode === "edit") {
+      expect(source.input?.source?.userTurnTranscriptRecorder?.message?.content).toBe("New text");
+    }
+    const users = (await loadTranscriptEvents(scope)).flatMap((event) => {
+      const message = asOptionalRecord(asOptionalRecord(event)?.message);
+      return message?.role === "user" ? [message.content] : [];
+    });
+    expect(users).toEqual(cancelled ? [] : [mode === "edit" ? "New text" : "Follow up"]);
+  } finally {
+    adoption.release();
+    controller.abort();
+    retireUnadoptedReplySource(source.input);
+    active?.complete();
+    await Promise.allSettled([reply]);
   }
 });
 

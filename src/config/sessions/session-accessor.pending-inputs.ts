@@ -19,6 +19,7 @@ import { scheduledNoticeWrites } from "../../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { applyUserTurnReplacementText } from "../../sessions/user-turn-transcript.message.js";
 import type { VoiceTranscriptRedelivery } from "../../sessions/user-turn-transcript.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -134,6 +135,7 @@ function ownerReceipt(
         : "queued";
     },
     inputId: queuedReplay ? owner.transcriptInputId : owner.inputId,
+    sessionId: owner.sessionId,
     message,
     run: (operation) => runWithSessionPendingInput(owner, operation),
     runAsync: (operation) =>
@@ -247,6 +249,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   retryCancelled?: boolean;
   reattachInputId?: string;
   reclaimCancelledSourceTurn?: boolean;
+  onCancelledSourceMismatch?: () => void;
   voiceRedelivery?: VoiceTranscriptRedelivery;
   sourceMedia?: {
     identities: unknown[];
@@ -258,6 +261,13 @@ type PendingInputStageOptions = PendingInputRequest & {
   assertAdmittedCurrent?: () => void;
   assertCompletionCurrent?: () => void;
 };
+
+export async function identifyChannelInputMedia(message: PersistedUserTurnMessage, cwd?: string) {
+  const media = message["__openclaw"]?.media;
+  return Array.isArray(media) && media.length
+    ? (await import("../../media/inbound-media-identity.js")).identifyInboundMedia(media, cwd)
+    : undefined;
+}
 
 export function stageSessionPendingInput(
   scope: PendingInputScope,
@@ -540,6 +550,15 @@ async function stagePreparedPendingInput(
       }
     }
     const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
+    if (
+      cancelledSourceTurn &&
+      !reclaimsCancelledSourceTurn &&
+      !committed &&
+      options.onCancelledSourceMismatch
+    ) {
+      options.onCancelledSourceMismatch();
+      return undefined;
+    }
     const reopensCancelled = retriesCancelled || reclaimsCancelledSourceTurn;
     if (existing) {
       if (
@@ -868,7 +887,105 @@ async function stagePreparedPendingInput(
         if (reclaimedVoiceTranscript !== undefined) {
           options.voiceRedelivery?.restore(reclaimedVoiceTranscript);
         }
-        return Object.assign(ownerReceipt(owner), completionMethods);
+        const receipt = Object.assign(ownerReceipt(owner), completionMethods);
+        if (
+          options.reclaimCancelledSourceTurn &&
+          (identity.idempotencyKey.startsWith("channel-user:v1:") ||
+            options.inputAlreadyAccepted) &&
+          !options.authority &&
+          !options.trackCompletion &&
+          !options.requestFingerprint
+        ) {
+          const source = owner;
+          let original = message;
+          let media = options.sourceMedia;
+          receipt.refreshChannelMessage = async (replacement, cwd) => {
+            const check = () => {
+              assertSessionPendingInputLifetimeCurrent(source);
+              if (finished || source.consumed || source.settling) {
+                throw new SessionPendingInputCustodyError("Channel input already settled");
+              }
+            };
+            check();
+            const candidate =
+              typeof replacement === "string"
+                ? applyUserTurnReplacementText(original, replacement)
+                : replacement;
+            if (isDeepStrictEqual(candidate, original)) {
+              return;
+            }
+            const approved = candidate && options.prepareMessageAfterIdempotencyCheck?.(candidate);
+            if (
+              !candidate ||
+              !approved ||
+              readMessageIdempotencyKey(approved) !== identity.idempotencyKey
+            ) {
+              throw new SessionPendingInputCustodyError("Channel edit was not approved");
+            }
+            const next = JSON.stringify(sanitizeTranscriptMessageForStorage(approved));
+            if (Buffer.byteLength(next, "utf8") > MAX_PAYLOAD_BYTES) {
+              throw new Error("Approved pending input exceeds the Gateway payload limit");
+            }
+            const nextMedia =
+              typeof replacement === "string"
+                ? media
+                : await identifyChannelInputMedia(candidate, cwd);
+            const nextHash = nextMedia
+              ? sourceTurnMediaRequestHash(candidate, nextMedia.identities)
+              : preparePendingInputRequest({ message: candidate, runId: options.runId })
+                  .requestHash;
+            check();
+            const expected = await store.read({
+              ...identity,
+              kind: "stage",
+              trackCompletion: false,
+            });
+            check();
+            if (
+              expected.kind !== "stage" ||
+              expected.existing?.input_id !== inputId ||
+              expected.existing.state !== "queued" ||
+              expected.existing.run_id !== options.runId ||
+              expected.existing.request_hash !== requestHash ||
+              expected.existing.lifecycle_generation !== lifecycleGeneration ||
+              expected.existing.message_json !== source.messageJson ||
+              expected.existing.consumed_event_id !== null
+            ) {
+              throw new SessionPendingInputCustodyError("Channel edit lost its queued input");
+            }
+            await store.mutate(
+              {
+                ...settlementIdentity(),
+                requestHash: nextHash,
+                kind: "stage",
+                expected,
+                trackCompletion: false,
+                inputId,
+                messageJson: next,
+                replaceChannelMessage: true,
+              },
+              check,
+              (facts) => {
+                const updated = facts?.receipt.stagedInput;
+                if (!updated) {
+                  throw new SessionPendingInputCustodyError(
+                    "Channel edit omitted its committed postimage",
+                  );
+                }
+                original = candidate;
+                requestHash = updated.request_hash;
+                media = nextMedia;
+                source.redeliveredMedia = undefined;
+                source.messageJson = updated.message_json;
+                receipt.message = parseSessionPendingInputMessage(
+                  source.messageJson,
+                  source.redeliveredMedia,
+                );
+              },
+            );
+          };
+        }
+        return receipt;
       },
       { checkAfter: false },
     );

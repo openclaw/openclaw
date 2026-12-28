@@ -20,10 +20,8 @@ import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { copyChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
-import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -32,12 +30,14 @@ import {
   resolveTurnPersonalProfiles,
 } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
-import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
+import {
+  getUserTurnTranscriptAdmissionOwner,
+  readUserTurnRequesterOrigin,
+} from "../../sessions/user-turn-transcript-admission.js";
 import {
   createUserTurnTranscriptRecorder,
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
-import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -49,6 +49,11 @@ import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
+import {
+  channelTranscriptMetadata,
+  finalizeMailboxChannelInput,
+  readMailboxChannelInput,
+} from "./channel-queued-input.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
@@ -66,7 +71,6 @@ import {
   logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
 import { hasInboundAudio } from "./inbound-media.js";
-import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import {
   canOfferLogs,
@@ -300,12 +304,6 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   setChannelSourceTurnId(sessionCtx, sourceTurnId);
-  const persistChannelSender =
-    replyRoute.chatType === "group" ||
-    replyRoute.chatType === "channel" ||
-    (replyRoute.chatType === "direct" &&
-      ctx.InboundAccessAuthorized === true &&
-      ctx.SenderIsSelf !== true);
   const ctxMediaForPersistence = ctx.media ?? [];
   const unresolvedSourceIndexes = new Set(currentTurnImages.unresolvedSourceIndexes ?? []);
   const userTurnMediaForPersistence = [...ctxMediaForPersistence, ...(opts?.media ?? [])];
@@ -332,44 +330,12 @@ export async function executePreparedReplyRun(
     imageOrder: currentTurnImages.imageOrder,
     imageSourceIndexes: promptMediaSourceIndexes,
   });
-  const userTurnTimestamp = normalizeMessageTimestampMs(ctx.Timestamp);
   const userTurnTranscriptText =
     !hasUserBody && transcriptBody === MEDIA_ONLY_USER_TEXT
       ? ""
       : resolvePersistedUserTurnText(transcriptBody);
-  const conversationIdentity = conversationIdentityFromMsgContext({ ctx: sessionCtx });
-  const conversationRef = conversationIdentity?.conversationRef;
-  const transportReplyToId =
-    normalizeOptionalString(sessionCtx.ReplyToIdFull) ??
-    normalizeOptionalString(sessionCtx.ReplyToId);
-  const transportThreadId =
-    sessionCtx.MessageThreadId === undefined
-      ? undefined
-      : normalizeOptionalString(String(sessionCtx.MessageThreadId));
-  const transportChannel =
-    normalizeOptionalString(conversationIdentity?.channel) ??
-    normalizeOptionalString(sessionCtx.OriginatingChannel) ??
-    normalizeOptionalString(sessionCtx.Provider);
   const inputIdempotencyKey =
     sourceTurnId ?? (opts?.internalEventExecution ? sourceMessageId : undefined);
-  const transportMessageId = opts?.internalEventExecution ? inputIdempotencyKey : sourceMessageId;
-  const senderTimeZone =
-    !opts?.internalEventExecution &&
-    !ctx.SenderIsBot &&
-    (!inputProvenance || inputProvenance.kind === "external_user")
-      ? resolveReportedTimeZone(ctx.SenderTimeZone)
-      : undefined;
-  const transport = {
-    ...(senderTimeZone ? { senderTimeZone } : {}),
-    ...(transportChannel ? { channel: transportChannel } : {}),
-    ...(conversationRef ? { conversationRef } : {}),
-    ...(transportMessageId ? { messageId: transportMessageId } : {}),
-    ...(!opts?.internalEventExecution && sessionCtx.MessageSids && sessionCtx.MessageSids.length > 1
-      ? { messageIds: sessionCtx.MessageSids }
-      : {}),
-    ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
-    ...(transportThreadId ? { threadId: transportThreadId } : {}),
-  };
   const requesterOrigin =
     readUserTurnRequesterOrigin(opts?.userTurnTranscriptRecorder) ??
     captureRequesterOrigin({
@@ -393,15 +359,33 @@ export async function executePreparedReplyRun(
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
           provenance: inputProvenance ?? readDirectChannelInputProvenance(ctx),
-          ...(Object.keys(transport).length > 0 ? { transport } : {}),
+          ...channelTranscriptMetadata({
+            ctx,
+            sessionCtx,
+            chatType: replyRoute.chatType,
+            messageId: opts?.internalEventExecution ? inputIdempotencyKey : sourceMessageId,
+            internal: Boolean(opts?.internalEventExecution),
+            inputProvenance,
+          }),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
           ...(mediaImageLayout ? { mediaImageLayout } : {}),
-          ...(userTurnTimestamp ? { timestamp: userTurnTimestamp } : {}),
-          sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
       : undefined;
+  const transcriptTarget = () => ({
+    sessionId: preparedSessionState.sessionId,
+    sessionKey: sessionKey ?? preparedSessionState.sessionId,
+    sessionEntry: preparedSessionState.sessionEntry,
+    ...(sessionStore ? { sessionStore } : {}),
+    ...(storePath ? { storePath } : {}),
+    agentId,
+    cwd: workspaceDir,
+    config: cfg,
+  });
+  const mailboxInput = readMailboxChannelInput(readReplySourceInput(opts));
   const userTurnTranscriptRecorder =
-    opts?.userTurnTranscriptRecorder ??
+    (mailboxInput && mailboxInput.recorder === opts?.userTurnTranscriptRecorder
+      ? await finalizeMailboxChannelInput(mailboxInput, userTurnInput, transcriptTarget(), opts)
+      : opts?.userTurnTranscriptRecorder) ??
     (userTurnInput
       ? createUserTurnTranscriptRecorder({
           input: userTurnInput,
@@ -409,16 +393,7 @@ export async function executePreparedReplyRun(
           trackInputCompletion: opts?.internalEventExecution ? true : undefined,
           reclaimCancelledSourceTurn:
             sourceTurnId && !opts?.internalEventExecution ? true : undefined,
-          target: () => ({
-            sessionId: preparedSessionState.sessionId,
-            sessionKey: sessionKey ?? preparedSessionState.sessionId,
-            sessionEntry: preparedSessionState.sessionEntry,
-            ...(sessionStore ? { sessionStore } : {}),
-            ...(storePath ? { storePath } : {}),
-            agentId,
-            cwd: workspaceDir,
-            config: cfg,
-          }),
+          target: transcriptTarget,
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
           onMessagePersisted: isRoomEvent
@@ -500,9 +475,10 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    mediaNote: state.promptBodies.mediaNote,
     voiceTranscript:
       sourceTurnId &&
-      !opts?.userTurnTranscriptRecorder &&
+      (!opts?.userTurnTranscriptRecorder || mailboxInput) &&
       !opts?.internalEventExecution &&
       ctx.SourceModality === "voice" &&
       !readChannelCommandSource(sessionCtx)?.text.trim() &&
@@ -748,14 +724,24 @@ export async function executePreparedReplyRun(
     const recorder = userTurnTranscriptRecorder;
     const queued: InternalFollowupRun = followupRun;
     queued.refreshQueuedMessage = async (prompt) => {
-      if (prompt !== queuedBody || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+      const refresh =
+        getUserTurnTranscriptAdmissionOwner(recorder)?.pendingInput()?.refreshChannelMessage;
+      if (
+        prompt !== queuedBody ||
+        recorder.hasPersisted() ||
+        (recorder.getPendingInputMessage?.() && !refresh)
+      ) {
         return undefined;
       }
       const edit = await readEditedBodies();
       if (!edit) {
         return undefined;
       }
-      recorder.replaceTextBeforePersistence?.(edit.text);
+      if (refresh) {
+        await refresh(edit.text);
+      } else {
+        recorder.replaceTextBeforePersistence?.(edit.text);
+      }
       const message = await recorder.resolveMessage();
       return message?.content === edit.text
         ? { prompt: edit.prompt, transcriptPrompt: edit.transcriptPrompt, message }

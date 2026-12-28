@@ -60,6 +60,7 @@ import {
   runActiveReplySteer,
   yieldPlanFollowupToQueuedInput,
 } from "./agent-runner-steer-adoption.js";
+import { isChannelQueueInput, stageChannelQueueInput } from "./channel-queued-input.js";
 import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
@@ -68,6 +69,7 @@ import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
 } from "./queue.js";
+import { shouldStageFollowupRun } from "./queue/enqueue.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { bindReplyOperationQueueDisposition, resolveFollowupAbortSignal } from "./queue/types.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
@@ -75,7 +77,7 @@ import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 import * as replyRunState from "./reply-operation-run-state.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
-import { enqueueReplySourceAdmission } from "./reply-source-admission.js";
+import { enqueueReplySourceAdmission, replyVoiceRedelivery } from "./reply-source-admission.js";
 import { bindReplySourceToFollowup, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
@@ -276,12 +278,46 @@ export async function runReplyAgent(
       return undefined;
     }
 
-    if (
+    const activeRunQueueAction = resolveActiveRunQueueAction({
+      hasQueuedFollowups,
+      interrupt: resolvedQueue.mode === "interrupt",
+      isActive: isActive || questionRequesterMismatch,
+      shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
+      resetTriggered,
+    });
+    const parkSteer =
       isActiveSteer &&
       !shouldQueueUnavailableSteer &&
       !questionRequesterMismatch &&
-      messageInjectionDisposition === "none"
+      messageInjectionDisposition === "none";
+    if (
+      (parkSteer || activeRunQueueAction === "enqueue-followup") &&
+      !opts?.userTurnTranscriptRecorder &&
+      !followupRun.run.internalEventExecution &&
+      followupRun.userTurnTranscriptRecorder &&
+      isChannelQueueInput(sessionCtx) &&
+      shouldStageFollowupRun(
+        queueKey,
+        followupRun,
+        resolvedQueue,
+        parkSteer,
+        controllerInput.mailbox,
+      )
     ) {
+      const queued = await stageChannelQueueInput(
+        controllerInput,
+        followupRun.userTurnTranscriptRecorder,
+        runId,
+        () => assertAgentRunLifecycleGenerationCurrent(inputGeneration),
+        { voiceRedelivery: replyVoiceRedelivery(followupRun) },
+      );
+      if (!queued) {
+        completeFollowupRunLifecycle(followupRun, "consumed");
+        typing.cleanup();
+        return undefined;
+      }
+    }
+    if (parkSteer) {
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
       const result = await runActiveReplySteer({
         steeringIntent: params.steeringIntent,
@@ -304,13 +340,6 @@ export async function runReplyAgent(
       return result === "handled" ? undefined : result;
     }
 
-    const activeRunQueueAction = resolveActiveRunQueueAction({
-      hasQueuedFollowups,
-      interrupt: resolvedQueue.mode === "interrupt",
-      isActive: isActive || questionRequesterMismatch,
-      shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
-      resetTriggered,
-    });
     if (activeRunQueueAction === "enqueue-followup") {
       if (followupRun.run.scheduledAutomation) {
         const rotations = createReplyTurnRotationEvidence({
