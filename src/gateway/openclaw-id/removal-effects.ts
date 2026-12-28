@@ -1,5 +1,6 @@
 import {
   couldNotRestoreServices,
+  knownServicesWithoutRequester,
   listServicesWithoutRequester,
   stopRestoredExecServices,
 } from "../../agents/bash-process-control.js";
@@ -156,7 +157,12 @@ export function createOpenClawIdRemovalEffects(params: {
       return restored ? result : { ...result, status: "unconfirmed" };
     },
     async countUnknownCommands() {
-      return couldNotRestoreServices() ? null : (await listServicesWithoutRequester()).length;
+      if (couldNotRestoreServices()) {
+        return null;
+      }
+      // A slow check mustn't delay the status. The next one shows what it found.
+      void listServicesWithoutRequester().catch(() => {});
+      return knownServicesWithoutRequester().length;
     },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });

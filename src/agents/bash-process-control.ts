@@ -323,25 +323,31 @@ export async function stopRestoredExecServices(
   );
 }
 
-/** The units of restored services that still run and whose record doesn't say who started them. */
+/**
+ * The units of restored services that still run, as far as this Gateway knows, and whose record
+ * doesn't say who started them.
+ */
+export function knownServicesWithoutRequester(): string[] {
+  return runningWithoutRequester().map((session) => session.unitWithoutRequester!);
+}
+
+/** Checks each unit first. One that can't be checked may still run. */
 export async function listServicesWithoutRequester(): Promise<string[]> {
   await restoration.promise;
-  const running = await Promise.all(
-    listExecSessionsForCancellation().map(async (session) => {
-      const unitName = session.unitWithoutRequester;
-      if (!unitName) {
-        return [];
-      }
-      const ended = () =>
-        session.exited || session.finalizing || session.processActivity?.resultSettled;
-      if (!ended()) {
-        // One that can't be checked may still run.
-        await session.durable?.observe().catch(() => {});
-      }
-      return ended() ? [] : [unitName];
-    }),
+  await Promise.allSettled(
+    runningWithoutRequester().map(async (session) => session.durable?.observe()),
   );
-  return running.flat();
+  return knownServicesWithoutRequester();
+}
+
+function runningWithoutRequester(): ProcessSession[] {
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.unitWithoutRequester &&
+      !session.exited &&
+      !session.finalizing &&
+      !session.processActivity?.resultSettled,
+  );
 }
 
 function collectExecRequestOwners(
@@ -465,10 +471,23 @@ export function captureExecRequestCancellation(
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
       ].filter(belongsToStop);
+      const unconfirmed = new Error(
+        "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",
+      );
       await Promise.all(
-        sessions.map((session) =>
-          session.adopted ? session.adopted.stop() : waitForExecSession(session),
-        ),
+        sessions.map(async (session) => {
+          if (session.adopted) {
+            return session.adopted.stop();
+          }
+          if (session.durable && !session.exited && !session.finalizing) {
+            await session.durable.cancel();
+            // It may never exit, so don't wait for it.
+            if (session.cleanupUncertain) {
+              throw unconfirmed;
+            }
+          }
+          return waitForExecSession(session);
+        }),
       );
       const pending: Promise<void>[] = [];
       for (const owner of stoppedOwners) {
@@ -492,9 +511,7 @@ export function captureExecRequestCancellation(
           (session) => session.adopted && session.cleanupUncertain && belongsToStop(session),
         )
       ) {
-        throw new Error(
-          "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",
-        );
+        throw unconfirmed;
       }
     },
   };

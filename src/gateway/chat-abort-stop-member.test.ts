@@ -331,6 +331,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();
     expect(unknownCancel).not.toHaveBeenCalled();
+    expect(await effects.countUnknownCommands!()).toBe(source === "known" ? 0 : 1);
     observed.resolve();
     if (source !== "known") {
       await vi.waitFor(() =>
@@ -349,6 +350,49 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(unknownCancel).not.toHaveBeenCalled();
   },
 );
+
+it("reports a running command that couldn't be stopped, and stops it on the next try", async () => {
+  const session = createProcessSessionFixture({ id: "refused", backgrounded: true });
+  let refuse = true;
+  const cancel = vi.fn(async () => {
+    session.cleanupUncertain = refuse;
+    if (!refuse) {
+      markExited(session, null, "SIGTERM", "killed");
+    }
+  });
+  const owner = createExecRequestOwner({
+    initiatingPersonalOperator: createTestOperatorAuthority({
+      profileId: "person",
+      scopes: [],
+      openclawIdPrincipal: {
+        kind: "owner",
+        peerKey: `iroh:${"ab".repeat(32)}`,
+        authority: { v: 2, clawId: "claw", generation: "g1", grantId: "grant" },
+      },
+    }),
+  });
+  // SAFETY: stopping reads only the owner and these durable functions.
+  Object.assign(session, {
+    accessLossOwners: [owner],
+    durable: { cancel, observe: async () => {} },
+  });
+  addSession(session);
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  finishRestoringServices();
+  const stop = () => effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+  expect((await stop()).status).toBe("unconfirmed");
+  refuse = false;
+  expect((await stop()).status).toBe("stopped");
+});
 
 it("doesn't hold up a reset for commands on workers", async () => {
   const listAsync = vi.fn(async () => {

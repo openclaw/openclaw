@@ -598,7 +598,10 @@ export function createOpenClawIdService(params: {
 
   let endedAccess: string | undefined;
   let stopUnconfirmed = false;
+  let endingAccess: string | undefined;
   const stopGenerationWork = async (lineage: ScheduleLineage) => {
+    const ended = "v" in lineage ? lineage.generation : lineage.rootPub;
+    endingAccess = ended;
     const stopping = Promise.resolve(getEffects()).then((effects) => {
       if (!effects?.stopPredecessorWork) {
         throw new Error("Remote-work cleanup is unavailable");
@@ -610,8 +613,11 @@ export function createOpenClawIdService(params: {
       authorityLifetime.signal,
     );
     const unconfirmed = result?.status === "unconfirmed";
-    const ended = "v" in lineage ? lineage.generation : lineage.rootPub;
-    if (unconfirmed !== stopUnconfirmed || (!unconfirmed && ended !== endedAccess)) {
+    // One that finishes late says nothing about the reset or unlink after it.
+    if (
+      ended === endingAccess &&
+      (unconfirmed !== stopUnconfirmed || (!unconfirmed && ended !== endedAccess))
+    ) {
       stopUnconfirmed = unconfirmed;
       endedAccess = unconfirmed ? endedAccess : ended;
       peopleChanged();
