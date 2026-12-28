@@ -146,7 +146,7 @@ function reconcileProjectedInput(
   state: ChatPageHost,
   event: NonNullable<ReturnType<typeof readSessionChangedEvent>>,
   incoming?: NonNullable<ReturnType<typeof readSessionMessageIdentity>>,
-  previous: ReturnType<typeof readSessionMessageIdentity> = null,
+  previous?: ReturnType<typeof readSessionMessageIdentity>,
 ): boolean {
   const sending = state.chatQueue[0];
   const runId = state.chatRunId ?? sending?.sendRunId;

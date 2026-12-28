@@ -184,9 +184,10 @@ export async function loadChatHistory(
         return undefined;
       }
       if (defer) {
-        if (!refresh.fresh && !requests.recallInvalidated) {
-          refresh.completedRun ??= opts.completedRun;
-        }
+        refresh.completedRun =
+          refresh.fresh || requests.recallInvalidated
+            ? undefined
+            : (refresh.completedRun ?? opts.completedRun);
         delete requests.historyRead;
         setChatHistoryLoad(state, { phase: "idle" });
       }
