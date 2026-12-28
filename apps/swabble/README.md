@@ -52,11 +52,11 @@ targets: [
 - `transcribe <file>` — offline transcription (txt|srt)
 - `test-hook "text"` — invoke configured hook
 - `mic list|set <index>` — enumerate/select input device
-- `setup` — write default config JSON
+- `setup` — write the default settings, replacing any existing config at that path
 - `doctor` — check Speech auth & device availability
 - `health` — prints `ok`
 - `tail-log` — last 10 transcripts
-- `status` — show wake state + recent transcripts
+- `status` — show wake state and recent transcripts. If the config cannot be read, the wake state is `unknown`.
 - `service install|uninstall|status` — user launchd plist (stub: prints launchctl commands)
 - `start|stop|restart` — placeholders until full launchd wiring
 

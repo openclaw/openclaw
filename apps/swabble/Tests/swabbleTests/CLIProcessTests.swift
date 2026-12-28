@@ -21,11 +21,17 @@ final class CLIProcessTests: XCTestCase {
         try ConfigLoader.save(hookSettings, at: hookConfig)
 
         let config = directory.appendingPathComponent("config.json")
+        let damaged = directory.appendingPathComponent("damaged.json")
+        try Data("{".utf8).write(to: damaged)
         let cases: [([String], Int32, String, String)] = [
             (["health"], 0, "ok\n", ""),
             (["test-hook", "hello world", "--config", hookConfig.path], 0, "hook invoked\n", ""),
             (["setup", "--config", config.path], 0, "wrote config to \(config.path)\n", ""),
             (["mic", "set", "37", "--config", config.path], 0, "saved device index 37\n", ""),
+            (
+                ["status", "--config", damaged.path], 0,
+                "wake: unknown\nConfig: Invalid settings. Check the JSON syntax and fields.\ntranscripts: (none yet)\n",
+                ""),
             (["unknown-command"], 1, "", "error: Unknown subcommand 'unknown-command' for command 'swabble'\n"),
             (["mic"], 1, "", "error: Command 'mic' requires a subcommand\n"),
         ]
@@ -34,7 +40,10 @@ final class CLIProcessTests: XCTestCase {
             process.executableURL = executable
             process.arguments = arguments
             process.currentDirectoryURL = directory
-            process.environment = ["HOME": directory.path, "TMPDIR": directory.path, "PATH": "/usr/bin:/bin"]
+            process.environment = [
+                "HOME": directory.path, "CFFIXED_USER_HOME": directory.path,
+                "TMPDIR": directory.path, "PATH": "/usr/bin:/bin",
+            ]
             process.standardInput = FileHandle.nullDevice
             let output = Pipe()
             let error = Pipe()
