@@ -327,6 +327,18 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
       });
     },
   );
+  it("refuses unmounted directory requests before starting a remote command", async () => {
+    const { runtime, bridge } = await createFixture(true);
+    let invoked = false;
+    runtime.runRemoteShellScript = async () => {
+      invoked = true;
+      throw new Error("unexpected guest command");
+    };
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "/unmounted/reports" }),
+    ).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
+    expect(invoked).toBe(false);
+  });
   it("does not include physical paths in remote permission failures", async () => {
     const { runtime, bridge, remoteDir } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({

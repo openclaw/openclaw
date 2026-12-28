@@ -148,6 +148,19 @@ it.each(["No such container: " + containerId, "Container " + containerId + " is 
     ).toBeUndefined();
   },
 );
+it.each(["EACCES", "EPERM"])(
+  "preserves Docker CLI %s after successful target validation",
+  async (code) => {
+    const backend = await createDockerExecBackend();
+    const error = Object.assign(new Error("spawn /private/docker"), { code });
+    mocks.execContainerRaw.mockRejectedValueOnce(error);
+    await expect(backend.runShellCommand({ script: "true", allowFailure: true })).rejects.toBe(
+      error,
+    );
+    expect(error).toMatchObject({ code, sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
+    expect(error).not.toHaveProperty("sandboxDaemonFailure");
+  },
+);
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
 const envFile = (spec: { argv: string[] }) => spec.argv[spec.argv.indexOf("--env-file") + 1]!;

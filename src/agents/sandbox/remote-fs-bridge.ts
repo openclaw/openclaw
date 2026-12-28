@@ -493,7 +493,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }
     }
 
-    throw new Error(`Sandbox path escapes allowed mounts; cannot access: ${params.filePath}`);
+    throw outsideMountError(params.filePath);
   }
 
   private toResolvedPath(params: {
@@ -502,9 +502,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   }): ResolvedRemotePath {
     const relative = path.posix.relative(params.mount.containerRoot, params.containerPath);
     if (relativePathEscapesContainerRoot(relative)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot access: ${params.containerPath}`,
-      );
+      throw outsideMountError(params.containerPath);
     }
     return {
       relativePath:
@@ -748,4 +746,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       ...params,
     });
   }
+}
+
+function outsideMountError(filePath: string) {
+  return Object.assign(
+    new Error(`Sandbox path escapes allowed mounts; cannot access: ${filePath}`),
+    { code: "SANDBOX_OUTSIDE_ROOT" },
+  );
 }

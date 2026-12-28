@@ -76,6 +76,14 @@ Host-backed bridges can also expose `resolveReadPolicyPath()` to map an existing
 read target into the container namespace. If you do, `readFile()` and `stat()`
 must reject an `expectedPolicyPath` that no longer names the file they opened.
 
+For directory failures, trusted backends can use `registerSandboxPublicGuidance(failure, remedy)`
+from `openclaw/plugin-sdk/sandbox`. Codex returns the registered text verbatim to
+the caller. Use only static, path-free recovery instructions. Never interpolate
+paths, identifiers, credentials, guest output, or provider diagnostics. Keep
+operator details on the original error or its cause. Throw the same registered
+error or return the same registered failure result: registration follows object
+identity and does not survive copying or serialization.
+
 Codex calls the optional `SandboxBackendHandle.withDirectoryListing(list)` once
 per directory listing, including each directory visited during recursive copy.
 It wraps the requested-path check, any restricted read admission, and guest

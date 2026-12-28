@@ -144,6 +144,20 @@ async function createContainerSandboxBackend(
       const engineTarget =
         podmanTarget ??
         (dockerTarget ? dockerPersistentTargetToEngineTarget(dockerTarget) : undefined);
+      const markLaunchFailure = (error: unknown) => {
+        if (
+          boundEngine.id !== "docker" ||
+          !(error instanceof Error) ||
+          error.name === "AbortError" ||
+          !Object.isExtensible(error) ||
+          !("code" in error) ||
+          (error.code !== "EACCES" && error.code !== "EPERM")
+        ) {
+          return false;
+        }
+        Object.assign(error, { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
+        return true;
+      };
       const run = async (
         command: SandboxBackendCommandParams,
         assertCommandCurrent?: () => void,
@@ -163,9 +177,7 @@ async function createContainerSandboxBackend(
                   error.code === "SANDBOX_RUNTIME_REMOVING")
               )
             ) {
-              if ("code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
-                Object.assign(error, { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
-              } else {
+              if (!markLaunchFailure(error)) {
                 Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
               }
             }
@@ -223,6 +235,7 @@ async function createContainerSandboxBackend(
           classify(result);
           return result;
         } catch (error) {
+          markLaunchFailure(error);
           classify(error);
           throw error;
         }
