@@ -3,11 +3,14 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { MediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import type { MediaAttachment } from "../../packages/media-understanding-common/src/types.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { writeExternalFileWithinRoot } from "../infra/fs-safe.js";
+import { MEDIA_FFMPEG_TIMEOUT_MS } from "../media/ffmpeg-limits.js";
 import { runFfmpeg } from "../media/media-services.js";
+import { remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { AudioSharingUnavailableError } from "./audio-transcription-cache.js";
 
 function ffmpegOutputFull(stderr: unknown, outputPath: string | undefined): boolean {
@@ -32,17 +35,30 @@ function ffmpegOutputFull(stderr: unknown, outputPath: string | undefined): bool
   });
 }
 
+export function cliTimeoutMs(timeoutMs: number, retryDeadline?: number): number {
+  if (retryDeadline === undefined) {
+    return timeoutMs;
+  }
+  const remaining = Math.floor(remainingMonotonicMs(retryDeadline));
+  if (remaining <= 0) {
+    throw new MediaUnderstandingSkipError("timeout", "Shared audio CLI timeout exhausted");
+  }
+  return Math.min(timeoutMs, remaining);
+}
+
 export async function prepareCliAudioInput({
   command,
   attachmentPath,
   outputDir,
   pinnedAudio,
+  retryDeadline,
   assertCurrent,
 }: {
   command: string;
   attachmentPath: string;
   outputDir: string;
   pinnedAudio?: Buffer;
+  retryDeadline?: number;
   assertCurrent: () => void;
 }): Promise<string> {
   let mediaPath = attachmentPath;
@@ -66,20 +82,23 @@ export async function prepareCliAudioInput({
       write: async (outputPath) => {
         assertCurrent();
         stagingPath = outputPath;
-        await runFfmpeg([
-          "-y",
-          "-i",
-          mediaPath,
-          "-ac",
-          "1",
-          "-ar",
-          "16000",
-          "-c:a",
-          "pcm_s16le",
-          "-f",
-          "wav",
-          outputPath,
-        ]);
+        await runFfmpeg(
+          [
+            "-y",
+            "-i",
+            mediaPath,
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            outputPath,
+          ],
+          { timeoutMs: cliTimeoutMs(MEDIA_FFMPEG_TIMEOUT_MS, retryDeadline) },
+        );
       },
     }).catch((cause: unknown) => {
       // FFmpeg reports a full volume on stderr, while output staging can fail with errno.

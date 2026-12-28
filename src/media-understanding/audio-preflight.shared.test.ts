@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { writeWhisperFixture } from "../../test/helpers/whisper-cli.test-support.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import {
@@ -10,15 +11,18 @@ import {
 import type { OpenClawConfig } from "../config/types.js";
 import * as mediaServices from "../media/media-services.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import * as processes from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
+import * as sharing from "./audio-transcription-cache.js";
 import {
   formatLocalAudioSelection,
   inspectLocalAudioSelection,
   recordLocalAudioBackendObservation,
 } from "./local-audio.js";
+import { createWhisperExecutable } from "./local-audio.test-support.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
 
 const transcript = "Alice and Bob, please respond.";
@@ -63,6 +67,15 @@ async function createAccounts(dir: string) {
   };
 }
 type Accounts = Awaited<ReturnType<typeof createAccounts>>;
+async function useOggInputs(dir: string, contexts: MsgContext[]) {
+  const bytes = createSafeAudioFixtureBuffer();
+  for (const ctx of contexts) {
+    const input = path.join(dir, ctx.AccountId + ".ogg");
+    await fs.writeFile(input, bytes);
+    ctx.media = [{ path: input, contentType: "audio/ogg", workspaceDir: dir }];
+  }
+  return bytes;
+}
 const unixTest = it.skipIf(process.platform === "win32");
 function accountsTest(name: string, run: (fixture: Accounts) => Promise<void>) {
   unixTest(name, () =>
@@ -108,6 +121,69 @@ accountsTest(
     expect(await calls()).toBe(2);
   },
 );
+
+for (const [joinMs, retryMs] of [
+  [0, 0],
+  [250, 0],
+  [20_000, 19_500],
+] as const) {
+  accountsTest(
+    `charges the wait for a hung CLI to the account joining at ${joinMs}ms`,
+    async ({ command, contexts, invoke }) => {
+      const fallback = "@Alice @Bob fallback";
+      const bytes = await useOggInputs(path.dirname(command), contexts);
+      await createWhisperExecutable(path.dirname(command), fallback);
+      let now = 0;
+      using clock = vi.spyOn(performance, "now");
+      clock.mockImplementation(() => now);
+      const started = createDeferred();
+      const hung = createDeferred<never>();
+      const budgets: (number | undefined)[] = [];
+      const fallbackBudgets: (number | undefined)[] = [];
+      using conversion = vi.spyOn(mediaServices, "runFfmpeg");
+      conversion.mockImplementation(async (args) => {
+        if (budgets.length > 0) {
+          now += 500;
+        }
+        await fs.writeFile(args.at(-1)!, bytes);
+        return "";
+      });
+      const run = processes.runExec;
+      using exec = vi.spyOn(processes, "runExec");
+      exec.mockImplementation((exe, args, options) => {
+        const budget = typeof options === "number" ? options : options?.timeoutMs;
+        if (exe === command) {
+          budgets.push(budget);
+          if (budgets.length === 1) {
+            started.resolve();
+            return hung.promise;
+          }
+        } else if (path.basename(exe) === "whisper") {
+          fallbackBudgets.push(budget);
+        }
+        return run(exe, args, options);
+      });
+      const owner = invoke(0);
+      await awaitGateBeforeSettlement(started.promise, owner, "First CLI never started");
+      now = joinMs;
+      const share = sharing.shareAudioTranscription;
+      using join = vi.spyOn(sharing, "shareAudioTranscription");
+      join.mockImplementationOnce((...args) => {
+        const waiting = share(...args);
+        now = 60_000;
+        hung.reject(Object.assign(new Error("CLI timed out"), { timedOut: true }));
+        return waiting;
+      });
+      const texts = await Promise.all([owner, invoke(1)]);
+      expect(conversion.mock.calls.map(([, options]) => options?.timeoutMs)).toEqual(
+        joinMs ? [45_000, joinMs] : [45_000],
+      );
+      expect(budgets).toEqual(retryMs ? [60_000, retryMs] : [60_000]);
+      expect(fallbackBudgets).toEqual([60_000]);
+      expect(texts).toEqual([fallback, retryMs ? transcript : fallback]);
+    },
+  );
+}
 
 accountsTest("separates same-object publications", async ({ cfg, invoke, calls }) => {
   try {
@@ -246,12 +322,7 @@ accountsTest(
     await writeWhisperFixture(dir, path.join(dir, "calls.txt"), "@Alice @Bob", {
       includeInputName: true,
     });
-    const bytes = createSafeAudioFixtureBuffer();
-    for (const ctx of contexts) {
-      const input = path.join(dir, ctx.AccountId + ".ogg");
-      await fs.writeFile(input, bytes);
-      ctx.media = [{ path: input, contentType: "audio/ogg", workspaceDir: dir }];
-    }
+    const bytes = await useOggInputs(dir, contexts);
     const staged: string[] = [];
     let scratchFull = true;
     const convert = vi.spyOn(mediaServices, "runFfmpeg").mockImplementation(async (args) => {

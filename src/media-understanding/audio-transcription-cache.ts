@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 
 // This cache owns only completed transcript values, never account admission,
 // media paths, or provider credentials. Pending work counts toward the bound.
@@ -30,7 +32,7 @@ export function audioTranscriptionFingerprint(facts: unknown, audio: Uint8Array)
 export async function shareAudioTranscription(
   generation: object,
   key: string,
-  transcribe: () => Promise<MediaUnderstandingOutput | null>,
+  transcribe: (timeoutWaitStartedAt?: number) => Promise<MediaUnderstandingOutput | null>,
 ): Promise<Transcript | null> {
   let transcripts = generations.get(generation);
   if (!transcripts) {
@@ -45,10 +47,15 @@ export async function shareAudioTranscription(
     }
   }
   const existing = transcripts.get(key);
+  let timeoutWaitStartedAt: number | undefined;
   if (existing) {
+    const joinedAt = monotonicNow();
     const shared = await existing.result.catch((error: unknown) => {
       if (error instanceof AudioSharingUnavailableError) {
         throw error;
+      }
+      if (asOptionalRecord(error)?.timedOut === true) {
+        timeoutWaitStartedAt = joinedAt;
       }
       return null;
     });
@@ -59,7 +66,7 @@ export async function shareAudioTranscription(
   // Do not evict pending work: that would launch duplicate transcription. A
   // saturated cache declines new sharing rather than growing without bound.
   if (existing || transcripts.size >= MAX_ENTRIES) {
-    const output = await transcribe();
+    const output = await transcribe(timeoutWaitStartedAt);
     if (!output) {
       return null;
     }

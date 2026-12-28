@@ -49,7 +49,7 @@ import {
   audioTranscriptionFingerprint,
   shareAudioTranscription,
 } from "./audio-transcription-cache.js";
-import { cliTemplateContext, prepareCliAudioInput } from "./cli-input.js";
+import { cliTemplateContext, cliTimeoutMs, prepareCliAudioInput } from "./cli-input.js";
 import { resolveCliOutput } from "./cli-output.js";
 import { CLI_OUTPUT_MAX_BUFFER, MIN_AUDIO_FILE_BYTES } from "./defaults.constants.js";
 import {
@@ -485,6 +485,7 @@ async function runUnsharedCliEntry(
     "capability" | "entry" | "cfg" | "cache" | "config" | "request" | "assertCurrent" | "execution"
   > & { ctx: MsgContext; attachment: MediaAttachment; automaticAudio?: boolean },
   pinnedAudio?: { executable: string; bytes: Buffer; env: NodeJS.ProcessEnv; cwd: string },
+  retryDeadline?: number,
 ): Promise<MediaUnderstandingOutput | null> {
   assertMediaExecutionCurrent(params.execution);
   const { entry, capability } = params;
@@ -505,7 +506,7 @@ async function runUnsharedCliEntry(
   const attachmentPath = await params.cache.getPath({
     attachmentIndex,
     maxBytes,
-    timeoutMs,
+    timeoutMs: cliTimeoutMs(timeoutMs, retryDeadline),
     signal: params.execution?.signal,
   });
   if (capability === "audio") {
@@ -524,6 +525,7 @@ async function runUnsharedCliEntry(
             attachmentPath,
             outputDir,
             pinnedAudio: pinnedAudio?.bytes,
+            retryDeadline,
             assertCurrent: () => {
               params.assertCurrent?.();
               assertMediaExecutionCurrent(params.execution);
@@ -544,7 +546,7 @@ async function runUnsharedCliEntry(
     params.assertCurrent?.();
     assertMediaExecutionCurrent(params.execution);
     const { stdout, stderr } = await runExec(executable, argv, {
-      timeoutMs,
+      timeoutMs: cliTimeoutMs(timeoutMs, retryDeadline),
       maxBuffer: CLI_OUTPUT_MAX_BUFFER,
       signal: params.execution?.signal,
       cwd:
@@ -649,6 +651,7 @@ export async function runCliEntry(
     return runUnsharedCliEntry(params);
   }
   availablePreflightAudioBytes -= maxBytes;
+  let retryDeadline: number | undefined;
   try {
     const publication = runtimeConfigPublication.current;
     const generation = publication?.config === params.cfg ? publication.revision : params.cfg;
@@ -695,16 +698,22 @@ export async function runCliEntry(
       },
       media.buffer,
     );
-    const transcript = await shareAudioTranscription(generation, key, () =>
-      runUnsharedCliEntry(params, { executable, bytes: media.buffer, env, cwd }),
-    );
+    const transcript = await shareAudioTranscription(generation, key, (joinedAt) => {
+      // Charge only this account's wait; a later backend gets its own budget.
+      retryDeadline = joinedAt === undefined ? undefined : joinedAt + timeoutMs;
+      return runUnsharedCliEntry(
+        params,
+        { executable, bytes: media.buffer, env, cwd },
+        retryDeadline,
+      );
+    });
     return transcript ? { ...transcript, attachmentIndex: params.attachment.index } : null;
   } catch (error) {
     if (!(error instanceof AudioSharingUnavailableError)) {
       throw error;
     }
     // Only this caller can use its original attachment; its bytes are not pinned for reuse.
-    return runUnsharedCliEntry(params);
+    return runUnsharedCliEntry(params, undefined, retryDeadline);
   } finally {
     params.cache.releaseBuffer(params.attachment.index);
     availablePreflightAudioBytes += maxBytes;

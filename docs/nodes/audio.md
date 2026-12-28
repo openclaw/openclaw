@@ -81,8 +81,10 @@ or completed computations per configuration. Successful results are not reused
 after 15 seconds; expired entries are removed lazily at the next lookup, not by
 a timed memory purge. Failures, empty results, and results larger than 64 KiB are
 not retained. If a shared attempt fails or produces no transcript, each waiting
-account tries its own transcription. Publishing a new configuration starts a
-separate cache generation.
+account tries its own transcription. If the shared command times out, each
+waiting account can retry only for the time remaining since it joined. Once
+that time is spent, it advances to the next backend with that backend's own
+timeout. Publishing a new configuration starts a separate cache generation.
 
 Before reading a local file for sharing, each account reserves its configured
 audio byte limit from a 64 MiB process-wide budget. If the limit does not fit,
