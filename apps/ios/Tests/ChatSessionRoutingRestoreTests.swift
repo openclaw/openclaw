@@ -641,18 +641,10 @@ struct ChatSessionRoutingRestoreTests {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let gatewayID = fixture.gatewayID
-        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
-        defer {
-            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
-            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
-            fixture.close()
-        }
-        if !tokenless {
-            DeviceAuthStore.storeToken(
-                deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
-        }
+        defer { fixture.closeConnectionLocalRoster() }
+        let info = fixture.connectionLocalPairing(tokenless: tokenless)
         try await fixture.connectRoster(allowed: { allowed })
-        app.apply(.connected(.init(profileID: tokenless ? "owner" : nil)), to: .operator, route: nil)
+        app.apply(.connected(info), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
         let expectedAgents = allowed.map { [$0] } ?? []
         let expectedKey = allowed == "bravo" ? "agent:bravo:main" : "main"
@@ -684,6 +676,36 @@ struct ChatSessionRoutingRestoreTests {
         #expect(cold.awaitingHomeRoster == (allowed == nil))
         #expect(cold.newChatAgents == nil)
         #expect(!cold.canStartNewChat)
+        let gate = RoutingRestoreGate()
+        try await fixture.connectRoster(model: cold, gate: gate, allowed: { "other" })
+        cold.apply(.connected(info), to: .operator, route: nil)
+        let refresh = Task { await cold.refreshGatewayOverviewIfConnected() }
+        await gate.waitUntilRead()
+        #expect(cold.awaitingHomeRoster)
+        #expect(!cold.canStartNewChat)
+        cold.apply(.dropped, to: .operator, route: nil)
+        gate.release()
+        await refresh.value
+        await cold.operatorSession.disconnect()
+        #expect(cold.chatSessionKey == expectedKey)
+        #expect(cold.awaitingHomeRoster == (allowed == nil))
+        #expect(cold.newChatAgents == nil)
+        #expect(!cold.canStartNewChat)
+        cold.chatPresentation.sync(appModel: cold)
+        let chat = try #require(cold.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+        await chat.bootstrapTask?.value
+        #expect(cold.allowsChatSubmission(in: chat) == (allowed != nil))
+        if let allowed {
+            #expect(cold.chatDeliveryAgentId == allowed)
+            chat.input = "Offline reply"
+            await chat.send()?.value
+            let commands = await fixture.databases.store(gatewayID: gatewayID).loadCommands()
+            #expect(commands.map(\.status) == [.queued])
+            #expect(commands.first?.sessionKey == expectedKey)
+            #expect(commands.first?.agentID == allowed)
+            #expect(commands.first?.deliverySessionKey == "agent:\(allowed):main")
+        }
         for id in ["alpha", "bravo"] {
             #expect(!cold.isSelectableChatDraft(sessionKey: "agent:\(id):ios-draft"))
             cold.focusChatSession("agent:\(id):main")
@@ -692,12 +714,68 @@ struct ChatSessionRoutingRestoreTests {
         cold.focusChatSession("agent:other:main")
         #expect(cold.awaitingHomeRoster)
         cold.focusChatSession(nil)
+        if !tokenless {
+            DeviceAuthStore.storeToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId,
+                role: "operator",
+                token: UUID().uuidString,
+                gatewayID: gatewayID)
+        }
         cold.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
         #expect(cold.awaitingHomeRoster)
-        if tokenless {
-            cold.apply(.dropped, to: .operator, route: nil)
-            #expect(cold.awaitingHomeRoster)
-        }
+        cold.apply(.dropped, to: .operator, route: nil)
+        #expect(cold.awaitingHomeRoster)
+        #expect(!cold.canStartNewChat)
+        let retired = try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID)
+        #expect(retired.roster == .retired)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func `sidebar choice on reconnect waits for connection local roster validation`(
+        tokenless: Bool,
+        stillAllowed: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        defer { fixture.closeConnectionLocalRoster() }
+        let info = fixture.connectionLocalPairing(tokenless: tokenless)
+        try await fixture.connectRoster(includeDefault: true)
+        app.apply(.connected(info), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.chatDeliveryAgentId == "alpha")
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+
+        let prior = try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID)
+        let gate = RoutingRestoreGate()
+        try await fixture.connectRoster(includeDefault: true, gate: gate) { stillAllowed ? "bravo" : nil }
+        app.apply(.connected(info), to: .operator, route: nil)
+        let refresh = Task { await app.refreshGatewayOverviewIfConnected() }
+        await gate.waitUntilRead()
+        #expect(app.displayAgents.map(\.id) == ["alpha", "bravo"])
+        app.setSelectedAgentId("bravo")
+        #expect(app.selectedAgentId == "bravo")
+        #expect(app.chatSessionKey == "agent:bravo:main")
+        #expect(app.awaitingHomeRoster)
+        #expect(!app.canStartNewChat)
+        let pending = try? fixture.databases.loadSessionRoutingState(gatewayID: gatewayID)
+        #expect(pending?.roster == prior.roster)
+        gate.release()
+        await refresh.value
+        let expected = stillAllowed ? "bravo" : "alpha"
+        #expect(app.selectedAgentId == (stillAllowed ? "bravo" : nil))
+        #expect(app.chatDeliveryAgentId == expected)
+        #expect(!app.awaitingHomeRoster)
+        #expect(app.canStartNewChat)
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(app.chatDeliveryAgentId == expected)
+        #expect(!app.awaitingHomeRoster)
+        #expect(!app.canStartNewChat)
+        app.focusChatSession("agent:\(stillAllowed ? "alpha" : "bravo"):main")
+        #expect(app.awaitingHomeRoster)
+        app.focusChatSession(nil)
+        await app.operatorSession.disconnect()
     }
 
     @Test(arguments: ["main", "saved"])
@@ -1498,10 +1576,29 @@ private final class RoutingRestoreFixture {
         self.model.connectedGatewayID = self.gatewayID
     }
 
+    func connectionLocalPairing(tokenless: Bool) -> GatewaySessionInfo {
+        if !tokenless {
+            DeviceAuthStore.storeToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId,
+                role: "operator",
+                token: UUID().uuidString,
+                gatewayID: self.gatewayID)
+        }
+        return GatewaySessionInfo(profileID: tokenless ? "owner" : nil)
+    }
+
+    func closeConnectionLocalRoster() {
+        DeviceAuthStore.clearToken(
+            deviceId: DeviceIdentityStore.loadOrCreate().deviceId, role: "operator", gatewayID: self.gatewayID)
+        GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: self.gatewayID, agentId: nil)
+        self.close()
+    }
+
     func connectRoster(
         model: NodeAppModel? = nil,
         recoveredProfile: String? = nil,
         includeDefault: Bool = false,
+        gate: RoutingRestoreGate? = nil,
         allowed: @escaping @Sendable () -> String? = { "bravo" }) async throws
     {
         self.seededGatewayIDs.insert(self.gatewayID)
@@ -1515,6 +1612,7 @@ private final class RoutingRestoreFixture {
                 response["payload"] = ["profile": ["id": recoveredProfile]]
             }
             if method == "agents.list" {
+                await gate?.didLoad()
                 let ids = (includeDefault ? ["alpha"] : []) + [allowed()].compactMap(\.self)
                 let agents = ids.map { ["id": $0, "name": $0] }
                 response["payload"] = [

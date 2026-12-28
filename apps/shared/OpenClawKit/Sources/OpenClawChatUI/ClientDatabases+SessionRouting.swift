@@ -6,6 +6,17 @@ public enum OpenClawSelectableAgentRoster: Equatable, Sendable, Codable {
     case connectionLocal(profileID: String?, credentialBinding: String?, homeAgentID: String?)
     case retired
 
+    func permitsHomeRetry(agentID: String, after previous: Self?) -> Bool {
+        switch (self, previous) {
+        case let (.confirmed(profile, binding, ids), .confirmed(oldProfile, oldBinding, oldIDs)):
+            profile == oldProfile && binding == oldBinding && ids.contains(agentID) && oldIDs.contains(agentID)
+        case let (.connectionLocal(_, _, home), _):
+            home == agentID && previous == self
+        default:
+            false
+        }
+    }
+
     fileprivate var isValid: Bool {
         func valid(_ value: String) -> Bool {
             !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -49,27 +60,36 @@ extension OpenClawClientDatabases {
         roster: OpenClawSelectableAgentRoster?)
     {
         try self.stateQueue.read { db in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: """
-                SELECT scope, main_session_key, default_agent_id, selectable_agent_roster_json
-                FROM gateway_routing_identity WHERE gateway_id = ?
-                """,
-                arguments: [gatewayID])
-            else { return (nil, nil) }
-            guard let identity = try OpenClawChatSessionRoutingIdentity(
-                scope: row.decode(forColumn: "scope"),
-                mainSessionKey: row.decode(forColumn: "main_session_key"),
-                defaultAgentID: row.decode(forColumn: "default_agent_id"))
-            else { return (nil, .retired) }
-            let payload: DatabaseValue = row["selectable_agent_roster_json"]
-            if payload.isNull { return (identity, nil) }
-            guard case let .string(json) = payload.storage,
-                  let stored = try? JSONDecoder().decode(StoredSelectableAgentRoster.self, from: Data(json.utf8)),
-                  stored.version == 1, stored.roster.isValid
-            else { return (identity, .retired) }
-            return (identity, stored.roster)
+            try Self.readSessionRoutingState(gatewayID: gatewayID, in: db)
         }
+    }
+
+    static func readSessionRoutingState(
+        gatewayID: String,
+        in db: Database) throws -> (
+        identity: OpenClawChatSessionRoutingIdentity?,
+        roster: OpenClawSelectableAgentRoster?)
+    {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+            SELECT scope, main_session_key, default_agent_id, selectable_agent_roster_json
+            FROM gateway_routing_identity WHERE gateway_id = ?
+            """,
+            arguments: [gatewayID])
+        else { return (nil, nil) }
+        guard let identity = try OpenClawChatSessionRoutingIdentity(
+            scope: row.decode(forColumn: "scope"),
+            mainSessionKey: row.decode(forColumn: "main_session_key"),
+            defaultAgentID: row.decode(forColumn: "default_agent_id"))
+        else { return (nil, .retired) }
+        let payload: DatabaseValue = row["selectable_agent_roster_json"]
+        if payload.isNull { return (identity, nil) }
+        guard case let .string(json) = payload.storage,
+              let stored = try? JSONDecoder().decode(StoredSelectableAgentRoster.self, from: Data(json.utf8)),
+              stored.version == 1, stored.roster.isValid
+        else { return (identity, .retired) }
+        return (identity, stored.roster)
     }
 
     public func saveSessionRoutingState(

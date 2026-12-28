@@ -767,6 +767,15 @@ extension OpenClawChatSQLiteTranscriptCache {
             lastError: lastError)
     }
 
+    public func loadHomeRetryRoster() async -> OpenClawSelectableAgentRoster? {
+        guard !self.isRetired else { return .retired }
+        do {
+            return try self.databases.loadSessionRoutingState(gatewayID: self.gatewayID).roster
+        } catch {
+            return .retired
+        }
+    }
+
     public func markCommandRetriedIfPresent(
         id: String,
         expectation: OpenClawChatOutboxRetryExpectation,
@@ -806,6 +815,19 @@ extension OpenClawChatSQLiteTranscriptCache {
                         expectation.lastError ?? "",
                     ])
                 else { return .superseded }
+                if let route = OpenClawChatSessionRoutingIdentity(contract: normalizedRoutingContract),
+                   route.isHomeDelivery(normalizedDeliverySessionKey)
+                {
+                    let state = try OpenClawClientDatabases.readSessionRoutingState(gatewayID: gatewayID, in: db)
+                    if let roster = state.roster {
+                        let owner = OpenClawChatSessionKey.agentID(from: normalizedDeliverySessionKey)?.lowercased()
+                        guard state.identity == route, owner == nil || owner == normalizedAgentID,
+                              roster.permitsHomeRetry(agentID: normalizedAgentID, after: expectation.homeRoster)
+                        else { return .unavailable }
+                    } else if expectation.homeRoster != nil {
+                        return .unavailable
+                    }
+                }
                 let previousSessionKey: String = row["session_key"]
                 let retryScope = OpenClawChatOutboxScope(
                     sessionKey: previousSessionKey,

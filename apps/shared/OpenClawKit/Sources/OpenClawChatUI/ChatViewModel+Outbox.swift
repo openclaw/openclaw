@@ -477,6 +477,11 @@ extension OpenClawChatViewModel {
                         lastError: command.lastError)
                 }
             }
+            if let route = OpenClawChatSessionRoutingIdentity(contract: routingContract),
+               route.isHomeDelivery(deliverySessionKey)
+            {
+                failure.homeRoster = await outbox.loadHomeRetryRoster()
+            }
             if let allowsRetry {
                 guard self.isCurrentSession(session), allowsRetry(self) else { return }
             }

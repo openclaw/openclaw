@@ -1326,7 +1326,7 @@ final class NodeAppModel {
         let profile = self.operatorConnected ? self.sidebarProfileID : self.sidebarProfileID ?? cachedProfile
         let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
         func restoreHomeIfUnchanged() {
-            guard !self.operatorConnected, !changedProfile, owner.credentialBinding == currentBinding,
+            guard !changedProfile, owner.credentialBinding == currentBinding,
                   self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID),
                   state.identity?.contract == self.chatSessionRoutingContract,
                   case let .connectionLocal(_, _, home) = roster else { return }
@@ -1348,6 +1348,7 @@ final class NodeAppModel {
             }
             defer { self.deferredRosterFocus = nil }
             if savedProfile == liveProfile {
+                restoreHomeIfUnchanged()
                 self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
                 if let deferred = self.deferredRosterFocus, deferred.gateway == key,
                    self.focusedChatSessionKey == nil
@@ -2771,8 +2772,7 @@ final class NodeAppModel {
     }
 
     private func updateConnectionLocalHome(gatewayID: String, selected: String?) -> Bool {
-        guard self.operatorConnected, let agents = self.selectableGatewayAgents,
-              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
+        guard self.operatorConnected, GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
               self.makeChatOfflineStore() != nil, let clientDatabases else { return false }
         do {
             let state = try clientDatabases.loadSessionRoutingState(gatewayID: gatewayID)
@@ -2784,6 +2784,7 @@ final class NodeAppModel {
                 self.gatewayAgentRosterLoadFailed = true
                 return false
             }
+            guard let agents = self.selectableGatewayAgents else { return self.reconnectRoster != nil }
             let home = Self.homeAgentID(ids: agents.map(\.id), selected: selected, defaultID: identity.defaultAgentID)
             try clientDatabases.saveSessionRoutingState(
                 gatewayID: gatewayID,
