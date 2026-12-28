@@ -49,7 +49,7 @@ For live voice conversations, use [Talk mode](/nodes/talk).
 { tools: { alsoAllow: ["video_view"] } }
 ```
 
-It needs a model on `openai-responses` or `openai-chatgpt-responses` with image and audio input, and `ffmpeg` on the Gateway host. Each call returns up to 8 frames or 30 seconds of sound. OpenClaw decodes that part locally and sends it to the reply model's provider. Frames stay in the conversation like other images. Sound is sent only in the current turn. Videos in quoted messages are not available.
+It needs a model on `openai-responses` or `openai-chatgpt-responses` with image and audio input, and `ffmpeg` and `ffprobe` on the Gateway host. Each call returns up to 8 frames or 30 seconds of sound. OpenClaw decodes that part locally and sends it to the reply model's provider. Frames stay in the conversation like other images. Sound is sent only in the current turn. Videos in quoted messages are not available, nor are videos sent before you upgraded to a version with this tool.
 
 ## Local media files
 

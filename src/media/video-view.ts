@@ -1,24 +1,30 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
+import { runCommandBuffered } from "../process/exec.js";
+import { resolveFfmpegBin, resolveFfprobeBin } from "./ffmpeg-exec.js";
 
 const MAX_FRAMES = 8;
 const MAX_SOUND_SECONDS = 30;
 const MAX_PIXELS = 16_777_216;
-const LOCAL_VIDEO = "-v error -protocol_whitelist file -format_whitelist mov,matroska,webm".split(
-  " ",
-);
-const run = promisify(execFile);
+const LOCAL_VIDEO = "-v error -protocol_whitelist file -format_whitelist mov,matroska,webm";
+const PROBE = "-show_entries format=duration:stream=codec_type,width,height -of json";
 
 type VideoPart = {
   summary: string;
   frames: { time: number; data: string }[];
   sound?: Buffer;
 };
+
+async function run(argv: string[], signal: AbortSignal): Promise<string> {
+  const result = await runCommandBuffered(argv, { signal, timeoutMs: 30_000 });
+  signal.throwIfAborted();
+  if (result.code !== 0) {
+    throw new Error("This video could not be decoded. Ask for an MP4 copy.");
+  }
+  return result.stdout.toString("utf8");
+}
 
 /** Decodes frames or sound from part of a local video. */
 export async function readVideoPart(
@@ -35,8 +41,9 @@ export async function readVideoPart(
     async ({ dir }) => {
       const input = path.join(dir, "input");
       await fs.writeFile(input, bytes, { signal, mode: 0o600 });
-      const probe = "-show_entries format=duration:stream=codec_type,width,height -of json";
-      const probed = JSON.parse(await runFfprobe([...LOCAL_VIDEO, ...probe.split(" "), input])) as {
+      const probed = JSON.parse(
+        await run([resolveFfprobeBin(), ...`${LOCAL_VIDEO} ${PROBE}`.split(" "), input], signal),
+      ) as {
         format?: { duration?: string };
         streams?: { codec_type?: string; width?: number; height?: number }[];
       };
@@ -62,11 +69,16 @@ export async function readVideoPart(
             ]
           : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le", "sound.wav"];
       if (end > start) {
-        const seek = `-nostdin -threads 1 -ss ${start} -t ${end - start} -i`;
+        const seek = `${LOCAL_VIDEO} -nostdin -threads 1 -ss ${start} -t ${end - start} -i`;
         await run(
-          resolveFfmpegBin(),
-          [...LOCAL_VIDEO, ...seek.split(" "), input, ...output.split(" "), path.join(dir, file)],
-          { signal, timeout: 30_000 },
+          [
+            resolveFfmpegBin(),
+            ...seek.split(" "),
+            input,
+            ...output.split(" "),
+            path.join(dir, file),
+          ],
+          signal,
         );
       }
       const frames: VideoPart["frames"] = [];

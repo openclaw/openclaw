@@ -4,7 +4,8 @@ import type { ImageContent, TextContent } from "../../llm/types.js";
 import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
-type VideoSources = Map<string, () => Promise<Buffer>>;
+type LoadVideo = (signal: AbortSignal) => Promise<Buffer>;
+type VideoSources = Map<string, LoadVideo>;
 const turns = new WeakMap<AbortSignal, VideoSources>();
 
 /** Replaces the turn's readable videos; undefined when the turn has no video_view tool. */
@@ -13,7 +14,7 @@ export function prepareVideoView(owner: AbortSignal) {
   sources?.clear();
   return (
     sources &&
-    ((identity: string, load: () => Promise<Buffer>): TextContent => {
+    ((identity: string, load: LoadVideo): TextContent => {
       const ref = createHash("sha256").update(identity).digest("hex").slice(0, 24);
       sources.set(ref, load);
       return { type: "text", text: `Video attachment: use video_view with source_ref=${ref}.` };
@@ -45,7 +46,7 @@ export function createVideoViewTool({
     label: "View video",
     catalogMode: "direct-only",
     description:
-      "Look at or listen to part of an attached video. Times are seconds. One call returns up to 8 timestamped frames or 30 seconds of sound, so call it twice when both matter.",
+      "Look at or listen to part of an attached video. Times are seconds. One call returns up to 8 frames with approximate times or 30 seconds of sound, so call it twice when both matter.",
     parameters,
     async execute(_callId, args, signal) {
       const { source_ref, show, start = 0, end, fps = 1 } = args as Static<typeof parameters>;
@@ -58,12 +59,12 @@ export function createVideoViewTool({
       }
       const active = signal ? AbortSignal.any([owner, signal]) : owner;
       const { readVideoPart } = await import("../../media/video-view.js");
-      const part = await readVideoPart(await load(), { show, start, end, fps }, active);
+      const part = await readVideoPart(await load(active), { show, start, end, fps }, active);
       active.throwIfAborted();
       const content: (TextContent | ImageContent)[] = [{ type: "text", text: part.summary }];
       for (const frame of part.frames) {
         content.push(
-          { type: "text", text: `${frame.time.toFixed(3)}s` },
+          { type: "text", text: `about ${frame.time.toFixed(1)}s` },
           { type: "image", mimeType: "image/png", data: frame.data },
         );
       }

@@ -46,9 +46,13 @@ export function resolveFfmpegBin(): string {
   return requireSystemBin("ffmpeg");
 }
 
+export function resolveFfprobeBin(): string {
+  return requireSystemBin("ffprobe");
+}
+
 export async function runFfprobe(args: string[], options?: MediaExecOptions): Promise<string> {
   const { stdout } = await runExec(
-    requireSystemBin("ffprobe"),
+    resolveFfprobeBin(),
     args,
     resolveExecOptions(MEDIA_FFPROBE_TIMEOUT_MS, options),
   );

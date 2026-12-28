@@ -828,12 +828,19 @@ async function materializePromptMediaMessages(
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-          if (options.videoView && uri && !fact.source && !fact.unresolvedThisTurn) {
+          if (
+            options.videoView &&
+            uri &&
+            // Older records did not keep which videos came from a quoted message.
+            asNonArrayRecord(meta).mediaSourceRecorded === true &&
+            !fact.source &&
+            !fact.unresolvedThisTurn
+          ) {
             projected.push(
-              options.videoView(uri, async () => {
+              options.videoView(uri, async (signal) => {
                 const loaded = await loadMediaFromRef(
                   { raw: uri, type: "media-uri", resolved: uri },
-                  { ...options, maxBytes: MAX_VIDEO_BYTES },
+                  { ...options, signal, maxBytes: MAX_VIDEO_BYTES },
                   "Video attachment",
                   true,
                 );
@@ -923,7 +930,10 @@ export async function materializeProviderContext(
   },
 ): Promise<ProviderContext> {
   const videoView =
-    params.videoViewOwner && params.supportsNativeAudio && params.supportsNativeVideo === false
+    params.videoViewOwner &&
+    params.supportsNativeAudio &&
+    params.supportsNativeVideo === false &&
+    params.context.tools?.some((tool) => tool.name === "video_view")
       ? prepareVideoView(params.videoViewOwner)
       : undefined;
   const owner =

@@ -7,6 +7,7 @@ import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
+import { isVideoMediaFact, type MediaFactInput } from "../media/media-facts.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
@@ -60,7 +61,7 @@ export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
 
 export function buildPersistedUserTurnMetadata(
   input: UserTurnInput,
-  normalizedMedia: readonly unknown[],
+  normalizedMedia: readonly MediaFactInput[],
 ): Record<string, unknown> {
   const senderId = normalizeOptionalString(input.sender?.id);
   const senderName = normalizeOptionalString(input.sender?.name);
@@ -122,6 +123,8 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
+    // Lets video_view trust that a video without a `source` here was the sender's own upload.
+    ...(normalizedMedia.some(isVideoMediaFact) ? { mediaSourceRecorded: true } : {}),
     ...(input.mediaImageLayout
       ? {
           mediaImageLayout: {

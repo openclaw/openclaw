@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { canonicalizePersistedUserMessageMedia } from "../../../media/media-facts.js";
+import { buildPersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.message.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
 
@@ -8,13 +10,14 @@ it("offers a scoped video_view reference instead of claiming native video delive
     content: "inspect",
     timestamp: 1,
     __openclaw: {
+      mediaSourceRecorded: true,
       media: [{ kind: "video", url: "media://inbound/demo.mp4", contentType: "video/mp4" }],
     },
   };
   const owner = new AbortController().signal;
-  createVideoViewTool({ owner });
+  const tool = createVideoViewTool({ owner });
   const result = await materializeProviderContext({
-    context: { messages: [message] },
+    context: { messages: [message], tools: [tool] },
     workspaceDir: process.cwd(),
     supportsNativeAudio: true,
     supportsNativeVideo: false,
@@ -41,4 +44,35 @@ it("reads only videos offered in the current request", async () => {
   prepareVideoView(owner);
   await expect(view(tool, ref)).rejects.toThrow("Unknown video");
   expect(load).not.toHaveBeenCalled();
+});
+
+it("offers only the sender's own video from a reloaded record", async () => {
+  const video = { kind: "video" as const, contentType: "video/mp4" };
+  const written = buildPersistedUserTurnMessage({
+    text: "inspect",
+    media: [
+      { ...video, url: "media://inbound/own.mp4" },
+      { ...video, url: "media://inbound/quoted.mp4", source: "quote" },
+    ],
+  });
+  const reloaded = structuredClone(canonicalizePersistedUserMessageMedia(written).message);
+  const older = {
+    role: "user" as const,
+    content: "earlier",
+    timestamp: 1,
+    __openclaw: { media: [{ ...video, url: "media://inbound/older.mp4" }] },
+  };
+  const owner = new AbortController().signal;
+  const offered = async (tools: ReturnType<typeof createVideoViewTool>[]) => {
+    const result = await materializeProviderContext({
+      context: { messages: [older, reloaded as never], tools },
+      workspaceDir: process.cwd(),
+      supportsNativeAudio: true,
+      supportsNativeVideo: false,
+      videoViewOwner: owner,
+    });
+    return JSON.stringify(result.messages).split("source_ref=").length - 1;
+  };
+  expect(await offered([createVideoViewTool({ owner })])).toBe(1);
+  expect(await offered([])).toBe(0);
 });

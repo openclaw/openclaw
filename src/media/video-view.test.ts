@@ -41,5 +41,5 @@ it.skipIf(!ffprobe)("does not follow a playlist to another local file", async ()
   const playlist = Buffer.from("#EXTM3U\n#EXTINF:1,\n/etc/hostname\n#EXT-X-ENDLIST\n");
   await expect(
     readVideoPart(playlist, { show: "frames", start: 0, fps: 1 }, signal),
-  ).rejects.toThrow();
+  ).rejects.toThrow("Ask for an MP4 copy");
 });

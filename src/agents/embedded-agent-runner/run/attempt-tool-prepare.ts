@@ -41,6 +41,7 @@ import {
   isLocalModelLeanEnabled,
   resolveLocalModelLeanPreserveToolNames,
 } from "../../local-model-lean.js";
+import { hasAuthoredInputWithoutAudio } from "../../model-input.js";
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
@@ -452,6 +453,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         onReadAudio,
         videoView:
           attempt.model.input?.includes("image") &&
+          !hasAuthoredInputWithoutAudio({
+            cfg: attempt.config,
+            provider: attempt.provider,
+            modelId: attempt.modelId,
+            route: attempt.model,
+          }) &&
           (attempt.model.api === "openai-responses" ||
             attempt.model.api === "openai-chatgpt-responses")
             ? {

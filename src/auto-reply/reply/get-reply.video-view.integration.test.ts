@@ -167,10 +167,15 @@ it.skipIf(!ffmpeg || !ffprobe)(
     });
     expect(requests[0]).toContain("source_ref=");
     expect(count(requests[1]!, "data:image/png")).toBe(4);
-    expect(requests[1]).toContain("3.000s");
+    expect(requests[1]).toContain("about 3.0s");
     expect(count(requests[2]!, '"input_audio"')).toBe(0);
     expect(requests[3]).toMatch(/"type":"input_audio".*"format":"wav"/);
     expect(count(requests[5]!, "data:image/png")).toBe(count(requests[4]!, "data:image/png") + 1);
+    const frames = [...requests[5]!.matchAll(/data:image\/png;base64,([^"]+)/g)].map(
+      (match) => match[1],
+    );
+    expect(frames.at(-1)).toBe(frames[3]);
+    expect(frames.at(-1)).not.toBe(frames[0]);
   },
   120_000,
 );
@@ -184,6 +189,7 @@ it.skipIf(!ffmpeg || !ffprobe).each([
     const [request] = await converse({ ...setup, turns: [{ text: "what happens?" }] });
     expect(request).not.toContain("source_ref=");
     expect(request).toContain("video omitted");
+    expect(request).not.toContain("video_view");
   },
   120_000,
 );
