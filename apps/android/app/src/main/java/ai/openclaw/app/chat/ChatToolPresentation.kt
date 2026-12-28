@@ -9,10 +9,10 @@ internal data class ChatToolPresentation(
   val hadParallelRuns: Boolean,
 )
 
-internal fun ChatAgentActivity?.retainsDispatcher(rawError: Boolean): Boolean = if (this?.phase == "end") isVisible else rawError
+internal fun ChatAgentActivity?.retainsDispatcher(rawError: Boolean): Boolean = if (this?.phase == "end") isVisible && status != "completed" else rawError
 
 internal val ChatPendingToolCall.retainsDispatcher: Boolean
-  get() = dispatcher && activity?.status != "completed" && activity.retainsDispatcher(isError == true)
+  get() = dispatcher && activity.retainsDispatcher(isError == true)
 
 internal class LiveToolActivityBridge(
   private var scope: String = "root",

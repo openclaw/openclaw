@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  readDispatchId,
-  type DispatchTarget,
-} from "../../packages/agent-core/src/dispatch-call.js";
+import type { DispatchTarget } from "../../packages/agent-core/src/dispatch-call.js";
 import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
@@ -111,7 +108,10 @@ function boundLiveResult(
     (typeof visible?.aggregated === "string" ? visible.aggregated : undefined);
   const bounded = { truncated: true, ...(output ? { preview: truncateLiveText(output) } : {}) };
   if (target !== "exec" && target !== "bash" && target !== "process") {
-    return { result: output || isToolCallDispatcherName(name) ? bounded : boundLiveValue(result) };
+    return {
+      result:
+        output || isError || isToolCallDispatcherName(name) ? bounded : boundLiveValue(result),
+    };
   }
   const details = dispatched ? readToolResultDetails(dispatched.result) : visible;
   const quiet =
@@ -230,8 +230,13 @@ export function createWorkerLiveRuntime(
   const startArgs = (name: string, input: unknown) => {
     const args = redactAgentDiagnosticPayload(input);
     const targets = isToolCallDispatcherName(name) ? readTargets?.() : undefined;
-    const call = targets && readActivityDispatch(name, args, targets);
-    return call && call.id !== readDispatchId(args) ? call : args;
+    if (!targets || readActivityDispatch(name, args)) {
+      return args;
+    }
+    const call = readActivityDispatch(name, args, targets);
+    return call && targets.some((entry) => entry.id === call.id || entry.name === call.id)
+      ? call
+      : args;
   };
   let previewEnabled = true;
   const enqueueLive = (event: WorkerLiveEvent) => {

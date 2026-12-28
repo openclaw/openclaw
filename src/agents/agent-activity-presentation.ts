@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import {
   prepareDispatchArguments,
   readCatalogDispatchCall,
+  readDispatchCall,
   type DispatchTarget,
 } from "../../packages/agent-core/src/dispatch-call.js";
 import {
@@ -62,7 +63,10 @@ export function readActivityDispatch(
   if (!isToolCallDispatcherName(name)) {
     return undefined;
   }
-  const call = readCatalogDispatchCall(prepareDispatchArguments(args), targets);
+  const prepared = prepareDispatchArguments(args);
+  const call = targets
+    ? readCatalogDispatchCall(prepared, targets)
+    : readDispatchCall(prepared, (selector) => [selector]);
   return "id" in call ? { id: call.id, args: call.input } : undefined;
 }
 

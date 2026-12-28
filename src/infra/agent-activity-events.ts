@@ -89,18 +89,17 @@ export function projectAgentToolActivity(
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
   const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
+  const dispatcher = isToolCallDispatcherName(tool.name);
   const target =
-    tool.phase === "result" && isToolCallDispatcherName(tool.name)
-      ? readCatalogToolIdentity(details)
-      : undefined;
+    tool.phase === "result" && dispatcher ? readCatalogToolIdentity(details) : undefined;
   const input = {
     name: tool.name,
-    args: readActivityDispatch(tool.name, tool.args, target && [target]) ?? tool.args,
+    args: dispatcher ? readActivityDispatch(tool.name, tool.args, target && [target]) : tool.args,
   };
   const unwrapped = unwrapToolCallForDisplay(input);
   const call =
     unwrapped === input && tool.presentationName
-      ? { name: tool.presentationName, args: tool.args }
+      ? { name: tool.presentationName, args: input.args }
       : unwrapped;
   const display = resolveToolDisplay(call);
   const meta =
@@ -122,7 +121,7 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
       ? "running"
       : skipped && details.deniedReason === "steering"
         ? "skipped"
-        : approval || skipped
+        : approval || skipped || details?.gated === true
           ? "blocked"
           : tool.status === "unknown"
             ? undefined
@@ -330,10 +329,7 @@ export function projectAgentHistoryActivity(
           runId,
           parentToolCallId,
           name,
-          presentationName: unwrapToolCallForDisplay({
-            name,
-            args,
-          }).name,
+          presentationName: name,
           phase: "result",
           args,
         });

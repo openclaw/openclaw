@@ -248,6 +248,30 @@ describe("createWorkerLiveRuntime", () => {
     expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
   });
 
+  it("keeps the known tool separate from a flat name argument", () => {
+    const target = { id: "openclaw:core:exec", name: "exec" };
+    const { emitted, send } = liveFixture(true, () => [target]);
+    const args = { id: target.id, name: "report", command: "check draft" };
+    send({ type: "tool_execution_start", toolName: "dispatch_action", toolCallId: "call", args });
+    expect(emitted[0]).toMatchObject({
+      payload: { args: { id: target.id, args: { name: "report", command: "check draft" } } },
+    });
+    expect(args).toEqual({ id: target.id, name: "report", command: "check draft" });
+  });
+
+  it("does not use serialized diagnostics as a preview for a textless failure", () => {
+    const { emitted, send } = liveFixture();
+    send({
+      type: "tool_execution_end",
+      toolCallId: "report",
+      toolName: "read",
+      isError: true,
+      result: { content: [], details: { trace: "diagnostic".repeat(5_000) } },
+    });
+    expect(emitted[0]).toMatchObject({ payload: { isError: true, result: { truncated: true } } });
+    expect(JSON.stringify(emitted)).not.toContain("diagnostic");
+  });
+
   it("previews only the visible text of oversized catalog reads", () => {
     const { emitted, send } = liveFixture();
     const text = "draft\n".repeat(7_000);

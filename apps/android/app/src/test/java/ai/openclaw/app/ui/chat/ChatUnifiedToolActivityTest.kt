@@ -269,6 +269,27 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun linkedDispatcherReconcilesSeparatelyPreparedHistoryPages() {
+    val parent = ChatToolActivity("dispatch", "exec", null, "saved copy", false, dispatcher = true)
+    val child = ChatToolActivity("step", "exec", null, "3 lines", false, parentToolCallId = "dispatch")
+    val end = ChatAgentActivity("tool:dispatch", "tool", "end", "Exec", toolCallId = "dispatch", status = "completed")
+    val inner = end.copy(itemId = "tool:step", toolCallId = "step")
+    val entry = ChatMessageContent(type = "toolResult", toolActivity = child)
+    val page = ChatMessage("inner", "custom", listOf(entry), 2, runId = "run", activity = listOf(inner))
+    val receipt = result("dispatch").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = parent)), activity = listOf(end))
+
+    fun ids(vararg messages: ChatMessage) =
+      timeline(listOf(user) + messages, emptyList())
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .flatMap { group -> group.tools.map { it.activity.toolCallId } }
+
+    assertEquals(listOf("dispatch"), ids(receipt))
+    assertEquals(listOf("step"), ids(page, receipt))
+    assertTrue("dispatch" in ids(page.copy(activity = emptyList()), receipt))
+    assertTrue("dispatch" in ids(page, receipt.copy(activity = listOf(end.copy(status = null)))))
+  }
+
   @Test fun linkedDispatcherKeepsAnUnsettledFailureAcrossAFollowup() {
     val prompt = user.copy(runId = "run")
     val next = user.copy(id = "next", runId = "next-run")

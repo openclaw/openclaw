@@ -20,15 +20,21 @@ internal fun ChatAgentActivity?.dispatcherTargetName(): String? {
   return name?.trim()?.takeIf { it.isNotEmpty() && !isToolDispatcher(it) }
 }
 
+private fun JsonObject.nestedDispatchInput(): JsonElement? = this["args"]?.takeUnless { it == JsonNull } ?: this["input"]
+
 internal fun JsonObject?.dispatcherId(): String? {
   if (this == null) return null
   val selector = this["id"]?.takeUnless { it == JsonNull } ?: this["toolId"]?.takeUnless { it == JsonNull } ?: this["name"]
   if (selector !is JsonPrimitive || !selector.isString) return null
+  val nested = nestedDispatchInput()
+  if (nested == null || nested == JsonNull || (nested is JsonObject && nested.isEmpty())) {
+    if (listOf(this["toolId"], this["name"]).any { it is JsonPrimitive && it.isString && it.content != selector.content }) return null
+  }
   return selector.content.trim().takeIf(String::isNotEmpty)
 }
 
 private fun JsonObject.dispatcherInput(): JsonObject {
-  val nested = this["args"]?.takeUnless { it == JsonNull } ?: this["input"]
+  val nested = nestedDispatchInput()
   if (nested != null && nested != JsonNull && nested !is JsonObject) return JsonObject(emptyMap())
   val direct = (nested as? JsonObject)?.takeIf { it.isNotEmpty() }
   if (direct != null && keys.none { it.startsWith("args.") }) return direct

@@ -144,6 +144,40 @@ test("projects Tool Search names for live and history activity without changing 
   }
 });
 
+test("keeps unresolved flat dispatches neutral before and after a selector rejection", () => {
+  const args = { id: "openclaw:core:exec", toolId: "openclaw:core:read", command: "check draft" };
+  const name = "dispatch_action";
+  const tool = { name, toolCallId: "check", args };
+  const result = { details: { status: "error", tool: name, error: "Ambiguous tool selectors" } };
+  const start = call("request", "check", {}, name, args);
+  const receipt = { messageId: "result", message: toolResult("check", name, result) };
+  const expected = { name, commandBearing: false };
+  expect(projectAgentToolActivity({ ...tool, phase: "start" })).toMatchObject(expected);
+  expect(
+    projectAgentToolActivity({ ...tool, phase: "result", result, isError: true }),
+  ).toMatchObject({
+    ...expected,
+    status: "failed",
+  });
+  expect(projectAgentHistoryActivity([start])[0]?.items).toMatchObject([expected]);
+  expect(projectAgentHistoryActivity([start, receipt])[1]?.items).toMatchObject([
+    { ...expected, status: "failed" },
+  ]);
+});
+
+test("presents a policy-gated nested command as blocked without changing its error flag", () => {
+  const result = { content: [], details: { gated: true } };
+  const child = nestedEntry("step", {
+    toolName: "exec",
+    input: { command: "check draft" },
+    result,
+  });
+  expect(projectAgentHistoryActivity([child])[0]?.items).toMatchObject([
+    { toolCallId: "step", status: "blocked" },
+  ]);
+  expect(child.message.details.isError).toBe(false);
+});
+
 test("keeps the matched command outcome on saved dispatchers without duplicating a visible child", () => {
   const parent = "dispatch";
   const name = "dispatch_action";

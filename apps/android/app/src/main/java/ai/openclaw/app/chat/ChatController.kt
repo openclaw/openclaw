@@ -7795,7 +7795,7 @@ class ChatController internal constructor(
                     ?: toolResultText(dispatched)
                     ?: details.nonBlankString("aggregated")
                     ?: envelope.truncatedToolPreview()
-                    ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
+                    ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") }?.displayErrorText()
                 val completed = unwrapToolCallForDisplay(if (args.isNullOrEmpty()) call.name else name, input, target.nonBlankString("name"))
                 call.copy(
                   name = completed.name,
@@ -9942,7 +9942,10 @@ private fun toolResultText(element: JsonElement?): String? =
       buildString {
         // Keep ordered text blocks, but never materialize an unbounded result projection.
         for (item in element) {
-          val text = item.asObjectOrNull().nonBlankString("text") ?: continue
+          val block = item.asObjectOrNull() ?: continue
+          val type = block["type"].asJsonStringOrNull()
+          if (type != null && type != "text" && type != "input_text" && type != "output_text") continue
+          val text = block.nonBlankString("text") ?: continue
           if (isNotEmpty()) append('\n')
           append(text.take((CHAT_TOOL_RESULT_MAX_CHARS + 1 - length).coerceAtLeast(0)))
           if (length > CHAT_TOOL_RESULT_MAX_CHARS) break
@@ -9983,6 +9986,15 @@ private fun isProcessPoll(
   return (details["sessionId"] as? JsonPrimitive)?.isString == true &&
     details.nonBlankString("status") in setOf("running", "completed") &&
     (details["aggregated"] as? JsonPrimitive)?.isString == true
+}
+
+private fun JsonObject.displayErrorText(): String? {
+  val message = boundedToolText(get("error").asJsonStringOrNull(), CHAT_TOOL_RESULT_MAX_CHARS) ?: return null
+  if (get("status") != JsonPrimitive("failed")) return message
+  return buildJsonObject {
+    put("status", JsonPrimitive("failed"))
+    put("error", JsonPrimitive(message))
+  }.toString()
 }
 
 private fun JsonObject?.truncatedToolPreview(): String? {

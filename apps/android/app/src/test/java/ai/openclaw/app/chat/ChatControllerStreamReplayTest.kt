@@ -11,6 +11,7 @@ import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.completedCommandText
 import ai.openclaw.app.ui.chat.completedToolResultPresentation
 import ai.openclaw.app.ui.chat.emptyChatState
+import ai.openclaw.app.ui.chat.hasFailedOutcome
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1842,6 +1843,58 @@ class ChatControllerStreamReplayTest {
       assertEquals("echo draft; exit 2", completedCommandText(row))
       assertEquals("Command exited with code 2", row.result)
       assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun unresolvedDispatchDoesNotPromoteTheRecordIdToATool() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[{"role":"assistant","__openclaw":{"id":"request","runId":"remote"},"content":[
+            {"type":"toolCall","id":"draft","name":"dispatch_action","arguments":{"id":"draft-report","toolId":"openclaw:core:exec","command":"wc -l draft.txt"}}
+          ]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val pending = controller.attachedRows().single()
+      assertEquals("dispatch_action", pending.name)
+      assertEquals("wc -l draft.txt", completedCommandText(pending))
+      assertNull(completedToolResultPresentation(pending).shellCommand)
+    }
+
+  @Test
+  fun unresolvedDispatchKeepsConflictingSelectorsOffTheCommandRow() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"openclaw:core:exec","toolId":"openclaw:core:read","command":"check draft"}}""")
+      assertEquals("dispatch_action", controller.attachedRows().single().name)
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":true,"result":"Ambiguous tool selectors"}""")
+      val row = controller.attachedRows().single()
+      assertEquals("dispatch_action", row.name)
+      assertTrue(row.hasFailedOutcome)
+      assertEquals("Ambiguous tool selectors", row.result)
+      assertNull(completedToolResultPresentation(row).shellCommand)
+    }
+
+  @Test
+  fun textlessErrorDoesNotPublishTheResultEnvelope() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"count","isError":true,"result":{"content":[{"type":"image","data":"attachment bytes"}],"details":{"trace":"diagnostic"}}}""")
+      val row = controller.attachedRows().single()
+      assertNull(row.result)
+      assertEquals("No output — tool failed.", completedToolResultPresentation(row).output)
+      controller.attachedFrame("tool", """{"phase":"result","name":"read","toolCallId":"read","isError":true,"result":{"status":"failed","error":"Missing draft","details":{"trace":"diagnostic"}}}""")
+      val read = controller.attachedRows().single { it.name == "read" }
+      assertEquals("""{"status":"failed","error":"Missing draft"}""", read.result)
     }
 
   @Test
