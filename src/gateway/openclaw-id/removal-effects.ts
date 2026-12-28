@@ -3,6 +3,7 @@ import {
   stopRestoredExecServices,
 } from "../../agents/bash-process-control.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntries,
@@ -49,20 +50,22 @@ function runOwnerConnections(): Set<string> {
   return owners;
 }
 
-/** Stops a person's restored commands, also those started under a profile merged into theirs since. */
 async function stopRestoredServicesOf(profileId: string) {
-  const profiles = await prepareUserProfileCatalog();
-  try {
-    await stopRestoredExecServices((source) => {
-      if (source.kind !== "gateway") {
-        return false;
-      }
-      const saved = source.snapshot.profileId;
-      return saved === profileId || profiles.readCurrentIdentity(saved)?.profileId === profileId;
-    });
-  } finally {
-    profiles.release();
-  }
+  // Commands started under a profile that was merged into this one since carry its former ID.
+  const reading = prepareUserProfileCatalog().then((profiles) => {
+    try {
+      return profiles.readCurrentIdentity(profileId)?.aliases;
+    } finally {
+      profiles.release();
+    }
+  });
+  const aliases = await reading.catch(() => undefined);
+  await stopRestoredExecServices(
+    (source) =>
+      source.kind === "gateway" &&
+      (source.snapshot.profileId === profileId || aliases?.has(source.snapshot.profileId) === true),
+  );
+  await reading;
 }
 
 export function createOpenClawIdRemovalEffects(params: {
@@ -99,8 +102,7 @@ export function createOpenClawIdRemovalEffects(params: {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
     async stopRemovedMember(profileId) {
-      // Each part runs to its end. The first that fails is reported at once, even while another hangs.
-      await Promise.all([
+      const parts = [
         stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }).then(
           (result) => {
             if (result.status === "unconfirmed") {
@@ -121,7 +123,16 @@ export function createOpenClawIdRemovalEffects(params: {
               );
           }
         }),
-      ]);
+      ];
+      await Promise.all(
+        parts.map((part) =>
+          part.catch((error: unknown) =>
+            params.log.warn(
+              `openclaw-id: work of a removed member may still run: ${formatErrorMessage(error)}`,
+            ),
+          ),
+        ),
+      );
     },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));

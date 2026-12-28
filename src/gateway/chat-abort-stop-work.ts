@@ -176,16 +176,6 @@ async function stopOperatorWork(
   context.sessionActivitySummaries?.stopMatching(startedBy);
   commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
-  // Asked before waiting for anything else, so one command that won't stop can't keep these running.
-  const workers = stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
-      settlementFailures.push(error);
-      context.logGateway.warn(
-        `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
-      );
-      return { unconfirmed: true, workerIds: [] };
-    },
-  );
   const stopped = await Promise.all(
     [
       ...runs.map(([runId, active]) => ({ runId, active, rpc: true })),
@@ -204,7 +194,15 @@ async function stopOperatorWork(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const workerResult = await workers;
+  const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
+    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
+      settlementFailures.push(error);
+      context.logGateway.warn(
+        `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
+      );
+      return { unconfirmed: true, workerIds: [] };
+    },
+  );
   const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,

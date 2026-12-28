@@ -37,11 +37,7 @@ export async function stopWorkerProcessesStartedBy(
   const workerIds = new Set<string>();
   const runningProcesses: RunningWorkerProcess[] = [];
   let unconfirmed = false;
-  // All computers are asked at once, so a slow one can't keep commands running on another.
-  const candidates = await placements.listAsync();
-  const prepareRefresh = placements.prepareRuntimeRefresh.bind(placements);
-  const observeProcesses = environments.observeProcesses.bind(environments);
-  const stopOn = async (candidate: (typeof candidates)[number]) => {
+  for (const candidate of await placements.listAsync()) {
     const processIds: string[] = [];
     try {
       const target = selected.session;
@@ -53,7 +49,7 @@ export async function stopWorkerProcessesStartedBy(
             candidate.sessionKey !== target.sessionKey ||
             !captureSessionEntryView(target, ["sessionId"]).matches(candidate)))
       ) {
-        return;
+        continue;
       }
       if (target) {
         const snapshot = await prepareChatAbortSessionSnapshot({
@@ -66,10 +62,10 @@ export async function stopWorkerProcessesStartedBy(
           !captureSessionEntryView(target, ["sessionId"]).matches(snapshot.value.entry) ||
           !sameSessionTranscriptStorePath(snapshot.value.readSource?.path, target.storePath)
         ) {
-          return;
+          continue;
         }
       }
-      const refresh = await prepareRefresh(candidate.sessionId);
+      const refresh = await placements.prepareRuntimeRefresh(candidate.sessionId);
       try {
         refresh.assertCurrent();
         const owner = refresh.placement;
@@ -79,7 +75,7 @@ export async function stopWorkerProcessesStartedBy(
           owner.executionMode !== "worker-turn" ||
           !matchesWorkerPlacementTarget(owner, candidate)
         ) {
-          return;
+          continue;
         }
         const binding = {
           environmentId: owner.environmentId,
@@ -88,7 +84,7 @@ export async function stopWorkerProcessesStartedBy(
           placementGeneration: owner.generation,
         };
         if ("openclawIdLineage" in selected) {
-          const retained = await observeProcesses(
+          const retained = await environments.observeProcesses(
             { ...binding, operation: { action: "list" } },
             refresh.assertCurrent,
           );
@@ -104,13 +100,13 @@ export async function stopWorkerProcessesStartedBy(
               "Legacy worker processes lack OpenClaw ID lineage; stop them before upgrading.",
             );
           }
-          return;
+          continue;
         }
         const requester = selected.gatewayAccessGrant
           ? { gatewayAccessGrant: selected.gatewayAccessGrant }
           : { profileId: selected.profileId };
         if (selected.lostWorkerWriteAccess) {
-          const retained = await observeProcesses(
+          const retained = await environments.observeProcesses(
             { ...binding, operation: { action: "list-requesters", requester } },
             refresh.assertCurrent,
           );
@@ -122,7 +118,7 @@ export async function stopWorkerProcessesStartedBy(
               throw new Error("Worker requester lacks its original admission facts");
             }
             if (selected.lostWorkerWriteAccess(source.requester.sessionWrite)) {
-              await observeProcesses(
+              await environments.observeProcesses(
                 {
                   ...binding,
                   operation: { action: "stop-requester", requester, runId: source.runId },
@@ -132,7 +128,7 @@ export async function stopWorkerProcessesStartedBy(
             }
           }
         } else {
-          await observeProcesses(
+          await environments.observeProcesses(
             { ...binding, operation: { action: "stop-requester", requester } },
             refresh.assertCurrent,
           );
@@ -156,8 +152,7 @@ export async function stopWorkerProcessesStartedBy(
         `Background-command termination${workerId ? ` on worker ${workerId}` : ""} is unconfirmed: ${String(error)}`,
       );
     }
-  };
-  await Promise.all(candidates.map(stopOn));
+  }
   return {
     unconfirmed,
     workerIds: [...workerIds],

@@ -90,44 +90,7 @@ it("asks a removed person's restored commands to stop even while another command
   expect(other.cancel).not.toHaveBeenCalled();
 });
 
-it("asks every computer to stop a removed person's commands even while one is slow", async () => {
-  finishRestoringServices();
-  const placement = (sessionId: string) => ({
-    state: "active",
-    executionMode: "worker-turn",
-    agentId: "main",
-    sessionKey: `agent:main:${sessionId}`,
-    sessionId,
-    environmentId: `computer-${sessionId}`,
-    activeOwnerEpoch: 1,
-    generation: 1,
-  });
-  const placements = [placement("slow"), placement("quick")];
-  const asked: string[] = [];
-  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
-  const context = {
-    resolveGatewayContext: () => undefined,
-    logGateway: { warn: vi.fn(), info: vi.fn() },
-    workerSessionPlacementService: {
-      listAsync: async () => placements,
-      prepareRuntimeRefresh: async (sessionId: string) => ({
-        placement: placements.find((each) => each.sessionId === sessionId),
-        assertCurrent: () => {},
-        release: () => {},
-      }),
-    },
-    workerEnvironmentService: {
-      observeProcesses: ({ environmentId }: { environmentId: string }) => {
-        asked.push(environmentId);
-        return new Promise(() => {});
-      },
-    },
-  } as unknown as GatewayRequestContext;
-  void stopWorkStartedBy(context, { profileId: "removed-person", stopReason: "access-removed" });
-  await vi.waitFor(() => expect(asked).toEqual(["computer-slow", "computer-quick"]));
-});
-
-it("ends a removal's cleanup with an error when background commands can't be restored", async ({
+it("reports at once that background commands can't be restored, and keeps waiting for the rest", async ({
   state,
 }) => {
   state.applyEnv();
@@ -137,12 +100,12 @@ it("ends a removal's cleanup with an error when background commands can't be res
     resolveGatewayContext: () => undefined,
     logGateway: { warn: vi.fn(), info: vi.fn() },
   } as unknown as GatewayRequestContext;
+  const warn = vi.fn();
   const effects = createOpenClawIdRemovalEffects({
     clients: () => [],
     context: () => context,
-    log: { warn: vi.fn() },
+    log: { warn },
   });
-  // Another command that never stops doesn't hide the failure.
   addSession(
     Object.assign(createProcessSessionFixture({ id: "stuck", backgrounded: true }), {
       durable: { cancel: () => new Promise<void>(() => {}), observe: async () => {} },
@@ -156,13 +119,22 @@ it("ends a removal's cleanup with an error when background commands can't be res
       ],
     }),
   );
-  const waiting = effects.stopRemovedMember!("removed-person");
+  let done = false;
+  void effects.stopRemovedMember!("removed-person").then(() => (done = true));
   failRestoringServices(new Error("unreadable"));
-  await expect(waiting).rejects.toThrow("unreadable");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("unreadable")));
+  expect(done).toBe(false);
+  resetProcessRegistryForTests();
   resetRestoredServices();
+  warn.mockClear();
   const closing = effects.stopRemovedMember!("removed-person");
-  resetRestoredServices();
-  await expect(closing).rejects.toThrow("The Gateway closed");
+  // The stop starts waiting once it has read the profile.
+  await vi.waitFor(() => {
+    resetRestoredServices();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+  await closing;
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("The Gateway closed"));
 });
 
 it("stops a restored command of someone whose profile was merged after they started it", async ({
