@@ -112,7 +112,7 @@ describe.each([
         question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
         question("checks", "Checks", ["Unit (Recommended)", "Lint"]),
       ],
-      reply: "1. Staging\n1. Unit",
+      reply: "1. Staging (Recommended)\n1. Unit (Recommended)",
       expected: { deploy: ["Staging (Recommended)"], checks: ["Unit (Recommended)"] },
     },
     {
@@ -140,13 +140,52 @@ describe.each([
       expected: { first: ["Yes"], second: ["No"] },
     },
     {
-      name: "reads labels beside a like header",
+      name: "asks again when both readings fit",
+      questions: [
+        question("deploy", "Deploy", ["Staging", "Unit, E2E"]),
+        multi("checks", "Checks", ["Staging", "Unit", "E2E"]),
+      ],
+      reply: "2. Unit, E2E\n1. Staging",
+      expected: { deploy: [], checks: [] },
+    },
+    {
+      name: "keeps options that look like labels",
+      questions: [
+        question("mode", "Mode", ["Question 1: Draft", "Draft"]),
+        question("status", "Status", ["Question 2: Final", "Final"]),
+      ],
+      reply: "Question 1: Draft\nQuestion 2: Final",
+      expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
+    },
+    {
+      name: "keeps headers that look like labels",
+      questions: [
+        question("first", "Question 2", ["Yes", "No"]),
+        question("second", "Question 1", ["Yes", "No"]),
+      ],
+      reply: "Question 1: Yes\nQuestion 2: No",
+      expected: { first: ["No"], second: ["Yes"] },
+    },
+    {
+      name: "leaves one header like a label alone",
       questions: [
         question("plan", "Question 2", ["Yes", "No"]),
         question("checks", "Checks", ["Yes", "No"]),
       ],
       reply: "Question 2: Yes\nQuestion 1: No",
-      expected: { plan: ["No"], checks: ["Yes"] },
+      expected: { plan: ["Yes"], checks: ["Question 1: No"] },
+    },
+    {
+      name: "keeps form answers as typed",
+      questions: decision.map((entry) => ({ ...entry, presentation: "form" as const })),
+      reply: "1. Deny\n2. Approved",
+      expected: { ruling: ["1. Deny"], authorization: ["2. Approved"] },
+    },
+    {
+      name: "keeps optional answers as typed",
+      questions: decision.map((entry) => ({ ...entry, allowEmpty: true })),
+      reply: "1. Deny\n2. Approved",
+      expected: { ruling: ["1. Deny"], authorization: ["2. Approved"] },
     },
     {
       name: "leaves mixed dotted and named lines alone",

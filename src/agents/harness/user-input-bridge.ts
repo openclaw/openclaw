@@ -288,11 +288,10 @@ function readUserInputAnswers(
     return { answers };
   }
 
-  const numbered = readNumberedReply(questions, inputText);
+  const numbered = readNumberedReply(questions, inputText, readAnswer);
   if (numbered) {
     questions.forEach((question, index) => {
-      const answer = numbered[index];
-      answers[question.id] = { answers: answer ? readAnswer(answer, question) : [] };
+      answers[question.id] = { answers: numbered[index] ?? [] };
     });
     return { answers };
   }
@@ -313,75 +312,75 @@ function readUserInputAnswers(
   return { answers };
 }
 
+const NUMBER_PREFIX = /^\s*(?:question \d+(?:[:.]|\s*$)|\d+\.\s)/i;
+
 function readNumberedReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
-): string[] | undefined {
+  readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
+): string[][] | undefined {
   const names = questions.flatMap(({ id, header, question }) => [id, header, question]);
   const labels = questions.flatMap(({ options }) => options?.map(({ label }) => label) ?? []);
   if (
-    names.some((name) => /^\s*\d+(?:\.\s|\s*$)/.test(name)) ||
-    labels.some((label) => /^\s*\d+\.\s/.test(label))
+    questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty) ||
+    names.some((name) => /^\s*\d+\s*$/.test(name)) ||
+    [...names, ...labels].some((text) => NUMBER_PREFIX.test(text))
   ) {
     return undefined;
   }
 
-  const lines: Array<{ labeled: boolean; target: number; text: string }> = [];
+  const lines: Array<{
+    labeled: boolean;
+    target: number;
+    question: AgentHarnessUserInputQuestion;
+    text: string;
+  }> = [];
   for (const line of inputText.split(/\r?\n/).filter((entry) => entry.trim())) {
     const match = line.trim().match(/^(?:question (\d+)[:.]\s*|(\d+)\.\s+)(.+)$/i);
     const target = Number(match?.[1] ?? match?.[2]) - 1;
-    if (!match?.[3] || !questions[target]) {
+    const question = questions[target];
+    if (!match?.[3] || !question) {
       return undefined;
     }
-    lines.push({ labeled: match[1] !== undefined, target, text: match[3] });
-  }
-  const headings = new Set(names.map((name) => name.toLowerCase()));
-  if (lines.every(({ labeled, target }) => labeled && headings.has(`question ${target + 1}`))) {
-    return undefined;
+    lines.push({ labeled: match[1] !== undefined, target, question, text: match[3] });
   }
 
-  const answers = questions.map(() => "");
-  const copiesOptions = lines.every(
-    ({ labeled, target, text }, position) =>
-      !labeled && hasOption(questions[position], text, target),
-  );
-  if (!copiesOptions) {
-    for (const { target, text } of lines) {
-      answers[target] = text;
+  const answers: string[][] = questions.map(() => []);
+  const copied = lines.map(({ labeled, target, text }, position) => {
+    const question = questions[position];
+    const option = question?.options?.[target];
+    if (labeled || !question || !option) {
+      return undefined;
+    }
+    const shown = `${option.label} - ${option.description ?? ""}`.toLowerCase();
+    const values = readAnswer(text.toLowerCase() === shown ? option.label : text, question);
+    return values.length === 1 && values[0] === (option.value ?? option.label) ? values : undefined;
+  });
+  if (copied.includes(undefined)) {
+    for (const { target, question, text } of lines) {
+      answers[target] = readAnswer(text, question);
     }
     return answers;
   }
-  const answersNumbers = lines.every(({ target, text }) => hasOption(questions[target], text));
-  lines.forEach(({ target }, position) => {
-    answers[position] = String(target + 1);
+  const answersNumbers = lines.every(({ question, text }) => {
+    const values = readAnswer(text, question);
+    return (
+      values.length > 0 &&
+      values.every((value) =>
+        question.options?.some((option) => (option.value ?? option.label) === value),
+      )
+    );
+  });
+  copied.forEach((values, position) => {
+    answers[position] = values ?? [];
   });
   for (const [position, { target }] of lines.entries()) {
     if (answersNumbers && target !== position) {
-      answers[position] = "";
-      answers[target] = "";
+      answers[position] = [];
+      answers[target] = [];
     }
   }
   return answers;
-}
-
-function hasOption(
-  question: AgentHarnessUserInputQuestion | undefined,
-  text: string,
-  index?: number,
-): boolean {
-  const options = question?.options?.filter(
-    (_, position) => index === undefined || position === index,
-  );
-  if (!question || !options) {
-    return false;
-  }
-  return (
-    matchRecommendedOption(text, { ...question, options }) !== undefined ||
-    options.some(
-      ({ label, description }) =>
-        `${label} - ${description ?? ""}`.toLowerCase() === text.toLowerCase(),
-    )
-  );
 }
 
 function normalizeAgentHarnessUserInputAnswers(
