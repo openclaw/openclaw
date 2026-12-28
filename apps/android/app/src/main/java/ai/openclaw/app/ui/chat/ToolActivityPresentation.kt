@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.dispatcherNames
 import ai.openclaw.app.i18n.nativeString
@@ -27,7 +29,15 @@ private fun normalizedToolName(tool: ChatToolActivity): String =
     ?: normalizedToolName(tool.name)
 
 internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
-  if (tool.activity?.commandBearing == true) return CompletedToolKind.Command
+  if (tool.activity?.commandBearing == true || (
+      tool.activity == null && !tool.activityPrepared && tool.arguments
+        ?.get("command")
+        .asJsonStringOrNull()
+        ?.isNotBlank() == true
+    )
+  ) {
+    return CompletedToolKind.Command
+  }
   val normalized = normalizedToolName(tool)
   return when (normalized) {
     "web_search" -> CompletedToolKind.Search
@@ -54,6 +64,50 @@ internal fun completedToolDisplayName(name: String): String =
     "cua_repl", "cua_repl.js" -> "Cua Repl.js"
     else -> readableToolName(name)
   }
+
+internal fun ChatPendingToolCall.isRunning(
+  tool: ChatToolActivity,
+  waitingForApproval: Boolean,
+) = !isComplete && !(waitingForApproval && summaryToolKind(tool) == CompletedToolKind.Command)
+
+internal fun toolActivitySummary(
+  item: ChatTimelineItem.ToolActivity,
+  waitingForApproval: Boolean = false,
+): String {
+  val summaryTools =
+    item.tools
+      .filterNot { it.activity.activity?.suppressChannelProgress == true }
+      .groupBy { it.identity }
+      .map { (identity, rows) ->
+        val live = item.liveTools[identity]
+        when (live?.activity?.status) {
+          "failed", "blocked", "skipped" -> rows.first()
+          else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
+        }
+      }
+  return completedToolGroupSummary(summaryTools) { tool ->
+    tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning(tool.activity, waitingForApproval) != false
+  }
+}
+
+internal fun hasToolActivityPresentation(
+  item: ChatTimelineItem.ToolActivity,
+  waitingForApproval: Boolean = false,
+  summary: String? = null,
+): Boolean =
+  summary?.isNotEmpty() == true ||
+    item.tools.any { entry ->
+      val tool = entry.activity
+      val kind = summaryToolKind(tool)
+      val rawActive = tool.activity == null && !tool.activityPrepared && kind != CompletedToolKind.Progress && item.liveTools[entry.identity]?.isRunning(tool, waitingForApproval) == true
+      rawActive ||
+        if (kind == CompletedToolKind.Progress) {
+          hasProgressReceipt(tool) ||
+            (tool.arguments == null && completedToolResultPresentation(tool).expandable)
+        } else {
+          completedToolResultPresentation(tool).expandable
+        }
+    } || (summary ?: toolActivitySummary(item, waitingForApproval)).isNotEmpty()
 
 internal fun completedToolGroupSummary(
   tools: List<ChatTimelineTool>,

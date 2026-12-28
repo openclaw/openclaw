@@ -660,12 +660,6 @@ class ChatCompletedWorkLayoutTest {
       }
       val liveMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
       assertTrue(liveMessages.any { it.activity != null })
-      drainWithMainLooper {
-        ReflectionHelpers
-          .getField<AndroidClientDatabases>(runtime, "clientDatabases")
-          .transcriptCache()
-          .saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, liveMessages)
-      }
       reloadCachedHistory()
       val cachedMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
       assertEquals(liveMessages.map { it.role to it.timestampMs }, cachedMessages.map { it.role to it.timestampMs })
@@ -704,6 +698,58 @@ class ChatCompletedWorkLayoutTest {
         assertions.checkSucceeds { composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not()) }
       }
       cachedGroup.performClick()
+    }
+    for ((kind, args, failed) in listOf(
+      Triple("clear", "{}", false),
+      Triple("note", """{"markdown":"Completed note retained."}""", false),
+      Triple("error", "{}", true),
+    )) {
+      val id = "finished-$kind"
+      val prompt = Json.parseToJsonElement("""{"role":"user","content":"Check the completed task.","timestamp":1783555001000,"__openclaw":{"id":"$id-user","runId":"$id"}}""").jsonObject
+      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start","runId":"$id"}}""").jsonObject
+      val result =
+        toolResult(
+          "$id-result",
+          "progress_card",
+          if (failed) {
+            "Finished validation failed."
+          } else if (kind == "clear") {
+            "Progress card cleared"
+          } else {
+            "Progress card updated"
+          },
+          failed,
+          toolCallId = id,
+          runId = id,
+        )
+      val answer = Json.parseToJsonElement("""{"role":"assistant","content":"Final answer retained.","phase":"final_answer","timestamp":1783555003000,"__openclaw":{"id":"$id-final","runId":"$id"}}""").jsonObject
+      val items = if (failed) """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"failed","commandBearing":false}]""" else "[]"
+      showToolResults(listOf(prompt, call, result, answer), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
+      val workedMatcher = hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()
+      val worked = composeRule.onNode(workedMatcher)
+      capture("$id-collapsed")
+      composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
+      if (kind == "clear") {
+        if (composeRule.onAllNodes(workedMatcher).fetchSemanticsNodes().isNotEmpty()) {
+          worked.performClick()
+          composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+          capture("$id-empty-expanded")
+          worked.performClick()
+        }
+        assertions.checkSucceeds { worked.assertDoesNotExist() }
+      } else {
+        worked.assertIsDisplayed().performClick()
+        val activity = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+        activity.performClick()
+        if (failed) {
+          composeRule.onNode(hasText(nativeString("Failed")) and hasClickAction()).performClick()
+          composeRule.onNodeWithText("Finished validation failed.").assertIsDisplayed()
+        } else {
+          composeRule.onNodeWithText(nativeString("Progress note updated")).assertIsDisplayed().assert(hasClickAction().not())
+        }
+        capture("$id-content")
+        composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
+      }
     }
   }
 
@@ -921,10 +967,6 @@ class ChatCompletedWorkLayoutTest {
       output.performClick()
       group.performClick()
       if (index >= 4) {
-        val messages = composeRule.runOnIdle { model.chatMessages.value.toList() }
-        drainWithMainLooper {
-          ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache().saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, messages)
-        }
         reloadCachedHistory()
         capture("result-only-delta-$index-offline")
         val cachedGroup = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
@@ -1087,10 +1129,6 @@ class ChatCompletedWorkLayoutTest {
       group.performClick()
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       if (index == 2) {
-        val messages = composeRule.runOnIdle { model.chatMessages.value.toList() }
-        drainWithMainLooper {
-          ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache().saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, messages)
-        }
         reloadCachedHistory()
         val cachedGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
         cachedGroup.performClick()
@@ -1509,15 +1547,36 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
     composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
     capture("command-bearing-output")
+    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
+    bearingGroup.performClick()
+    reloadCachedHistory()
+    val cachedBearing =
+      composeRule.runOnIdle {
+        model.chatMessages.value
+          .first()
+          .content
+          .single()
+          .toolActivity!!
+      }
+    assertEquals(JsonPrimitive("printf bearing-ready"), cachedBearing.arguments?.get("command"))
+    assertEquals(null, cachedBearing.activity)
+    assertTrue(!cachedBearing.activityPrepared)
+    val cachedBearingGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    capture("command-bearing-offline")
+    assertions.checkSucceeds { cachedBearingGroup.assert(hasText("Commands")) }
+    cachedBearingGroup.assert(hasText("Ran commands").not())
+    cachedBearingGroup.performClick()
+    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
+    composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
+    capture("command-bearing-offline-output")
   }
 
   private fun reloadCachedHistory() {
-    val expectedCalls =
-      composeRule.runOnIdle {
-        model.chatMessages.value
-          .flatMap { it.content }
-          .mapNotNull { it.toolActivity?.toolCallId }
-      }
+    val messages = composeRule.runOnIdle { model.chatMessages.value.toList() }
+    drainWithMainLooper {
+      ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache().saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, messages)
+    }
+    val expectedCalls = messages.flatMap { it.content }.mapNotNull { it.toolActivity?.toolCallId }
     val response = historyResponse
     historyResponse = null
     try {
@@ -1551,7 +1610,6 @@ class ChatCompletedWorkLayoutTest {
           .jsonPrimitive
           .content
       }
-    // No later answer: exercise the retained failure rows through the real timeline owner.
     historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + activity?.let { mapOf("activity" to it) }.orEmpty() + cursor?.let { mapOf("deltaCursor" to JsonPrimitive(it)) }.orEmpty()).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.

@@ -359,6 +359,29 @@ class ChatUnifiedToolActivityTest {
         assertEquals("output", tools.single().result)
       }
     }
+    val blocked = ChatAgentActivity("tool:read", "tool", "end", "Read project", toolCallId = "read", status = "blocked")
+    val quiet = result("read").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "progress_card", null, "Progress card cleared", false, JsonObject(emptyMap())))), activity = emptyList())
+    val prepared = prepareChatHistory(listOf(user.copy(runId = "run"), quiet, answer), "agent:main:dashboard:tools", "agent:main:main")
+    assertTrue(prepared.buildTimeline(0, emptyList(), null).items.none { it is ChatTimelineItem.WorkedSummary })
+    val promoted =
+      prepared
+        .buildTimeline(0, listOf(first.copy(name = "progress_card", activity = blocked, isComplete = true)), null)
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+    assertEquals(
+      "blocked",
+      promoted.tools
+        .single()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Progress card cleared",
+      promoted.tools
+        .single()
+        .activity.result,
+    )
   }
 
   @Test fun distinctCallIdentitiesKeepTheirRowsWhenDisplayKeysMatch() {

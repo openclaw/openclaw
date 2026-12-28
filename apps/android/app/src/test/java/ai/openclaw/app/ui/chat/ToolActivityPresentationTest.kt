@@ -97,8 +97,14 @@ class ToolActivityPresentationTest {
     assertEquals("Commands, Process", summary(listOf(cached, process.copy(activity = ChatAgentActivity("process", "tool", "end", "Process", status = "completed"), activityPrepared = true))))
     assertEquals("Process output retained.", completedToolResultPresentation(process).output)
     val bearingActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}""")
-    val bearing = tool("shell_command", result = "bearing-ready").copy(activity = bearingActivity, activityPrepared = true)
+    val bearing = tool("shell_command", buildJsonObject { put("command", "printf bearing-ready") }, result = "bearing-ready").copy(activity = bearingActivity, activityPrepared = true)
     assertEquals("Ran commands", summary(listOf(bearing)))
+    val restoredBearing = json.decodeFromString(ChatToolActivity.serializer(), Json.encodeToString(ChatToolActivity.serializer(), bearing))
+    assertEquals("Commands", summary(listOf(restoredBearing)))
+    assertEquals("", summary(listOf(restoredBearing.copy(activityPrepared = true))))
+    for (args in listOf("{}", """{"command":" \n\t"}""", """{"command":42}""", """{"cmd":"printf not-a-producer-command"}""")) {
+      assertEquals("", summary(listOf(restoredBearing.copy(arguments = json.parseToJsonElement(args) as JsonObject))))
+    }
     for (payload in listOf("""{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","commandBearing":false}""", """{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed"}""")) {
       assertEquals("Shell Command", summary(listOf(bearing.copy(activity = json.decodeFromString(ChatAgentActivity.serializer(), payload)))))
     }
