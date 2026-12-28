@@ -30,6 +30,11 @@ import { compileViteConfigConsumers } from "./knip-vite-consumers.mjs";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
 
+// The offline Android parser keeps these upstream modules reproducible, including their public exports.
+export const snoozeXmlExportExclusions = {
+  "apps/android/scripts/vendor/snooze-xml/{saxes,xml10,xml11,xmlns10}.cjs": ["exports"],
+};
+
 function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""): string {
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
 }
@@ -1249,6 +1254,7 @@ const config = {
   // Script exports are checked with every script as an entry and entry-export
   // reporting enabled. Suppress them only in this application-production scan.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
