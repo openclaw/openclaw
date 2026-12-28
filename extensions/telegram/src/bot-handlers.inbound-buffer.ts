@@ -9,6 +9,7 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
+import { hasInboundMedia } from "./bot-handlers.media.js";
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
@@ -216,12 +217,13 @@ export function createTelegramInboundBuffers({
     if (previous.debounceLane === "forward" && !mixed) {
       return true;
     }
-    return (
-      (previous.debounceLane === "forward" || !pending.some(isNearLimit)) &&
-      sentWithinTextWindow(previous.msg, msg.date) &&
-      followsTypedText(pending, msg, updateId) &&
-      fitsBatch(pending, msg)
-    );
+    const followsPrevious =
+      previous.debounceLane === "forward"
+        ? msg.date >= previous.msg.date &&
+          (msg.date - previous.msg.date) * 1_000 < FORWARD_BURST_QUIET_MS + 1_000 &&
+          updateId >= updateIdOf(previous)
+        : !pending.some(isNearLimit) && sentWithinTextWindow(previous.msg, msg.date);
+    return followsPrevious && followsTypedText(pending, msg, updateId) && fitsBatch(pending, msg);
   };
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
@@ -265,7 +267,7 @@ export function createTelegramInboundBuffers({
           : [];
       });
       const fromSender = ({ msg }: (typeof fromChat)[number]) =>
-        isRecord(msg.from) && msg.from.id === first.msg.from?.id;
+        [msg.from, msg.sender_chat, msg.chat].find(isRecord)?.id === first.msg.from?.id;
       if (!entries.some((entry) => entry.debounceLane === "default")) {
         return fromChat.some((item) => fromSender(item) && item.msg.forward_origin != null);
       }
@@ -277,6 +279,7 @@ export function createTelegramInboundBuffers({
       return (
         msg.forward_origin != null &&
         hasForwardContent(msg) &&
+        (first.msg.chat.type === "private" || !hasInboundMedia(msg)) &&
         canJoinForward(entries, msg, next.updateId)
       );
     },

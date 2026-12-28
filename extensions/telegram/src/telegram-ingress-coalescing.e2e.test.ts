@@ -1115,6 +1115,29 @@ describe("Telegram durable ingress coalescing", () => {
     expect(bodies[1]).toContain("Unrelated later");
   });
 
+  it("keeps a forward sent seconds later separate when the text window is long", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 8_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    const later = forwardedTextUpdate({ updateId: 1_433, messageId: 3, text: "Unrelated later" });
+    later.message.date += 7;
+    monitor.start();
+    await monitor.admit(textUpdate({ updateId: 1_431, messageId: 1, text: "Typed question" }));
+    await monitor.admit(
+      forwardedTextUpdate({ updateId: 1_432, messageId: 2, text: "Forwarded note" }),
+    );
+    await monitor.admit(later);
+    await vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), { timeout: 15_000 });
+    await monitor.waitForDeferredClaims();
+    const bodies = downstreamTurns.mock.calls.map(([turn]) => turn.Body);
+    expect(bodies[0]).toContain("Forwarded note");
+    expect(bodies[0]).not.toContain("Unrelated later");
+    expect(bodies[1]).toContain("Unrelated later");
+  });
+
   it("keeps another sender's album behind typed text that waits with a forward", async () => {
     const { monitor } = await createMonitor({
       config: {
