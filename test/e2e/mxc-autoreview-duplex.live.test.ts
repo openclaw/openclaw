@@ -238,7 +238,10 @@ async function logCaptureRoots(stage: string) {
   const { counts, pairs } = await inspectFixtureCaptureRoots(state.root);
   expect(counts.capped).toBe(false);
   const claims = describeFixtureClaimHistory(pairs, witnessedJournals, claimObserver, caseCache);
-  console.info("[mxc-autoreview] capture generations", JSON.stringify({ stage, ...counts, claims }));
+  console.info(
+    "[mxc-autoreview] capture generations",
+    JSON.stringify({ stage, ...counts, claims }),
+  );
 }
 
 function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
