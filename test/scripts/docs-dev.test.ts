@@ -125,6 +125,8 @@ it("serves the publisher's routes and assets over loopback", async () => {
       expect(await linked.text()).toBe("<p>Linked page</p>");
     }
     expect((await fetch(`${base}/missing`)).status).toBe(404);
+    expect((await fetch(`${base}/%FF`)).status).toBe(400);
+    expect((await fetch(`${base}/%00`)).status).toBe(400);
     expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
   } finally {
     await new Promise<void>((resolve, reject) => {

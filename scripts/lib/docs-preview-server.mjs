@@ -134,18 +134,18 @@ export async function createDocsPreviewServer(directory) {
     }
   }
   return createServer((request, response) => {
-    serve(request, response).catch((error) => {
+    serve(request, response).catch((/** @type {unknown} */ error) => {
       if (response.destroyed || response.headersSent) {
         return;
       }
+      const code =
+        error instanceof Error && "code" in error && typeof error.code === "string"
+          ? error.code
+          : "";
       const malformed =
-        error instanceof URIError ||
-        error.code === "ERR_INVALID_URL" ||
-        error.code === "ERR_INVALID_ARG_VALUE";
+        error instanceof URIError || code === "ERR_INVALID_URL" || code === "ERR_INVALID_ARG_VALUE";
       response
-        .writeHead(
-          malformed ? 400 : ["ENOENT", "ENOTDIR", "EACCES"].includes(error.code) ? 404 : 500,
-        )
+        .writeHead(malformed ? 400 : ["ENOENT", "ENOTDIR", "EACCES"].includes(code) ? 404 : 500)
         .end();
     });
   });
