@@ -25,6 +25,7 @@ import type {
 } from "./backend.types.js";
 import {
   isMirrorPublishedPath,
+  statMirrorWorkspaceRoot,
   listMirrorAdmittedDirectory,
   mirrorExcludedNames,
   mirrorPublicationExcludes,
@@ -608,7 +609,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           "/",
         ),
       });
-    // Agent uploads last at equal guest roots, but host filesystem operations belong to the primary workspace.
     const primary = plan.workspaces.find((root) => root.owner === "workspace");
     const orderedRoots: MirrorPublicationRoot[] = plan.workspaces
       .filter(
@@ -812,7 +812,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<boolean> {
     const relative = path.relative(rootDir, directoryPath);
     if (relative === "") {
-      return (await lstatIfExists(rootDir, "ENOENT"))?.isDirectory() === true;
+      return (await statMirrorWorkspaceRoot(rootDir))?.isDirectory() === true;
     }
     const segments = relative.split(path.sep).filter(Boolean);
     let currentPath = rootDir;
@@ -1182,7 +1182,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
     let stats: Awaited<ReturnType<typeof lstatIfExists>>;
     try {
-      stats = await lstatIfExists(target.hostPath, "ENOENT");
+      stats =
+        target.hostPath === target.mountHostRoot
+          ? await statMirrorWorkspaceRoot(target.mountHostRoot)
+          : await lstatIfExists(target.hostPath, "ENOENT");
     } catch (error) {
       if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
         return null;

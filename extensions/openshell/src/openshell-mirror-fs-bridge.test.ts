@@ -413,6 +413,49 @@ it("includes and traverses publication-created nested mirror directories", async
   ).resolves.toEqual([{ name: "agent.txt", isDirectory: false, isFile: true }]);
 });
 
+it.runIf(process.platform !== "win32")(
+  "copies files and directories through an aliased mirror workspace but not child links",
+  async () => {
+    await seedLocal("notes/today.txt", "today");
+    const alias = path.join(path.dirname(workspaceDir), "workspace-alias");
+    await fs.symlink(workspaceDir, alias);
+    await fs.symlink("today.txt", local("notes/link.txt"));
+    bridge = createBridge({ workspaceDir: alias, agentWorkspaceDir: alias, workspaceAccess: "rw" });
+    const admit = async (filePath: string, recursive: boolean) => {
+      const paths = await bridge.copySourceAdmission.resolvePolicyPaths({ filePath, recursive });
+      return { filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths };
+    };
+    const root = await admit("/sandbox", true);
+    await expect(bridge.statCopySource({ filePath: root.filePath })).resolves.toMatchObject({
+      type: "directory",
+    });
+    await expect(bridge.copySourceAdmission.readDirectory(root)).resolves.toContainEqual({
+      name: "notes",
+      isDirectory: true,
+      isFile: false,
+    });
+    const copy = async (source: string, dest: string) => {
+      const request = await admit(source, false);
+      await expect(bridge.statCopySource({ filePath: source })).resolves.toMatchObject({
+        type: "file",
+      });
+      await bridge.writeFile({ filePath: dest, data: await bridge.readFile(request), mkdir: true });
+    };
+    await copy("/sandbox/notes/today.txt", "/sandbox/direct.txt");
+    const dir = await admit("/sandbox/notes", true);
+    const entries = await bridge.copySourceAdmission.readDirectory(dir);
+    expect(entries).toEqual([{ name: "today.txt", isDirectory: false, isFile: true }]);
+    for (const entry of entries) {
+      await copy(dir.filePath + "/" + entry.name, "/sandbox/backup/" + entry.name);
+    }
+    await expect(fs.readFile(local("direct.txt"), "utf8")).resolves.toBe("today");
+    await expect(fs.readFile(local("backup/today.txt"), "utf8")).resolves.toBe("today");
+    await expect(
+      bridge.statCopySource({ filePath: "/sandbox/notes/link.txt" }),
+    ).resolves.toBeNull();
+  },
+);
+
 it("uses the primary host owner for equal-root mirror copies", async () => {
   backend.remoteAgentWorkspaceDir = "/sandbox";
   bridge = createBridge({

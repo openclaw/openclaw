@@ -10,7 +10,11 @@ export type DirectoryEntry = {
 
 export function parseDirectoryEntries(
   text: string,
-  options: { includeFileKind?: boolean; rejectLossyNames?: boolean } = {},
+  options: {
+    includeFileKind?: boolean;
+    rejectLossyNames?: boolean;
+    requestedDirectory?: string;
+  } = {},
 ): DirectoryEntry[] {
   const rawEntries: unknown = JSON.parse(text);
   if (!Array.isArray(rawEntries)) {
@@ -27,7 +31,7 @@ export function parseDirectoryEntries(
       Buffer.from(record.name, "utf8").toString("utf8") !== record.name
     ) {
       throw new Error(
-        "Invalid sandbox directory entry name: entry name cannot be represented losslessly as UTF-8.",
+        `Cannot copy sandbox directory ${options.requestedDirectory ?? "(requested source)"}: entry name cannot be represented losslessly as UTF-8. Choose another source or ask the operator to rename the entry.`,
       );
     }
     const parsed: DirectoryEntry = {

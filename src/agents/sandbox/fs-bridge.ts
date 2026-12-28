@@ -209,7 +209,10 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       if (listingResult.code !== 0) {
         throw new Error(admittedDirectoryListingErrorMessage(listingResult.code, params.filePath));
       }
-      const entries = parseAdmittedDirectoryOutput(listingResult.stdout.toString("utf8"));
+      const entries = parseAdmittedDirectoryOutput(
+        listingResult.stdout.toString("utf8"),
+        params.filePath,
+      );
       const visibleEntries = omitOpenClawIdKeys(canonicalHostPath, entries);
       if (visibleEntries.length !== entries.length) {
         throw new Error(

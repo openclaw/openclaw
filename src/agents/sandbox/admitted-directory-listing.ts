@@ -115,14 +115,19 @@ except OSError as error:
     raise
 `;
 
-export function parseAdmittedDirectoryOutput(stdout: string): AdmittedDirectoryEntry[] {
-  return parseDirectoryEntries(stdout, { includeFileKind: true, rejectLossyNames: true }).map(
-    (entry) => ({
-      name: entry.name,
-      isDirectory: entry.isDirectory,
-      isFile: entry.isFile ?? !entry.isDirectory,
-    }),
-  );
+export function parseAdmittedDirectoryOutput(
+  stdout: string,
+  requestedDirectory: string,
+): AdmittedDirectoryEntry[] {
+  return parseDirectoryEntries(stdout, {
+    includeFileKind: true,
+    rejectLossyNames: true,
+    requestedDirectory,
+  }).map((entry) => ({
+    name: entry.name,
+    isDirectory: entry.isDirectory,
+    isFile: entry.isFile ?? !entry.isDirectory,
+  }));
 }
 
 export function admittedDirectoryListingErrorMessage(code: number, sourcePath: string): string {

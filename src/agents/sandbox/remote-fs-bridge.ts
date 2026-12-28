@@ -630,8 +630,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return parseAdmittedDirectoryOutput(
       decodeRemoteUtf8Strict(
         result.stdout,
-        `Sandbox directory listing contains a name that is not valid UTF-8: ${displayPath}`,
+        `Sandbox directory listing contains a name that is not valid UTF-8: ${displayPath}. Choose another source or ask the operator to rename the entry.`,
       ),
+      displayPath,
     );
   }
 

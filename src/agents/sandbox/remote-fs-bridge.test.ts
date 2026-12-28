@@ -657,7 +657,9 @@ describe("remote sandbox fs bridge", () => {
           filePath: "listing",
           expectedPolicyPath: path.join(fixture.workspaceDir, "listing"),
         }),
-      ).rejects.toThrow("cannot be represented losslessly as UTF-8");
+      ).rejects.toThrow(
+        /^Cannot copy sandbox directory listing: entry name cannot be represented losslessly as UTF-8\. Choose another source or ask the operator to rename the entry\.$/,
+      );
     },
   );
 

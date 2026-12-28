@@ -303,6 +303,17 @@ async function mirrorStoredRelativeDir(hostRoot: string, relativeDir: string): P
   return actualParts.join("/");
 }
 
+export async function statMirrorWorkspaceRoot(root: string): Promise<Stats | undefined> {
+  try {
+    return await fs.stat(root);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export async function isMirrorPublishedPath(params: {
   hostRoot: string;
   hostPath: string;
@@ -312,8 +323,8 @@ export async function isMirrorPublishedPath(params: {
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return false;
   }
-  const rootStats = await lstatIfExists(params.hostRoot, "ENOENT");
-  if (!rootStats || !rootStats.isDirectory() || rootStats.isSymbolicLink()) {
+  const rootStats = await statMirrorWorkspaceRoot(params.hostRoot);
+  if (!rootStats?.isDirectory()) {
     return false;
   }
   if (await isOwnedMirrorStage(params.hostRoot)) {
