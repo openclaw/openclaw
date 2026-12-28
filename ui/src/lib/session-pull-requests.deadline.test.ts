@@ -57,6 +57,53 @@ afterEach(async () => {
 });
 
 describe("pull request subscription acknowledgment lifetime", () => {
+  it.each(["acknowledgment", "timeout"] as const)(
+    "sends only the latest sidebar rows after %s",
+    async (outcome) => {
+      const sidebar = {};
+      store.watch(owner, [key], { foreground: true });
+      const rows: string[] = [];
+      for (let i = 1; i <= 5; i++) {
+        rows.push(`agent:main:row-${i}`);
+        store.watch(sidebar, rows, { passive: true });
+        await flushSync();
+      }
+      expect(harness.request).toHaveBeenCalledOnce();
+      expect(retired).toEqual([]);
+      if (outcome === "acknowledgment") {
+        acknowledge(0);
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(retired).toEqual(["CLIENT_TIMEOUT"]);
+      }
+      expect(params(1)).toEqual({ sessionKeys: [key], passiveSessionKeys: rows });
+      acknowledge(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(harness.request).toHaveBeenCalledTimes(2);
+      store.unwatch(sidebar);
+    },
+  );
+
+  it("sends a requested refresh immediately with the latest sidebar rows", async () => {
+    const sidebar = {};
+    const row = "agent:main:background";
+    store.watch(owner, [key], { foreground: true });
+    await flushSync();
+    store.watch(sidebar, [row], { passive: true });
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledOnce();
+    store.refresh(key);
+    await flushSync();
+    expect(retired).toEqual(["CLIENT_ABORTED"]);
+    expect(params(1)).toEqual({
+      sessionKeys: [key],
+      passiveSessionKeys: [row],
+      refreshSessionKeys: [key],
+    });
+    store.unwatch(sidebar);
+  });
+
   it("retains refresh and unsubscribe intent while the connected gateway omits the capability", async () => {
     await startRefresh();
     expect(params(1)).toEqual({ sessionKeys: [key], refreshSessionKeys: [key] });
