@@ -120,6 +120,33 @@ function pruneTerminalReceipts(
   }
 }
 
+export function countFailedCronRunReceiptsSinceInDatabase(params: {
+  database: EngineConnection;
+  storeKey: string;
+  jobId: string;
+  sinceMs: number;
+  excludeReceiptId?: string;
+}): number | undefined {
+  let select = query(params.database)
+    .selectFrom("cron_run_receipts")
+    .select(["status", "started_at_ms"])
+    .where("store_key", "=", params.storeKey)
+    .where("job_id", "=", params.jobId)
+    .where("status", "!=", "running");
+  if (params.excludeReceiptId !== undefined) {
+    select = select.where("receipt_id", "!=", params.excludeReceiptId);
+  }
+  const rows = executeSqliteQuerySync(params.database, select).rows;
+  if (
+    rows.length >= CRON_RUN_RECEIPT_TERMINAL_RETENTION - 1 &&
+    rows.every((row) => Number(row.started_at_ms) >= params.sinceMs)
+  ) {
+    return undefined;
+  }
+  return rows.filter((row) => row.status === "error" && Number(row.started_at_ms) >= params.sinceMs)
+    .length;
+}
+
 export function claimCronRunReceiptInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptHandle;

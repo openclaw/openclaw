@@ -27,17 +27,16 @@ import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
 import type { CronJob } from "../types.js";
-import {
-  countFailedCronRunsStartedSinceInDatabase,
-  recordCronRunInDatabase,
-  recordSettledCronUsageInDatabase,
-} from "./run-history.kernel.js";
+import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
 } from "./run-receipt-delivery.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
-import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
+import {
+  countFailedCronRunReceiptsSinceInDatabase,
+  finishCronRunReceiptInDatabase,
+} from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
@@ -49,8 +48,10 @@ import type {
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
 
 function countOneShotFailedAttempts(
-  db: Parameters<typeof countFailedCronRunsStartedSinceInDatabase>[0],
+  database: Parameters<typeof countFailedCronRunReceiptsSinceInDatabase>[0]["database"],
+  storeKey: string,
   job: CronJob,
+  receiptId: string | undefined,
 ): number | undefined {
   if (job.schedule.kind !== "at") {
     return undefined;
@@ -58,7 +59,13 @@ function countOneShotFailedAttempts(
   const scheduledAtMs = parseAbsoluteTimeMs(job.schedule.at);
   return scheduledAtMs === null
     ? undefined
-    : countFailedCronRunsStartedSinceInDatabase(db, job.id, scheduledAtMs);
+    : countFailedCronRunReceiptsSinceInDatabase({
+        database,
+        storeKey,
+        jobId: job.id,
+        sinceMs: scheduledAtMs,
+        excludeReceiptId: receiptId,
+      });
 }
 
 export function finalizeCronRunsInWorker(
@@ -398,7 +405,12 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
-                oneShotFailedAttempts: countOneShotFailedAttempts(db, job),
+                oneShotFailedAttempts: countOneShotFailedAttempts(
+                  db,
+                  input.storeKey,
+                  job,
+                  receipt?.receiptId,
+                ),
                 triggeredCronRetryAfterMs,
               },
             );
