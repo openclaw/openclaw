@@ -4,7 +4,10 @@ import {
   createDeferred,
   nextEventLoopTurn,
 } from "../../../../test/helpers/promise.js";
-import { clearRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import { resetAgentEventsForTest } from "../../../infra/agent-events.js";
 import {
   getCommandLaneSnapshot,
@@ -89,7 +92,10 @@ function run(
       prompt: "test",
       timeoutMs: 10_000,
     },
-    { globalLane: resolveGlobalLane(lane, { sessionId, sessionKey, spawnedBy }) },
+    {
+      globalLane: resolveGlobalLane(lane, { sessionId, sessionKey, spawnedBy }),
+      configureRuntime: false,
+    },
   );
   return controller.enqueueGlobal(
     async () => {
@@ -108,6 +114,7 @@ function execution(actor: Turn) {
 }
 
 beforeEach(() => {
+  setRuntimeConfigSnapshot({});
   resetAgentEventsForTest();
   resetCommandQueueStateForTest();
   setCommandLaneConcurrency(CommandLane.Subagent, 2);
@@ -333,33 +340,44 @@ it("covers pre-registration dispatch, closes failed launches and rejects stale c
   );
 });
 
-it("queues a direct local CLI candidate behind an embedded descendant", async () => {
-  const root = turn("root"),
-    a = spawn(root, "a", 1),
-    b = spawn(root, "b", 1, true);
-  const gate = createDeferred(),
-    entered = createDeferred();
-  const first = run(a, 1, async () => {
-    entered.resolve();
-    await gate.promise;
-  });
-  await awaitGateBeforeSettlement(entered.promise, first, "embedded turn did not start");
-  let starts = 0;
-  const cli = withLocalSessionPlacementTurnSettlement(
-    { runId: b.runId, sessionId: b.sessionId, sessionKey: b.sessionKey, agentId: "main" },
-    async () => {
-      starts++;
-      return { meta: { durationMs: 1 } };
-    },
-    { preparedRunAdmission: b.preparedRunAdmission, isFinalFallbackAttempt: true },
-  );
-  try {
-    await nextEventLoopTurn();
-    expect(starts).toBe(0);
-    expect(getCommandLaneSnapshot("subagent:" + root.sessionKey).queuedCount).toBe(1);
-  } finally {
-    gate.resolve();
-    await Promise.all([first, cli]);
-  }
-  expect(starts).toBe(1);
-});
+it.each([undefined, 1])(
+  "admits a direct CLI candidate alongside embedded work only with spare capacity (limit: %s)",
+  async (cap) => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { subagents: { maxConcurrentPerTask: cap } } },
+    });
+    const root = turn("root"),
+      a = spawn(root, "a", cap),
+      b = spawn(root, "b", cap, true);
+    const gate = createDeferred(),
+      entered = createDeferred();
+    const first = run(a, cap, async () => {
+      entered.resolve();
+      await gate.promise;
+    });
+    await awaitGateBeforeSettlement(entered.promise, first, "embedded turn did not start");
+    let starts = 0;
+    const cli = withLocalSessionPlacementTurnSettlement(
+      { runId: b.runId, sessionId: b.sessionId, sessionKey: b.sessionKey, agentId: "main" },
+      async () => {
+        starts++;
+        return { meta: { durationMs: 1 } };
+      },
+      { preparedRunAdmission: b.preparedRunAdmission, isFinalFallbackAttempt: true },
+    );
+    try {
+      if (cap === undefined) {
+        await cli;
+        expect(starts).toBe(1);
+      } else {
+        await nextEventLoopTurn();
+        expect(starts).toBe(0);
+        expect(getCommandLaneSnapshot("subagent:" + root.sessionKey).queuedCount).toBe(1);
+      }
+    } finally {
+      gate.resolve();
+      await Promise.all([first, cli]);
+    }
+    expect(starts).toBe(1);
+  },
+);
