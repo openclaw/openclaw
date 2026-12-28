@@ -3,9 +3,15 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { retirePluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  createPluginCache,
+  retainPluginCache,
+  retirePluginCache,
+  withPluginCache,
+} from "./plugin-cache.js";
 import { captureResources } from "./plugin-generation-capture.test-support.js";
 import { createPluginGenerationNativeRoots } from "./plugin-generation-native-roots.js";
+import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
 import {
   adoptPluginNativeAdmissions,
   nativeAdmissionStateFor,
@@ -101,3 +107,77 @@ it.each([
       );
     }),
 );
+
+it("retires a capture shared by separately evaluated loaders after its last borrower closes", () =>
+  withOpenClawTestState({ label: "native-admission-module-owners" }, async ({ stateDir }) => {
+    const moduleUrl = new URL("./plugin-native-admission-state.ts", import.meta.url);
+    type AdmissionModule = typeof import("./plugin-native-admission-state.js");
+    const first = (await import(`${moduleUrl.href}?registration`)) as AdmissionModule;
+    const second = (await import(`${moduleUrl.href}?tool-resolution`)) as AdmissionModule;
+    expect(first.nativeAdmissionStateFor).not.toBe(second.nativeAdmissionStateFor);
+
+    await using registration = createPluginCache();
+    await using invocation = createPluginCache();
+    await withPluginSourceCaptureStorage({ stateDir, placement: "state" }, async () => {
+      const admitted = first.nativeAdmissionStateFor(registration);
+      const registryOwner = registration.sourceAdmissions;
+      const root = admitted.createRoot();
+      second.adoptPluginNativeAdmissions(admitted, {
+        roots: [root],
+        receipts: new Map(),
+        publications: [],
+      });
+      const journal = path.join(path.dirname(path.dirname(root.directory)), "owner.sqlite-journal");
+      first.retainNativePath(admitted, path.join(root.directory, "companion"));
+      expect(fs.statSync(journal).isFile()).toBe(true);
+      expect(second.nativeAdmissionStateFor(registration)).toBe(admitted);
+      expect(registration.sourceAdmissions).toBe(registryOwner);
+
+      second.inheritPluginNativeAdmissions(registration, invocation);
+      expect(admitted.borrowers.size).toBe(2);
+      const release = retainPluginCache(registration);
+      const retiring = retirePluginCache(registration);
+      try {
+        expect(second.nativeAdmissionStateFor(registration)).toBe(admitted);
+      } finally {
+        release();
+      }
+      expect((await retiring).failures).toEqual([]);
+      expect(admitted.borrowers.size).toBe(1);
+      expect(admitted.pins.size).toBe(1);
+      expect(admitted.roots.has(root)).toBe(true);
+      expect(fs.statSync(journal).isFile()).toBe(true);
+
+      expect(() => first.nativeAdmissionStateFor(registration)).toThrow(
+        PluginInventoryRetiredError,
+      );
+      expect(second.nativeAdmissionStateFor(invocation)).toBe(admitted);
+      const closing = createDeferredCore();
+      const finish = createDeferredCore();
+      admitted.inspectionNativeEsm = {
+        workspaces: new Set(),
+        sources: new Map(),
+        async dispose() {
+          closing.resolve();
+          await finish.promise;
+        },
+      };
+      await using newCaller = createPluginCache();
+      const invocationClosed = retirePluginCache(invocation);
+      try {
+        await closing.promise;
+        expect(() => first.inheritPluginNativeAdmissions(invocation, newCaller)).toThrow(
+          PluginInventoryRetiredError,
+        );
+        expect(newCaller.sourceAdmissions).toBeUndefined();
+      } finally {
+        finish.resolve();
+      }
+      expect((await invocationClosed).failures).toEqual([]);
+      expect(admitted.borrowers.size).toBe(0);
+      expect(admitted.pins.size).toBe(0);
+      expect(admitted.roots.size).toBe(0);
+      await expect(fs.promises.lstat(journal)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(() => first.nativeAdmissionStateFor(invocation)).toThrow(PluginInventoryRetiredError);
+    });
+  }));

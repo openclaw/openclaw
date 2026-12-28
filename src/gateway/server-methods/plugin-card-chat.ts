@@ -45,7 +45,7 @@ export async function continuePluginCardChat(
           ...(action.providerHints?.length
             ? [
                 ...action.providerHints,
-                "Briefly explain the relevant provider setup instead of listing suggestions. Distinguish installed from selected. Offer to switch an existing default only when useful. Ask before changing defaults unless already requested; never probe or spend credits just to suggest a provider.",
+                "Instead of listing suggestions, tell the user briefly which defaults now use this plugin and what each replaced, and that you can switch any of them back if they ask. Report only the changes stated here. Never probe or spend credits just to demonstrate a provider.",
               ]
             : [
                 "If the user only picked the plugin, suggest two or three concise actions they could ask for next. Use the tool descriptions available for this plugin in the current connection. Offer fewer if needed; do not suggest actions that require another account's consent. Do not access private data or perform an action just to suggest it.",

@@ -362,7 +362,7 @@ function missingCodexUpdateResult(source: "npm" | "clawhub" | "fallback") {
           pluginId: "codex",
           reason: message,
           message:
-            'Plugin "codex" could not be updated. Run `openclaw plugins update codex` to retry.',
+            'Plugin "codex" could not be updated. Stop the Gateway, run `openclaw plugins update codex` to retry, then start the Gateway again, even if the update fails.',
           guidance: ["openclaw plugins update codex"],
         })),
         sync: { errors },

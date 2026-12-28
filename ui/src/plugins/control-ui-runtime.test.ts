@@ -471,6 +471,32 @@ it.each(["absent", "withdrawn", "failed"])(
   },
 );
 
+it("admits file preview renderers only for the current activation and valid extensions", async () => {
+  const runtime = runtimeForRequest(async () =>
+    catalog([{ ...pluginDescriptor(), uiCapabilities: ["inline"] }]),
+  );
+  const renderer = { id: "model", extensions: ["KICAD_PCB", "stp"], mount: () => () => {} };
+  let register: NonNullable<
+    ReturnType<typeof createControlUiPluginHost>["ui"]["registerFilePreviewRenderer"]
+  >;
+  initializeWith((host) => {
+    register = host.ui.registerFilePreviewRenderer!;
+    for (const extensions of [[], [".stp"], ["*"], ["a/b"]]) {
+      expect(() => register({ ...renderer, extensions })).toThrow("extensions");
+    }
+    register(renderer);
+    expect(() => register(renderer)).toThrow("duplicate");
+  });
+  runtime.start();
+  await runtime.refresh();
+  const [entry] = runtime.registrations("filePreviewRenderers");
+  expect(entry?.value.extensions).toEqual(["kicad_pcb", "stp"]);
+  expect(runtime.errors).toEqual([]);
+  runtime.dispose();
+  expect(entry?.signal.aborted).toBe(true);
+  expect(() => register!(renderer)).toThrow("activation has ended");
+});
+
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
   let inlineViews = [first, { ...first, version: 2 }];

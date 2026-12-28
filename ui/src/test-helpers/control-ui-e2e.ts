@@ -2014,7 +2014,10 @@ function installControlUiMockGateway(
       super();
       this.url = String(url);
       this.record = { url: this.url, socket: this };
-      MockWebSocket.latest = this;
+      const { latest } = MockWebSocket;
+      if (latest?.readyState !== MockWebSocket.OPEN || latest.url !== this.url) {
+        MockWebSocket.latest = this;
+      }
       sockets.push(this.record);
       window.setTimeout(() => {
         this.openConnection();
@@ -2078,6 +2081,9 @@ function installControlUiMockGateway(
         return;
       }
       requests.push({ id, method, params: frame.params });
+      if (method === "connect") {
+        MockWebSocket.latest = this;
+      }
       const preferenceScope = this.preferenceScope;
       const respond = (response: unknown, deferred = false) => {
         const payload = commitFixtureResponse(

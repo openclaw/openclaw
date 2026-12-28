@@ -1,8 +1,11 @@
 import fs from "node:fs";
+import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-migration.js";
+import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import * as emptySourceRecovery from "../infra/deferred-plugin-session-empty.js";
 import type { DeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -10,8 +13,13 @@ import { readSessionSqliteMigrationManifest } from "../infra/session-sqlite-migr
 import * as migrationReaders from "../infra/session-sqlite-migration-readers.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
 import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
+import { MANIFEST_RESTORE_SOURCE } from "../update/rollback-source.js";
+import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import * as transcriptArchives from "./doctor-session-sqlite-archive.js";
 import { withRetainedSource, expectIssue } from "./doctor-session-sqlite.fixtures.test-support.js";
 import { runDoctorSessionSqlite, type DoctorSessionSqliteReport } from "./doctor-session-sqlite.js";
@@ -68,6 +76,91 @@ function receipt(env: NodeJS.ProcessEnv) {
 
 const withReceipt = (run: Parameters<typeof withRetainedSource>[0]) =>
   withRetainedSource(run, "default", "brave");
+
+it.each(["rolled-back", "retried", "committed", "deferred-plugin"] as const)(
+  "keeps chats through a %s trial",
+  (phase) =>
+    withReceipt(async (fixture) => {
+      const { state, cfg, originals, scope, storePath, assertReady, readEvents } = fixture;
+      const { env } = state;
+      if (phase !== "deferred-plugin") {
+        await recordDeferredPluginMigrations({ env, pending: [], resolvedPluginIds: ["brave"] });
+      }
+      const prefix = resolvePrefix(env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const trial = await createTrialPending(
+        { runId: "session-import", target, previous: state.stateDir, version: "synthetic" },
+        prefix,
+      );
+      await writeTrial({ ...trial, phase: "trial" }, prefix);
+      await startGateway(env, cfg);
+      assertReady();
+      const events = readEvents("legacy-kept");
+      expect(events).toHaveLength(2);
+      for (const [file, bytes] of originals) {
+        expectFiles(bytes, file);
+      }
+
+      const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, scope).path;
+      const key = "agent:main:kept";
+      if (phase !== "committed") {
+        await closeOpenClawAgentDatabasesAsync();
+        closeOpenClawAgentDatabasesForTest();
+        runInNewContext(
+          `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+          { fs, path, trial, linked: path.resolve },
+        );
+        expectMissing(sqlitePath);
+      }
+      await writeTrial({ ...trial, phase: phase === "committed" ? phase : "rolled-back" }, prefix);
+      if (phase === "retried") {
+        const retryTarget = path.join(prefix, "releases", "retry", "openclaw");
+        fs.mkdirSync(retryTarget, { recursive: true });
+        const retry = await createTrialPending(
+          {
+            runId: "session-import-retry",
+            target: retryTarget,
+            previous: state.stateDir,
+            version: "synthetic",
+          },
+          prefix,
+        );
+        await writeTrial({ ...retry, phase: "trial" }, prefix);
+        await startGateway(env, cfg);
+        assertReady();
+        expect(readEvents("legacy-kept")).toEqual(events);
+        for (const [file, bytes] of originals) {
+          expectFiles(bytes, file);
+        }
+        await writeTrial({ ...retry, phase: "committed" }, prefix);
+      }
+      if (phase === "committed") {
+        await fixture.writeEntry(key, { label: "Renamed after updating" });
+        expect(fixture.readEntry(key)?.entry.label).toBe("Renamed after updating");
+        await closeOpenClawAgentDatabasesAsync();
+        closeOpenClawAgentDatabasesForTest();
+        fs.copyFileSync(sqlitePath, `${sqlitePath}.copy`);
+        fs.renameSync(`${sqlitePath}.copy`, sqlitePath);
+      }
+      if (phase === "deferred-plugin") {
+        const recovered = await fixture.run();
+        expect(fixture.readReceipt(recovered.targets[0]!)).toMatchObject({ pluginIds: ["brave"] });
+        expect(readEvents("legacy-kept")).toEqual(events);
+        for (const [file, bytes] of originals) {
+          expectFiles(bytes, file);
+        }
+        await recordDeferredPluginMigrations({ env, pending: [], resolvedPluginIds: ["brave"] });
+      }
+      await startGateway(env, cfg);
+      assertReady();
+      expectMissing(storePath);
+      expect(readEvents("legacy-kept")).toEqual(events);
+      if (phase === "committed") {
+        expect(fixture.readEntry(key)?.entry.label).toBe("Renamed after updating");
+      }
+    }),
+);
 
 it.each(["current", "legacy"] as const)(
   "keeps a %s receipt valid after repeated device-number changes",

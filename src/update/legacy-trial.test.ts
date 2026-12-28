@@ -1,9 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { postgresPoolState } from "../infra/postgres-sync/pool-state.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
+import * as interruptionWorker from "../infra/update-run-interruption-worker.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -39,6 +44,7 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const dir of directories.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -77,22 +83,34 @@ async function fixture(nestedSlot = false) {
 }
 
 it.skipIf(process.platform === "win32").each([false, true])(
-  "attaches the installer wrapper after legacy readiness without a resident run or outcome (nested slot: %s)",
+  "attaches only the owning installation’s wrapper at legacy readiness across profiles (nested slot: %s)",
   async (nestedSlot) => {
     const f = await fixture(nestedSlot);
     const prefix = resolvePrefix();
     const home = path.dirname(prefix);
     const checkout = path.join(home, "checkout");
-    const bin = path.join(home, ".local", "bin");
-    const wrapper = path.join(bin, "openclaw");
-    await fs.mkdir(bin, { recursive: true });
-    await fs.writeFile(
-      wrapper,
-      `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`,
-      { mode: 0o755 },
+    const other = path.join(home, "other");
+    const otherBin = path.join(other, "bin");
+    const installWrapper = async (bin: string, entry: string) => {
+      await fs.mkdir(bin, { recursive: true });
+      const file = path.join(bin, "openclaw");
+      const contents = `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(entry)} "$@"\n`;
+      await fs.writeFile(file, contents, { mode: 0o755 });
+      return { file, contents };
+    };
+    const wrapper = await installWrapper(
+      path.join(home, ".local", "bin"),
+      path.join(checkout, "dist", "entry.js"),
     );
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
     vi.stubEnv("HOME", home);
-    vi.stubEnv("PATH", path.dirname(process.execPath));
+    vi.stubEnv("PATH", otherBin);
+    vi.stubEnv("OPENCLAW_STATE_DIR", other);
+    vi.stubGlobal(Symbol.for("openclaw.gitReleaseLauncher"), launcher);
+    const unrelated = await installWrapper(
+      otherBin,
+      path.join(other, "git-install", "openclaw-launcher.mjs"),
+    );
     const slotDirectory = nestedSlot ? path.join(prefix, "lib", "node_modules") : prefix;
     f.trial.previous = path.relative(slotDirectory, checkout);
     await fs.writeFile(f.file, JSON.stringify(f.trial));
@@ -100,9 +118,8 @@ it.skipIf(process.platform === "win32").each([false, true])(
 
     await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
 
-    expect(await fs.readFile(wrapper, "utf8")).toContain(
-      path.join(prefix, "openclaw-launcher.mjs"),
-    );
+    expect(await fs.readFile(wrapper.file, "utf8")).toContain(launcher);
+    expect(await fs.readFile(unrelated.file, "utf8")).toBe(unrelated.contents);
   },
 );
 
@@ -116,6 +133,133 @@ it.each(["repairing", "restarting"] as const)(
     const before = await getUpdateRunAsync(repair.runId);
     await prepareLegacyTrialRun(repair.runId, f.root, () => {});
     expect(await getUpdateRunAsync(repair.runId)).toEqual(before);
+  },
+);
+
+it.each(["matching config", "other config", "direct"])(
+  "only the legacy launcher settles a trial across state directories (%s)",
+  async (mode) => {
+    const f = await fixture();
+    const prefix = resolvePrefix();
+    const config = path.join(path.dirname(prefix), "owner.json");
+    const other = path.join(path.dirname(prefix), "other-profile");
+    const receipt = JSON.stringify({ ...f.trial, config });
+    await fs.writeFile(config, JSON.stringify({ database: { engine: "sqlite" } }));
+    await fs.writeFile(f.file, receipt);
+    const original = { env: { ...process.env } };
+    await prepareLegacyTrialRun(f.runId, f.root, () => {});
+    vi.stubEnv("OPENCLAW_STATE_DIR", other);
+    vi.stubEnv(
+      "OPENCLAW_CONFIG_PATH",
+      mode === "matching config" ? config : path.join(other, "other.json"),
+    );
+    if (mode !== "direct") {
+      vi.stubGlobal(
+        Symbol.for("openclaw.gitReleaseLauncher"),
+        path.join(prefix, "openclaw-launcher.mjs"),
+      );
+    }
+    const unrelated = await createUpdateRunAsync({ trigger: "cli" });
+    const before = await getUpdateRunAsync(unrelated.runId);
+    const captured = await captureLegacyTrial(f.root, f.trial.buildId);
+    const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
+    if (mode === "direct") {
+      expect(captured).toBeUndefined();
+      expect(recover).toBeUndefined();
+      expect(await fs.readFile(f.file, "utf8")).toBe(receipt);
+    } else {
+      expect(captured).toBeDefined();
+      expect(recover).toBeDefined();
+      await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+      const connection: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
+      if (mode === "other config" && typeof connection === "string") {
+        await withDatabaseEngineSelection(
+          {
+            effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+            postgres: { connection, schemaPrefix: "legacy_other" },
+          },
+          recover!,
+        );
+      } else {
+        await recover!();
+      }
+      expect((await getUpdateRunAsync(f.runId, original))?.status).toBe("succeeded");
+    }
+    expect(await getUpdateRunAsync(unrelated.runId)).toEqual(before);
+  },
+);
+
+it("does not use a different profile's same-named database setting for legacy recovery", async () => {
+  const f = await fixture();
+  const prefix = resolvePrefix();
+  const state = path.dirname(prefix);
+  const config = path.join(state, "owner.json");
+  const id = "LEGACY_TEST_DATABASE";
+  const connection = { source: "env", provider: "default", id };
+  await fs.writeFile(
+    config,
+    JSON.stringify({ database: { engine: "postgres", postgres: { connection } } }),
+  );
+  await fs.writeFile(path.join(state, ".env"), id + "=owner_fixture\n");
+  await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
+  vi.stubGlobal(
+    Symbol.for("openclaw.gitReleaseLauncher"),
+    path.join(prefix, "openclaw-launcher.mjs"),
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "other.json"));
+  vi.stubEnv(id, "other_fixture");
+  const policy = postgresPoolState.nextStep;
+  const persist = vi
+    .spyOn(interruptionWorker, "persistInterruptedUpdateObservationAsync")
+    .mockResolvedValue({ accepted: false });
+  const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
+  await recover!();
+  expect(
+    persist.mock.calls[0]?.[0].databaseEngineSelection?.postgres?.connection === "owner_fixture",
+  ).toBe(true);
+  expect(process.env[id] === "other_fixture").toBe(true);
+  expect(postgresPoolState.nextStep).toBe(policy);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps the serving selection for an aliased owner config and state",
+  async () => {
+    const f = await fixture();
+    const prefix = resolvePrefix();
+    const state = path.dirname(prefix);
+    const config = path.join(state, "owner.json");
+    const alias = path.join(state, "config-link.json");
+    const id = "LEGACY_ALIAS_DATABASE";
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        database: {
+          engine: "postgres",
+          postgres: { connection: { source: "env", provider: "default", id } },
+        },
+      }),
+    );
+    await fs.symlink(config, alias);
+    await fs.symlink(state, path.join(state, "state-link"), "dir");
+    await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
+    vi.stubGlobal(
+      Symbol.for("openclaw.gitReleaseLauncher"),
+      path.join(prefix, "openclaw-launcher.mjs"),
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "state-link"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", alias);
+    vi.stubEnv(id, "service_fixture");
+    const persist = vi
+      .spyOn(interruptionWorker, "persistInterruptedUpdateObservationAsync")
+      .mockResolvedValue({ accepted: false });
+    const selection = {
+      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+      postgres: { connection: "service_fixture", schemaPrefix: "legacy_owner" },
+    };
+    const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
+    await withDatabaseEngineSelection(selection, recover!);
+    expect(persist.mock.calls[0]?.[0].databaseEngineSelection === selection).toBe(true);
   },
 );
 

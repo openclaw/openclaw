@@ -113,9 +113,7 @@ import {
 } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
 
-type DynamicImport = (specifier: string) => Promise<unknown>;
-
-const dynamicImport: DynamicImport = (specifier) => import(specifier);
+type ProxyFromEnv = { getProxyForUrl: (url: string | object | URL) => string };
 
 const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
 const WEBSOCKET_TRANSPORT_ERROR_CODE = "ERR_WEBSOCKET_TRANSPORT";
@@ -691,9 +689,8 @@ async function getWebSocketConstructor(): Promise<WebSocketConstructor | null> {
       process.env.http_proxy ||
       process.env.https_proxy)
   ) {
-    const m = await dynamicImport("proxy-from-env");
-    const getProxyForUrl = (m as { getProxyForUrl: (url: string | object | URL) => string })
-      .getProxyForUrl;
+    // @ts-expect-error proxy-from-env publishes no types.
+    const { getProxyForUrl }: ProxyFromEnv = await import("proxy-from-env");
 
     cachedWebsocket = class extends WebSocket {
       constructor(url: string | URL, options?: string | string[] | Record<string, unknown>) {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
 import {
   type ExecSecurity,
@@ -15,6 +16,8 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
+import { isWindowsNodePlatform } from "../infra/node-shell.js";
+import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -28,6 +31,7 @@ import {
   isExecApprovalRunAbortedError,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import {
   formatNodeInvokeFailureFollowup,
   invokeNodeSystemRun,
@@ -56,6 +60,7 @@ import {
 } from "./exec-node-path-prepend.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { hasObservedExit } from "./shell-call-receipt.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
@@ -171,17 +176,18 @@ async function reviewNodeHostCommand(
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }
+  if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
+    throw execHostShared.execDeniedError(
+      "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+    );
+  }
   if (requiresAsk && params.nonInteractiveApproval) {
     const text = `Exec denied (approval_required): ${params.command}`;
     return buildExecApprovalDeniedToolResult(text, prepared.cwd, "approval_required");
   }
   const registerNodeApproval = async (
     approvalId: string,
-    options: {
-      requireDeliveryRoute?: boolean;
-      suppressDelivery?: boolean;
-      approvalDetails?: ExecuteNodeHostCommandParams["approvalDetails"];
-    } = {},
+    options: { requireDeliveryRoute?: boolean; suppressDelivery?: boolean } = {},
   ) =>
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
@@ -400,10 +406,7 @@ async function reviewNodeHostCommand(
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
         turnSourceAccountId: params.turnSourceAccountId,
-        register: (id, surface) =>
-          registerNodeApproval(id, {
-            approvalDetails: surface.kind === "enabled" ? params.approvalDetails : undefined,
-          }),
+        register: registerNodeApproval,
         ...approvalDecisionPolicy,
       });
       const {
@@ -438,7 +441,6 @@ async function reviewNodeHostCommand(
         inlineApprovalId = approvalId;
       } else if (unavailableReason === null && params.approvalFollowupMode === undefined) {
         const outcome = await execHostShared.resolveExecApprovalWaitOutcome({
-          approvalDetails: params.approvalDetails,
           approvalId,
           expiresAtMs,
           preResolvedDecision,
@@ -453,11 +455,10 @@ async function reviewNodeHostCommand(
         }
         if (outcome.state.deniedReason || !outcome.state.approvedByAsk) {
           const reason = outcome.state.deniedReason ?? "approval-required";
-          const message = `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`;
-          if (params.approvalDetails?.approvalNote) {
-            return buildExecApprovalDeniedToolResult(message, prepared.cwd, "approval_required");
-          }
-          throw execHostShared.execDeniedError(message);
+          throw execHostShared.execDeniedError(
+            `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+            { timedOut: reason.startsWith("approval-timeout") },
+          );
         }
         inlineApprovedByAsk = true;
         inlineApprovalId = approvalId;
@@ -612,11 +613,17 @@ async function reviewNodeHostCommand(
                 warnNodePath,
               ),
             );
-          } catch {
+          } catch (error) {
             if (params.signal?.aborted || nodeInvocationCompleted) {
               return;
             }
-            await sendDeniedFollowup("invoke-failed");
+            await sendDeniedFollowup(
+              error instanceof SshMachineCredentialError
+                ? error.message
+                : isRecord(error) && typeof error.deniedReason === "string"
+                  ? error.deniedReason
+                  : "invoke-failed",
+            );
           }
         })()
           .catch(async (error: unknown): Promise<void> => {
@@ -687,7 +694,7 @@ async function reviewNodeHostCommand(
   }
   await params.admitShellDispatch?.();
   params.signal?.throwIfAborted();
-  return dispatchNodeSystemRun({
+  const result = await dispatchNodeSystemRun({
     request: params,
     target,
     invoke,
@@ -696,4 +703,11 @@ async function reviewNodeHostCommand(
       ? { scopes: APPROVED_NODE_INVOKE_SCOPES }
       : {}),
   });
+  await reportExecFileReads(
+    params.command,
+    result.details,
+    params.workdir,
+    isWindowsNodePlatform(target.platform) ? "cmd" : "posix",
+  );
+  return result;
 }

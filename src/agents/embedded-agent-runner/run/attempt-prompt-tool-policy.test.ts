@@ -138,7 +138,7 @@ it.each([
   },
 );
 
-it("reports the prompt hook's own allowlist, not decision pruning or refreshes", () => {
+it("reports the prompt hook's allowlist only when applied", () => {
   const seen: Array<string[] | undefined> = [];
   const names = ["exec", "read"];
   const policy = createPromptBuildToolPolicy({
@@ -154,10 +154,9 @@ it("reports the prompt hook's own allowlist, not decision pruning or refreshes",
     onToolsAllow: (toolsAllow) => seen.push(toolsAllow),
   });
 
-  const applyPromptToolsAllow = policy.apply;
-  applyPromptToolsAllow(undefined, true);
+  policy.apply(undefined);
   policy.refresh();
-  applyPromptToolsAllow(["exec"]);
+  policy.apply(["exec"]);
 
   expect(seen).toEqual([undefined, ["exec"]]);
 });

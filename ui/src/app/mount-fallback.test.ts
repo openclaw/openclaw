@@ -172,6 +172,45 @@ describe("Control UI document shell", () => {
     }
   });
 
+  it.for([
+    { name: "fresh Navigation API", nav: "push", hold: false },
+    { name: "fresh timing entry", timing: "navigate", hold: false },
+    { name: "fresh legacy navigation", legacy: 0, hold: false },
+    { name: "reload", nav: "reload", hold: true },
+    { name: "reload with unreadable settings", nav: "reload", settings: "{", hold: true },
+    { name: "history traversal", nav: "traverse", hold: true },
+    { name: "unknown navigation", hold: true },
+    { name: "replace/back", nav: "replace", timing: "back_forward", legacy: 2, hold: true },
+    { name: "push/back", nav: "push", timing: "back_forward", hold: true },
+    { name: "conflicting legacy traversal", timing: "navigate", legacy: 2, hold: true },
+    { name: "fresh replace", nav: "replace", timing: "navigate", legacy: 0, hold: false },
+    { name: "recovery", nav: "replace", timing: "navigate", legacy: 0, recovery: true, hold: true },
+    { name: "timing exception on reload", nav: "reload", throws: true, hold: true },
+  ])("preserves cached chat startup for $name", (test, { onTestFinished }) => {
+    const query = test.recovery ? "?openclaw_mount_recovery=1700000000000" : "";
+    const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved" + query);
+    onTestFinished(() => win.frameElement?.remove());
+    const scope = "wss://gateway.example.test";
+    Object.assign(win, { navigation: test.nav && { activation: { navigationType: test.nav } } });
+    if (test.settings) {
+      win.localStorage.setItem("openclaw.control.settings.v1:" + scope, test.settings);
+    }
+    Object.assign(win.performance, {
+      navigation: test.legacy === undefined ? undefined : { type: test.legacy },
+      getEntriesByType() {
+        if (test.throws) {
+          throw new Error("Navigation timing unavailable");
+        }
+        return test.timing ? [{ type: test.timing }] : [];
+      },
+    });
+    win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
+    installShell(win, "__zod_globalConfig");
+    const root = win.document.documentElement;
+    expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(test.hold);
+    expect(root.getAttribute("data-openclaw-warm-frame")).toBe(test.hold ? "holding" : null);
+  });
+
   it.each(["load", "error"])("activates the nonblocking entry stylesheet on %s", (eventType) => {
     const win = createIsolatedWindow();
     installShell(win, "__zod_globalConfig");

@@ -401,6 +401,8 @@ export const en = {
       savedSignInModel:
         "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
+      savedSignInModelNotFound:
+        'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -714,12 +716,26 @@ export const en = {
       allowFromPrompt: "Telegram allowFrom (numeric sender id)",
       allowlistTitle: "Telegram allowlist",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram couldn't check for your message: {reason}\nIf it asks you to wait, wait before trying again. If another program is using this bot, stop it first. You can also skip and use a pairing code later.",
+      linkConfirm:
+        "That was {account}. Is this your own account? Only it will be able to DM @{bot}. It can also use the bot in groups, and open and control OpenClaw from Telegram if your Gateway has a public HTTPS address.",
+      linkNoReply: "No valid reply from Telegram.",
+      linkNotSeen:
+        "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",
+      linkOffer: "Connect your own Telegram account to @{bot} now?",
+      linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
+      linkPairedUnknown:
+        "OpenClaw couldn't check who is already paired: {reason}\nSetup will continue without connecting your account. Run `openclaw doctor` afterwards, then DM your bot for a pairing code.",
+      linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
+      linkQueueFull:
+        "Too many messages are already waiting for this bot, so yours can't be seen yet.",
+      linkTapped: "I tapped Start",
+      linkTitle: "Connect your Telegram account",
       tokenEnvPrompt: "TELEGRAM_BOT_TOKEN detected. Use env var?",
-      tokenEnvTip: "Tip: you can also set TELEGRAM_BOT_TOKEN in your env.",
-      tokenHelpCopyToken: "3) Copy the token (looks like 123456:ABC...)",
-      tokenHelpNewBot: "2) Run /newbot (or /mybots)",
-      tokenHelpOpenBotFather: "1) Open Telegram and chat with @BotFather",
-      tokenHelpWebApp: "Prefer a UI? BotFather's web app: {url} (create a bot, copy its token)",
+      tokenHelpCreate: "2) Create a bot, copy its token and paste it here",
+      tokenHelpNewBot: "Prefer chat? Send /newbot to @BotFather",
+      tokenHelpOpenBotFather: "1) Open BotFather: {url}",
       tokenInputPrompt: "Enter Telegram bot token",
       tokenKeepPrompt: "Telegram token already configured. Keep it?",
       userIdHelpGetUpdates:

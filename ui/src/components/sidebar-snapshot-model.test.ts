@@ -291,6 +291,28 @@ it("restores visible unread, activity and glyph facts without retaining attentio
   ).toBeNull();
 });
 
+it("does not persist the live running indicator of a collapsed section", () => {
+  const captured = snapshotSections(
+    [
+      {
+        id: "ungrouped",
+        rows: [displayRow("agent:main:visible", "Visible")],
+        renderHeader: true,
+        totalRowCount: 1,
+        visibleRowCount: 0,
+        visibleLimit: 1,
+        collapsedVisibleRowCount: 1,
+        collapsedRunning: true,
+      },
+    ],
+    new Set(["ungrouped"]),
+  );
+  const serialized = JSON.stringify(captured);
+  expect(serialized).not.toContain("collapsedRunning");
+  const saved = parse(captured)?.sections[0];
+  expect(saved?.rows.map((row) => row.key)).toEqual(["agent:main:visible"]);
+});
+
 it("omits incognito-only section metadata and counts while preserving existing empty groups", () => {
   const visible = displayRow("agent:main:public", "Public");
   const hidden = { ...visible, key: "agent:main:private", incognito: true };
