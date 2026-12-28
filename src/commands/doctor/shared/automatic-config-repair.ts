@@ -13,7 +13,6 @@ import {
 } from "../../../config/deferred-plugin-migration-config.js";
 import { resolveFutureConfigActionBlock } from "../../../config/future-version-guard.js";
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
-import { canRepairMainConfig } from "../../../config/include-write-boundary.js";
 import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
@@ -46,6 +45,7 @@ import {
 } from "./config-flow-steps.js";
 import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
+import { canRepairMainConfig } from "./include-migration-ownership.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";

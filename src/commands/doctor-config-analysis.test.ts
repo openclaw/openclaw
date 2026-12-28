@@ -7,7 +7,7 @@ import {
   setConfigResolutionFacts,
 } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withEnv } from "../test-utils/env.js";
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import {
   noteConfigAdvisories,
   noteDoctorHookConfigWarnings,
@@ -412,9 +412,27 @@ describe("origin warnings", () => {
   });
 
   it.each([
+    ["1", {}, "channels.qqbot.groups.abc1"],
+    [undefined, {}, undefined],
+    [" ", {}, undefined],
+    ["1", { enabled: false }, undefined],
+  ])("reads the main QQBot app ID from QQBOT_APP_ID=%j with %j", async (appId, main, path) => {
+    const groups = { abc1: { toolPolicy: "restricted" } };
+    const clientSecret = { source: "env", provider: "default", id: "QQ_SECRET" };
+    const qqbot = { clientSecret, groups, accounts: { work: { groups } }, ...main };
+    const [warning] = await withEnvAsync({ QQBOT_APP_ID: appId }, () =>
+      collectWarnings({ channels: { qqbot } }),
+    );
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
+  });
+
+  it.each([
     [undefined, 0],
     [{ source: "npm", version: "2.0.6" }, 0],
     [{ source: "npm", resolvedVersion: "2.0.5" }, 1],
+    [{ source: "npm", version: "2.0.1" }, 1],
+    [{ source: "npm", version: "2.0.2" }, 1],
   ])("checks the QQBot version in install record %j", async (record, count) => {
     installed.records = record ? { "openclaw-qqbot": record } : {};
     const qqbot = { appId: "1", groups: { abc1: { toolPolicy: "restricted" } } };

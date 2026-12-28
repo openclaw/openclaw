@@ -222,27 +222,29 @@ struct ChatMarkdownRenderer: View {
         let fileLabels = self.fileLabels(for: snapshot)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
-                self.blockView(
-                    entry.element,
-                    index: entry.offset,
-                    codeOffset: entry.element.codeCount == 0
-                        ? 0 : snapshot.blocks.prefix(entry.offset).reduce(0) { $0 + $1.codeCount },
-                    isLast: entry.offset == snapshot.blocks.count - 1,
-                    fileLabels: fileLabels)
-                    #if os(iOS)
-                        .background {
-                            if let owner = self.readingPosition,
-                               let run = self.readingAnswerRun,
-                               let key = Self.readerBlockKey(entry.element, index: entry.offset)
-                            {
-                                ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                ChatEdgeAlignedLayout {
+                    self.blockView(
+                        entry.element,
+                        index: entry.offset,
+                        codeOffset: entry.element.codeCount == 0
+                            ? 0 : snapshot.blocks.prefix(entry.offset).reduce(0) { $0 + $1.codeCount },
+                        isLast: entry.offset == snapshot.blocks.count - 1,
+                        fileLabels: fileLabels)
+                        #if os(iOS)
+                            .background {
+                                if let owner = self.readingPosition,
+                                   let run = self.readingAnswerRun,
+                                   let key = Self.readerBlockKey(entry.element, index: entry.offset)
+                                {
+                                    ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                                }
                             }
-                        }
-                    #endif
-                    // Outside the reading marker, which tracks the block's own frame.
-                        .padding(.top, self.gap(
-                        above: entry.element,
-                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                        #endif
+                        // Outside the reading marker, which tracks the block's own frame.
+                            .padding(.top, self.gap(
+                            above: entry.element,
+                            below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                }
             }
 
             if !snapshot.images.isEmpty {

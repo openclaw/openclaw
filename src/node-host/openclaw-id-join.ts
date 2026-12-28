@@ -21,6 +21,8 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 export type NodeJoinOptions = {
+  shellProxyUrl?: string;
+  shellExtraCaCerts?: string;
   service?: boolean;
   discoveryUrl?: string;
   displayName?: string;
@@ -160,6 +162,8 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
       throw new Error("Node did not complete its first connection; service was not installed.");
     }
     await runNodeDaemonInstall({
+      shellProxyUrl: opts.shellProxyUrl,
+      shellExtraCaCerts: opts.shellExtraCaCerts,
       displayName,
       commands,
       allCommands: opts.allCommands,

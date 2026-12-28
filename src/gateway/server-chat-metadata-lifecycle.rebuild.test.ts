@@ -5,7 +5,7 @@ import {
   resetPreparedModelRuntimeHarness,
 } from "../agents/prepared-model-runtime.test-harness.js";
 import path from "node:path";
-import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as agentScope from "../agents/agent-scope-config.js";
 import * as authProfiles from "../agents/auth-profiles.js";
@@ -114,6 +114,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
   const rebuild = publishOwner(active);
   try {
+    vi.mocked(context.broadcast).mockClear();
     active = { ...active, agents: { ...active.agents, entries: { main, pinned } } };
     publishOperatorRoleConfigChange(context);
     await expectWithdrawn("second");
@@ -126,13 +127,19 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
       },
     };
     publishOperatorRoleConfigChange(context);
-    const retired = vi
-      .mocked(context.broadcast)
-      .mock.calls.filter(([event]) => event === "chat.metadata.changed")
-      .map(([, payload]) => asNullableRecord(payload))
-      .filter((change) => change?.modelSelectionChanged)
-      .map((change) => change?.agentId);
-    expect.soft(retired).toEqual(["second", "evicted", "main"]);
+    const changes = () =>
+      vi
+        .mocked(context.broadcast)
+        .mock.calls.filter(([event]) => event === "chat.metadata.changed")
+        .map(([, payload]) => payload);
+    expect.soft(changes()).toEqual(
+      ["second", "evicted", "main"].map((agentId) => ({
+        agentId,
+        modelCatalogChanged: true,
+        authChanged: true,
+        commandsChanged: false,
+      })),
+    );
     await expectWithdrawn("main");
     const expectKept = async () => {
       publishOperatorRoleConfigChange(context);
@@ -155,6 +162,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
       agents: { ...active.agents, entries: { main: {}, pinned: { workspace: pinned.workspace } } },
     };
     await expectKept();
+    expect.soft(changes()).toHaveLength(3);
     if (process.platform === "linux") {
       const changed = { workspace: pinned.workspace.normalize("NFD") };
       active = { ...active, agents: { ...active.agents, entries: { main: {}, pinned: changed } } };

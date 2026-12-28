@@ -226,8 +226,8 @@ export async function createGatewayChatMetadataLifecycle(params: {
             for (const agentId of retired) {
               broadcastChatMetadataChanged(next, {
                 agentId,
-                modelSelectionChanged: true,
                 modelCatalogChanged: true,
+                authChanged: true,
                 commandsChanged: false,
               });
             }

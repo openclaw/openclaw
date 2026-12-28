@@ -16,10 +16,11 @@ import {
 } from "../../shared/current-read-authority.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { assertAgentDatabaseReadAdmitted } from "../../state/agent-database-admission.js";
-import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
-import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import {
+  listUserProfileAuthLinksAsync,
+  readUserProfileAuthLinksAsync,
+} from "../../state/user-model-accounts.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type {
   ChatMetadataReadParams,
@@ -55,9 +56,10 @@ import type {
   ChatStartupProjectionReadParams,
   ChatStartupProjectionResult,
 } from "./chat-startup-projection-contract.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 
 type PreparedAgentMetadata = PreparedChatMetadataProjection["agent"];
@@ -428,15 +430,12 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     const { requesterProfileId } = request;
-    if (requesterProfileId && request.params.view !== "provider-config") {
-      const linksCurrent = captureUserProfileModelAccountLinksAuthority(
-        captureOpenClawStateReadContext().admission,
-        requesterProfileId,
-      );
-      const links = await listUserProfileAuthLinksAsync(requesterProfileId);
-      if (!linksCurrent() || links.length > 0) {
+    if (requesterProfileId && usesRequesterModelDefaults(request)) {
+      const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
+      if (!isCurrent() || links.length > 0) {
         return undefined;
       }
+      request.bindAccountLinks?.(isCurrent);
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
     const config = params.getConfig();

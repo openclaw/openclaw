@@ -268,7 +268,8 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
     const accountId = item.aliasSuffix ?? "default";
     const disabled = isChannelAccountExplicitlyDisabled({ cfg, channel: "qqbot", accountId });
-    const active = !disabled && item.entry.appId && item.aliasSuffix !== "default";
+    const appId = item.entry.appId || (!item.aliasSuffix && process.env.QQBOT_APP_ID?.trim());
+    const active = !disabled && appId && item.aliasSuffix !== "default";
     const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
     const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
     const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
@@ -278,7 +279,7 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   });
   const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
   const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
-  if (["2.0.3", "2.0.4", "2.0.5"].includes(version)) {
+  if (["2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5"].includes(version)) {
     const wildcard = paths.some((entry) => entry.endsWith(".*"))
       ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
       : "";
