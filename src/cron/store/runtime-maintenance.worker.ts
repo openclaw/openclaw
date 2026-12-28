@@ -215,7 +215,9 @@ export function recordCronFailureAlertOutcomeInWorker(
       }
       const ownsCycle =
         (job.state.lastRunAtMs === input.runAtMs ||
-          ((job.state.lastRunStatus === "skipped" || renewal !== undefined) &&
+          ((job.state.lastRunStatus === "skipped" ||
+            job.state.lastRunStatus === "error" ||
+            renewal !== undefined) &&
             notificationId !== undefined &&
             input.alertAtMs !== undefined)) &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
