@@ -10,10 +10,12 @@ import {
   buildStartupLauncherScript,
   readScheduledTaskCommand,
   readStartupEntryCommand,
+  resolveStartupEntryPath,
   resolveStartupEntryPaths,
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
 import { isScheduledTaskEnabled, readScheduledTaskRuntime } from "./schtasks-runtime.js";
+import { sanitizeServiceInspectionError } from "./service-inspection-error.js";
 import { hasGatewayServiceLauncherOverride } from "./service-types.js";
 
 const resolveWindowsOemEncodingMock = vi.hoisted(() => vi.fn((): string | null => null));
@@ -129,50 +131,44 @@ describe("readScheduledTaskCommand", () => {
   );
 
   it.each([
-    [
-      "a .vbs program used directly",
-      "C:\\Users\\test\\.openclaw\\gateway.vbs",
-      "Unrecognized Scheduled Task launcher",
-    ],
-    [
-      "a quoted action path",
-      '"C:\\Users\\test\\.openclaw\\gateway.vbs"',
-      "Scheduled Task launcher path is not absolute and literal",
-    ],
-    [
-      "an unsupported action program",
-      "C:\\Users\\test\\.openclaw\\gateway.ps1",
-      "Unsupported Scheduled Task action",
-    ],
-  ])("names the refused task action shape for %s", async (_kind, actionPath, reason) => {
-    // A .vbs used as the Task Command instead of wscript.exe "<launcher>.vbs" reaches the
-    // launcher parser and is refused; the surface message must say why, not just fail.
+    ["C:\\gateway.vbs", "Unrecognized Scheduled Task launcher"],
+    ['"C:\\gateway.vbs"', "Scheduled Task launcher path is not absolute and literal"],
+    ["C:\\gateway.ps1", "Unsupported Scheduled Task action"],
+  ])("names the refused task action for %s", async (actionPath, reason) => {
     mockRegisteredTask([taskAction(actionPath)], "\\Custom\\Gateway");
     mockLauncherFiles(new Map([[actionPath, 'Set shell = CreateObject("WScript.Shell")']]));
     await expect(
       readScheduledTaskCommand(
         { OPENCLAW_WINDOWS_TASK_NAME: "\\Custom\\Gateway" },
         { requireEffective: true, requireLoaded: true },
-      ),
+      ).catch((error) => {
+        throw sanitizeServiceInspectionError(error);
+      }),
     ).rejects.toThrow(
-      `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: a native .exe; cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
+      `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: one executable action: a native .exe; Program C:\\Windows\\System32\\cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
     );
   });
 
-  it("names the Startup shape for direct inspection and missing-task fallback", async () => {
-    const env = { APPDATA: "C:\\Users\\test\\AppData\\Roaming" };
-    const startupEntry = resolveStartupEntryPaths(env).find((entry) => entry.endsWith(".cmd"))!;
-    mockLauncherFiles(new Map([[startupEntry, "@echo off\r\necho invalid\r\n"]]));
-    spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
-    const guidance =
-      'The startup entry was refused: Unrecognized Startup launcher. Accepted Startup entry shapes: start "" /min cmd.exe /d /c "<launcher>.cmd".';
-    await expect(readStartupEntryCommand(startupEntry)).rejects.toThrow(
-      "Startup service command could not be inspected. " + guidance,
-    );
-    await expect(readScheduledTaskCommand(env, { requireLoaded: true })).rejects.toThrow(
-      inspectionError + " " + guidance,
-    );
-  });
+  it.each(["cmd", "vbs"] as const)(
+    "explains direct and fallback Startup %s refusals",
+    async (ext) => {
+      const env = { APPDATA: "C:\\Users\\test\\AppData\\Roaming" };
+      const startupEntry = resolveStartupEntryPath(env, ext);
+      const hint =
+        ext === "cmd"
+          ? 'Unrecognized Startup launcher. Accepted Startup entry shapes: start "" /min cmd.exe /d /c "<launcher>.cmd".'
+          : 'Unrecognized VBS Startup launcher. Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).';
+      mockLauncherFiles(new Map([[startupEntry, "@echo off\r\necho invalid\r\n"]]));
+      spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
+      const guidance = "The startup entry was refused: " + hint;
+      await expect(readStartupEntryCommand(startupEntry)).rejects.toThrow(
+        "Startup service command could not be inspected. " + guidance,
+      );
+      await expect(readScheduledTaskCommand(env, { requireLoaded: true })).rejects.toThrow(
+        inspectionError + " " + guidance,
+      );
+    },
+  );
 
   it.each([
     "cmd",

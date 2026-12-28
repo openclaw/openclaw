@@ -211,7 +211,9 @@ async function readTaskLauncher(
   const legacy = /^CreateObject\("WScript\.Shell"\)\.Run "((?:""|[^"])*)", 0, False$/i.exec(body);
   const quotedPath = (current ?? synchronous ?? legacy)?.[1]?.replaceAll('""', '"');
   if (!quotedPath || !/^"[^"]+\.cmd"$/i.test(quotedPath)) {
-    throw new Error("Unrecognized Scheduled Task launcher");
+    throw new Error(
+      startup ? "Unrecognized VBS Startup launcher" : "Unrecognized Scheduled Task launcher",
+    );
   }
   const scriptPath = quotedPath.slice(1, -1);
   assertStaticTaskPath(scriptPath);
@@ -261,6 +263,7 @@ const TASK_ACTION_SHAPE_REFUSALS = new Set([
   "Unsupported Scheduled Task action",
   "Scheduled Task launcher path is not absolute and literal",
   "Unrecognized Startup launcher",
+  "Unrecognized VBS Startup launcher",
   "Unrecognized Scheduled Task launcher",
   "Scheduled Task action cannot be inspected",
   "Scheduled Task launcher arguments cannot be inspected",
@@ -274,7 +277,7 @@ const TASK_ACTION_SHAPE_REFUSALS = new Set([
  * stores for a quoted command.
  */
 const ACCEPTED_TASK_ACTION_SHAPES =
-  'a native .exe; cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs"';
+  'one executable action: a native .exe; Program C:\\Windows\\System32\\cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs"';
 
 /**
  * Startup entries hold a generated one-line wrapper that starts the launcher script, so Task
@@ -705,16 +708,19 @@ async function readWindowsTaskCommand(
     }
   }
   // Native failures can contain raw service credentials; expose only the closed diagnostic.
-  // Startup entries and Task actions are read by different shapes, so name the shapes of the
-  // entry that was actually refused; Task action examples would describe a Startup repair wrong.
+  if (!refusedActionShape) {
+    throw new Error(inspectionFailureMessage);
+  }
+  const startupHint =
+    refusedActionShape === "Unrecognized VBS Startup launcher"
+      ? 'Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).'
+      : `Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`;
   const guidance = startupEntry
-    ? `The startup entry was refused: ${refusedActionShape}. Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`
+    ? `The startup entry was refused: ${refusedActionShape}. ${startupHint}`
     : `The task action was refused: ${refusedActionShape}. Accepted Scheduled Task action shapes: ${ACCEPTED_TASK_ACTION_SHAPES}.`;
-  throw new Error(
-    refusedActionShape === undefined
-      ? inspectionFailureMessage
-      : `${inspectionFailureMessage} ${guidance}`,
-  );
+  const error = new ServiceInspectionError(undefined);
+  error.message = `${inspectionFailureMessage} ${guidance}`;
+  throw error;
 }
 
 function createLauncherScriptLines(
