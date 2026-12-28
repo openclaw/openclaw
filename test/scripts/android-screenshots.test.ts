@@ -382,3 +382,67 @@ it.runIf(existsSync(IMAGEMAGICK_CONVERT) && existsSync(IMAGEMAGICK_IDENTIFY))(
     }
   },
 );
+
+const screenshotJava = process.env.JAVA_HOME
+  ? path.join(process.env.JAVA_HOME, "bin", "java")
+  : "java";
+
+it
+  .skipIf(process.platform === "win32" || command(screenshotJava, ["--version"]).status !== 0)
+  .each(["before", "after"] as const)(
+  "captures the synthetic Android snooze %s artifacts",
+  (phase) => {
+    const root = tempDirs.make("android-snooze-");
+    const adb = executable(
+      root,
+      "adb",
+      `cd "$PROOF_ROOT"
+[[ "$1" == "-s" && "$2" == "emulator-fixture" ]]
+shift 2
+case "$*" in
+  'shell am force-stop '*|'shell am start '*) ;;
+  'shell input tap 2 4'|'shell input tap 3 5') ;;
+  'shell input tap 6 8') echo sleeping > screen ;;
+  'shell input swipe 4 6 4 6 800') echo active-menu > screen ;;
+  'shell input swipe 5 7 5 7 800') echo sleeping-menu > screen ;;
+  'shell input keyevent 4') echo recent > screen ;;
+  'exec-out uiautomator dump /dev/tty')
+    if [[ ! -f screen ]]; then echo 'waiting for root'; echo recent > screen; exit 0; fi
+    echo 'UIAutomator diagnostic'
+    printf '<?xml version="1.0"?><hierarchy><node>'
+    emit() { printf '<node %s="%s" bounds="[%s,%s][%s,%s]"/>' "$1" "$2" "$3" "$4" "$(($3+2))" "$(($4+2))"; }
+    case "$(cat screen)" in
+      recent)
+        emit content-desc 'Show&#32;Sidebar' 1 3; emit text Threads 2 4
+        emit text Recent 0 0; emit text Current 0 0; emit text 'Trip checklist' 3 5
+        if [[ "$PROOF_PHASE" == before ]]; then emit text 'Weekend reading' 4 6; else emit text Snoozed 5 7; fi ;;
+      active-menu)
+        emit text Pin 0 0; if [[ "$PROOF_PHASE" == after ]]; then emit text Snooze 0 0; fi ;;
+      sleeping) emit text 'Weekend reading' 4 6; emit text 'Wakes tomorrow' 0 0 ;;
+      sleeping-menu)
+        emit text Pin 0 0; if [[ "$PROOF_PHASE" == after ]]; then emit text 'Wake session · tomorrow' 0 0; fi ;;
+    esac
+    echo '</node></hierarchy>'; echo 'Hierarchy dumped to /dev/tty' ;;
+  'exec-out screencap -p') printf '\\211PNG\\r\\n\\032\\n' ;;
+  *) echo "unexpected adb command: $*" >&2; exit 97 ;;
+esac`,
+    );
+    const result = spawnSync(
+      screenshotJava,
+      ["apps/android/scripts/CaptureSessionSnooze.java", adb, "emulator-fixture", phase, root],
+      { env: { ...process.env, PROOF_ROOT: root, PROOF_PHASE: phase }, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const phaseCapture = phase === "after" ? "threads-snoozed" : "threads-no-snoozed-pill";
+    for (const name of ["threads-recent", phaseCapture, "active-row-menu", "snoozed-row-menu"]) {
+      const xml = readFileSync(path.join(root, name + ".xml"), "utf8");
+      expect(xml.startsWith("<?xml")).toBe(true);
+      expect(xml.endsWith("</hierarchy>")).toBe(true);
+      expect(readFileSync(path.join(root, name + ".png"))).toEqual(
+        Buffer.from("89504e470d0a1a0a", "hex"),
+      );
+    }
+    expect(readFileSync(path.join(root, "last-ui-dump.txt"), "utf8")).toContain("Hierarchy dumped");
+  },
+  30_000,
+);

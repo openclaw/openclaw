@@ -812,7 +812,7 @@ if [[ "${ANDROID_SCREENSHOT_DIAGNOSTICS:-0}" != "1" ]]; then
 fi
 
 if [[ -n "$SNOOZE_PROOF" ]]; then
-  python3 "$ANDROID_DIR/scripts/capture-session-snooze.py" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
+  "${JAVA_HOME:+$JAVA_HOME/bin/}java" "$ANDROID_DIR/scripts/CaptureSessionSnooze.java" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
   exit 0
 fi
 
