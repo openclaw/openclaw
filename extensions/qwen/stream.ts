@@ -465,6 +465,14 @@ export function createQwenThinkingWrapper(
       {
         preserveCopiedClear: true,
         onCopiedClear(payload) {
+          if (selection.format === "qwen-chat-template") {
+            const enabled = asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking;
+            if (typeof enabled === "boolean") {
+              setThinkingEnabled(payload, selection, enabled);
+            } else {
+              delete payload.enable_thinking;
+            }
+          }
           delete payload.reasoningEffort;
           retainOpenAICompatibleReasoningOptions(payload);
         },

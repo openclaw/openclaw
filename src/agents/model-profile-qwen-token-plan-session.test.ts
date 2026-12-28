@@ -133,22 +133,21 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
     assert(request);
     return request.json();
   }
-  async function checkCopiedClear(stream: StreamFn, original: unknown) {
-    assert(original && typeof original === "object");
-    expect(
-      await send(stream, (body) => {
-        assert(body && typeof body === "object");
-        return { ...body };
-      }),
-    ).toEqual(original);
-    expect(await send(stream, async (body) => structuredClone(body))).toEqual(original);
+  async function sendCopies(stream: StreamFn) {
+    const copy = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      return { ...body };
+    });
+    assert(copy && typeof copy === "object");
+    expect(await send(stream, async (body) => structuredClone(body))).toEqual(copy);
     const annotated = await send(stream, async (body) => {
       assert(body && typeof body === "object");
       return { ...body, note: "added" };
     });
-    expect(annotated).toEqual({ ...original, note: "added" });
+    expect(annotated).toEqual({ ...copy, note: "added" });
+    return copy;
   }
-  return { host, send, checkCopiedClear };
+  return { host, send, sendCopies };
 }
 
 it.each([
@@ -363,7 +362,7 @@ it.each([
   const clean = captureQwenTemplate("high", { ...clearEffort, ...retained });
   const expected = await clean.completion.send(clean.stream);
   expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
-  await completion.checkCopiedClear(stream, expected);
+  expect(await completion.sendCopies(stream)).toEqual(expected);
   expect(extraParams.extra_body).toEqual(body);
 });
 
@@ -387,7 +386,11 @@ it.each([
         enable_thinking: false,
         ...(body === partialWithEffort && { preserve_thinking: true }),
       });
-      await completion.checkCopiedClear(stream, payload);
+      assert(payload && typeof payload === "object");
+      expect(await completion.sendCopies(stream)).toEqual({
+        ...payload,
+        chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+      });
       if (body === partialWithEffort) {
         const withoutRoot = await completion.send(stream, (input) => {
           assert(input && typeof input === "object");
@@ -704,7 +707,25 @@ it.each([
     "high",
     binaryTemplate,
     { ...templateWithClear, enable_thinking: false },
-    { ...selectedLanguageTemplate(true), enable_thinking: false },
+    selectedLanguageTemplate(true),
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateOn, ...clearEffort },
+    templateOn,
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...clearEffort, chat_template_kwargs: { enable_thinking: true, preserve_thinking: false } },
+    { chat_template_kwargs: { enable_thinking: true, preserve_thinking: false } },
     null,
   ],
   [
@@ -722,7 +743,7 @@ it.each([
     "off",
     binaryTemplate,
     { ...templateWithClear, ...budget },
-    { ...budget, ...templateOff },
+    { ...budget, chat_template_kwargs: selectedLanguageTemplate(false).chat_template_kwargs },
     undefined,
   ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
@@ -877,7 +898,22 @@ it.each([
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
     if ("reasoning_effort" in extraBody && extraBody.reasoning_effort === null) {
-      await completion.checkCopiedClear(stream, body);
+      const copy = await completion.sendCopies(stream);
+      if (
+        providerId === "qwen" &&
+        compat === binaryTemplate &&
+        "chat_template_kwargs" in expected
+      ) {
+        assert(body && typeof body === "object");
+        const normalized = {
+          ...body,
+          chat_template_kwargs: { preserve_thinking: true, ...expected.chat_template_kwargs },
+        };
+        Reflect.deleteProperty(normalized, "enable_thinking");
+        expect(copy).toEqual(normalized);
+      } else {
+        expect(copy).toEqual(body);
+      }
     }
   },
 );
@@ -1034,6 +1070,9 @@ it.each([
     "extraBody",
     binaryTemplate,
     { ...templateOff, ...clearEffort },
+    undefined,
+    undefined,
+    { chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } },
   ],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
   ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
@@ -1068,6 +1107,7 @@ it.each([
     body,
     thinkingLevelMap?: typeof hiddenUpper,
     expected: Record<string, unknown> = body,
+    copyOverrides?: Record<string, unknown>,
   ) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
@@ -1093,7 +1133,8 @@ it.each([
     const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
-      await completion.checkCopiedClear(stream, payload);
+      assert(payload && typeof payload === "object");
+      expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });
       if ("thinking_budget" in body) {
         expect(payload).not.toHaveProperty("reasoning_effort");
       }
