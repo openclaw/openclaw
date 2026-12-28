@@ -194,8 +194,10 @@ Unsaved work blocks automatic reloads:
 - **Open queued-message edit**: choose **Review edit**, save or cancel, then
   **Refresh for full capabilities**.
 - **Pending chat input**: keep the tab open. Switch back or reconnect to the
-  original account. If **Review pending input** appears, you can copy the message
-  before discarding it.
+  original account if needed. If you left the chat, reopen the original
+  conversation in that tab so the browser can check whether the message was
+  saved. If **Review pending input** appears, you can copy the message before
+  discarding it.
 - **Side chat comments**: wait while the composer shows **Saving…**.
 
 If the app cannot start, it retries up to three times, then offers **Try again**.

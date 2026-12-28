@@ -23,7 +23,7 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
-import { retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -131,7 +131,7 @@ it("explains how to review memory-only input after an account switch without rev
   expect(warning()).toEqual({
     severity: "error",
     message:
-      "Keep this tab open. Switch back to the original account to review your pending message.",
+      "Keep this tab open. Switch back to the original account to review your message. If a save is pending, reopen the original conversation.",
   });
   original?.onAction?.();
   await vi.dynamicImportSettled();
@@ -141,7 +141,7 @@ it("explains how to review memory-only input after an account switch without rev
   expect(warning()).toEqual({
     severity: "error",
     message:
-      "Keep this tab open. Reconnect to the original account to review your pending message.",
+      "Keep this tab open. Reconnect to the original account to review your message. If a save is pending, reopen the original conversation.",
   });
   account.mockReturnValue("original-account");
   events.publish({ ...events.gateway.snapshot, client });
@@ -158,7 +158,7 @@ it("explains how to review memory-only input after an account switch without rev
   expect(host.request).not.toHaveBeenCalled();
 });
 
-it("protects an unverified Retry and offers Review only for confirmed local input", async () => {
+function failedRetryFixture() {
   const host = makeChatHost({ sessionKey: "agent:main:report", requestHandlers: {} });
   const { gateway } = createApplicationGateway(
     createApplicationGatewaySnapshot({
@@ -170,7 +170,8 @@ it("protects an unverified Retry and offers Review only for confirmed local inpu
   host.settings.gatewayUrl = gateway.connection.gatewayUrl;
   host.outboxRecovery = { gateway, retainedAttachmentIds: () => new Set() };
   const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const detach = owner.subscribe(host);
+  onTestFinished(detach);
   const scope = { sessionKey: host.sessionKey, agentId: "main" };
   const failed = owner.keep(
     host,
@@ -185,6 +186,11 @@ it("protects an unverified Retry and offers Review only for confirmed local inpu
     true,
     { draftText: "Original", attachments: [] },
   );
+  return { host, owner, scope, failed, detach };
+}
+
+it("protects an unverified Retry and offers Review only for confirmed local input", async () => {
+  const { host, owner, scope, failed } = failedRetryFixture();
   expect(canReloadControlUiDocument(true)).toBe(false);
   const original = vi.mocked(showToast).mock.lastCall?.[0];
   expect(original?.actionLabel).toBe("Review pending input");
@@ -199,7 +205,8 @@ it("protects an unverified Retry and offers Review only for confirmed local inpu
   expect(probe).not.toHaveBeenCalled();
   expect(vi.mocked(showToast).mock.lastCall?.[0]).toEqual({
     severity: "error",
-    message: "Keep this tab open while your messages are being saved.",
+    message:
+      "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
   });
   const sibling = owner.keep(host, scope, { id: "other", text: "Other", createdAt: 2 }, true);
   const review = vi.mocked(reviewPrivateComposerDraft);
@@ -219,6 +226,41 @@ it("protects an unverified Retry and offers Review only for confirmed local inpu
   expect(canReloadControlUiDocument(true)).toBe(false);
   expect(vi.mocked(showToast).mock.lastCall?.[0].actionLabel).toBe("Review pending input");
   expect(removeQueuedMessage(host, failed.id, { discard: true })).toBe("removed");
+  expect(canReloadControlUiDocument()).toBe(true);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
+it("directs an unverified Retry back to the original conversation after its pane closes", async () => {
+  const { host, owner, failed, detach } = failedRetryFixture();
+  const recover = interruptQueueReadback(host, failed.text, true);
+  await retryQueuedChatMessage(host, failed.id, { source: "user" });
+  detach();
+  recover();
+  const open = async (sessionKey: string) => {
+    const pane = makeChatHost({
+      client: host.client,
+      settings: host.settings,
+      outboxRecovery: host.outboxRecovery,
+      sessionKey,
+    });
+    expect(chatOutboxOwner(pane)).toBe(owner);
+    onTestFinished(owner.subscribe(pane));
+    await resumeStoredChatOutboxes(pane);
+    return pane;
+  };
+  const other = await open("agent:main:other");
+  expect(other.chatQueue).toEqual([]);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  expect(vi.mocked(showToast).mock.lastCall?.[0]).toEqual({
+    severity: "error",
+    message:
+      "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
+  });
+  const reopened = await open(host.sessionKey);
+  expect(reopened.chatQueue).toMatchObject([{ id: failed.id, sendState: "failed" }]);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  expect(vi.mocked(showToast).mock.lastCall?.[0].actionLabel).toBe("Review pending input");
+  expect(removeQueuedMessage(reopened, failed.id, { discard: true })).toBe("removed");
   expect(canReloadControlUiDocument()).toBe(true);
   expect(host.request).not.toHaveBeenCalled();
 });
@@ -249,7 +291,8 @@ it("directs a waiting save back to its account without exposing Review", async (
   };
   const waiting = {
     severity: "error",
-    message: "Keep this tab open while your messages are being saved.",
+    message:
+      "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
   };
   expect(warning()).toEqual(waiting);
   account.mockReturnValue("other-account");
@@ -259,7 +302,7 @@ it("directs a waiting save back to its account without exposing Review", async (
   expect(warning()).toEqual({
     severity: "error",
     message:
-      "Keep this tab open. Switch back to the original account to review your pending message.",
+      "Keep this tab open. Switch back to the original account to review your message. If a save is pending, reopen the original conversation.",
   });
   const sibling = other.keep(
     host,
@@ -272,7 +315,7 @@ it("directs a waiting save back to its account without exposing Review", async (
   expect(warning()).toEqual({
     severity: "error",
     message:
-      "Keep this tab open. Reconnect to the original account to review your pending message.",
+      "Keep this tab open. Reconnect to the original account to review your message. If a save is pending, reopen the original conversation.",
   });
   account.mockReturnValue("report-owner");
   events.publish({ ...events.gateway.snapshot, client, phase: "connected" });
@@ -463,7 +506,8 @@ it.each([
       expect(canReloadControlUiDocument(true)).toBe(false);
       expect(showToast).toHaveBeenCalledWith({
         severity: "error",
-        message: "Keep this tab open while your messages are being saved.",
+        message:
+          "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
       });
       expect(
         await scheduleStaleChunkReload({

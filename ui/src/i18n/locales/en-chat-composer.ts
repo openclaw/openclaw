@@ -208,7 +208,8 @@ const catalog = {
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
-      waitingReloadBlocked: "Keep this tab open while your messages are being saved.",
+      waitingReloadBlocked:
+        "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
       saveUnverified:
         "Couldn’t confirm whether your message was saved. Keep this tab open and check the queue before sending again.",
       editPendingSave:
@@ -218,9 +219,9 @@ const catalog = {
       memoryOnlyReloadBlocked:
         "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
       memoryOnlySwitchBack:
-        "Keep this tab open. Switch back to the original account to review your pending message.",
+        "Keep this tab open. Switch back to the original account to review your message. If a save is pending, reopen the original conversation.",
       memoryOnlyReconnect:
-        "Keep this tab open. Reconnect to the original account to review your pending message.",
+        "Keep this tab open. Reconnect to the original account to review your message. If a save is pending, reopen the original conversation.",
       memoryOnlyReview: "Review pending input",
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",

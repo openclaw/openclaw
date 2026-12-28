@@ -26,7 +26,7 @@ it("loads paused queue and failed-input review wording with their controls", asy
   const review = "chat.queue.memoryOnlyTitle";
   const keep = "chat.privateDraftReload.keep";
   expect(manager.t("chat.queue.waitingReloadBlocked")).toBe(
-    "Keep this tab open while your messages are being saved.",
+    "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
   );
   expect(manager.t(clear)).toBe(clear);
   expect(manager.t(review)).toBe(review);
