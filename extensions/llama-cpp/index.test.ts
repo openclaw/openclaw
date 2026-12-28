@@ -888,6 +888,60 @@ describe("llama.cpp provider plugin", () => {
     },
   );
 
+  it.each([
+    { args: ["--device", "CUDA0"] },
+    { args: ["-dev", "CUDA0,CUDA1"] },
+    { args: ["--device=Vulkan0"] },
+    { args: ["--mmproj-device", "CUDA0"] },
+    { args: ["--mmproj_device=Vulkan0"] },
+    { args: ["-mmdev", "CUDA0"] },
+    { args: ["--device", "none", "-dev", "CUDA0", "-mmdev", "none"] },
+  ])("rejects a router device override before preparing media: $args", async ({ args }) => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.args = [...(service.args ?? []), ...args];
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image", "audio"] }),
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_EMBEDDING_MEDIA",
+      message: expect.stringMatching(/CPU.*localService.args.*preset/u),
+    });
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("allows media when the worker's CPU device settings win", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.env = { LLAMA_ARG_DEVICE: "CUDA0", MTMD_BACKEND_DEVICE: "CUDA0" };
+    service.args = [...(service.args ?? []), "--device-draft", "CUDA0"];
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const options = { ...fixture.options, mediaModalities: ["image" as const] };
+    expect((await createEmbedding(options)).runtime?.inlineMedia).toBeDefined();
+    service.args.push("-dev", "CUDA0", "--device", "none", "--mmproj-device=none");
+    expect((await createEmbedding(options)).runtime?.inlineMedia).toBeDefined();
+  });
+
+  it("keeps the router's GPU selection for text-only and partial indexing", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.args = [...(service.args ?? []), "--device", "CUDA0"];
+    const mediaModalities = llamaCppEmbeddingProviderAdapter.mediaModalities?.(
+      { model: DEFAULT_MODEL },
+      { config: fixture.config, allowPartial: true },
+    );
+    expect(mediaModalities).toEqual([]);
+    const result = await createEmbedding({ ...fixture.options, mediaModalities });
+    expect(result.runtime?.inlineMedia).toBeUndefined();
+    expect(await result.provider?.embed("note")).toEqual([0.6, 0.8]);
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
+    expectCall(mocks.prepareServer, {
+      localService: expect.objectContaining({
+        args: ["--models-preset", "/runtime/models.ini", "--device", "CUDA0"],
+      }),
+      embeddingProjectorPath: undefined,
+    });
+  });
+
   it("identifies an unsupported custom build without replacing its executable", async () => {
     mocks.queryVersion.mockResolvedValueOnce("version: 0.1.0-dev (build 10809, commit 5266f24da)");
     await expect(

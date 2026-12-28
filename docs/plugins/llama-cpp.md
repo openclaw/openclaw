@@ -493,27 +493,28 @@ search, including keyword search, pauses until the index is rebuilt.
 EmbeddingGemma 2 Q8_0 (768 dimensions) defaults to text only.
 [Media indexing](/reference/memory-config#multimodal-memory) requires the current
 managed loopback preset (`openclaw models auth login --provider llama-cpp --method local`).
-Set `memory.search.multimodal.enabled: true` with `allowPartial: false` to download
-a verified 555 MB projector for CPU indexing. Partial mode stays text-only.
+Set `memory.search.multimodal.enabled: true` and `allowPartial: false` for a verified
+555 MB CPU projector. Partial mode stays text-only.
 
-Existing setups without `memory.search.local.modelPath` keep EmbeddingGemma 300M.
-Set that path explicitly for hand-written routers (otherwise treated as 300M)
-and direct `--model` services (must match the loaded model, text only).
-After direct package or source upgrades, run `openclaw doctor --fix` before restarting.
+Media indexing rejects router-wide GPU settings. Move `--device` or `--mmproj-device`
+from `localService.args` to individual GPU models' presets as `device` or
+`mmproj-device`, then restart the router.
+
+Without `memory.search.local.modelPath`, existing and hand-written routers assume
+EmbeddingGemma 300M. Direct `--model` services require the loaded model's path
+(text only). After direct package or source upgrades, run `openclaw doctor --fix`
+before restarting.
 
 To switch from 300M to EmbeddingGemma 2:
 
-1. Set `memory.search.local.modelPath` to the URI above, and update per-agent
-   overrides.
-2. Rerun managed setup, or install a compatible build at your own executable path. The
-   preset section name `embeddinggemma-300m-qat-q8_0` stays the same.
-3. Rebuild each agent with `openclaw memory index --force --agent <id>`, following the
-   [memory CLI's offline maintenance procedure](/cli/memory).
+1. Set `memory.search.local.modelPath` and per-agent overrides to the URI above.
+2. Rerun managed setup or install a compatible custom executable.
+   Keep the `embeddinggemma-300m-qat-q8_0` preset section name.
+3. [Rebuild offline](/cli/memory) with `openclaw memory index --force --agent <id>` per agent.
 4. Verify with `openclaw memory status --deep --agent <id>`.
 
-The models' vectors are not compatible, and memory search is paused until the rebuild
-finishes. To undo, restore the previous model, and rebuild if you already rebuilt.
-Source notes are not changed.
+The vectors are incompatible. Search pauses during rebuilds; source notes remain
+unchanged. To roll back, restore the previous model and rebuild any converted indexes.
 
 ## Download access and offline hosts
 

@@ -57,6 +57,7 @@ export function configuredLocalService(
 export function configuredHealthHeaders(
   service: NonNullable<ProviderLocalServiceTarget["service"]>,
   request: Headers | undefined,
+  resolveValue: (value: string) => string,
 ): Headers | undefined {
   const configured = service[CONFIGURED_HEADERS];
   if (!configured || !request) {
@@ -64,7 +65,8 @@ export function configuredHealthHeaders(
   }
   const headers = new Headers();
   for (const [name, value] of request) {
-    if (configured.get(name) === value) {
+    const expected = configured.get(name);
+    if (expected !== undefined && resolveValue(expected) === resolveValue(value)) {
       headers.set(name, value);
     }
   }

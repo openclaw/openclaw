@@ -51,6 +51,29 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
   return port;
 }
 
+function assertCpuMediaDevices(args: readonly string[]) {
+  // b12774 merges the router CLI over each preset. Worker argv overrides inherited device env.
+  const devices = new Map<string, string | undefined>();
+  for (const [index, arg] of args.entries()) {
+    const [flag, inline] = arg.split("=", 2);
+    if (flag === "--device" || flag === "-dev") {
+      devices.set("device", inline ?? args[index + 1]);
+    } else if (flag === "--mmproj-device" || flag === "--mmproj_device" || flag === "-mmdev") {
+      devices.set("mmproj-device", inline ?? args[index + 1]);
+    }
+  }
+  for (const [key, value] of devices) {
+    if (value !== "none") {
+      throw Object.assign(
+        new Error(
+          `Router-wide --${key} overrides CPU placement for local media embeddings. Remove it from models.providers.llama-cpp.localService.args, set ${key} in the desired model's preset section instead, and restart the router.`,
+        ),
+        { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+      );
+    }
+  }
+}
+
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
@@ -76,6 +99,7 @@ async function prepareEmbeddingServer(
     if (!service || !path.isAbsolute(service.command)) {
       throw new Error("Expected an absolute llama-server path.");
     }
+    assertCpuMediaDevices(service.args ?? []);
     executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,

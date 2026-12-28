@@ -8,6 +8,7 @@ import {
 import * as runtimeFetch from "../infra/net/runtime-fetch.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
+import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import {
@@ -345,6 +346,120 @@ describe("local service credential authority", () => {
       await closeHttpServer(health);
     }
   });
+
+  it.each(["secret in config", "secret in request", "both protected"])(
+    "compares configured readiness credentials only at egress (%s)",
+    async (direction) => {
+      const { model } = fixture;
+      const probes: IncomingMessage["headers"][] = [];
+      const health = createServer((req, res) => {
+        probes.push(req.headers);
+        res.end();
+      });
+      const healthUrl = await listenLoopback(health);
+      try {
+        const protect = (value: string) =>
+          mintSecretSentinel(value, { label: "readiness-fixture" });
+        const configured =
+          direction === "secret in request" ? "configured-value" : protect("configured-value");
+        const sent =
+          direction === "secret in config" ? "configured-value" : protect("configured-value");
+        const provider = {
+          api: "openai-completions" as const,
+          baseUrl: model.baseUrl,
+          headers: { "X-Ready": configured },
+          request: { auth: { mode: "authorization-bearer" as const, token: configured } },
+          models: [makeConfiguredModel()],
+          localService: { command: process.execPath, args: ["--version"], healthUrl },
+        };
+        const [inline] = buildInlineProviderModels({ [model.provider]: provider });
+        const target = completeInlineProviderModel(
+          expectDefined(inline, "protected model"),
+          provider,
+        );
+        for (const value of [sent, protect("different-value")]) {
+          const request = {
+            "X-Ready": value,
+            ...headers(value),
+            "X-Other": protect("never-forward"),
+          };
+          const lease = await ensureModelProviderLocalService(target, request);
+          lease?.release();
+          expect(request["X-Ready"]).toBe(value);
+        }
+        expect(probes).toHaveLength(2);
+        expect(probes[0]).toMatchObject({
+          "x-ready": "configured-value",
+          authorization: "Bearer configured-value",
+        });
+        expect(probes[0]?.["x-other"]).toBeUndefined();
+        expect(probes[1]?.["x-ready"]).toBeUndefined();
+        expect(probes[1]?.authorization).toBeUndefined();
+        expect(probes[1]?.["x-other"]).toBeUndefined();
+      } finally {
+        await closeHttpServer(health);
+      }
+    },
+  );
+
+  it.each(["legacy", "redirect", "revoked", "unhealthy", "explicit"])(
+    "checks the API origin only for a denied implicit-key split readiness probe (%s)",
+    async (mode) => {
+      const { state, model } = fixture;
+      const probes: IncomingMessage["headers"][] = [];
+      const health = createServer((req, res) => {
+        probes.push(req.headers);
+        if (mode === "revoked") {
+          state.current = false;
+        }
+        res.writeHead(mode === "unhealthy" ? 503 : 401).end();
+      });
+      const healthUrl = await listenLoopback(health);
+      try {
+        const provider = {
+          headers: mode === "explicit" ? headers("legacy-key") : undefined,
+          localService: {
+            command: process.execPath,
+            args: ["--version"],
+            healthUrl,
+            readyTimeoutMs: 1000,
+          },
+        };
+        const target = attachModelProviderLocalService(model, configuredLocalService(provider));
+        state.onProbe = (req, res) => {
+          if (mode === "redirect") {
+            res.writeHead(302, { location: healthUrl }).end();
+          } else {
+            res.writeHead(req.headers.authorization === "Bearer legacy-key" ? 200 : 401).end();
+          }
+          return true;
+        };
+        const pending = ensureModelProviderLocalService(
+          target,
+          headers(mintSecretSentinel("legacy-key", { label: "upgrade-fixture" })),
+        );
+        if (mode === "legacy") {
+          const lease = await pending;
+          expect(lease).toBeDefined();
+          lease?.release();
+        } else {
+          await expect(pending).rejects.toThrow();
+        }
+        expect(probes.length).toBeGreaterThan(0);
+        for (const probe of probes) {
+          expect(probe.authorization).toBe(mode === "explicit" ? "Bearer legacy-key" : undefined);
+        }
+        if (mode === "redirect") {
+          expect(probes).toHaveLength(1);
+        }
+        expect(state.probes).toEqual(
+          mode === "legacy" || mode === "redirect" ? ["Bearer legacy-key"] : [],
+        );
+      } finally {
+        await closeHttpServer(health);
+      }
+    },
+  );
 
   it.each([401, 403])(
     "explains withheld readiness auth on HTTP %i before spawning another service",

@@ -67,11 +67,11 @@ Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts
 
 ### Authenticated readiness checks
 
-If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on the same scheme, host, and port as `baseUrl`. **Before upgrading**, move a check that relies on that key to the API origin. For example, with the config above, use `http://127.0.0.1:8000/v1/models` if the server supports it, or proxy the check through that origin.
+If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on the same scheme, host, and port as `baseUrl`. For example, with the config above, use `http://127.0.0.1:8000/v1/models` if the server supports it, or proxy the check through that origin.
 
-If readiness must stay on another port or host, configure the server to accept a separate, limited readiness credential. Set it in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers` or `models.providers.<id>.request.auth` (custom header or explicit bearer). Both servers receive that header, so trust both endpoints. OpenClaw checks its final name and value against provider configuration. It does not forward model-only headers, caller overrides, or implicit API keys to a separate origin.
+If readiness must stay on another port or host, configure a limited credential in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers` or `models.providers.<id>.request.auth` (custom header or explicit bearer). Both servers receive that header, so trust both endpoints. OpenClaw compares the final name and value against provider configuration at dispatch, including SecretRef values. It does not forward model-only headers, caller overrides, or implicit API keys to a separate origin.
 
-If that check returns HTTP 401 or 403 after OpenClaw withheld a credential, correct the URL or header. Starting a second copy of the server will not fix the authorization failure.
+**Upgrading an existing service:** If OpenClaw withholds an implicit bearer or API key and the separate check returns HTTP 401 or 403, it tries `/models` under `baseUrl` with the original credentials, without following redirects. A successful response keeps the service available. This fallback does not apply to a rejected explicit Authorization or X-API-Key header or to HTTP 503. If your API does not support this check, update the URL or configure a limited header before upgrading.
 
 ## Fields
 
