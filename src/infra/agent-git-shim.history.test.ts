@@ -787,7 +787,7 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
 it.skipIf(process.platform === "win32")(
   "bounds zero-context show patches for one full object ID in shared blobless clones",
   () =>
-    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    withHistoryFixture(async ({ root, origin, file, git, reader, shim }) => {
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
@@ -797,8 +797,12 @@ it.skipIf(process.platform === "win32")(
         argv?: string[];
         name?: string;
         ancestry?: string[];
+        path?: string;
+        exe?: string;
+        pid?: number;
+        child_id?: number;
       };
-      let describeTrace = () => "";
+      let describeTrace = async () => "";
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
@@ -816,7 +820,7 @@ it.skipIf(process.platform === "win32")(
           .map(({ argv }) => argv ?? []);
         const show = commands.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
-        describeTrace = () => {
+        describeTrace = async () => {
           const owners = new Map<string, number>();
           const starts = events.flatMap((record, index) => {
             if (record.event !== "start") {
@@ -844,7 +848,20 @@ it.skipIf(process.platform === "win32")(
                 root: owners.get(lineage[0] ?? "") ?? null,
                 parent: owners.get(parent ?? "") ?? null,
                 command:
-                  ["config", "show", "fetch"].find((command) => command === commandName) ?? "other",
+                  [
+                    "config",
+                    "show",
+                    "fetch",
+                    "rev-parse",
+                    "cat-file",
+                    "rev-list",
+                    "log",
+                    "remote",
+                    "upload-pack",
+                    "index-pack",
+                    "pack-objects",
+                    "maintenance",
+                  ].find((command) => command === commandName) ?? "other",
                 negotiation:
                   commandName === "fetch"
                     ? (["consecutive", "noop"].find((algorithm) =>
@@ -875,7 +892,281 @@ it.skipIf(process.platform === "win32")(
               },
             ];
           });
-          return `Trace2 starts: ${JSON.stringify(starts)}`;
+          const summary = `Trace2 starts: ${JSON.stringify(starts.slice(0, 32))}`;
+          try {
+            const { createHash } = await import("node:crypto");
+            const runtimeExport = await import("./agent-git-shim.js").then(
+              (module) => module.AGENT_GIT_SHIM,
+              () => undefined,
+            );
+            const runtimeShim =
+              typeof runtimeExport === "string" && Buffer.byteLength(runtimeExport) <= 1024 * 1024
+                ? runtimeExport
+                : undefined;
+            const hash = (bytes: string | Uint8Array) =>
+              createHash("sha256").update(bytes).digest("hex");
+            const readBounded = async (
+              filePath: string | undefined,
+              limit: number,
+              native = false,
+            ) => {
+              if (!filePath || !path.isAbsolute(filePath)) {
+                return { state: "unresolved", data: undefined };
+              }
+              try {
+                const handle = await fs.open(filePath, "r");
+                try {
+                  const stat = await handle.stat();
+                  if (!stat.isFile() || stat.size > limit) {
+                    return { state: "bounded-out", data: undefined };
+                  }
+                  if (native) {
+                    if (!(stat.mode & 0o111)) {
+                      return { state: "not-executable-elf", data: undefined };
+                    }
+                    const magic = Buffer.alloc(4);
+                    const read = await handle.read(magic, 0, 4, 0);
+                    if (read.bytesRead !== 4 || magic.toString("hex") !== "7f454c46") {
+                      return { state: "not-executable-elf", data: undefined };
+                    }
+                  }
+                  const data = await handle.readFile();
+                  return data.length <= limit
+                    ? { state: "read", data }
+                    : { state: "bounded-out", data: undefined };
+                } finally {
+                  await handle.close();
+                }
+              } catch {
+                return { state: "unavailable", data: undefined };
+              }
+            };
+            const identity = (blob: Awaited<ReturnType<typeof readBounded>>) => ({
+              state: blob.state,
+              sha256: blob.data ? hash(blob.data) : null,
+              bytes: blob.data?.length ?? null,
+            });
+            const testPath = expect.getState().testPath;
+            const sourceRoot =
+              testPath &&
+              path.isAbsolute(testPath) &&
+              testPath.replaceAll("\\", "/").endsWith("/src/infra/agent-git-shim.history.test.ts")
+                ? path.resolve(path.dirname(testPath), "../..")
+                : undefined;
+            const files = await Promise.all(
+              [
+                "src/infra/agent-git-shim.ts",
+                "src/infra/agent-git-shim-install.ts",
+                "src/agents/worktrees/object-hydration.ts",
+                "src/agents/worktrees/git-maintenance.ts",
+                "src/agents/worktrees/checkout-git-config.ts",
+                "src/agents/worktrees/base-fetch.ts",
+                "src/agents/worktrees/base-ref.ts",
+                "src/gateway/github-publication-base.ts",
+              ].map(async (owner) => ({
+                owner,
+                blob: await readBounded(
+                  sourceRoot ? path.join(sourceRoot, owner) : undefined,
+                  1024 * 1024,
+                ),
+              })),
+            );
+            const installed = await readBounded(shim, 1024 * 1024);
+            const installedText = installed.data?.toString("utf8");
+            const header = installedText?.match(
+              /^#!\/bin\/sh\ngit="((?:\\[\\$`"]|[^"\\$`\r\n])*)"\n/,
+            );
+            const nativePath = header?.[1]?.replace(/\\([\\$`"])/g, "$1");
+            const installedBody =
+              header && installed.data
+                ? installed.data.subarray(Buffer.byteLength(header[0]))
+                : undefined;
+            const selectedNative = await readBounded(nativePath, 32 * 1024 * 1024, true);
+            const checkedOutBytes = files[0]?.blob.data;
+            const checkedOutSha = checkedOutBytes ? hash(checkedOutBytes) : null;
+            const expectedBodySha =
+              checkedOutSha === "374143c9afc85f1cb02b4406a1193568c3abc718b031ed624b2a03f7c9544732"
+                ? "bc3156926fffcf2eead9cc429d269602bf7ee65a0402987e791e962fb0bf0913"
+                : null;
+            const runtimeSha = runtimeShim === undefined ? null : hash(runtimeShim);
+            const producerBodySha = runtimeShim === undefined ? null : hash(`${runtimeShim}\n`);
+            const catalog = [
+              { owner: "installed-shim", basis: "shell", text: installedText },
+              { owner: "runtime-shim", basis: "shell", text: runtimeShim },
+              ...files.map(({ owner, blob }) => ({
+                owner,
+                basis: "source",
+                text: blob.data?.toString("utf8"),
+              })),
+            ];
+            const executablePath = (record: TraceEvent | undefined) => {
+              const reported = events.find(
+                (event) => event.event === "cmd_path" && event.sid === record?.sid,
+              )?.path;
+              return reported && path.isAbsolute(reported) ? reported : record?.argv?.[0];
+            };
+            const probeEvents = events.flatMap((record, index) =>
+              record.event === "start" && record.argv?.includes("--get-regexp")
+                ? [{ record, index }]
+                : [],
+            );
+            const queries = [];
+            for (const { record, index } of probeEvents.slice(0, 4)) {
+              const argv = record.argv ?? [];
+              const query = argv[argv.indexOf("--get-regexp") + 1];
+              const boundedQuery =
+                typeof query === "string" && query.length > 0 && query.length <= 4096
+                  ? query
+                  : undefined;
+              const shellToken =
+                boundedQuery === undefined ? "" : `'${boundedQuery.replaceAll("'", "'\\''")}'`;
+              const needles =
+                boundedQuery === undefined
+                  ? []
+                  : [
+                      shellToken,
+                      JSON.stringify(boundedQuery),
+                      shellToken
+                        .replaceAll("\\", "\\\\")
+                        .replaceAll("`", "\\`")
+                        .replaceAll("${", "\\${"),
+                    ];
+              const matches = catalog.flatMap(({ owner, basis, text }) => {
+                const lines = text?.split("\n") ?? [];
+                if (!lines.some((line) => line.includes("--get-regexp"))) {
+                  return [];
+                }
+                return lines.flatMap((line, lineIndex) => {
+                  if (
+                    /^\s*(?:#|\/\/|\*)/.test(line) ||
+                    !needles.some((needle) => line.includes(needle))
+                  ) {
+                    return [];
+                  }
+                  const argument = lines
+                    .slice(Math.max(0, lineIndex - 2), lineIndex + 1)
+                    .some((nearby) => nearby.includes("--get-regexp"));
+                  return [
+                    {
+                      owner,
+                      basis,
+                      line: lineIndex + 1,
+                      match: argument ? "near-query-flag" : "literal-in-query-owner",
+                    },
+                  ];
+                });
+              });
+              const pidText = record.sid?.match(/-P([0-9a-f]{8})$/i)?.[1];
+              const pid = pidText ? Number.parseInt(pidText, 16) : undefined;
+              const parents =
+                pid === undefined
+                  ? []
+                  : events.flatMap((exit, exitIndex) => {
+                      if (
+                        exit.event !== "child_exit" ||
+                        exit.child_id === undefined ||
+                        exit.pid !== pid ||
+                        exitIndex <= index
+                      ) {
+                        return [];
+                      }
+                      const began = events.some(
+                        (event, eventIndex) =>
+                          eventIndex < index &&
+                          event.event === "child_start" &&
+                          event.sid === exit.sid &&
+                          event.child_id === exit.child_id,
+                      );
+                      return began && exit.sid ? [exit.sid] : [];
+                    });
+              const parentRecord =
+                parents.length === 1
+                  ? events.find((event) => event.event === "start" && event.sid === parents[0])
+                  : undefined;
+              const nativeFile = executablePath(record);
+              const actualNative =
+                nativeFile === nativePath
+                  ? selectedNative
+                  : await readBounded(nativeFile, 32 * 1024 * 1024, true);
+              const parentFile = executablePath(parentRecord);
+              const parentNative = !parentRecord
+                ? { state: "unresolved", data: undefined }
+                : parentFile === nativePath
+                  ? selectedNative
+                  : parentFile === nativeFile
+                    ? actualNative
+                    : await readBounded(parentFile, 32 * 1024 * 1024, true);
+              const literalOffset = (blob: typeof selectedNative) => {
+                const offset =
+                  boundedQuery !== undefined && blob.data ? blob.data.indexOf(boundedQuery) : -1;
+                return offset < 0 ? null : offset;
+              };
+              const version = events.find(
+                (event) => event.event === "version" && event.sid === record.sid,
+              )?.exe;
+              queries.push({
+                owner: owners.get(record.sid ?? "") ?? null,
+                queryState:
+                  boundedQuery !== undefined
+                    ? "bounded"
+                    : query === undefined
+                      ? "missing"
+                      : "empty-or-oversized",
+                querySha256: typeof query === "string" ? hash(query) : null,
+                matches: matches.slice(0, 8),
+                omittedMatches: Math.max(0, matches.length - 8),
+                executable: identity(actualNative),
+                selectedNativeLiteralOffset: literalOffset(selectedNative),
+                executableLiteralOffset: literalOffset(actualNative),
+                gitVersion:
+                  version?.match(/^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?(?=$|[^\d.])/)?.[0] ?? null,
+                parentLink:
+                  pid === undefined
+                    ? "unavailable"
+                    : parents.length === 1
+                      ? "one-recorded-interval"
+                      : parents.length
+                        ? "ambiguous"
+                        : "not-recorded",
+                parentCandidate: parents.length === 1 ? (owners.get(parents[0]!) ?? null) : null,
+                parentExecutable: identity(parentNative),
+                parentLiteralOffset: literalOffset(parentNative),
+              });
+            }
+            const attribution = {
+              sourceFiles: files.map(({ owner, blob }) => Object.assign({ owner }, identity(blob))),
+              sourceBinding: expectedBodySha
+                ? "recognized"
+                : checkedOutSha
+                  ? "different"
+                  : "unavailable",
+              expectedBodySha256: expectedBodySha,
+              runtimeExportSha256: runtimeSha,
+              runtimeState:
+                typeof runtimeExport !== "string"
+                  ? "unavailable"
+                  : runtimeShim === undefined
+                    ? "bounded-out"
+                    : "read",
+              runtimeMatchesSource:
+                expectedBodySha && runtimeSha ? runtimeSha === expectedBodySha : null,
+              installed: identity(installed),
+              header: header ? "producer-format" : "unrecognized",
+              installedBodySha256: installedBody === undefined ? null : hash(installedBody),
+              producerBodySha256: producerBodySha,
+              installedMatchesProducer:
+                installedBody === undefined || producerBodySha === null
+                  ? null
+                  : hash(installedBody) === producerBodySha,
+              selectedNative: identity(selectedNative),
+              queries,
+              omittedStarts: Math.max(0, starts.length - 32),
+              omittedQueries: Math.max(0, probeEvents.length - 4),
+            };
+            return `${summary}\nTrace2 attribution: ${JSON.stringify(attribution)}`;
+          } catch {
+            return `${summary}\nTrace2 attribution: {"state":"capture-unavailable"}`;
+          }
         };
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
@@ -887,7 +1178,7 @@ it.skipIf(process.platform === "win32")(
         probes: 1,
       };
       const missing = await traceShow("missing", patch);
-      const diagnostic = missing.probes === bounded.probes ? undefined : describeTrace();
+      const diagnostic = missing.probes === bounded.probes ? undefined : await describeTrace();
       expect(missing, diagnostic).toEqual(bounded);
       expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
         bounded,
