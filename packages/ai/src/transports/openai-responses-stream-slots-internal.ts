@@ -594,6 +594,9 @@ export function createResponsesOutputTracker(
               !selected?.confirmed,
               pendingOutput,
               snapshotCount,
+              event.type === "text_delta" &&
+                !event.buffered &&
+                Boolean(options?.projectSnapshotText && options.requestObservation),
             );
           }
           sink.push(outgoing);

@@ -8,6 +8,8 @@ import {
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
+import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
+import { streamMistral } from "../packages/ai/src/providers/mistral.js";
 import { finalizeOpenAICompletionsToolCalls } from "../packages/ai/src/providers/openai-completions-tool-calls.js";
 import { processCompletionsStream } from "../packages/ai/src/transports/openai-completions-stream.js";
 import {
@@ -1258,7 +1260,137 @@ it.each([
   },
 );
 
+it.each([
+  { finish: "model_length", stop: "length" },
+  { finish: "length", stop: "length", buffered: true },
+  { finish: "stop", stop: "stop" },
+  { finish: "tool_calls", stop: "toolUse", first: 60 },
+  { finish: "tool_calls", stop: "toolUse", buffered: true, bound: 60 },
+  { finish: "tool_calls", stop: "error", invalid: true },
+  { finish: "model_length", stop: "length", text: true, first: 80 },
+  { finish: "tool_calls", stop: "toolUse", text: true, first: 60 },
+] as const)("Mistral settles arguments: $finish / $stop / $buffered / $text", async (row) => {
+  const start = 1_800_000_000_000;
+  let now = start;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const model = makeProviderModelFixture<"mistral-conversations">({
+    api: "mistral-conversations",
+    provider: "mistral",
+    id: "mistral-large-latest",
+    baseUrl: "https://example.test",
+  });
+  const encoder = new TextEncoder();
+  const response = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = response.writable.getWriter();
+  const host = getAiTransportHost();
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async () =>
+      new Response(response.readable, { headers: { "content-type": "text/event-stream" } }),
+  });
+  const send = (delta: unknown, finish_reason: string | null = null) =>
+    writer.write(
+      encoder.encode(
+        "data: " +
+          JSON.stringify({
+            id: "mistral",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: model.id,
+            choices: [{ index: 0, delta, finish_reason }],
+          }) +
+          "\n\n",
+      ),
+    );
+  try {
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      () => streamMistral(model, { messages: [] }, { apiKey: "synthetic" }),
+      {
+        runId: "mistral",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(model, { messages: [] });
+    const args = { path: "example.md" };
+    const wireArgs = row.invalid ? "[]" : row.buffered ? args : JSON.stringify(args);
+    const delivered = [];
+    const accepted = [];
+    const finish = async () => {
+      now = start + 100;
+      await send({}, row.finish);
+      await writer.write(encoder.encode("data: [DONE]\n\n"));
+      await writer.close();
+    };
+    for await (const event of stream) {
+      if (event.type === "start") {
+        now = start + 60;
+        await send({
+          tool_calls: [
+            {
+              id: "call00001",
+              type: "function",
+              index: 0,
+              function: { name: "read", arguments: wireArgs },
+            },
+          ],
+        });
+      } else if (event.type === "toolcall_delta") {
+        delivered.push(event.delta);
+        if (row.text) {
+          now = start + 80;
+          await send({ content: "ready" });
+        } else {
+          await finish();
+        }
+      } else if (event.type === "text_delta") {
+        delivered.push(event.delta);
+        await finish();
+      } else if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
+      }
+    }
+    const result = await stream.result();
+    expect(result.stopReason, result.errorMessage).toBe(row.stop);
+    expect(delivered).toEqual([
+      row.invalid ? "[]" : JSON.stringify(args),
+      ...(row.text ? ["ready"] : []),
+    ]);
+    expect(accepted).toEqual(row.stop === "toolUse" ? [args] : []);
+    expect(result.content).toMatchObject([
+      ...(row.stop === "toolUse" ? [{ type: "toolCall", arguments: args }] : []),
+      ...(row.text ? [{ type: "text", text: "ready" }] : []),
+    ]);
+    expect(await exportedTiming()).toEqual({
+      first: row.first,
+      bound: row.bound,
+      generation: row.first === undefined ? undefined : 100 - row.first,
+    });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
 const liveRewrites = [
+  {
+    prefix: "live delete first",
+    from: "DRAFT",
+    to: "",
+    chunks: ["DRAFT", "Ready"],
+    expected: "Ready!",
+    exact: true,
+  },
+  {
+    prefix: "live delete first regex",
+    from: /^DRAFT/,
+    to: "",
+    chunks: ["DRAFT", "Ready"],
+    expected: "Ready!",
+    exact: true,
+  },
   {
     prefix: "live stacked",
     from: /x$/,
@@ -1425,6 +1557,7 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
     .filter(
       (prefix) =>
         schedule === "queued" ||
+        prefix.startsWith("live delete first") ||
         (!prefix.endsWith("both") && !prefix.startsWith("context") && !prefix.startsWith("live ")),
     )
     .flatMap((prefix) =>
@@ -1463,6 +1596,7 @@ it.each(replaySchedules)(
     const hiddenLive =
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const live = liveRewrites.find((rule) => rule.prefix === prefix);
+    const deletedFirst = prefix.startsWith("live delete first");
     const [early, late] =
       live && "chunks" in live
         ? live.chunks
@@ -1561,7 +1695,11 @@ it.each(replaySchedules)(
     const final = item(
       "next",
       context || live
-        ? (replay ? "DRAFTx" : "") + early + (prefix === "live stacked split" ? "x" : "") + late
+        ? (replay ? "DRAFTx" : "") +
+            early +
+            (prefix === "live stacked split" ? "x" : "") +
+            late +
+            (deletedFirst ? "!" : "")
         : prefix === "replaced" || hiddenLive
           ? "Ready"
           : "DRAFTxReady",
@@ -1586,6 +1724,7 @@ it.each(replaySchedules)(
               [60, early],
               ...(prefix === "live stacked split" ? [[65, "x"] as const] : []),
               [70, late],
+              ...(deletedFirst ? [[80, "!"] as const] : []),
             ] as const)
           : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
       ] as const) {
@@ -1620,15 +1759,20 @@ it.each(replaySchedules)(
     source.end(message);
     while (await readThroughDelta()) {}
     if (live) {
-      expect(seen).toEqual([live.expected]);
+      expect(seen.join("")).toEqual(live.expected);
+      if (schedule === "queued") {
+        expect(seen).toEqual([live.expected]);
+      }
       expect((await stream.result()).content).toMatchObject([
         ...(replay ? [{ type: "text", text: "" }] : []),
         { type: "text", text: live.expected },
       ]);
       expect(await exportedTiming()).toEqual(
-        live.exact
-          ? { first: 60, generation: 40, bound: undefined }
-          : { first: undefined, generation: undefined, bound: 70 },
+        deletedFirst
+          ? { first: 70, generation: 30, bound: undefined }
+          : live.exact
+            ? { first: 60, generation: 40, bound: undefined }
+            : { first: undefined, generation: undefined, bound: 70 },
       );
       return;
     }

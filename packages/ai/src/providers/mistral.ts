@@ -10,7 +10,10 @@ import type {
 import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/components/reasoningeffort.js";
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import {
+  appendAssistantThinking,
+  recordAssistantEventSnapshot,
+} from "@openclaw/llm-core/event-stream";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
@@ -246,6 +249,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         indexes: Set<number>;
       };
       const toolBlocks: ToolBlock[] = [];
+      const toolAcceptance: { confirmed?: boolean } = {};
       const normalizeMissingToolCallId = createMistralToolCallIdNormalizer();
       const missingToolCallIdScope = randomUUID();
       const createMissingToolCallId = (contentIndex: number) =>
@@ -424,6 +428,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             choice.finishReason === "model_length" ? "length" : choice.finishReason,
           );
           output.stopReason = stopReason;
+          toolAcceptance.confirmed = false;
           if (errorMessage) {
             output.errorMessage = errorMessage;
           }
@@ -516,13 +521,15 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           if (identity.preview(block.partialJson.length)) {
             block.arguments = parseStreamingJson(block.partialJson);
           }
-          stream.push({
-            type: "toolcall_delta",
+          const preview = {
+            type: "toolcall_delta" as const,
             contentIndex,
             delta: argsDelta,
-            ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true }),
+            ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true as const }),
             partial: output,
-          });
+          };
+          recordAssistantEventSnapshot(preview, undefined, true, toolAcceptance);
+          stream.push(preview);
         }
       }
 
@@ -538,6 +545,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           (block) => block.partialJson ?? "",
           "Mistral completed tool call has invalid JSON arguments",
         );
+        toolAcceptance.confirmed = true;
         for (const { block, contentIndex } of toolBlocks) {
           delete block.partialJson;
           stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });

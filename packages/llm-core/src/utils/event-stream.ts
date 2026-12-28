@@ -37,6 +37,7 @@ type AssistantEventTiming = {
   first: number;
   last: number;
   firstTextLength?: number;
+  trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
   snapshotAt?: number;
   snapshotsSeen?: number;
@@ -80,6 +81,7 @@ export function recordAssistantEventSnapshot(
   provisional = false,
   pendingOutput?: AssistantEventTiming["pendingOutput"],
   snapshotsSeen?: number,
+  trackTextAppends = false,
 ): void {
   const now = Date.now();
   assistantEventTimes.set(event, {
@@ -89,6 +91,7 @@ export function recordAssistantEventSnapshot(
     snapshotsSeen,
     provisional: provisional || undefined,
     pendingOutput,
+    trackTextAppends,
   });
 }
 
@@ -358,13 +361,25 @@ export class AssistantMessageEventStream
           markBuffered(combined);
         }
         if (start && end) {
+          const firstLive = start.trackTextAppends && previous.delta && !previous.buffered;
           const liveAppend =
-            start.pendingOutput === "text" && !end.pendingOutput && !event.buffered && event.delta
+            (start.pendingOutput === "text" || start.liveAppend || firstLive) &&
+            !end.pendingOutput &&
+            !event.buffered &&
+            event.delta
               ? {
                   first: end.first,
                   end: combined.delta.length,
                   snapshotsSeen: end.snapshotsSeen,
-                  previous: start.liveAppend,
+                  previous:
+                    start.liveAppend ??
+                    (firstLive
+                      ? {
+                          first: start.first,
+                          end: previous.delta.length,
+                          snapshotsSeen: start.snapshotsSeen,
+                        }
+                      : undefined),
                 }
               : start.liveAppend;
           assistantEventTimes.set(combined, {
@@ -372,7 +387,9 @@ export class AssistantMessageEventStream
             last: end.last,
             firstTextLength:
               liveAppend && !start.liveAppend
-                ? previous.delta.length
+                ? firstLive
+                  ? 0
+                  : previous.delta.length
                 : (start.firstTextLength ?? first.delta.length),
             liveAppend,
             pendingOutput: start.pendingOutput,
