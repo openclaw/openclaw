@@ -2264,6 +2264,9 @@ it.each([
   "explicit admitted",
   "explicit rejected",
   "explicit mismatch",
+  "explicit mutated",
+  "explicit shared",
+  "explicit shared mutation",
   "mixed interrupted",
   "admitted error",
   "rejected error",
@@ -2306,7 +2309,30 @@ it.each([
       }
       const source = createAssistantMessageEventStream();
       clock.mockReturnValue(start + 40);
-      if (mixed) {
+      const sharedDecision = { confirmed: true };
+      if (mode === "explicit shared") {
+        source.push(
+          {
+            type: "toolcall_start",
+            contentIndex: 0,
+            partial: makeAssistantMessageFixture({ content: [{ ...tool, name: "" }] }),
+            buffered: true,
+          },
+          { toolAcceptance: sharedDecision },
+        );
+      } else if (mode === "explicit mutated" || mode === "explicit shared mutation") {
+        partial.content[0] = { ...tool, id: "before" };
+        source.push(
+          {
+            type: "toolcall_delta",
+            contentIndex: 0,
+            partial,
+            delta: JSON.stringify(tool.arguments),
+          },
+          { toolAcceptance: sharedDecision },
+        );
+        partial.content[0] = tool;
+      } else if (mixed) {
         source.push(
           { type: "toolcall_start", contentIndex: 0, partial, buffered: true },
           { toolAcceptance: { confirmed: true } },
@@ -2329,11 +2355,13 @@ it.each([
       clock.mockReturnValue(start + 60);
       source.push(
         { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool },
-        explicit
-          ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
-          : mode === "rejected error"
-            ? { toolAcceptance: { confirmed: false } }
-            : undefined,
+        mode.startsWith("explicit shared")
+          ? { toolAcceptance: sharedDecision }
+          : explicit
+            ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
+            : mode === "rejected error"
+              ? { toolAcceptance: { confirmed: false } }
+              : undefined,
       );
       if (mode === "text bound") {
         clock.mockReturnValue(start + 70);
@@ -2375,7 +2403,14 @@ it.each([
   const accepted = mode === "retained" || mode === "admitted stop" || mode === "explicit admitted";
   expect(await exportedTiming()).toEqual({
     first: accepted ? 40 : undefined,
-    bound: mode === "text bound" ? 70 : interrupted || mode === "admitted error" ? 40 : undefined,
+    bound:
+      mode.startsWith("explicit shared") || mode === "explicit mutated"
+        ? 60
+        : mode === "text bound"
+          ? 70
+          : interrupted || mode === "admitted error"
+            ? 40
+            : undefined,
     generation: accepted ? 60 : undefined,
   });
 });

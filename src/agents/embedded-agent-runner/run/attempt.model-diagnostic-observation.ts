@@ -50,18 +50,16 @@ type ModelCallObservationState = {
   previews?: ModelToolPreviews;
   resultObserved?: boolean;
   terminalBoundMs?: number;
-  pendingTools?: Map<
-    { confirmed?: boolean },
-    {
-      elapsed: number;
-      buffered: boolean;
-      snapshotsSeen?: number;
-      contentIndex: number;
-      implicit: boolean;
-      id?: string;
-      name?: string;
-    }
-  >;
+  pendingTools?: Array<{
+    acceptance: { confirmed?: boolean };
+    elapsed: number;
+    buffered: boolean;
+    snapshotsSeen?: number;
+    contentIndex: number;
+    implicit: boolean;
+    id?: string;
+    name?: string;
+  }>;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -404,18 +402,33 @@ function observeModelResponse(
           (value.type === "toolcall_start" && value.buffered === true) ||
           (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
       ) {
-        const tools = (state.pendingTools ??= new Map());
-        const previous = tools.get(decision);
-        if (!previous || arrival < previous.elapsed) {
-          const implicit = typeof timing?.pendingOutput !== "object";
-          const partial = implicit || value.type === "toolcall_end" ? undefined : value.partial;
-          const block: unknown =
-            value.type === "toolcall_end"
+        const tools = (state.pendingTools ??= []);
+        const previous = tools.at(-1);
+        const implicit = typeof timing?.pendingOutput !== "object";
+        const captured = timing?.toolPreview;
+        const partial =
+          implicit || captured !== undefined || value.type === "toolcall_end"
+            ? undefined
+            : value.partial;
+        const block: unknown =
+          captured !== undefined
+            ? captured
+            : value.type === "toolcall_end"
               ? value.toolCall
               : isRecord(partial) && Array.isArray(partial.content)
                 ? partial.content[toolIndex]
                 : undefined;
-          tools.set(decision, {
+        const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
+        if (
+          !previous ||
+          previous.acceptance !== decision ||
+          previous.contentIndex !== toolIndex ||
+          previous.id !== identity?.id ||
+          previous.name !== identity?.name ||
+          arrival < previous.elapsed
+        ) {
+          tools.push({
+            acceptance: decision,
             elapsed: arrival,
             buffered:
               toolSnapshot !== undefined ||
@@ -424,7 +437,8 @@ function observeModelResponse(
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
             implicit,
-            ...(isNormalizedToolCall(block) ? { id: block.id, name: block.name } : {}),
+            id: identity?.id,
+            name: identity?.name,
           });
         }
       }
@@ -650,7 +664,7 @@ export function createModelObserver(params: {
         return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
       };
       let selectedToolAt: number | undefined;
-      for (const [acceptance, candidate] of state.pendingTools ?? []) {
+      for (const candidate of state.pendingTools ?? []) {
         const admitted = request.admittedToolAt?.(candidate.contentIndex);
         if (
           admitted &&
@@ -662,7 +676,7 @@ export function createModelObserver(params: {
         if (!admitted && !eligible(candidate.contentIndex)) {
           continue;
         }
-        const confirmed = acceptance.confirmed;
+        const confirmed = candidate.acceptance.confirmed;
         if (confirmed === false || (settled && !confirmed)) {
           continue;
         }

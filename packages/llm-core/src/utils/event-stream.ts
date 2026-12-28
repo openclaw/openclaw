@@ -42,7 +42,10 @@ export function observeStreamToolPreviews(stream: object) {
   observedToolStreams.add(stream);
 }
 
-function captureToolPreview(event: AssistantMessageEvent): ToolCall | null | undefined {
+function captureToolPreview(
+  event: AssistantMessageEvent,
+  identityOnly: boolean,
+): ToolCall | null | undefined {
   if (
     event.type !== "toolcall_start" &&
     event.type !== "toolcall_delta" &&
@@ -60,8 +63,9 @@ function captureToolPreview(event: AssistantMessageEvent): ToolCall | null | und
       type: "toolCall",
       id: block.id,
       name: block.name,
-      partialJson: block.partialJson,
-      arguments: event.type === "toolcall_delta" ? {} : structuredClone(block.arguments),
+      partialJson: identityOnly ? undefined : block.partialJson,
+      arguments:
+        identityOnly || event.type === "toolcall_delta" ? {} : structuredClone(block.arguments),
     };
   } catch {
     return null;
@@ -492,8 +496,11 @@ export class AssistantMessageEventStream
       (observedToolStreams.has(this) || toolInterest?.getStore())
     ) {
       const observed = assistantEventTimes.get(event);
-      if (observed && !observed.pendingOutput && observed.toolPreview === undefined) {
-        assistantEventTimes.set(event, { ...observed, toolPreview: captureToolPreview(event) });
+      if (observed && observed.toolPreview === undefined) {
+        assistantEventTimes.set(event, {
+          ...observed,
+          toolPreview: captureToolPreview(event, typeof observed.pendingOutput === "object"),
+        });
       }
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
