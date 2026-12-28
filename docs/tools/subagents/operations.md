@@ -47,11 +47,11 @@ same task. OpenClaw refuses a synchronous wait for that turn before sending.
 Use `timeoutSeconds: 0` and check how the result will arrive:
 
 - `delivery.status: "pending"`: use `sessions_yield` for pending child results.
-- `delivery.status: "skipped"`: there is no automatic reply to wait for. If the
-  child can use `sessions_send`, ask it in the original message to send its result
-  back to your session. End your turn to free the slot. If you already sent the
-  request, don't repeat it. Read the child's answer later with `sessions_history`
-  only if you have access.
+- `delivery.status: "skipped"`: there is no automatic reply. If the child can
+  use `sessions_send`, ask it in your request to send its result back to your
+  session. End your turn to free the slot. A supervised child's report doesn't
+  start a new turn. Arrange to read it on your next turn, or use
+  `sessions_history` later if you have access. Don't repeat an accepted request.
 
 The limit applies within one running Gateway process. It doesn't coordinate
 separate processes or carry task budgets across restarts. ACP runs, Swarm

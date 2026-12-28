@@ -132,9 +132,15 @@ export async function dispatchSessionsSendFollowup(
       : undefined;
   const completionTurn = isCronRequester ? undefined : registryTurn;
   if (options.waitForReply && launch?.callerUsesTaskSlot) {
-    const guidance = completionTurn
-      ? "Send with timeoutSeconds: 0 and use sessions_yield for pending child results."
-      : "No automatic reply is scheduled. If the child can use sessions_send, retry with timeoutSeconds: 0 and ask it to send the result back to this session with sessions_send. End this turn to free the slot.";
+    let guidance = "Send with timeoutSeconds: 0 and use sessions_yield for pending child results.";
+    if (!completionTurn) {
+      guidance =
+        "No automatic reply is scheduled. If the child can use sessions_send, retry with timeoutSeconds: 0 and ask it to send its result back to this session. End this turn to free the slot.";
+      if (params.targetSessionEntry?.completionOwnerSessionKey === options.requesterSessionKey) {
+        guidance +=
+          " This child's report won't wake you. Arrange to read it on your next turn, or check the child's history if authorized.";
+      }
+    }
     return {
       start: {
         ok: false as const,

@@ -417,6 +417,7 @@ describe("sessions_send dispatch admission", () => {
       relation: "child",
       title: "gives a pinned caller a supported way to request a return message",
     },
+    { relation: "supervised", title: "explains passive reports to a pinned caller" },
   ] as const)("$title", async ({ relation }) => {
     const { root, caller, cfg } = prepareTaskSender(2);
     const sibling = relation === "sibling";
@@ -437,6 +438,7 @@ describe("sessions_send dispatch admission", () => {
       parentSessionKey: parent,
       parentSessionId: sibling ? "origin-session" : "requester-session",
       spawnDepth: sibling ? 1 : 2,
+      ...(relation === "supervised" ? { completionOwnerSessionKey: requesterSessionKey } : {}),
     });
     using incumbent = sibling ? prepareSubagentTaskLaunch(2, root.sessionKey, root) : undefined;
     incumbent?.bind("earlier-run", targetSessionKey, "target-session");
@@ -478,6 +480,11 @@ describe("sessions_send dispatch admission", () => {
         error: expect.stringContaining("timeoutSeconds: 0"),
       });
       expect(result.details).toMatchObject({ error: expect.stringContaining("sessions_send") });
+      if (relation === "supervised") {
+        expect(result.details).toMatchObject({
+          error: expect.stringMatching(/won't wake.*next turn/u),
+        });
+      }
       expect(result.details).not.toMatchObject({
         error: expect.stringContaining("sessions_yield"),
       });
