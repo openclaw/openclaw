@@ -21,12 +21,6 @@ export type OpenShellMirrorBackend = {
    * publication cleared the root and no skills publication has settled since.
    */
   skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
-  /**
-   * Waits for the backend lifecycle recovery of the materialized skills view
-   * when a mirror attaches without recorded state. Returns the raw recovery
-   * failure for operator-side context, or undefined when recovery succeeded.
-   */
-  awaitSkillsWorkspacePublicationRecovery?: () => Promise<unknown>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

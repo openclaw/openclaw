@@ -237,8 +237,6 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
-  private skillsPublicationRecoveryPromise: Promise<void> | null = null;
-  private skillsPublicationRecoveryError: unknown;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
     return openShellSkillsPublicationStates.get(
@@ -255,38 +253,6 @@ class OpenShellSandboxBackendImpl {
     } else {
       openShellSkillsPublicationStates.set(key, value);
     }
-  }
-
-  private startSkillsWorkspacePublicationRecovery(): void {
-    if (
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir ||
-      this.getSkillsWorkspacePublication() !== undefined ||
-      this.skillsPublicationRecoveryPromise
-    ) {
-      return;
-    }
-    this.skillsPublicationRecoveryPromise = this.runWorkspaceOperation(async () => {
-      await this.ensureSandboxExists();
-      if (this.getSkillsWorkspacePublication() === undefined) {
-        await this.syncSkillsWorkspaceToRemote();
-      }
-    }).then(
-      () => undefined,
-      (error: unknown) => {
-        this.skillsPublicationRecoveryError = error;
-        if (this.getSkillsWorkspacePublication() === undefined) {
-          this.setSkillsWorkspacePublication("incomplete");
-        }
-      },
-    );
-  }
-
-  private async awaitSkillsWorkspacePublicationRecovery(): Promise<unknown> {
-    if (this.skillsPublicationRecoveryPromise) {
-      await this.skillsPublicationRecoveryPromise;
-    }
-    return this.skillsPublicationRecoveryError;
   }
 
   constructor(
@@ -349,11 +315,9 @@ class OpenShellSandboxBackendImpl {
   }
 
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
-    this.startSkillsWorkspacePublicationRecovery();
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
-      awaitSkillsWorkspacePublicationRecovery: () => this.awaitSkillsWorkspacePublicationRecovery(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),

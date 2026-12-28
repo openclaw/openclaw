@@ -208,8 +208,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
-    const rawTarget = this.resolveTarget(params);
-    await this.awaitMirrorSkillsWorkspaceRecoveryFor(rawTarget.containerPath);
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
@@ -411,7 +409,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (published !== undefined) {
       return published;
     }
-    if (this.backend.awaitSkillsWorkspacePublicationRecovery) {
+    if (this.backend.skillsWorkspacePublication) {
       return "incomplete";
     }
     if (!this.sandbox.skillsWorkspaceDir) {
@@ -422,16 +420,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       return stats.isDirectory() && !stats.isSymbolicLink() ? "uploaded" : "empty";
     } catch {
       return "empty";
-    }
-  }
-
-  private async awaitMirrorSkillsWorkspaceRecoveryFor(containerPath: string): Promise<void> {
-    if (!this.mirrorSkillsPublicationAffectsPath(containerPath)) {
-      return;
-    }
-    const recoveryError = await this.backend.awaitSkillsWorkspacePublicationRecovery?.();
-    if (recoveryError !== undefined) {
-      throw this.mirrorSkillsPublicationRecoveryError(containerPath, recoveryError);
     }
   }
 
@@ -464,13 +452,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private mirrorSkillsPublicationIncompleteError(containerPath: string): Error {
     return new Error(
       `Sandbox copy stopped because mirror skills publication is incomplete; wait for mirror recovery or retry sync: ${containerPath}`,
-    );
-  }
-
-  private mirrorSkillsPublicationRecoveryError(containerPath: string, cause: unknown): Error {
-    return new Error(
-      `Sandbox copy stopped because mirror skills publication recovery failed; wait for mirror sync recovery and retry: ${containerPath}`,
-      { cause },
     );
   }
 
@@ -920,8 +901,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async statCopySource(
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
-    const rawTarget = this.resolveTarget(params);
-    await this.awaitMirrorSkillsWorkspaceRecoveryFor(rawTarget.containerPath);
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
