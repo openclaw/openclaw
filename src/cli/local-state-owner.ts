@@ -80,7 +80,7 @@ export async function waitForLocalBackgroundWork(
       signal: retire ? undefined : signal,
       onWaiting: (count) =>
         process.stderr.write(
-          `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
+          `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish.${retire ? "" : " Press Ctrl-C to stop."}\n`,
         ),
     });
   const disposeMcp = async () => {

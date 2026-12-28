@@ -193,7 +193,7 @@ it.each([
       expect(getSandboxBackendFactory(id)).toBe(previous);
       expect(release).not.toHaveBeenCalled();
       expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual(
-        [["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"]],
+        [["Waiting for 1 background task to finish.\n"]],
       );
       if (mode === "retirement-timeout" || mode === "mcp-timeout") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
