@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join, posix, resolve } from "node:path";
+import { dirname, extname, join, posix, resolve } from "node:path";
 import * as ts from "typescript/ast";
-import { createFileSystem } from "typescript/fs";
+import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
-import { API, type Checker } from "typescript/sync";
+import { API, type Checker, isUnionType } from "typescript/sync";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -48,19 +48,11 @@ const transportOptionSlots: readonly [RegExp, number[]][] = [
   [/^axios\.(?:post|put|patch)(?:Form)?$/u, [2]],
 ];
 
-const playwrightOptionSlots: readonly [string, RegExp, number][] = [
-  ["Page", /^waitForNavigation$/u, 0],
-  [
-    "Page",
-    /^(?:goto|click|dblclick|hover|innerText|textContent|waitFor(?:Selector|Event|LoadState|Request|Response|URL))$/u,
-    1,
-  ],
-  ["Page", /^(?:fill|press|waitForFunction)$/u, 2],
-  ["Locator", /^(?:click|dblclick|hover|innerText|textContent|waitFor)$/u, 0],
-  ["Locator", /^(?:fill|press)$/u, 1],
-  ["Locator", /^waitForFunction$/u, 2],
-  ["APIRequestContext", /^(?:post|get|delete|head|patch|put)$/u, 1],
-];
+const playwrightTypesPath = join(
+  dirname(createRequire(import.meta.url).resolve("playwright-core/package.json")),
+  "types/types.d.ts",
+);
+type PlaywrightTypes = { checker: Checker; declarations: ts.SourceFile };
 
 const gatewayClientOwner =
   /^(?:openclaw\/plugin-sdk\/gateway-runtime|src\/gateway\/client\.js|packages\/gateway-client\/src\/client\.js)\.GatewayClient$/u;
@@ -1277,7 +1269,12 @@ function entryFilter(
   }
 }
 
-function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
+function fixedTimeouts(
+  source: ts.SourceFile,
+  checker: Checker,
+  file: string,
+  playwright?: PlaywrightTypes,
+) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
@@ -1609,10 +1606,10 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
     }
   }
-  function imported(node: ts.Node, allowTypes = false) {
+  function imported(node: ts.Node) {
     const item = ts.isIdentifier(node) ? imports.get(node.text) : undefined;
     return item &&
-      (!item.typeOnly || allowTypes) &&
+      !item.typeOnly &&
       checker
         .getSymbolAtLocation(node)
         ?.declarations?.some((decl) => decl.resolve() === item.binding)
@@ -1968,35 +1965,26 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     }
     return callbacks.some((handler) => timerIntent(handler, { receiver, server }) === "deadline");
   }
-  function playwrightOwner(node: ts.Expression): string | undefined {
-    const value = ts.isIdentifier(node) ? resolveObjectInitializer(node) : node;
-    if (
-      value &&
-      ts.isCallExpression(value) &&
-      ts.isPropertyAccessExpression(value.expression) &&
-      value.expression.name.text === "getByRole" &&
-      ts.isIdentifier(value.expression.expression) &&
-      pageType(value.expression.expression) === "Page"
-    ) {
-      return "Locator";
+  function playwrightMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression) {
+    if (!playwright || !call.arguments.length) {
+      return undefined;
     }
+    const declaration = playwright.checker.getResolvedSignature(call).declaration?.resolve();
     if (
-      ts.isPropertyAccessExpression(node) &&
-      node.name.text === "request" &&
-      ts.isIdentifier(node.expression) &&
-      pageType(node.expression) === "Page"
+      !declaration ||
+      !ts.isMethodSignatureDeclaration(declaration) ||
+      declaration.getSourceFile() !== playwright.declarations ||
+      !ts.isInterfaceDeclaration(declaration.parent) ||
+      !/^(?:Page|Frame|Locator|APIRequestContext)$/u.test(declaration.parent.name.text) ||
+      getPropertyNameText(declaration.name) !== callee.name.text
     ) {
-      return "APIRequestContext";
+      return undefined;
     }
-    return ts.isIdentifier(node) ? pageType(node) : undefined;
-  }
-  function pageType(node: ts.Identifier) {
-    const decl = checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve();
-    const type =
-      decl && (ts.isParameterDeclaration(decl) || ts.isVariableDeclaration(decl)) && decl.type;
-    const binding = type && ts.isTypeReferenceNode(type) && imported(type.typeName, true);
-    return binding && /^(?:playwright|playwright-core)$/u.test(binding.module)
-      ? binding.method
+    const receiver = playwright.checker.getTypeAtLocation(callee.expression).getNonNullableType();
+    return receiver
+      .getSymbol()
+      ?.declarations.some((handle) => handle.resolve() === declaration.parent)
+      ? declaration
       : undefined;
   }
   function optionSlots(node: ts.CallExpression | ts.NewExpression, api: string): number[] {
@@ -2030,18 +2018,27 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         return [0, 1];
       }
     }
-    const signature = playwrightOptionSlots.find(
-      ([type, methods]) => methods.test(method) && playwrightOwner(owner) === type,
-    );
-    if (signature) {
-      const slot = signature[2];
+    const signature = playwrightMethod(node, callee);
+    if (signature && playwright && method !== "isVisible" && method !== "isHidden") {
+      const slot = signature.parameters.length - 1;
+      const param = signature.parameters[slot];
       const argument = node.arguments[slot];
       if (
         argument &&
+        param?.type &&
+        param.name &&
+        ts.isIdentifier(param.name) &&
         !node.arguments.slice(0, slot + 1).some(ts.isSpreadElement) &&
-        (method !== "waitForEvent" || ts.isObjectLiteralExpression(boundValue(argument)))
+        (param.name.text === "options" ||
+          (param.name.text === "optionsOrPredicate" &&
+            ts.isObjectLiteralExpression(boundValue(argument))))
       ) {
-        return [slot];
+        const type = playwright.checker.getTypeAtLocation(param.type);
+        if (
+          (isUnionType(type) ? type.getTypes() : [type]).some((part) => part.getProperty("timeout"))
+        ) {
+          return [slot];
+        }
       }
     }
     return [];
@@ -2185,7 +2182,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "waitForTimeout" &&
-        playwrightOwner(node.expression.expression) === "Page"
+        playwrightMethod(node, node.expression)
       ) {
         check(callee, node.arguments[0], true);
       } else if (position !== undefined) {
@@ -2287,6 +2284,7 @@ export async function findNewFixedTimeouts(
   const findings: string[] = [];
   using resources = new DisposableStack();
   let compiler: API | undefined;
+  let playwrightDeclarations: string | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
   async function scan(file: string, source: string): Promise<TimeoutHit[]> {
     if (!/timeout|--max-time/iu.test(source)) {
@@ -2305,22 +2303,20 @@ export async function findNewFixedTimeouts(
       new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
     );
     const fileName = resolve(root, file);
+    const input = [fileName, source] as const;
+    const compilerOptions = {
+      allowJs: true,
+      experimentalDecorators: true,
+      jsx: JsxEmit.Preserve,
+      noResolve: true,
+      types: [],
+      target: ts.ScriptTarget.ESNext,
+      moduleDetection: ModuleDetectionKind.Force,
+    };
     using snapshot = compiler.createSnapshot({
-      fileSystem: createFileSystem([[fileName, source]]),
+      fileSystem: createFileSystem([input]),
       createPrograms: [
-        {
-          rootFiles: [fileName],
-          compilerOptions: {
-            allowJs: true,
-            experimentalDecorators: true,
-            jsx: JsxEmit.Preserve,
-            noLib: true,
-            noResolve: true,
-            types: [],
-            target: ts.ScriptTarget.ESNext,
-            moduleDetection: ModuleDetectionKind.Force,
-          },
-        },
+        { rootFiles: [fileName], compilerOptions: { ...compilerOptions, noLib: true } },
       ],
     });
     const [program] = snapshot.operation.createdPrograms;
@@ -2328,7 +2324,38 @@ export async function findNewFixedTimeouts(
     if (!parsed) {
       throw new Error(`Native TypeScript did not parse ${fileName}`);
     }
-    return fixedTimeouts(parsed, program.getProject().checker, file);
+    const checker = program.getProject().checker;
+    if (
+      !parsed.imports.some(
+        (name) => ts.isStringLiteral(name) && /^(?:playwright|playwright-core)$/u.test(name.text),
+      )
+    ) {
+      return fixedTimeouts(parsed, checker, file);
+    }
+    using typed = snapshot.update({
+      fileSystem: createFileSystemWithLib([
+        input,
+        [
+          playwrightTypesPath,
+          (playwrightDeclarations ??= readFileSync(playwrightTypesPath, "utf8")),
+        ],
+      ]),
+      createPrograms: [
+        {
+          rootFiles: [fileName, playwrightTypesPath],
+          compilerOptions: {
+            ...compilerOptions,
+            lib: ["lib.es5.d.ts"],
+            paths: { playwright: [playwrightTypesPath], "playwright-core": [playwrightTypesPath] },
+          },
+        },
+      ],
+    });
+    const [browser] = typed.operation.createdPrograms;
+    return fixedTimeouts(parsed, checker, file, {
+      checker: browser.getProject().checker,
+      declarations: browser.getSourceFile(playwrightTypesPath)!,
+    });
   }
   for (const [file, previous] of files) {
     const path = join(root, file);

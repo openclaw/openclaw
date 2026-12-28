@@ -1706,6 +1706,91 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ).map(
       ([name, call, blocks]) => ["ts", `playwright-${name}`, browserWait(call), blocks] as const,
     ),
+    ...(
+      [
+        ["chain", 'page.locator("button").click(opts)', true],
+        ["bound", 'const loc = page.locator("button"); loc.click(opts)', true],
+        [
+          "hostage",
+          'const back = page.locator(".settings-sidebar__back").filter({ visible: true }).first(); back.click(opts)',
+          true,
+        ],
+        ["payloads", 'page.locator("openclaw-app-shell").waitFor(opts)', true],
+        [
+          "aliases",
+          'type Screen = PW.Page; const tab: Screen = page; const alias = tab; alias.getByTestId("field").nth(1).fill("x", opts)',
+          true,
+        ],
+        [
+          "inferred-page",
+          'const context = await browser.newContext(); const tab = await context.newPage(); tab.locator("button").first().click(opts)',
+          true,
+        ],
+        [
+          "frame-owner",
+          'page.frameLocator("iframe").first().owner().contentFrame().getByLabel("Name").press("Enter", opts)',
+          true,
+        ],
+        ["frame", 'page.mainFrame().getByText("Ok").last().hover(opts)', true],
+        [
+          "typed-locator",
+          "type Field = Locator; const field: Field = locator; field.clear(opts)",
+          true,
+        ],
+        [
+          "compose",
+          'locator.and(page.getByTitle("Ok")).describe("action").scrollIntoViewIfNeeded(opts)',
+          true,
+        ],
+        ["evaluate-options", "locator.evaluate(fn, data, opts)", true],
+        ["dispatch-options", "page.dispatchEvent(selector, event, data, opts)", true],
+        ["request-alias", "const tab = page; tab.request.post(url, opts)", true],
+        ["selector-options", 'page.locator("button", opts).click()', false],
+        ["filter-options", 'page.locator("button").filter(opts).click()', false],
+        ["fill-data", "locator.fill(opts)", false],
+        ["evaluate-data", "locator.evaluate(fn, opts)", false],
+        ["dispatch-data", "page.dispatchEvent(selector, event, opts)", false],
+        ["wrong-owner", 'page.frameLocator("iframe").click(opts)', false],
+        ["fabricated", 'page.getByOther("name").click(opts)', false],
+        ["page-only-producer", 'locator.getByRef("ref").click(opts)', false],
+        ["non-locator", "locator.count().click(opts)", false],
+        ["ignored-timeout", "locator.isVisible(opts)", false],
+        [
+          "local-type",
+          "interface Local {click(o: unknown): void} function use(loc: Local) {loc.click(opts)}",
+          false,
+        ],
+        ["shadow-type", 'function use<Tab>(page: Tab) {page.locator("button").click(opts)}', false],
+        ["shadow-value", 'function use(page) {page.getByRole("button").click(opts)}', false],
+        [
+          "unrelated-import",
+          'function use(page: OtherPage) {page.locator("button").click(opts)}',
+          false,
+        ],
+        [
+          "ambiguous-type",
+          'function use(page: Tab | OtherPage) {page.locator("button").click(opts)}',
+          false,
+        ],
+        ["cyclic-value", 'const a = b; const b = a; b.locator("button").click(opts)', false],
+        [
+          "cyclic-type",
+          'type A = B; type B = A; function use(page: A) {page.locator("button").click(opts)}',
+          false,
+        ],
+      ] as const
+    ).map(
+      ([name, body, blocks]) =>
+        [
+          "ts",
+          `locator-consumer-${name}`,
+          'import type {Page as Tab, Locator, Browser} from "playwright-core"; import type * as PW from "playwright"; ' +
+            'import type {Page as OtherPage} from "other"; async function run(page: Tab, locator: Locator, browser: Browser) { const opts = {timeout:5000}; ' +
+            body +
+            "}",
+          blocks,
+        ] as const,
+    ),
     ["ts", "chain", "res.status(200).json({timeoutMs:5000})", false],
     ["ts", "chain-header", 'reply.status(200).header("x-test", "a").send({timeoutMs:5000})', false],
     ["ts", "chain-request", httpImport + "res.status(200).json(request({timeout:5000}))", true],
