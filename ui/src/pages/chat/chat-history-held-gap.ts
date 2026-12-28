@@ -744,7 +744,7 @@ export async function fillHeldHistoryGap(
     left -= older.messages?.length || limit;
     messages = prependUniqueNativeMessages(older.messages ?? [], messages);
     if (
-      !older.olderCursor ||
+      (!older.olderCursor && !older.hasMore) ||
       (state.chatHistoryPagination.hasMore && heldHistoryStart(messages, state.chatMessages) >= 0)
     ) {
       return {
@@ -759,6 +759,10 @@ export async function fillHeldHistoryGap(
           nextOffset: older.nextOffset,
         },
       };
+    }
+    // A partial page can lack an anchor. Keep the newest page's usable cursor.
+    if (!older.olderCursor) {
+      break;
     }
     if ("cursor" in selector) {
       limit = CHAT_HISTORY_OLDER_PAGE_LIMIT;

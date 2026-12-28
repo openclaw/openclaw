@@ -981,19 +981,25 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it("keeps the retryable boundary when the gap read fails", async () => {
-    const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
-      throw new Error("offline");
-    });
-    expect(state.chatMessages).not.toContainEqual(prompt);
-    expect(state.chatHistoryPagination).toEqual({
-      hasMore: true,
-      olderCursor: "older:tail",
-      nextOffset: 5,
-      totalMessages: 7,
-    });
-    expect(state.lastError).toBeNull();
-  });
+  it.each(["offline", "unanchored"])(
+    "keeps the retryable boundary for a %s gap read",
+    async (kind) => {
+      const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
+        if (kind === "unanchored") {
+          return { messages: transcript.slice(1, 2), hasMore: true, sessionInfo };
+        }
+        throw new Error("offline");
+      });
+      expect(state.chatMessages).not.toContainEqual(prompt);
+      expect(state.chatHistoryPagination).toEqual({
+        hasMore: true,
+        olderCursor: "older:tail",
+        nextOffset: 5,
+        totalMessages: 7,
+      });
+      expect(state.lastError).toBeNull();
+    },
+  );
 
   it.each([true, false])(
     "keeps the lazy boundary when the gap exceeds one older page (cursor reset=%s)",
