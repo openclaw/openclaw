@@ -487,7 +487,12 @@ async function runOutboundDeliveryWithQueue(
 
   const queueId = queued?.id ?? null;
   if (!queueId) {
-    await preflightUnqueuedOutboundMedia(deliveryParams);
+    try {
+      await preflightUnqueuedOutboundMedia(deliveryParams);
+    } catch (error) {
+      emitPreparationFailure(error);
+      throw error;
+    }
   }
   const queueOwner = queueId
     ? createQueuedDeliveryOwner(

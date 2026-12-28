@@ -12,16 +12,17 @@ import { loadPendingDeliveries } from "./delivery-queue.test-helpers.js";
 
 const fixtures = installRecoveryHooks(true, false);
 
-it("delivers a reserved row once after shutdown before provider dispatch", async () => {
+it.each(["text", "media"])("restores %s on pre-dispatch shutdown", async (kind) => {
   const tmpDir = fixtures.tmpDir();
   process.env.OPENCLAW_STATE_DIR = tmpDir;
   const intentIds = ["lifecycle-fence-a", "lifecycle-fence-b"];
+  const mediaUrl = kind === "media" ? "https://example.com/image.png" : undefined;
   for (const id of intentIds) {
     await enqueueDeliveryOnce(
       {
         channel: "matrix",
         to: "!room:example",
-        payloads: [{ text: id }],
+        payloads: [{ text: id, ...(id === intentIds[1] && mediaUrl ? { mediaUrl } : {}) }],
         queuePolicy: "required",
         completionRetention: boundedCronCompletionRetention,
         maxRetries: 2,
@@ -33,6 +34,7 @@ it("delivers a reserved row once after shutdown before provider dispatch", async
   const secondBefore = (await loadPendingDeliveries(tmpDir)).find(
     (entry) => entry.id === intentIds[1],
   );
+  expect(secondBefore).toBeDefined();
   const { promise: secondPreparedPromise, resolve: secondPrepared } = createDeferred();
   const { promise: secondBlocked, resolve: releaseSecond } = createDeferred();
   const sendMatrix = vi.fn().mockResolvedValue({ messageId: "sent-before-stop" });
@@ -73,6 +75,7 @@ it("delivers a reserved row once after shutdown before provider dispatch", async
     await drainMatrixReconnect({ deliver: replay, stateDir: tmpDir });
     await drainMatrixReconnect({ deliver: replay, stateDir: tmpDir });
     expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(intentIds);
+    expect(sendMatrix.mock.calls[1]?.[2].mediaUrl).toBe(mediaUrl);
     expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
   } finally {
     releaseSecond();

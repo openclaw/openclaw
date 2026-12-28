@@ -2,9 +2,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { onTrustedMessageAuditEventForTest } from "../../audit/message-audit-events.test-support.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.adapters.js";
 import { loadWebMedia } from "../../media/web-media.js";
+import type { PluginHookMessageSentEvent } from "../../plugins/hook-message.types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
@@ -157,6 +164,53 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     expect(liveMediaPaths).toEqual([source]);
     await expectNoSpool();
   });
+
+  it.for(["skipQueue", "sensitive"])(
+    "reports one failure per logical payload when %s preflight refuses media",
+    async (mode, { onTestFinished }) => {
+      const html = path.join(sourceDir, "report.html");
+      await fs.writeFile(html, "not an html document");
+      const sendMedia = vi.fn();
+      installMediaAdapter(sendMedia);
+      const registry = createEmptyPluginRegistry();
+      const failures: string[] = [];
+      addTestHook({
+        registry,
+        pluginId: "matrix",
+        hookName: "message_sent",
+        handler: (event: PluginHookMessageSentEvent) => {
+          if (!event.success && event.error) {
+            failures.push(event.content);
+          }
+        },
+      });
+      initializeGlobalHookRunner(registry);
+      onTestFinished(resetGlobalHookRunner);
+      const outcomes: string[] = [];
+      onTrustedMessageAuditEventForTest((event) => {
+        if (event.action === "message.outbound.finished") {
+          outcomes.push(event.outcome);
+        }
+      });
+
+      await expect(
+        deliverOutboundPayloads({
+          cfg: {},
+          channel: "matrix",
+          to,
+          payloads: [
+            { text: "caption", mediaUrls: [source, html], sensitiveMedia: mode === "sensitive" },
+            { text: "following payload" },
+          ],
+          mediaAccess: { localRoots: [sourceDir], readFile: fs.readFile },
+          skipQueue: mode === "skipQueue",
+        }),
+      ).rejects.toThrow(/hostReadCapability/);
+      expect(sendMedia).not.toHaveBeenCalled();
+      expect.soft(failures).toEqual(["caption", "following payload"]);
+      expect(outcomes).toEqual(["failed", "failed"]);
+    },
+  );
 
   it.each(["best_effort", "skipQueue", "sensitive"] as const)(
     "rejects the complete host-read batch before sending when %s",
