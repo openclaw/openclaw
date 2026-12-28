@@ -3,6 +3,21 @@ import * as textChunking from "openclaw/plugin-sdk/text-chunking";
 import { expect, it, vi } from "vitest";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 
+it("only scans sections with backticks for inline code", () => {
+  using regions = vi.spyOn(textChunking, "findCodeRegions");
+  const rows = Array<string>(64).fill("edge\t111\t321\tscheduled");
+  const chunks = chunkDiscordTextWithMode(rows.join("\n"), { chunkMode: "length" });
+  expect(chunks).toHaveLength(4);
+  expect(chunks.join("\n")).toBe(rows.join("\n"));
+
+  const mixed = "    alpha\n~~~\nbody\n~~~\n`tail`";
+  expect(chunkDiscordTextWithMode(mixed, { maxLines: 4 })).toEqual([
+    "    alpha\n~~~\nbody\n~~~",
+    "`tail`",
+  ]);
+  expect(regions.mock.calls.map(([text]) => text)).toEqual(["`tail`"]);
+});
+
 it("bounds inline range queries while preserving every Discord message", () => {
   const lines = Array.from({ length: 1_000 }, (_, index) => `\`code-${index}\``);
   let spanVisits = 0;

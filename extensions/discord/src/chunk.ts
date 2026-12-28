@@ -302,7 +302,11 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
   let plainStart = 0;
   let fence: FenceRange | undefined;
   const collect = (end: number) => {
-    for (const span of findCodeRegions(source.slice(plainStart, end), {
+    const plain = source.slice(plainStart, end);
+    if (!plain.includes("`")) {
+      return;
+    }
+    for (const span of findCodeRegions(plain, {
       includeSource: true,
       syntax: "commonmark",
     })) {
