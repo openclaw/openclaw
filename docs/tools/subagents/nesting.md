@@ -92,8 +92,14 @@ recently replayable records. If the original budget is missing or the chat
 cannot safely track another task, new launches are refused. This is not a
 permanent history of earlier requests.
 
-The limit includes visible native children but not [Swarm collectors](/tools/swarm)
-or [ACP sessions](/tools/acp-agents). It does not limit runtime, model requests,
+The limit includes visible native children. When the limit is enabled, a
+caller using only the Gateway RPC fallback cannot start a visible child:
+that route cannot bind the child's first turn to the task. Start a non-visible
+child instead, or use a session on the Gateway. With the limit unset, the
+RPC fallback is unchanged.
+
+The limit excludes [Swarm collectors](/tools/swarm) and
+[ACP sessions](/tools/acp-agents). It does not limit runtime, model requests,
 tokens, or spending.
 
 ### Reset a conversation

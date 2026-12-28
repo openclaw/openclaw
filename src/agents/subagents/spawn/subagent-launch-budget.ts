@@ -196,7 +196,7 @@ export async function bindLaunchTurn(
 export type TaskLaunch = {
   origin: SubagentLaunchOrigin;
   bindTurn: (turn: LaunchTurn) => Promise<void>;
-  dispatch: () => void;
+  dispatch: () => () => void;
   releaseUnsent: (confirmedNonStart?: boolean) => Promise<void>;
 };
 
@@ -276,7 +276,11 @@ export async function reserveTaskLaunch(params: {
       dispatched = true;
     },
     dispatch() {
+      const previouslyDispatched = dispatched;
       dispatched = true;
+      return () => {
+        dispatched = previouslyDispatched;
+      };
     },
     async releaseUnsent(confirmedNonStart = false) {
       if (released || (dispatched && !confirmedNonStart)) {

@@ -813,15 +813,29 @@ describe("spawnSubagentDirect seam flow", () => {
     },
   );
 
-  it.each([false, true])(
+  it.each(["none", "unsent", "unknown"] as const)(
     "refunds a definitive Gateway rejection only without an earlier uncertain attempt (timeout=%s)",
     async (timeout) => {
       await withTaskBudget(1, async () => {
         const { unwrapGatewayMethodDispatchResponse } =
           await import("../../../gateway/server-in-process-dispatch.js");
         const agent = vi.fn();
-        if (timeout) {
+        if (timeout === "unknown") {
           agent.mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
+        } else if (timeout === "unsent") {
+          const { createGatewayTimeoutTransportError } =
+            await import("../../../gateway/transport-error.js");
+          agent.mockRejectedValueOnce(
+            createGatewayTimeoutTransportError({
+              timeoutMs: 1000,
+              requestDispatched: false,
+              connectionDetails: {
+                url: "ws://example.test",
+                urlSource: "fixture",
+                message: "fixture",
+              },
+            }),
+          );
         }
         agent.mockImplementationOnce(() =>
           unwrapGatewayMethodDispatchResponse("agent", {
@@ -837,8 +851,8 @@ describe("spawnSubagentDirect seam flow", () => {
           status: "error",
           error: expect.stringContaining("fixture admission denied"),
         });
-        expect((await launch()).status).toBe(timeout ? "forbidden" : "accepted");
-        expect(agent).toHaveBeenCalledTimes(2);
+        expect((await launch()).status).toBe(timeout === "unknown" ? "forbidden" : "accepted");
+        expect(agent).toHaveBeenCalledTimes(timeout === "unsent" ? 3 : 2);
       });
     },
   );

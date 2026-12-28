@@ -112,7 +112,7 @@ async function dispatchSubagentGateway(
   authorization?: SubagentLaunchAuthorization,
   options?: {
     agentRunTracking?: "native_subagent";
-    onDispatch?: () => void;
+    onDispatch?: () => () => void;
     gatewayContextResolver?: GatewayContextResolver;
     preparedLaunch?: PreparedSessionRun;
     requester?: ReturnType<typeof captureSubagentSpawnGatewayContext>["requester"];
@@ -120,6 +120,8 @@ async function dispatchSubagentGateway(
 ): Promise<{ response: SubagentGatewayResponse; registrationRequired: boolean }> {
   const { sessionSpawnContext, parentExecutionIdentityToken } =
     readSubagentGatewayExecutionIdentity(params) ?? {};
+  const submit = <T>(send: () => Promise<T>) =>
+    options?.onDispatch ? trackLaunchAttempt(options.onDispatch, send) : send();
   const authorizedParams = applySubagentLaunchAuthorization(params.params, authorization);
   const leastPrivilegeScopes = resolveLeastPrivilegeOperatorScopesForMethod(
     params.method,
@@ -195,25 +197,26 @@ async function dispatchSubagentGateway(
             }
           : undefined
         : options?.requester;
-      options?.onDispatch?.();
-      return await dispatchGatewayMethodInProcess(
-        request.method,
-        requestParams,
-        withInProcessAgentRuntimeIdentity(
-          {
-            expectFinal: request.expectFinal,
-            sessionMutationCommitGuard: assertDispatchCurrent,
-            ...(isChildRunLaunch && requester
-              ? { agentToolCaller: { ...requester, assertCurrent: assertDispatchCurrent } }
-              : {}),
-            ...(allowModelOverride ? { allowSyntheticModelOverride: true } : {}),
-            ...(options?.agentRunTracking ? { agentRunTracking: options.agentRunTracking } : {}),
-            ...(gatewayContextResolver ? { resolveGatewayContext: gatewayContextResolver } : {}),
-            ...(forceSyntheticClient ? { forceSyntheticClient: true } : {}),
-            ...(typeof request.timeoutMs === "number" ? { timeoutMs: request.timeoutMs } : {}),
-            ...(scopes != null ? { syntheticScopes: scopes } : {}),
-          },
-          agentRuntimeIdentity,
+      return await submit(() =>
+        dispatchGatewayMethodInProcess(
+          request.method,
+          requestParams,
+          withInProcessAgentRuntimeIdentity(
+            {
+              expectFinal: request.expectFinal,
+              sessionMutationCommitGuard: assertDispatchCurrent,
+              ...(isChildRunLaunch && requester
+                ? { agentToolCaller: { ...requester, assertCurrent: assertDispatchCurrent } }
+                : {}),
+              ...(allowModelOverride ? { allowSyntheticModelOverride: true } : {}),
+              ...(options?.agentRunTracking ? { agentRunTracking: options.agentRunTracking } : {}),
+              ...(gatewayContextResolver ? { resolveGatewayContext: gatewayContextResolver } : {}),
+              ...(forceSyntheticClient ? { forceSyntheticClient: true } : {}),
+              ...(typeof request.timeoutMs === "number" ? { timeoutMs: request.timeoutMs } : {}),
+              ...(scopes != null ? { syntheticScopes: scopes } : {}),
+            },
+            agentRuntimeIdentity,
+          ),
         ),
       );
     };
@@ -240,32 +243,33 @@ async function dispatchSubagentGateway(
   }
   const dispatchAgentRequest = (timeoutMs?: number | null) => {
     request.assertDispatchCurrent?.();
-    options?.onDispatch?.();
-    return sessionSpawnContext && gatewayCaller?.operationalRunInstance
-      ? runWithGatewaySessionSpawnContext(sessionSpawnContext, () =>
-          runWithGatewaySessionSpawnParentExecutionIdentity(parentExecutionIdentityToken, () =>
-            callGatewayTool(
-              request.method,
-              typeof timeoutMs === "number" ? { timeoutMs } : {},
-              request.params,
-              {
-                expectFinal: request.expectFinal,
-                scopes,
-                requireAgentRuntimeIdentity: true,
-                ...(request.assertDispatchCurrent
-                  ? {
-                      dispatchAuthority: {
-                        version: 2,
-                        kind: "source-bound",
-                        assertCurrent: request.assertDispatchCurrent,
-                      },
-                    }
-                  : {}),
-              },
+    return submit(() =>
+      sessionSpawnContext && gatewayCaller?.operationalRunInstance
+        ? runWithGatewaySessionSpawnContext(sessionSpawnContext, () =>
+            runWithGatewaySessionSpawnParentExecutionIdentity(parentExecutionIdentityToken, () =>
+              callGatewayTool(
+                request.method,
+                typeof timeoutMs === "number" ? { timeoutMs } : {},
+                request.params,
+                {
+                  expectFinal: request.expectFinal,
+                  scopes,
+                  requireAgentRuntimeIdentity: true,
+                  ...(request.assertDispatchCurrent
+                    ? {
+                        dispatchAuthority: {
+                          version: 2,
+                          kind: "source-bound",
+                          assertCurrent: request.assertDispatchCurrent,
+                        },
+                      }
+                    : {}),
+                },
+              ),
             ),
-          ),
-        )
-      : callGateway(typeof timeoutMs === "number" ? { ...request, timeoutMs } : request);
+          )
+        : callGateway(typeof timeoutMs === "number" ? { ...request, timeoutMs } : request),
+    );
   };
   const response =
     request.method === "agent"
@@ -321,7 +325,22 @@ export async function callSubagentGateway(
   ).response;
 }
 
-export function confirmedSubagentNonStart(error: unknown) {
+async function trackLaunchAttempt<T>(
+  onDispatch: () => () => void,
+  send: () => Promise<T>,
+): Promise<T> {
+  const restorePriorAttempt = onDispatch();
+  try {
+    return await send();
+  } catch (error) {
+    if (confirmedSubagentNonStart(error)) {
+      restorePriorAttempt();
+    }
+    throw error;
+  }
+}
+
+function confirmedSubagentNonStart(error: unknown) {
   if (isGatewayTransportError(error)) {
     return error.requestDispatched === false;
   }
@@ -338,7 +357,7 @@ export function confirmedSubagentNonStart(error: unknown) {
 export async function callNativeSubagentGateway(
   params: SubagentGatewayRequest,
   options?: {
-    onDispatch?: () => void;
+    onDispatch?: () => () => void;
     authorization?: SubagentLaunchAuthorization;
     gatewayContextResolver?: GatewayContextResolver;
     preparedLaunch?: PreparedSessionRun;
