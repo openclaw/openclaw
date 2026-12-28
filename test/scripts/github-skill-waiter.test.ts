@@ -41,6 +41,7 @@ it.each([
   ["error error error error error", 2, "API-ERROR tip"],
   ["empty empty empty empty empty", 2, "API-ERROR tip"],
   ["error checks-error error checks-error error", 2, "API-ERROR tip"],
+  ["error error error error old", 11, "HEAD-MOVED expected=tip actual=old"],
   ["error error error old error error error error pass", 0, "PASS tip"],
 ] as const)("runs the documented CI waiter for %s", (polls, status, message) => {
   const steps = polls.split(" ");
