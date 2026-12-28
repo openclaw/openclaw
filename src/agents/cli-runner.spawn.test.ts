@@ -256,7 +256,10 @@ describe("runCliAgent spawn path", () => {
 
   it("stops a lingering process after its input session finishes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const context = buildPreparedCliRunContext({ prompt: "inspect" });
+    const context = buildPreparedCliRunContext({
+      prompt: "inspect",
+      backend: { args: [], output: "text" },
+    });
     context.backendResolved.openInputSession = () => ({
       output: "jsonl",
       args: (args) => args,
@@ -294,15 +297,20 @@ describe("runCliAgent spawn path", () => {
     void pending.finally(() => {
       settled = true;
     });
-    for (let step = 0; step < 120 && !settled; step += 1) {
+    const deadline = Date.now() + 30_000;
+    while (!settled && Date.now() < deadline) {
       await vi.advanceTimersByTimeAsync(500);
+      await new Promise((resolve) => setImmediate(resolve));
     }
     await expect(pending).resolves.toMatchObject({ text: "ok" });
     expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
   });
 
   it("stops the process when a backend input session fails to start", async () => {
-    const context = buildPreparedCliRunContext({ prompt: "inspect" });
+    const context = buildPreparedCliRunContext({
+      prompt: "inspect",
+      backend: { args: [], output: "text" },
+    });
     context.backendResolved.openInputSession = () => ({
       args: (args) => args,
       start: () => {
