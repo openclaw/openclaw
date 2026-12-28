@@ -36,6 +36,7 @@ import {
 import { callInProcessGatewayTool } from "../../tools/in-process-gateway.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
+import { resolveSubagentTaskExecution } from "../registry/subagent-task-capacity.js";
 import {
   activateSwarmRun,
   closeSwarmScheduler,
@@ -195,6 +196,7 @@ describe("recursive spawn production boundary", () => {
         defaults: {
           ...runtimeConfig.agents?.defaults,
           modelPolicy: { allow: ["custom/manual-only"] },
+          subagents: { ...runtimeConfig.agents?.defaults?.subagents, maxConcurrentPerTask: 2 },
         },
       },
       models: {
@@ -285,6 +287,13 @@ describe("recursive spawn production boundary", () => {
         runtimeAssuranceRefs: ["spawn-runtime:subagent"],
       });
       const admittedChild = childProof.assertAdmitted(details.childSessionKey, embeddedRun);
+      expect(
+        resolveSubagentTaskExecution(
+          embeddedRun?.preparedRunAdmission?.operationalRunInstance,
+          details.childSessionKey,
+          admittedChild.sessionId,
+        ),
+      ).toMatchObject({ lane: "subagent:" + parentSessionKey, capacity: { maxConcurrent: 2 } });
       expect(admittedChild).toMatchObject({
         spawnedBy: parentSessionKey,
         spawnedBySessionId: "parent-session",

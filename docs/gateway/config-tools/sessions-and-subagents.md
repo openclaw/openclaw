@@ -187,15 +187,16 @@ Controls inline attachment support for `sessions_spawn`.
 }
 ```
 
-| Key                   | Default            | Description                                                                                                                                                                  |
-| --------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`               | the caller's model | Model for sub-agents.                                                                                                                                                        |
-| `allowAgents`         | same agent only    | Agents that `sessions_spawn` can use. `["*"]` allows all. `openclaw doctor --fix` removes deleted agents.                                                                    |
-| `maxConcurrent`       | `8`                | Sub-agents running at once, per session that starts them.                                                                                                                    |
-| `maxChildrenPerAgent` | `5`                | Active children per session, from 1 to 100. Also applies to ACP.                                                                                                             |
-| `runTimeoutSeconds`   | `0` (none)         | Time limit for a sub-agent.                                                                                                                                                  |
-| `announceTimeoutMs`   | `120000`           | Time limit for each attempt to deliver the result.                                                                                                                           |
-| `archiveAfterMinutes` | `60`               | How long to keep finished swarm results and one-shot runs with `cleanup: "delete"`. `0` keeps them. See [Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive). |
+| Key                    | Default            | Description                                                                                                                                                                  |
+| ---------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                | the caller's model | Model for sub-agents.                                                                                                                                                        |
+| `allowAgents`          | same agent only    | Agents that `sessions_spawn` can use. `["*"]` allows all. `openclaw doctor --fix` removes deleted agents.                                                                    |
+| `maxConcurrent`        | `8`                | Sub-agents running at once, per session that starts them.                                                                                                                    |
+| `maxConcurrentPerTask` | unset              | Positive integer. Limits [ordinary sub-agents executing across one task](/tools/subagents/operations#limit-a-whole-task) in this process.                                    |
+| `maxChildrenPerAgent`  | `5`                | Active children per session, from 1 to 100. Also applies to ACP.                                                                                                             |
+| `runTimeoutSeconds`    | `0` (none)         | Time limit for a sub-agent.                                                                                                                                                  |
+| `announceTimeoutMs`    | `120000`           | Time limit for each attempt to deliver the result.                                                                                                                           |
+| `archiveAfterMinutes`  | `60`               | How long to keep finished swarm results and one-shot runs with `cleanup: "delete"`. `0` keeps them. See [Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive). |
 
 Set sub-agent tools with `tools.subagents.tools.allow` and `tools.subagents.tools.deny`. Codex sub-agents use Codex's own limits.
 

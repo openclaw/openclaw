@@ -35,9 +35,11 @@ import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-conte
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
 import { resolveSenderPermissionCeiling } from "../session-permission-mode.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
+import { wouldWaitOnSubagentTask } from "../subagents/registry/subagent-task-capacity.js";
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
   getInProcessGatewayToolContext,
@@ -701,6 +703,21 @@ export async function executeSessionsSend(
             return retainedSend(attempt.selfHeld, "resume");
           }
           return attempt.result;
+        }
+        if (
+          timeoutSeconds > 0 &&
+          cfg.agents?.defaults?.subagents?.maxConcurrentPerTask &&
+          wouldWaitOnSubagentTask(
+            getGatewayToolCallerIdentity()?.operationalRunInstance,
+            deliveryKey,
+            targetAgentId,
+          )
+        ) {
+          return sendFailure(
+            "forbidden",
+            "Cannot wait synchronously for a subagent sharing this task's execution limit. Send with timeoutSeconds: 0 and use sessions_yield for pending child results.",
+            displayKey,
+          );
         }
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,

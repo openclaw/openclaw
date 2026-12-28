@@ -181,6 +181,14 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .describe(
           "Maximum concurrent child-agent runs per immediate spawning/controller session (default: 8). Independent sessions have independent budgets.",
         ),
+      maxConcurrentPerTask: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Maximum ordinary native subagents executing at once across one task's descendants in this process. Unset adds no task limit.",
+        ),
       maxSpawnDepth: z
         .number()
         .int()

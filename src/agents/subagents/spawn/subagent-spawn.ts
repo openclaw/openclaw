@@ -11,7 +11,11 @@ import { hasDeliveryTargetFields } from "../../../utils/delivery-context.shared.
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
-import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolOperatorContinuation,
+} from "../../tools/gateway-caller-context.js";
+import { prepareSubagentTaskLaunch } from "../registry/subagent-task-capacity.js";
 import { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-cleanup.js";
 import { activateSwarmRun } from "../swarm/swarm-scheduler.js";
 import { readParentExecutionIdentity } from "./execution-identity-spawn-context.js";
@@ -134,6 +138,14 @@ export async function spawnSubagentDirect(
   let cleanupUnlaunchedSession: (() => Promise<boolean>) | undefined;
   let contextEnginePreparation: PreparedContextEngineSubagentSpawn | undefined;
   try {
+    using taskLaunch = params.collect
+      ? undefined
+      : prepareSubagentTaskLaunch(
+          cfg.agents?.defaults?.subagents?.maxConcurrentPerTask,
+          ownership.controllerSessionKey,
+          getGatewayToolCallerIdentity(),
+          ctx.requesterTurnRunId,
+        );
     const delegation = prepareNativeDelegatedToolPolicy({
       config: cfg,
       requesterAgentId,
@@ -491,6 +503,7 @@ export async function spawnSubagentDirect(
         if (params.collect) {
           return { runId: childIdem };
         }
+        taskLaunch?.bind(childIdem, childSessionKey, childEntry?.sessionId);
         const launch = await launchChildRun(assertActive);
         registrationRequired = launch.registrationRequired;
         recordRequesterParticipation();

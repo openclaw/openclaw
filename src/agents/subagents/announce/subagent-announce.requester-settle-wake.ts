@@ -48,6 +48,7 @@ import {
 import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
+import { prepareSubagentTaskWake } from "../registry/subagent-task-capacity.js";
 import { captureRequesterContinuationCaller } from "../requester-cron-authority.js";
 import { transferRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
@@ -723,6 +724,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               : deliver(requesterCwd),
         );
       };
+      const taskWake = prepareSubagentTaskWake(
+        settledBatch,
+        directIdempotencyKey,
+        requesterSessionKey,
+        requesterEntry.sessionId,
+      );
       try {
         delivery = await deliverGoalCommandResult(
           { sessionKey: requesterSessionKey, runId: directIdempotencyKey, input: reservedInput },
@@ -741,6 +748,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             ),
         );
       } finally {
+        taskWake?.[Symbol.dispose]();
         await waitForRequesterDelivery?.();
       }
     } catch (error) {

@@ -5,6 +5,7 @@ import {
   enqueueCommandInLane as enqueue,
   getCommandLaneSnapshot as snapshot,
   getQueueSize,
+  resetAllLanes,
   setCommandLaneConcurrency as setConcurrency,
 } from "./command-queue.js";
 import {
@@ -254,6 +255,71 @@ it("owner cancellation retains active capacity until raw settlement without dist
   expect(getQueueSize(otherLane)).toBe(1);
   otherBlocker.resolve();
   await expect(other).resolves.toBe("other");
+});
+
+it("shares execution without blocking another task in the same spawner lane", async () => {
+  const first = "subagent:agent:main:left";
+  const second = "subagent:agent:main:right";
+  setConcurrency("subagent", 2);
+  const task = () => ({ maxConcurrent: 1, active: 0, waiting: new Map<string, number>() });
+  const shared = task();
+  const separate = task();
+  const stop = new AbortController();
+  const drop = new AbortController();
+  const raw = createDeferred();
+  const order: string[] = [];
+  const start = (lane: string, name: string, subagentTask = shared, abortSignal?: AbortSignal) =>
+    enqueue(lane, async () => order.push(name), { subagentTask, abortSignal });
+  const active = enqueue(
+    first,
+    async () => {
+      await raw.promise;
+      stop.signal.throwIfAborted();
+    },
+    { subagentTask: shared, abortSignal: stop.signal },
+  );
+  const skipped = start(second, "skip", shared, drop.signal);
+  const older = start(second, "older");
+  const newer = start(first, "newer");
+  drop.abort();
+  await expect(skipped).rejects.toBe(drop.signal.reason);
+  stop.abort();
+  await start(first, "other", separate);
+  expect(order).toEqual(["other"]);
+  expect(shared.active).toBe(1);
+  expect(snapshot(second)).toMatchObject({ activeCount: 0, queuedCount: 1 });
+  raw.resolve();
+  await expect(active).rejects.toBe(stop.signal.reason);
+  await Promise.all([older, newer]);
+  expect(order).toEqual(["other", "older", "newer"]);
+  expect(shared).toEqual(task());
+  expect(separate).toEqual(task());
+});
+
+it("charges the old ticket until failure without freeing a replacement generation's slot", async () => {
+  const subagentTask = { maxConcurrent: 1, active: 0, waiting: new Map<string, number>() };
+  const lane = "subagent:agent:main:spawner";
+  const old = createDeferred(),
+    next = createDeferred(),
+    started = createDeferred();
+  const enqueueTask = (body: () => Promise<void>) => enqueue(lane, body, { subagentTask });
+  const failed = enqueueTask(() => old.promise);
+  const replacement = enqueueTask(async () => {
+    started.resolve();
+    await next.promise;
+  });
+  resetAllLanes();
+  expect(snapshot(lane)).toMatchObject({ activeCount: 0, queuedCount: 1 });
+  const failure = new Error("old task failed");
+  old.reject(failure);
+  await expect(failed).rejects.toBe(failure);
+  await started.promise;
+  expect(subagentTask.active).toBe(1);
+  expect(snapshot(lane)).toMatchObject({ activeCount: 1, queuedCount: 0 });
+  next.resolve();
+  await replacement;
+  expect(subagentTask.active).toBe(0);
+  expect(subagentTask.waiting.size).toBe(0);
 });
 
 it("releases entry references before reentrant cancellation cleanup", () => {

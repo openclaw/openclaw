@@ -63,6 +63,7 @@ import {
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
 import { isSubagentStartStopped } from "./subagent-stop-mark.js";
+import { registerSubagentTask } from "./subagent-task-capacity.js";
 
 export class SubagentLaunchManager extends SubagentRecoveryManager {
   private findRunByIdentity(runId: string): SubagentRunRecord | undefined {
@@ -367,6 +368,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               return;
             }
             registered = entry;
+            registerSubagentTask(entry);
             bindGatewayContextResolver(entry, gatewayContextResolver);
             options.retainAdmission?.(
               this.captureAdmissionRejection(entry, options.admissionSessionEffects),

@@ -16,6 +16,7 @@ export type QueuePriority = -1 | 0 | 1;
 const PRIORITY_HEAD_START_MS = 15_000;
 
 export type QueueEntry = CommandQueueWait & {
+  subagentTask?: CommandQueueAdmissionOptions["subagentTask"];
   startedAt?: number;
   previous?: QueueEntry;
   next?: QueueEntry;
@@ -104,6 +105,8 @@ function getPriorityFifo(queue: LaneQueue, priority: QueuePriority): QueueFifo {
 }
 
 export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
+  const waiting = entry.subagentTask?.waiting;
+  waiting?.set(entry.lane, (waiting.get(entry.lane) ?? 0) + 1);
   const fifo = getPriorityFifo(queue, entry.priority);
   const queuedAhead = queue.length;
   entry.queued = true;
@@ -119,9 +122,17 @@ export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   return queuedAhead;
 }
 
+function firstReady(head: QueueEntry | undefined) {
+  let ready = head;
+  while (ready?.subagentTask && ready.subagentTask.active >= ready.subagentTask.maxConcurrent) {
+    ready = ready.next;
+  }
+  return ready;
+}
+
 export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
-  let selected = queue.foreground.head;
-  for (const head of [queue.normal.head, queue.background.head]) {
+  let selected = firstReady(queue.foreground.head);
+  for (const head of [firstReady(queue.normal.head), firstReady(queue.background.head)]) {
     if (head && (!selected || compareQueueEntries(head, selected) < 0)) {
       selected = head;
     }
@@ -162,6 +173,15 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   }
   entry.queued = undefined;
   queue.length -= 1;
+  const waiting = entry.subagentTask?.waiting;
+  if (waiting) {
+    const remaining = (waiting.get(entry.lane) ?? 1) - 1;
+    if (remaining) {
+      waiting.set(entry.lane, remaining);
+    } else {
+      waiting.delete(entry.lane);
+    }
+  }
   const releaseQueuedAbort = entry.releaseQueuedAbort;
   entry.previous = undefined;
   entry.next = undefined;

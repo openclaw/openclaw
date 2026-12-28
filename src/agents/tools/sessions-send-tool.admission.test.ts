@@ -60,6 +60,10 @@ import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
+import {
+  prepareSubagentTaskLaunch,
+  resolveSubagentTaskExecution,
+} from "../subagents/registry/subagent-task-capacity.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -316,6 +320,47 @@ describe("sessions_send dispatch admission", () => {
       }
     },
   );
+
+  it("refuses a blocking send inside a shared task before dispatch but allows zero-wait delivery", async () => {
+    const parent = {
+      sessionKey: "agent:main:dashboard:root",
+      operationalRunInstance: { runId: "root", instanceId: "one" },
+    };
+    const caller = {
+      agentId: "main",
+      sessionKey: requesterSessionKey,
+      operationalRunInstance: { runId: "requester", instanceId: "two" },
+    };
+    using first = prepareSubagentTaskLaunch(1, parent.sessionKey, parent);
+    first?.bind("requester", requesterSessionKey, "requester-session");
+    expect(
+      resolveSubagentTaskExecution(
+        caller.operationalRunInstance,
+        requesterSessionKey,
+        "requester-session",
+      ),
+    ).toBeDefined();
+    using second = prepareSubagentTaskLaunch(1, requesterSessionKey, caller);
+    second?.bind("target", targetSessionKey, "target-session");
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      callGateway,
+      config: {
+        ...config,
+        agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask: 1 } } },
+      },
+    });
+    await withGatewayToolCallerIdentity(caller, async () => {
+      const denied = await execute(tool, "blocking", { timeoutSeconds: 2 });
+      expect(denied.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("timeoutSeconds: 0"),
+      });
+      expect(requestParams(callGateway, "agent")).toHaveLength(0);
+      expect((await execute(tool, "send")).details).toMatchObject({ status: "accepted" });
+      expect(requestParams(callGateway, "agent")).toHaveLength(1);
+    });
+  });
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);

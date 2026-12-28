@@ -5,12 +5,14 @@ import {
   admitChildSessionPublication,
   readChildSessionPublication,
 } from "../../channels/message-access/child-session-publication.js";
+import type { TrustedSessionCreation } from "../../gateway/session-creation-provenance.js";
 import {
   prepareDelegatedToolDenyFloor,
   resolveConversationCapabilityProfile,
 } from "../conversation-capability-profile.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { countActiveSubagentRunsForSession as countActiveRunsForSessionFromRuns } from "../subagents/registry/subagent-registry-state.js";
+import { resolveSubagentTaskExecution } from "../subagents/registry/subagent-task-capacity.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
@@ -205,6 +207,49 @@ describe("sessions_spawn visible work receipts", () => {
       "childSessionPublication",
     );
     expect(result.details).toMatchObject({ status: "accepted", publicRead: true });
+  });
+
+  it("binds the visible task before the initial turn without accepting a wire budget", async () => {
+    const sessionKey = "agent:main:dashboard:controller";
+    const child = {
+      key: "agent:main:dashboard:child",
+      sessionId: "child-session",
+      runId: "child-run",
+      runStarted: true,
+    };
+    const instance = { runId: child.runId, instanceId: "initial" };
+    hoisted.inProcessCreationMock.mockImplementation(
+      async (_method, request, creation: TrustedSessionCreation) => {
+        expect(request).not.toHaveProperty("bindSubagentTask");
+        expect(request).not.toHaveProperty("maxConcurrentPerTask");
+        creation.bindSubagentTask?.(child.runId, child.key, child.sessionId);
+        expect(resolveSubagentTaskExecution(instance, child.key, child.sessionId)).toMatchObject({
+          lane: "subagent:" + sessionKey,
+          capacity: { maxConcurrent: 1 },
+        });
+        return child;
+      },
+    );
+    const tool = createSessionsSpawnTool({
+      agentSessionKey: sessionKey,
+      config: {
+        agents: {
+          defaults: { model: "mock-provider/primary", subagents: { maxConcurrentPerTask: 1 } },
+          entries: { main: {} },
+        },
+      },
+      registerRun: vi.fn(),
+      countActiveRuns: () => 0,
+    });
+    const result = await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance: { runId: "root", instanceId: "turn" },
+      },
+      () => tool.execute("visible", { task: "inspect", visible: true, maxConcurrentPerTask: 99 }),
+    );
+    expect(result.details).toMatchObject({ status: "accepted" });
   });
 
   it("starts a visible child at the requested thinking level", async () => {

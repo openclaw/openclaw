@@ -14,7 +14,9 @@ import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
+import { registerAgentRunCapacityWait } from "../infra/agent-run-capacity-wait.js";
 import { retainQueuedAgentRunContext } from "../infra/agent-run-registry.js";
+import { enqueueCommandInLane } from "../process/command-queue.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { registerReplyOperationSuccessorBarrier } from "../sessions/session-controller.js";
@@ -442,13 +444,54 @@ export async function withLocalSessionPlacementTurnSettlement(
             open = false;
           }
         };
-        const result = await withPlacementTurnCallerScope(options, () =>
-          withoutSessionPlacementForcedTerminalSettlement(() =>
-            provider
-              ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
-              : runLocal(),
-          ),
-        );
+        const execute = () =>
+          withPlacementTurnCallerScope(options, () =>
+            withoutSessionPlacementForcedTerminalSettlement(() =>
+              provider
+                ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
+                : runLocal(),
+            ),
+          );
+        const taskExecution = getRuntimeConfig().agents?.defaults?.subagents?.maxConcurrentPerTask
+          ? (
+              await import("./subagents/registry/subagent-task-capacity.js")
+            ).resolveSubagentTaskExecution(
+              (options.preparedRunAdmission ?? options.admittedRunContext)?.operationalRunInstance,
+              claim.sessionKey,
+              claim.sessionId,
+            )
+          : undefined;
+        let releaseWait: (() => void) | undefined;
+        const endWait = () => {
+          if (releaseWait) {
+            releaseWait();
+            releaseWait = undefined;
+            operation?.markGlobalLaneWaitEnded();
+          }
+        };
+        const result = taskExecution
+          ? await enqueueCommandInLane(
+              taskExecution.lane,
+              () => {
+                endWait();
+                assertAdmissionCurrent();
+                return execute();
+              },
+              {
+                subagentTask: taskExecution.capacity,
+                abortSignal: signal,
+                priority: resolveEmbeddedRunSessionLanePolicy(
+                  options.trigger,
+                  options.inputProvenance,
+                ).priority,
+                onQueued: () => {
+                  operation?.markWaitingForGlobalLane();
+                  releaseWait =
+                    registerAgentRunCapacityWait(claim.runId, lifecycleGeneration) ?? (() => {});
+                },
+              },
+            ).finally(endWait)
+          : await execute();
         if (options.isFinalFallbackAttempt === undefined) {
           await settleRequesterRun({ ...options, ...claim }, result, () => {
             assertCurrent();

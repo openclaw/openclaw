@@ -66,7 +66,8 @@ removed tools.
 
 Each session can have at most `maxChildrenPerAgent` active children (default `5`,
 range `1–100`). Separately, `maxConcurrent` limits how many of them run at once.
-Each nested orchestrator has its own limits.
+Each nested orchestrator has its own limits. To share an additional execution limit
+across the whole tree, set [maxConcurrentPerTask](/tools/subagents/operations#limit-a-whole-task).
 
 To run 100 ordinary children at once, set both `maxChildrenPerAgent` and
 `maxConcurrent` to `100` under `agents.defaults.subagents`.
