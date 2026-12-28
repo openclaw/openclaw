@@ -2,6 +2,26 @@ import {
   normalizeTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import type { OpenClawConfig } from "../config/config.js";
+import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
+
+export function readsVoiceCallSessions(
+  cfg: OpenClawConfig,
+  agentId: string,
+  inCall: boolean,
+): boolean {
+  try {
+    return loadBundledPluginPublicSurfaceModuleSyncCore<{
+      readsVoiceCallSessions: typeof readsVoiceCallSessions;
+    }>({ dirName: "voice-call", artifactBasename: "fast-context-api.js" }).readsVoiceCallSessions(
+      cfg,
+      agentId,
+      inCall,
+    );
+  } catch {
+    return false;
+  }
+}
 
 export { SILENT_REPLY_TOKEN } from "../../packages/memory-host-sdk/src/runtime-core.js";
 export { resolveRememberAcrossConversations } from "../../packages/memory-host-sdk/src/host/config-utils.js";

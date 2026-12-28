@@ -476,6 +476,7 @@ describe("memory index", () => {
     expect(trustedResults[0]?.source).toBe("sessions");
 
     const paused = await getFreshManager(cfg);
+    await paused.sync({ reason: "cli", force: true });
     const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
     expect(saved[0]?.source).toBe("sessions");
   });

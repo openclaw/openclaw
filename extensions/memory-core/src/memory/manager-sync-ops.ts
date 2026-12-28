@@ -24,6 +24,7 @@ import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
   canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
+  isScopeOnlyMismatch,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -374,7 +375,11 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         if (params?.reason !== "cli") {
           this.recordAutomaticRebuild();
         }
-        await this.runInPlaceReindex(progress);
+        const preserveSessions =
+          !this.sources.has("sessions") &&
+          this.settings.sources.includes("sessions") &&
+          (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
+        await this.runInPlaceReindex(progress, preserveSessions);
         return;
       }
 
