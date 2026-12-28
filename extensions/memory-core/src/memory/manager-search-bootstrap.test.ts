@@ -32,7 +32,10 @@ const seedTranscript = (sessionId: string, content: string) =>
 
 async function seedChatIndex(sources?: Array<"memory" | "sessions">) {
   await seedTranscript("before", "The project is called Nebula.");
-  const cfg = createCfg({ sources, rememberAcrossConversations: true });
+  const cfg = {
+    ...createCfg({ sources, rememberAcrossConversations: true }),
+    plugins: { entries: { "active-memory": { enabled: true } } },
+  };
   const manager = await getFreshManager(cfg, "cli");
   await manager.sync({ reason: "cli" });
   await manager.close();
@@ -73,7 +76,7 @@ it("adds chats to a notes index without embedding the notes again", async () => 
   await seedTranscript("before", "The project is called Nebula.");
   providerFixture.embeddedBatchTexts.length = 0;
 
-  const cfg = createCfg({ ...settings, rememberAcrossConversations: true });
+  const cfg = createCfg({ ...settings, sources: ["memory", "sessions"], sessionMemory: true });
   const manager = await getFreshManager(cfg, "cli");
   const hits = await manager.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
   expect(hits[0]?.snippet).toContain("Nebula");

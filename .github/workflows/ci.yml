@@ -1611,8 +1611,6 @@ jobs:
     if: ${{ (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && (!cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04'))) || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04') }}
     timeout-minutes: 20
-    env:
-      PRE_COMMIT_HOME: .cache/pre-commit-security-fast
     steps:
       - name: Checkout
         if: github.event_name != 'workflow_dispatch' || inputs.target_ref == ''
@@ -1727,6 +1725,52 @@ jobs:
           EOF
           echo "PRE_COMMIT_CONFIG_PATH=$RUNNER_TEMP/security-fast-pre-commit.yaml" >> "$GITHUB_ENV"
 
+      - name: Detect changed GitHub workflows
+        id: workflow_scope
+        if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
+        env:
+          BASE_SHA: *diff_base
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+            echo "No usable base SHA detected; skipping zizmor."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base SHA ${BASE_SHA} is unavailable; skipping zizmor."
+            exit 0
+          fi
+
+          git diff --name-only --diff-filter=ACMR "${BASE_SHA}" HEAD -- \
+            '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/security-workflow-files"
+          if [ ! -s "$RUNNER_TEMP/security-workflow-files" ]; then
+            echo "No workflow changes detected; skipping zizmor."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install security scanners
+        id: security_scanners
+        if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
+        run: |
+          set -euo pipefail
+          echo 'a4f16dffd533c51a32e76d29e486d1ebc0c70f830ecb6507a6630a600da0f095  .ci-harness/.github/actions/install-security-scanners.sh' | sha256sum --check --strict
+          bash .ci-harness/.github/actions/install-security-scanners.sh
+
+      - name: Audit changed GitHub workflows with zizmor
+        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
+        env:
+          PREK_HOME: ${{ runner.temp }}/security-fast-prek
+        run: |
+          set -euo pipefail
+          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
+
+          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
+          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+            prek run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
+
       - name: Setup Node.js
         id: node_setup
         if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
@@ -1763,47 +1807,6 @@ jobs:
       - name: Detect committed private keys
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && steps.scanner_config.outcome == 'success' }}
         run: node "$PRIVATE_KEY_SCANNER_PATH"
-
-      - name: Detect changed GitHub workflows
-        id: workflow_scope
-        if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
-        env:
-          BASE_SHA: *diff_base
-        run: |
-          set -euo pipefail
-
-          if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
-            echo "No usable base SHA detected; skipping zizmor."
-            exit 0
-          fi
-
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "Base SHA ${BASE_SHA} is unavailable; skipping zizmor."
-            exit 0
-          fi
-
-          git diff --name-only --diff-filter=ACMR "${BASE_SHA}" HEAD -- \
-            '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/security-workflow-files"
-          if [ ! -s "$RUNNER_TEMP/security-workflow-files" ]; then
-            echo "No workflow changes detected; skipping zizmor."
-            exit 0
-          fi
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Install security scanners
-        id: security_scanners
-        if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
-        run: python3 --version && python3 -m pip install --disable-pip-version-check pre-commit==4.7.0 zizmor==1.31.1
-
-      - name: Audit changed GitHub workflows with zizmor
-        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
-        run: |
-          set -euo pipefail
-          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
-
-          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
-          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
-            pre-commit run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
 
       - name: Audit production dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'workflow_dispatch' && (startsWith(inputs.dispatch_id, 'full-release-validation-') || startsWith(inputs.dispatch_id, 'release-native-android-')) }}

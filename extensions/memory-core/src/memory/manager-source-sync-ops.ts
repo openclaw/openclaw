@@ -99,7 +99,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
   }
 
-  private async deleteStaleSourceFiles(
+  protected async deleteStaleSourceFiles(
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
