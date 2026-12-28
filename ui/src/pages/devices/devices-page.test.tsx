@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { PresenceEntry } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import {
   beginConfigRead,
@@ -19,6 +20,7 @@ import {
 import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { waitForRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
+import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   gatewaySnapshot,
@@ -37,11 +39,91 @@ import {
   dialogs,
   setupDevicesPageFixtures,
 } from "./devices-page.test-support.tsx";
+import { page as devicesRoute } from "./route.ts";
 
 const ROTATED_TOKEN = "rotated-operator-token";
 
 describe("DevicesPage gateway lifecycle", () => {
   setupDevicesPageFixtures();
+
+  it("does not repeat inventory and auxiliary reads when fresh route data replaces cached empty inventory", async () => {
+    const { client, request } = clientFor();
+    const fixture = gatewayFixture(
+      gatewaySnapshot(client, true, ["system.info", "desktop.observe"], ["operator.admin"]),
+    );
+    const context = { gateway: fixture.source } as ApplicationContext;
+    const load = () =>
+      devicesRoute.loader!(
+        context,
+        createRouteLoaderOptions({ pathname: "/settings/devices", search: "", hash: "" }),
+      );
+    const cached = await load();
+    request.mockClear();
+    const mounted = mountPage(fixture, cached.devices, cached);
+    await waitForSolid(() =>
+      expect(mounted.container.textContent).toContain(t("devices.inventory.empty")),
+    );
+    // The route's ordinary revalidation is the only additional inventory request.
+    const fresh = await load();
+    mounted.refreshPresentation(fresh);
+    await waitForSolid(() =>
+      expect(mounted.container.textContent).toContain(t("devices.inventory.empty")),
+    );
+    const count = (method: string) => request.mock.calls.filter(([name]) => name === method).length;
+    expect(count("node.list")).toBe(1);
+    expect(count("environments.list")).toBe(1);
+    expect(count("system.info")).toBe(1);
+    expect(count("system-presence")).toBe(1);
+    expect(mounted.refreshConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed initial node inventory read, then retains the successful empty result", async () => {
+    let failFirst = true;
+    const { client, request } = clientFor(
+      vi.fn(async (method: string) => {
+        if (method === "node.list" && failFirst) {
+          failFirst = false;
+          throw new Error("temporary inventory failure");
+        }
+        return responseFor(method);
+      }),
+    );
+    const fixture = gatewayFixture(gatewaySnapshot(client));
+    const context = { gateway: fixture.source } as ApplicationContext;
+    const cached = await devicesRoute.loader!(
+      context,
+      createRouteLoaderOptions({ pathname: "/settings/devices", search: "", hash: "" }),
+    );
+    expect(cached.devices.nodesLoadError).toContain("temporary inventory failure");
+    const mounted = mountPage(fixture, cached.devices, cached);
+    await waitForSolid(() =>
+      expect(mounted.container.textContent).toContain(t("devices.inventory.empty")),
+    );
+    expect(request.mock.calls.filter(([name]) => name === "node.list")).toHaveLength(2);
+  });
+
+  it("does not replace newer presence with the cached hello when fresh inventory arrives", async () => {
+    const { client, request } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "system-presence"
+          ? [{ host: "Current presence", instanceId: "active", ts: 2_000 }]
+          : responseFor(method),
+      ),
+    );
+    const fixture = gatewayFixture(gatewaySnapshot(client));
+    const context = { gateway: fixture.source } as ApplicationContext;
+    const load = () =>
+      devicesRoute.loader!(
+        context,
+        createRouteLoaderOptions({ pathname: "/settings/devices", search: "", hash: "" }),
+      );
+    const cached = await load();
+    const mounted = mountPage(fixture, cached.devices, cached);
+    await waitForSolid(() => expect(mounted.container.textContent).toContain("Current presence"));
+    mounted.refreshPresentation(await load());
+    await waitForSolid(() => expect(mounted.container.textContent).toContain("Current presence"));
+    expect(request.mock.calls.filter(([name]) => name === "system-presence")).toHaveLength(1);
+  });
 
   it("waits for the first inventory before painting policy sections below it", async () => {
     const page = mountPage(
