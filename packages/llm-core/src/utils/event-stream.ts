@@ -329,6 +329,24 @@ export class AssistantMessageEventStream
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
+  private pendingTools?: Map<number, { confirmed?: boolean }>;
+
+  private toolPreview(event: AssistantMessageEvent) {
+    if (event.type !== "toolcall_delta" && !(event.type === "toolcall_start" && event.buffered)) {
+      return undefined;
+    }
+    const block = event.partial.content[event.contentIndex];
+    if (block?.type !== "toolCall" || block.partialJson === undefined) {
+      return undefined;
+    }
+    const tools = (this.pendingTools ??= new Map());
+    let pending = tools.get(event.contentIndex);
+    if (!pending) {
+      pending = {};
+      tools.set(event.contentIndex, pending);
+    }
+    return pending;
+  }
 
   override push(
     input: AssistantMessageEvent,
@@ -355,10 +373,26 @@ export class AssistantMessageEventStream
         snapshotAt: snapshot?.snapshotAt,
         provisional: snapshot?.provisional,
         pendingOutput:
-          typeof timing === "object" && "toolAcceptance" in timing
-            ? timing.toolAcceptance
-            : undefined,
+          typeof timing === "object"
+            ? "toolAcceptance" in timing
+              ? timing.toolAcceptance
+              : undefined
+            : this.toolPreview(event),
       });
+    }
+    if (!this.done && this.pendingTools) {
+      if (event.type === "toolcall_end") {
+        const pending = this.pendingTools.get(event.contentIndex);
+        if (pending) {
+          pending.confirmed = true;
+          this.pendingTools.delete(event.contentIndex);
+        }
+      } else if (event.type === "error" || event.type === "done" || event.type === "start") {
+        for (const pending of this.pendingTools.values()) {
+          pending.confirmed = false;
+        }
+        this.pendingTools = undefined;
+      }
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];

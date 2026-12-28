@@ -1968,87 +1968,170 @@ it.each(
   },
 );
 
-it.each(["open eof", "sealed eof", "transport error", "invalid", "unsealed", "accepted"] as const)(
-  "native Bedrock resolves tool previews at validation: %s",
-  async (mode) => {
+it.each([
+  "open eof",
+  "sealed eof",
+  "transport error",
+  "invalid",
+  "unsealed",
+  "accepted",
+  "content_filtered",
+  "guardrail_intervened",
+  "refusal",
+] as const)("native Bedrock resolves tool previews at validation: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { signal } = new AbortController();
+  const times = [20, 30, 60, 80, 100];
+  const stopClock = onLlmRequestActivity(signal, () =>
+    clock.mockReturnValue(start + (times.shift() ?? 100)),
+  );
+  const model = bedrockModel();
+  const input = mode === "invalid" || mode === "open eof" ? '{"q":"unfinished' : '{"q":"ready"}';
+  const interrupted = mode.endsWith("eof") || mode === "transport error";
+  const valid = mode === "accepted";
+  mockStream([
+    startEvent,
+    {
+      contentBlockStart: {
+        contentBlockIndex: 0,
+        start: { toolUse: { toolUseId: "call", name: "read" } },
+      },
+    },
+    { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input } } } },
+    ...(mode === "unsealed" || mode === "open eof"
+      ? []
+      : [{ contentBlockStop: { contentBlockIndex: 0 } }]),
+    ...(mode === "transport error"
+      ? [{ modelStreamErrorException: new Error("wire interrupted") }]
+      : interrupted
+        ? []
+        : [
+            {
+              messageStop: {
+                stopReason:
+                  mode === "content_filtered" ||
+                  mode === "guardrail_intervened" ||
+                  mode === "refusal"
+                    ? mode
+                    : "tool_use",
+              },
+            },
+          ]),
+  ]);
+  try {
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      (_model, context, options) =>
+        streamBedrockForTest(model, context, { ...options, region: "us-east-1" }),
+      {
+        runId: "bedrock",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await call(
+      model,
+      { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+      { signal },
+    );
+    const previews = [];
+    const accepted = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta") {
+        previews.push(event.delta);
+      }
+      if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
+      }
+    }
+    const reply = await stream.result();
+    expect(previews).toEqual([input]);
+    expect(accepted).toEqual(valid ? [{ q: "ready" }] : []);
+    expect(reply.stopReason, reply.errorMessage).toBe(valid ? "toolUse" : "error");
+    expect(reply.content).toMatchObject(
+      valid ? [{ type: "toolCall", arguments: { q: "ready" } }] : [],
+    );
+    if (mode.endsWith("eof")) {
+      expect(reply.errorMessage).toContain("before messageStop");
+    }
+    if (mode === "invalid") {
+      expect(reply.errorCode).toBe("malformed_tool_call_arguments");
+    }
+    expect(await exportedTiming()).toEqual({
+      first: valid ? 60 : undefined,
+      generation: valid ? 40 : undefined,
+      bound: interrupted ? 60 : undefined,
+    });
+  } finally {
+    stopClock();
+  }
+});
+
+it.each([true, false].flatMap((seed) => [true, false].map((accepted) => ({ seed, accepted }))))(
+  "unmarked SDK tool preview: seed=$seed accepted=$accepted",
+  async ({ seed, accepted }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-    const { signal } = new AbortController();
-    const times = [20, 30, 60, 80, 100];
-    const stopClock = onLlmRequestActivity(signal, () =>
-      clock.mockReturnValue(start + (times.shift() ?? 100)),
-    );
-    const model = bedrockModel();
-    const input = mode === "invalid" || mode === "open eof" ? '{"q":"unfinished' : '{"q":"ready"}';
-    const interrupted = mode.endsWith("eof") || mode === "transport error";
-    const valid = mode === "accepted";
-    mockStream([
-      startEvent,
-      {
-        contentBlockStart: {
-          contentBlockIndex: 0,
-          start: { toolUse: { toolUseId: "call", name: "read" } },
-        },
-      },
-      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input } } } },
-      ...(mode === "unsealed" || mode === "open eof"
-        ? []
-        : [{ contentBlockStop: { contentBlockIndex: 0 } }]),
-      ...(mode === "transport error"
-        ? [{ modelStreamErrorException: new Error("wire interrupted") }]
-        : interrupted
-          ? []
-          : [{ messageStop: { stopReason: "tool_use" } }]),
-    ]);
-    try {
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(
-        (_model, context, options) =>
-          streamBedrockForTest(model, context, { ...options, region: "us-east-1" }),
-        {
-          runId: "bedrock",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "model-call",
-        },
-      );
-      const stream = await call(
-        model,
-        { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-        { signal },
-      );
-      const previews = [];
-      const accepted = [];
-      for await (const event of stream) {
-        if (event.type === "toolcall_delta") {
-          previews.push(event.delta);
-        }
-        if (event.type === "toolcall_end") {
-          accepted.push(event.toolCall.arguments);
-        }
-      }
-      const reply = await stream.result();
-      expect(previews).toEqual([input]);
-      expect(accepted).toEqual(valid ? [{ q: "ready" }] : []);
-      expect(reply.stopReason, reply.errorMessage).toBe(valid ? "toolUse" : "error");
-      expect(reply.content).toMatchObject(
-        valid ? [{ type: "toolCall", arguments: { q: "ready" } }] : [],
-      );
-      if (mode.endsWith("eof")) {
-        expect(reply.errorMessage).toContain("before messageStop");
-      }
-      if (mode === "invalid") {
-        expect(reply.errorCode).toBe("malformed_tool_call_arguments");
-      }
-      expect(await exportedTiming()).toEqual({
-        first: valid ? 60 : undefined,
-        generation: valid ? 40 : undefined,
-        bound: interrupted ? 60 : undefined,
+    const source = createAssistantMessageEventStream();
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
+      runId: "sdk",
+      provider: openRouterModel.provider,
+      model: openRouterModel.id,
+      api: openRouterModel.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model-call",
+    });
+    const stream = await call(openRouterModel, { messages: [] });
+    const args = { q: "ready" };
+    const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: args };
+    const partial = makeAssistantMessageFixture({
+      content: [{ ...tool, partialJson: JSON.stringify(args) }],
+    });
+    clock.mockReturnValue(start + 60);
+    source.push({
+      type: "toolcall_start",
+      contentIndex: 0,
+      partial,
+      ...(seed ? { buffered: true as const } : {}),
+    });
+    if (!seed) {
+      source.push({
+        type: "toolcall_delta",
+        contentIndex: 0,
+        partial,
+        delta: JSON.stringify(args),
       });
-    } finally {
-      stopClock();
     }
+    clock.mockReturnValue(start + 100);
+    if (accepted) {
+      const message = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
+      source.push({ type: "toolcall_end", toolCall: tool, partial: message, contentIndex: 0 });
+      source.push({ type: "done", reason: "toolUse", message });
+    } else {
+      const error = makeAssistantMessageFixture({
+        stopReason: "error",
+        content: [],
+        errorMessage: "invalid arguments",
+      });
+      source.push({ type: "error", reason: "error", error });
+    }
+    source.end();
+    const confirmed = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_end") {
+        confirmed.push(event.toolCall);
+      }
+    }
+    expect(confirmed).toEqual(accepted ? [tool] : []);
+    expect((await stream.result()).content).toEqual(confirmed);
+    expect(await exportedTiming()).toEqual({
+      first: accepted && !seed ? 60 : undefined,
+      generation: accepted && !seed ? 40 : undefined,
+      bound: accepted && seed ? 60 : undefined,
+    });
   },
 );
 

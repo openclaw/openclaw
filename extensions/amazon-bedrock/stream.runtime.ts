@@ -465,6 +465,9 @@ function streamBedrock(
                 }
             }
           }
+          if (output.stopReason === "error") {
+            toolAcceptance.confirmed = false;
+          }
         } else if (item.metadata) {
           handleMetadata(item.metadata);
         } else if (item.internalServerException) {
