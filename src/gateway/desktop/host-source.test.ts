@@ -853,7 +853,19 @@ it("retains implicit external VNC when no native provider is configured", async 
   expect(observed).not.toHaveProperty("preauthenticated");
   expect(probe).toHaveBeenCalledWith(expect.objectContaining({ host: "127.0.0.1", port: 5900 }));
   expect(openComputer).not.toHaveBeenCalled();
-  expect(computerStatus).toHaveBeenCalledExactlyOnceWith({ probe: false });
+  expect(computerStatus).not.toHaveBeenCalled();
   probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
-  expect(await service.status()).toEqual({ enabled: true, state: "unavailable", port: 5900 });
+  const detail = "Enable a supported computer provider on the Gateway host";
+  expect(await service.status()).toEqual({
+    enabled: true,
+    state: "unavailable",
+    security: "paired-native",
+  });
+  expect(await service.inspectSetup()).toEqual({
+    state: "unsupported",
+    transport: "native",
+    detail: expect.stringContaining(detail),
+  });
+  await expect(service.observe({ control: false })).rejects.toThrow(detail);
+  expect(openComputer).not.toHaveBeenCalled();
 });

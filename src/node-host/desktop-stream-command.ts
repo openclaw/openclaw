@@ -190,7 +190,6 @@ export async function invokeNodeDesktopStream(params: {
   const command = decodeDesktopStreamParams(params.paramsJSON);
   let preparedProbe: Awaited<ReturnType<typeof connectRfbServer>> | undefined;
   if (
-    params.openComputer &&
     params.config.native === true &&
     params.config.managed !== true &&
     params.config.port === undefined &&
@@ -203,11 +202,13 @@ export async function invokeNodeDesktopStream(params: {
       signal: params.signal,
     });
   }
-  if (
-    params.openComputer &&
-    preparedProbe?.kind === "unreachable" &&
-    preparedProbe.connectionRefused === true
-  ) {
+  if (preparedProbe?.kind === "unreachable" && preparedProbe.connectionRefused === true) {
+    params.signal.throwIfAborted();
+    if (!params.openComputer) {
+      throw new Error(
+        "Enable a supported computer provider on the paired node, then reopen the desktop.",
+      );
+    }
     const computer = await params.openComputer();
     let closing: Promise<void> | undefined;
     const close = (reason: string) => (closing ??= computer.close(reason));

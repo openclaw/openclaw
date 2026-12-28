@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { NoVncFirstImageHost } from "../../ui/src/components/desktop/novnc-first-image.ts";
 import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
@@ -244,7 +245,7 @@ async function read(stream: Duplex, count: number): Promise<Buffer> {
   }
   return Buffer.concat(chunks);
 }
-async function handshake(stream: Duplex) {
+async function handshake(stream: Duplex, width = 2) {
   expect((await read(stream, 12)).toString()).toBe("RFB 003.008\n");
   stream.write(Buffer.from("RFB 003.008\n"));
   expect(await read(stream, 2)).toEqual(Buffer.from([1, 1]));
@@ -252,7 +253,7 @@ async function handshake(stream: Duplex) {
   expect(await read(stream, 4)).toEqual(Buffer.alloc(4));
   stream.write(Buffer.from([1]));
   const init = await read(stream, 24);
-  expect([init.readUInt16BE(0), init.readUInt16BE(2)]).toEqual([2, 2]);
+  expect([init.readUInt16BE(0), init.readUInt16BE(2)]).toEqual([width, 2]);
   expect((await read(stream, init.readUInt32BE(20))).toString()).toBe("OpenClaw paired desktop");
   stream.write(Buffer.from([2, 0, 0, 2, 0, 0, 0, 7, 255, 255, 254, 252]));
 }
@@ -760,15 +761,14 @@ it("refuses a focus change while a completed tap waits for an earlier key", asyn
   client.event("keydown", "a", "KeyA");
   client.event("keydown", "b", "KeyB");
   client.event("keyup", "b", "KeyB");
-  const outcome = createDeferred<string>();
-  stream.once("error", (error) => outcome.resolve(error.message));
-  computer.act.mockImplementationOnce(async () => {
-    outcome.resolve("input dispatched");
-    return { ok: true };
-  });
-  stream.write(Buffer.concat([pointer(1, 0, 0), pointer(0, 0, 0)]));
-  expect(await outcome.promise).toContain("pending key");
+  const next = frame(stream);
+  stream.write(Buffer.concat([pointer(1, 0, 0), pointer(0, 0, 0), request]));
+  await next;
   expect(computer.act).not.toHaveBeenCalled();
+  client.event("keyup", "a", "KeyA");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action.action)).toEqual(["type", "type"]);
 });
 
 it("delivers overlapping physical key taps in press order through the viewer", async () => {
@@ -845,12 +845,49 @@ it("keeps a shortcut intact during passive mouse movement", async () => {
   ]);
 });
 
+it("tolerates secondary click jitter and discards secondary drags without losing input or frames", async () => {
+  const png = createSolidPngBuffer(8, 2, { r: 255, g: 0, b: 0 });
+  const snapshot = { ...image(png.toString("base64")), width: 8 };
+  const { stream, computer } = fixture(
+    vi.fn<ComputerDesktopSession["snapshot"]>(async () => snapshot),
+  );
+  await handshake(stream, 8);
+  stream.write(request);
+  await frame(stream);
+  const next = frame(stream);
+  stream.write(
+    Buffer.concat([
+      pointer(4, 0, 0),
+      pointer(0, 1, 0),
+      pointer(2, 2, 0),
+      pointer(0, 4, 0),
+      pointer(4, 0, 0),
+      pointer(0, 7, 0),
+      pointer(2, 0, 0),
+      pointer(2, 7, 0),
+      pointer(0, 0, 0),
+      pointer(1, 6, 1),
+      pointer(0, 6, 1),
+      request,
+    ]),
+  );
+  expect(await next).toEqual(png);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    expect.objectContaining({ action: "right_click", x: 0, y: 0 }),
+    expect.objectContaining({ action: "middle_click", x: 2, y: 0 }),
+    expect.objectContaining({ action: "left_click", x: 6, y: 1 }),
+  ]);
+});
+
 it.each([
   [key(true, 0xffe1), pointer(1, 0, 0), pointer(0, 0, 0), key(false, 0xffe1)],
   [key(true, 0xffe3), pointer(1, 0, 0), key(false, 0xffe3), pointer(1, 1, 1), pointer(0, 1, 1)],
   [pointer(1, 0, 0), key(true, 0xffe1), pointer(0, 1, 1), key(false, 0xffe1)],
   [pointer(1, 0, 0), key(true, 0xffe1), key(false, 0xffe1), pointer(0, 1, 1)],
-])("ignores a modified gesture and delivers the next click and frame (%#)", async (...messages) => {
+  [pointer(1, 0, 0), pointer(9, 0, 0), pointer(1, 0, 0), pointer(0, 0, 0)],
+  [pointer(5, 0, 0), pointer(4, 0, 0), pointer(0, 0, 0)],
+  [pointer(4, 0, 0), pointer(1, 0, 0), pointer(0, 0, 0)],
+])("keeps clicks and frames after an unsupported gesture (%#)", async (...messages) => {
   const { stream, computer } = fixture();
   await handshake(stream);
   stream.write(request);

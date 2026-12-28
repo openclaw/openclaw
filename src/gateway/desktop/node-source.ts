@@ -194,7 +194,6 @@ export function createNodeDesktopService(params: {
       }
       session.active.add(active);
       try {
-        // The desktop invocation outlives the observe RPC and must stop before socket cleanup.
         releaseRevocation = request.requester?.retainRevocation?.();
         const signal = AbortSignal.any([
           active.signal,

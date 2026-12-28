@@ -530,22 +530,12 @@ export function createHostDesktopService(params: {
       throw new Error("Gateway host desktop is disabled; enable the Desktop lab first");
     }
   };
-  const nativeComputerStatus = async (config: DesktopHostConfig | undefined) => {
-    if (!params.openComputer || !allowsNativeDesktop(config)) {
-      return undefined;
-    }
-    const status = params.computerStatus
-      ? await params.computerStatus({ probe: false })
-      : { configured: true, available: false };
-    return status.configured ? status : undefined;
-  };
   const selectComputerSource = async (
     config: DesktopHostConfig | undefined,
     authority?: HostDesktopProbeAuthority,
   ) => {
-    const native = await nativeComputerStatus(config);
     authority?.assertCurrent?.();
-    if (!native) {
+    if (!allowsNativeDesktop(config)) {
       return { native: undefined, probe: undefined };
     }
     const probe = await probeRfbServer({
@@ -556,7 +546,21 @@ export function createHostDesktopService(params: {
       assertCurrent: authority?.assertCurrent,
     });
     authority?.assertCurrent?.();
-    return implicitVncRefused(probe) ? { native, probe: undefined } : { native: undefined, probe };
+    if (!implicitVncRefused(probe)) {
+      return { native: undefined, probe };
+    }
+    const status = await params.computerStatus?.({ probe: false });
+    authority?.assertCurrent?.();
+    const native =
+      !params.openComputer || status?.configured === false
+        ? {
+            configured: false,
+            available: false,
+            error:
+              "Enable a supported computer provider on the Gateway host, then reopen the desktop.",
+          }
+        : (status ?? { configured: true, available: false });
+    return { native, probe: undefined };
   };
   const observeNative = async (
     runtime: HostDesktopRuntime,
@@ -700,6 +704,9 @@ export function createHostDesktopService(params: {
         selected.transport = source?.native ? "native" : "vnc";
       }
       if (selected && source?.native) {
+        if (!source.native.configured) {
+          throw new Error(source.native.error);
+        }
         return await observeNative(selected, observeParams);
       }
       const { acquired, runtime } = await acquire(source?.probe, selected);

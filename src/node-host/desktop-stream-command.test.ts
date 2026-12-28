@@ -99,6 +99,22 @@ describe("node desktop stream command", () => {
     expect(openComputer).not.toHaveBeenCalled();
   });
 
+  it("identifies missing native setup only after the implicit VNC port refuses", async () => {
+    const probe = vi.spyOn(rfbProbe, "connectRfbServer");
+    const open = () =>
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: "ws://127.0.0.1:1",
+        config: { enabled: true, native: true },
+        signal: new AbortController().signal,
+      });
+    probe.mockResolvedValueOnce({ kind: "unreachable" });
+    await expect(open()).rejects.toThrow("loopback RFB server is unavailable");
+    probe.mockResolvedValueOnce({ kind: "unreachable", connectionRefused: true });
+    await expect(open()).rejects.toThrow("Enable a supported computer provider on the paired node");
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["native", "vnc"] as const)(
     "preserves the implicit %s route with a native provider",
     async (route) => {

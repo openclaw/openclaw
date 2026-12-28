@@ -27,6 +27,7 @@ const VERSION = Buffer.from("RFB 003.008\n");
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_TEXT_BYTES = 16 * 1024;
 const MAX_PENDING_ACTIONS = 32;
+const SECONDARY_CLICK_TOLERANCE_PX = 2;
 const MAX_IMAGE_BYTES = 0x3fffff;
 const TIGHT = 7;
 const TIGHT_PNG = -260;
@@ -582,20 +583,22 @@ class ComputerRfbStream extends Duplex {
     if (buttons & 128) {
       throw protocolError("extra buttons unsupported");
     }
-    if (this.keys.size || this.pointer === "ignore-until-release") {
+    const pressed = buttons & 7;
+    const start = this.pointer;
+    if (
+      this.keys.size ||
+      start === "ignore-until-release" ||
+      (this.taps.length && (buttons || start)) ||
+      (buttons & 120 && (pressed || start)) ||
+      (pressed && pressed !== 1 && pressed !== 2 && pressed !== 4) ||
+      (start && pressed && pressed !== start.button) ||
+      (start &&
+        start.button !== 1 &&
+        Math.hypot(x - start.x, y - start.y) > SECONDARY_CLICK_TOLERANCE_PX)
+    ) {
       this.pointer = buttons ? "ignore-until-release" : undefined;
       this.buttons = buttons;
       return;
-    }
-    if ((buttons || this.pointer) && this.taps.length) {
-      throw protocolError("pointer action during pending key input unsupported");
-    }
-    const pressed = buttons & 7;
-    if (buttons & 120 && (pressed || this.pointer)) {
-      throw protocolError("wheel during held pointer gesture unsupported");
-    }
-    if (pressed && pressed !== 1 && pressed !== 2 && pressed !== 4) {
-      throw protocolError("simultaneous buttons unsupported");
     }
     for (const [mask, direction] of [
       [8, "up"],
@@ -607,18 +610,11 @@ class ComputerRfbStream extends Duplex {
         this.enqueue({ action: "scroll", x, y, scrollDirection: direction, scrollAmount: 1 });
       }
     }
-    if (pressed && this.pointer && pressed !== this.pointer.button) {
-      throw protocolError("button changed during gesture");
-    }
-    if (pressed && !this.pointer) {
+    if (pressed && !start) {
       this.pointer = { button: pressed, x, y, frame: this.frame };
-    } else if (!pressed && this.pointer) {
-      const start = this.pointer;
+    } else if (!pressed && start) {
       this.pointer = undefined;
-      if (start.x !== x || start.y !== y) {
-        if (start.button !== 1) {
-          throw protocolError("only completed left-button drags supported");
-        }
+      if (start.button === 1 && (start.x !== x || start.y !== y)) {
         this.enqueue(
           { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
           start.frame,
@@ -632,8 +628,8 @@ class ComputerRfbStream extends Duplex {
                 : start.button === 2
                   ? "middle_click"
                   : "right_click",
-            x,
-            y,
+            x: start.x,
+            y: start.y,
           },
           start.frame,
         );
