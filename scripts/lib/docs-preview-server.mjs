@@ -134,6 +134,13 @@ export async function createDocsPreviewServer(directory) {
     }
   }
   return createServer((request, response) => {
+    response.once("finish", () => {
+      console.error(
+        "%s %d",
+        JSON.stringify(`${request.method} ${request.url} HTTP/${request.httpVersion}`),
+        response.statusCode,
+      );
+    });
     serve(request, response).catch((/** @type {unknown} */ error) => {
       if (response.destroyed || response.headersSent) {
         return;

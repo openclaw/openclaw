@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDocsPreviewServer } from "../../scripts/lib/docs-preview-server.mjs";
 import { files } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
@@ -71,6 +71,7 @@ it("serves the publisher's routes and assets over loopback", async () => {
     fs.symlinkSync("content", path.join(site, "linked", "index.html"));
   }
   const server = await createDocsPreviewServer(site);
+  const accessLog = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -128,10 +129,13 @@ it("serves the publisher's routes and assets over loopback", async () => {
     expect((await fetch(`${base}/%FF`)).status).toBe(400);
     expect((await fetch(`${base}/%00`)).status).toBe(400);
     expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
+    expect(accessLog).toHaveBeenCalledWith("%s %d", '"GET /missing HTTP/1.1"', 404);
+    expect(accessLog).toHaveBeenCalledWith("%s %d", '"HEAD /assets/site.mjs HTTP/1.1"', 200);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
       server.closeAllConnections();
     });
+    accessLog.mockRestore();
   }
 });
