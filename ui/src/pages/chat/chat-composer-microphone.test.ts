@@ -648,7 +648,7 @@ it("does not offer expired Talk while checking another chat for the same agent",
   await expectEventually(waveform, 1);
 });
 
-it.each(["event", "reconnect", "media", "media-cli", "failed"])(
+it.each(["event", "reconnect", "media", "media-cli", "failed", "held"])(
   "refreshes idle Talk on %s",
   async (via) => {
     const { props, request, change, focus, listen, reconnect } = scopedVoice();
@@ -667,8 +667,8 @@ it.each(["event", "reconnect", "media", "media-cli", "failed"])(
     change("other");
     await Promise.all([focus(), focus()]);
     await check(1, 4);
-    const split = via === "event" || via === "failed" ? undefined : true;
-    if (via === "failed") {
+    const split = via === "reconnect" || via.startsWith("media") ? true : undefined;
+    if (via === "failed" || via === "held") {
       v.props.queue = [{ id: via, text: "Retained message", createdAt: 1, sendState: via }];
     }
     for (const ready of [false, true]) {
