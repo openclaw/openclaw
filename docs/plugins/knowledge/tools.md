@@ -18,9 +18,10 @@ these tools. Explicit tool denies and narrower policies still apply.
 In new chats, [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded)
 prioritizes `knowledge_grep`, `knowledge_lookup`, `knowledge_record`,
 `knowledge_remember`, and `knowledge_status` within the shared plugin budget,
-even when `exclude` keeps another tool loaded. Explicit `include` rules still
-control deferral. Tools kept direct by `exclude` are outside the search catalog.
-Existing chats keep their saved tool list.
+even when `exclude` keeps another tool loaded. Tools kept direct by `exclude`
+are outside the search catalog. Embedded chats keep their saved tool list.
+Copilot rebuilds tool registrations when resuming a native session, so an
+upgrade can also make these definitions available in an existing chat.
 
 ## Agent response shapes
 

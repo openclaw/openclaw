@@ -710,44 +710,59 @@ describe("applyAgentToolSurfaceCatalog", () => {
   it.each([
     { exclude: "unrelated", expected: ["routine"] },
     { exclude: "ordinary", expected: ["ordinary"] },
+    { exclude: "unrelated", directOnly: true, expected: ["ordinary"] },
     { exclude: "unrelated", pinned: true, expected: [] },
     { exclude: "unrelated", pinned: false, expected: ["routine"] },
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
-  ])("budgets routine tools with selectors %j", ({ exclude, include, pinned, expected }) => {
-    const config: OpenClawConfig = {
-      tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
-    };
-    const catalogRef = createToolSearchCatalogRef();
-    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-    if (pinned !== undefined) {
-      catalogRef.hasSessionToolListing = pinned;
-      catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
-    }
-    const pluginTool = (name: string, size: number) => {
-      const tool = {
-        ...createStubTool(name),
-        description: "x".repeat(size),
-        catalogMode: "direct-and-searchable" as const,
+  ])(
+    "budgets routine tools with selectors %j",
+    ({ exclude, include, pinned, directOnly, expected }) => {
+      const config: OpenClawConfig = {
+        tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
       };
-      setPluginToolMeta(tool, { pluginId: name, optional: false, alwaysLoadedRank: 0 });
-      return tool;
-    };
-    const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
-      (tool) => !include || tool.name !== "dispatch_action",
-    );
-    const ordinary = { ...createStubTool("ordinary"), description: "x".repeat(8000) };
-    setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
-    const result = applyAgentToolSurfaceCatalog({
-      config,
-      catalogRef,
-      ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-      tools: [...controls, pluginTool("routine", 6000), pluginTool("large", 8000), ordinary],
-    });
-    expect(result.tools.map((t) => t.name)).toEqual([...controls.map((t) => t.name), ...expected]);
-    expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
-      new Set(exclude === "ordinary" ? ["routine", "large"] : ["routine", "ordinary", "large"]),
-    );
-  });
+      const catalogRef = createToolSearchCatalogRef();
+      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+      if (pinned !== undefined) {
+        catalogRef.hasSessionToolListing = pinned;
+        catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
+      }
+      const pluginTool = (name: string, size: number) => {
+        const tool = {
+          ...createStubTool(name),
+          description: "x".repeat(size),
+          catalogMode: "direct-and-searchable" as const,
+        };
+        setPluginToolMeta(tool, { pluginId: name, optional: false, alwaysLoadedRank: 0 });
+        return tool;
+      };
+      const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
+        (tool) => !include || tool.name !== "dispatch_action",
+      );
+      const ordinary = {
+        ...createStubTool("ordinary"),
+        description: "x".repeat(8000),
+        catalogMode: directOnly ? ("direct-only" as const) : undefined,
+      };
+      setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
+      const result = applyAgentToolSurfaceCatalog({
+        config,
+        catalogRef,
+        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
+        tools: [...controls, pluginTool("routine", 6000), pluginTool("large", 8000), ordinary],
+      });
+      expect(result.tools.map((t) => t.name)).toEqual([
+        ...controls.map((t) => t.name),
+        ...expected,
+      ]);
+      expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
+        new Set(
+          directOnly || exclude === "ordinary"
+            ? ["routine", "large"]
+            : ["routine", "ordinary", "large"],
+        ),
+      );
+    },
+  );
 
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();

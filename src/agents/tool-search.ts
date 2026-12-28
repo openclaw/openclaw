@@ -232,6 +232,7 @@ export function applyToolSearchCatalog(params: {
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
+  selectDirectTools?: Parameters<typeof applyToolCatalogCompaction>[0]["selectDirectTools"];
 }) {
   const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));

@@ -117,6 +117,10 @@ export type ToolSearchCatalogApplyResult = {
 };
 
 export type ToolSearchCatalogCompactionParams = {
+  selectDirectTools?: (
+    tools: readonly AnyAgentTool[],
+    isDirect: (tool: AnyAgentTool) => boolean,
+  ) => readonly string[];
   config?: OpenClawConfig;
   tools: AnyAgentTool[];
   enabled: boolean;

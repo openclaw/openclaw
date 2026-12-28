@@ -123,7 +123,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-An explicit `include` takes precedence over plugin hints. With only `exclude`,
+An explicit `include` normally takes precedence over plugin hints. In tools mode
+with only `include` and no `dispatch_action`, ranked tools can still load directly
+so the model can call them. With only `exclude`,
 ordinary hints are ignored, but tools marked both `loading: "always"` and
 `catalogMode: "direct-and-searchable"` still compete for the shared budget.
 For example, keeping an unrelated tool loaded does not suppress the

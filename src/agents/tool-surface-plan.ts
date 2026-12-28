@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
@@ -8,8 +8,7 @@ import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generat
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
-import { createToolSearchSelectionMatcher } from "./tool-search-selection.js";
-import type { CatalogTool } from "./tool-search-types.js";
+import type { CatalogTool, ToolSearchCatalogCompactionParams } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
 export type AgentToolSurfacePlanParams = {
@@ -142,6 +141,23 @@ export function selectAlwaysLoadedPluginToolNames(
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
+const selectRoutinePluginTools: NonNullable<
+  ToolSearchCatalogCompactionParams["selectDirectTools"]
+> = (tools, isDirect) => {
+  const direct = new Set<string>();
+  const candidates = tools.filter((tool) => {
+    if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
+      return false;
+    }
+    if (isDirect(tool)) {
+      direct.add(tool.name);
+      return true;
+    }
+    return tool.catalogMode === "direct-and-searchable";
+  });
+  return selectAlwaysLoadedPluginToolNames(candidates, direct);
+};
+
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
@@ -193,30 +209,14 @@ export function applyAgentToolSurfaceCatalog({
       (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
   ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
-  } else if (
-    !codeModeControlsEnabled &&
-    toolSearchConfig.enabled &&
-    !toolSearchConfig.include &&
-    toolSearchConfig.exclude &&
-    !catalogParams.catalogRef?.hasSessionToolListing
-  ) {
-    const selected = createToolSearchSelectionMatcher(toolSearchConfig);
-    const direct = new Set<string>();
-    const candidates = catalogParams.tools.filter((tool) => {
-      if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
-        return false;
-      }
-      const { source } = classifyAgentToolSource(tool);
-      if (!selected({ source, name: tool.name })) {
-        direct.add(tool.name);
-        return true;
-      }
-      return tool.catalogMode === "direct-and-searchable";
-    });
-    directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates, direct));
   }
+  const selectDirectTools =
+    !codeModeControlsEnabled && !toolSearchConfig.include && toolSearchConfig.exclude
+      ? selectRoutinePluginTools
+      : undefined;
   return applyCatalog({
     ...catalogParams,
+    selectDirectTools,
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,
     toolSearchConfig,
     directToolNames,

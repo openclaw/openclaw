@@ -57,6 +57,7 @@ export function applyToolSchemaDirectoryCatalog(params: {
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: Parameters<typeof applyToolCatalogCompaction>[0]["toolHookContext"];
   directToolNames?: Iterable<string>;
+  selectDirectTools?: Parameters<typeof applyToolCatalogCompaction>[0]["selectDirectTools"];
 }) {
   const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   if (!config.enabled || !params.tools.some((tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME)) {
