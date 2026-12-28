@@ -93,6 +93,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       'if [ ! -r "$1" ] || [ ! -x "$1" ]; then',
       "  printf denied; exit 0",
       "fi",
+      "command -v readlink >/dev/null || exit 127",
       'target=$(readlink -n -f -- "$1" && printf .) || exit 1',
       'target="${target%.}"',
       'printf "%s\\0" "$target"',
@@ -135,6 +136,12 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     throw registerSandboxPublicGuidance(
       new Error("Sandbox directory probe failed", { cause: result }),
       remedy,
+    );
+  }
+  if (result.code === 127) {
+    throw registerSandboxPublicGuidance(
+      new Error("Sandbox directory probe failed", { cause: result }),
+      "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
     );
   }
   if (result.sshFailure) {

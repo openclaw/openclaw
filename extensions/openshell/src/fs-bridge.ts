@@ -72,6 +72,7 @@ else
   fi
   if [ ! -d "$1" ]; then printf symlink; exit 0; fi
   if [ ! -r "$1" ] || [ ! -x "$1" ]; then exit 45; fi
+  command -v readlink >/dev/null || exit 127
   readlink -n -f -- "$1"
 fi`,
       args: [path.posix.resolve(target.containerPath)],
@@ -84,6 +85,12 @@ fi`,
       throw registerSandboxPublicGuidance(
         new Error("Sandbox directory probe failed", { cause: result }),
         remedy,
+      );
+    }
+    if (result.code === 127) {
+      throw registerSandboxPublicGuidance(
+        new Error("Sandbox directory probe failed", { cause: result }),
+        "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
       );
     }
     if (result.sshFailure) {

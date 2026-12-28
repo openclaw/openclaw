@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -298,6 +299,29 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     );
   });
 
+  it.skipIf(process.platform === "win32")(
+    "preserves missing readlink before guest enumeration",
+    async () => {
+      const probe = async (script: string) => {
+        const result = spawnSync("/bin/sh", ["-c", script, "probe", "/", "/"], {
+          env: { PATH: "/nonexistent-guest-bin" },
+        });
+        expect(result.status).toBe(127);
+        return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      };
+      const { runtime, bridge } = await createFixture(true);
+      runtime.runRemoteShellScript = ({ script }) => probe(script);
+      let failure: unknown;
+      try {
+        await bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" });
+      } catch (error) {
+        failure = error;
+      }
+      expect(readSandboxPublicGuidance(failure)).toBe(
+        "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
+      );
+    },
+  );
   it("carries registered probe guidance without exposing raw diagnostics", async () => {
     const result = registerSandboxPublicGuidance(
       { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("/private/location") },
