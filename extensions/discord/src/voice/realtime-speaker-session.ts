@@ -380,7 +380,7 @@ export class DiscordRealtimeSpeakerSession {
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
-      const recordingCompletion = this.recording.finish();
+      const recordingCompletion = this.recording.finish(disposition !== "detach");
       if (recordingCompletion) {
         return recordingCompletion.finally(dispose);
       }
@@ -485,7 +485,7 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    replacement.recording.carryCaptureFrom(this.recording);
+    replacement.recording.carryUnansweredFrom(this.recording);
     this.playback.transferPendingSpeechTo(replacement.playback);
   }
 
