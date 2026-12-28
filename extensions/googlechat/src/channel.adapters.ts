@@ -24,7 +24,10 @@ import {
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalString,
+  normalizeOptionalStringifiedId,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupPayload } from "./approval-card-actions.js";
 import { formatGoogleChatAllowFromEntry } from "./channel-base.js";
@@ -173,6 +176,10 @@ export const googlechatPairingTextAdapter = {
 };
 
 export const googlechatOutboundAdapter = {
+  adoptTargetFromDelivery: ({ result }: { result: { meta?: Record<string, unknown> } }) => {
+    const adopted = normalizeOptionalStringifiedId(result.meta?.adoptedThreadId);
+    return adopted ? { threadId: adopted } : null;
+  },
   base: {
     deliveryMode: "direct" as const,
     chunker: formatGoogleChatTextChunks,
@@ -231,6 +238,9 @@ export const googlechatOutboundAdapter = {
       });
       const messageId = result?.messageName ?? "";
       const receiptMessageId = messageId.trim();
+      const deliveredThread = result?.threadName?.trim();
+      const adoptedThread =
+        thread && deliveredThread && deliveredThread !== thread ? deliveredThread : undefined;
       return {
         messageId,
         chatId: space,
@@ -245,9 +255,10 @@ export const googlechatOutboundAdapter = {
                 },
               ]
             : [],
-          threadId: result?.threadName ?? thread,
+          threadId: deliveredThread ?? thread,
           kind: "text",
         }),
+        ...(adoptedThread ? { meta: { adoptedThreadId: adoptedThread } } : {}),
       };
     },
   },

@@ -399,10 +399,29 @@ async function processGoogleChatEvent(
               if (!threadId) {
                 return { to: spaceId, replyToId: null };
               }
+              const reply = resolveSendableOutboundReplyParts(normalizedPayload);
+              let validatedText: string;
+              try {
+                validatedText = formatGoogleChatMediaText(reply.text, reply.mediaUrls);
+              } catch {
+                return false;
+              }
+              const chunkLimit = account.config.textChunkLimit ?? 4000;
+              const chunkMode = core.channel.text.resolveChunkMode(
+                config,
+                "googlechat",
+                account.accountId,
+              );
+              const chunks = formatGoogleChatTextChunks(validatedText, chunkLimit).flatMap((chunk) =>
+                core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
+              );
+              if (validatedText && !chunks.some((chunk) => chunk)) {
+                return false;
+              }
               return {
                 to: spaceId,
                 replyToId: threadId,
-                threadId,
+                threadId: undefined,
               };
             },
             deliver: async (payload) => {

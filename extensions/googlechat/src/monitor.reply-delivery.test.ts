@@ -217,4 +217,27 @@ describe("Google Chat reply delivery", () => {
     expect(mocks.updateGoogleChatMessage).not.toHaveBeenCalled();
     expect(mocks.sendGoogleChatMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { mediaUrl: "/tmp/reply.png" },
+    { text: "<div></div>" },
+  ])("defers durable admission for undeliverable threaded replies: %j", async (payload) => {
+    await harness.process(
+      { account: noTypingAccount, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        expect(await delivery.durable?.(payload, { kind: "final" })).toBe(false);
+      },
+    );
+  });
+
+  it("leaves thread adoption to durable delivery for explicit reply targets", async () => {
+    await harness.process(
+      { account: noTypingAccount, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        expect(
+          await delivery.durable?.({ text: "hello", replyToId: ROOT }, { kind: "final" }),
+        ).toEqual({ to: SPACE, replyToId: ROOT, threadId: undefined });
+      },
+    );
+  });
 });
