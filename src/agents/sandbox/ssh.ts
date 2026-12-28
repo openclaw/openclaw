@@ -195,6 +195,18 @@ function sshConnectionGuidance(stderr: Buffer): string {
   if (/connection refused/i.test(diagnostic)) {
     return "Sandbox SSH connection refused. Check the SSH service and configured port.";
   }
+  if (
+    /connection timed out|operation timed out|connection timeout|timed out during/i.test(diagnostic)
+  ) {
+    return "Sandbox SSH connection timed out. Check host availability and firewall rules.";
+  }
+  if (
+    /no route to host|network is unreachable|host is unreachable|network unreachable/i.test(
+      diagnostic,
+    )
+  ) {
+    return "Sandbox SSH destination unreachable. Check network connectivity and routing.";
+  }
   return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
 }
 

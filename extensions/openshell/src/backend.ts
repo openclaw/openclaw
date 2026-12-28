@@ -815,14 +815,14 @@ class OpenShellSandboxBackendImpl {
       }
       return;
     }
-    if (this.params.legacyRuntimeAdopted) {
-      throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
-    }
     if (!/\bsandbox not found\b/iu.test(getResult.stderr)) {
       throw providerFailure(
         "SANDBOX_PROVIDER_LOOKUP",
         new Error(getResult.stderr.trim() || "openshell sandbox get failed"),
       );
+    }
+    if (this.params.legacyRuntimeAdopted) {
+      throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
     }
     const detachedCreateSupported = await this.supportsDetachedSandboxCreation().catch(
       (cause: unknown) => {

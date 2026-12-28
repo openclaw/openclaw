@@ -86,6 +86,36 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
+it.each([
+  [
+    "Connection timed out",
+    "Sandbox SSH connection timed out. Check host availability and firewall rules.",
+  ],
+  [
+    "No route to host",
+    "Sandbox SSH destination unreachable. Check network connectivity and routing.",
+  ],
+  [
+    "Network is unreachable",
+    "Sandbox SSH destination unreachable. Check network connectivity and routing.",
+  ],
+])("preserves operator guidance and a shared RPC category for %s", async (reason, message) => {
+  const command = path.join(makeTempDir(tempDirs, "ssh-listing-"), "ssh");
+  await fs.writeFile(command, "#!/bin/sh\necho 'private.example: " + reason + "' >&2\nexit 255\n", {
+    mode: 0o700,
+  });
+  const session = await createSession({ command });
+  const params = { session, remoteCommand: "true" };
+  await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
+    message,
+    code: "SANDBOX_SSH_CONNECTION",
+  });
+  await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toMatchObject({
+    code: 255,
+    sshFailure: "SANDBOX_SSH_CONNECTION",
+  });
+});
+
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({
     command: "ssh",

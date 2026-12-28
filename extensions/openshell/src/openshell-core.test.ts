@@ -189,6 +189,41 @@ describe("openshell backend manager", () => {
     expect(prefersCurrent.runtimeId).toBe(first.runtimeId);
   });
 
+  it("reports legacy lookup access failures without suggesting migration", async () => {
+    const scopeKey = "agent:main'$(touch /tmp/pwn)";
+    const legacyRuntimeId = "openclaw-agent-main-touch-tmp-pwn-87608e6a";
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 1,
+      stdout: "",
+      stderr: "gateway credentials expired: private.example",
+    });
+    const factory = createOpenShellSandboxBackendFactory({
+      config: {},
+      pluginConfig: resolveOpenShellPluginConfig({ command: "openshell", mode: "remote" }),
+    });
+    const backend = await factory({
+      sessionKey: `${scopeKey}:turn`,
+      scopeKey,
+      registeredRuntimeIds: [legacyRuntimeId],
+      workspaceDir: "/tmp/workspace",
+      agentWorkspaceDir: "/tmp/workspace",
+      cfg: createOpenShellBackendSandboxConfig(),
+    });
+
+    const unavailable = backend.runShellCommand({ script: "true" });
+    await expect(unavailable).rejects.toMatchObject({
+      code: "SANDBOX_PROVIDER_LOOKUP",
+      message: "gateway credentials expired: private.example",
+    });
+    await expect(unavailable).rejects.not.toThrow(/recreate|migrate/i);
+    expect(cliMocks.runOpenShellCli).toHaveBeenCalledTimes(1);
+    expect(cliMocks.runOpenShellCli.mock.calls[0]?.[0].args.slice(0, 2)).toEqual([
+      "sandbox",
+      "get",
+    ]);
+    expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
+
   it("does not recreate an unreachable registered legacy sandbox name", async () => {
     const scopeKey = "agent:main'$(touch /tmp/pwn)";
     const legacyRuntimeId = "openclaw-agent-main-touch-tmp-pwn-87608e6a";
