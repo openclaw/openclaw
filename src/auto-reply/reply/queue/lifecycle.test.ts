@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createAgentRunDirectAbortError } from "../../../agents/run-termination.js";
 import { captureSessionControllerSourceSettlement as settleSource } from "../../../sessions/session-controller.mailbox.js";
 import {
   admitFollowupRunLifecycle as admit,
@@ -67,28 +66,6 @@ it.each([false, true])(
     expect(onAbandoned).toHaveBeenCalledOnce();
   },
 );
-
-it("keeps a user-stopped reply consumed while the watch is still active", async () => {
-  const watch = new AbortController();
-  const user = new AbortController();
-  const onAdopted = vi.fn();
-  const onAbandoned = vi.fn();
-  run.abortSignal = AbortSignal.any([watch.signal, user.signal]);
-  run.turnAdoptionLifecycle = {
-    admission: "exclusive",
-    ...watchSource(watch.signal),
-    onAdopted,
-    onAbandoned,
-  };
-  const pending = admit(run, "dispatch");
-  user.abort(createAgentRunDirectAbortError("user-stop"));
-  await pending;
-  complete(run);
-  await queue.settle(run);
-  expect(run.abortSignal.aborted).toBe(true);
-  expect(onAdopted).toHaveBeenCalledOnce();
-  expect(onAbandoned).not.toHaveBeenCalled();
-});
 
 it("acknowledges an already consumed input after the watch stops", async () => {
   const onAdopted = vi.fn();

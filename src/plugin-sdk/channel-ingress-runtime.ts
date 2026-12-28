@@ -255,7 +255,7 @@ export function fanInChannelIngressLifecycles(
       throw failure.reason;
     }
   };
-  const abandonAll = () => settleOnce(() => fanOut((lifecycle) => lifecycle.onAbandoned()));
+  let abandonAll = () => settleOnce(() => fanOut((lifecycle) => lifecycle.onAbandoned()));
   const dropAll = (reason: Parameters<NonNullable<ChannelIngressLifecycle["onDropped"]>>[0]) =>
     settleOnce(() => fanOut((lifecycle) => lifecycle.onDropped?.(reason)));
   const failEach = (targets: readonly ChannelIngressLifecycle[], error: unknown) =>
@@ -297,8 +297,15 @@ export function fanInChannelIngressLifecycles(
       // Check the whole batch before its first write. After that point even
       // a disconnect must let every claim finish taking custody.
       assertDispatchable: () => {
-        for (const lifecycle of lifecycles) {
-          lifecycle.assertDispatchable?.();
+        try {
+          for (const lifecycle of lifecycles) {
+            lifecycle.assertDispatchable?.();
+          }
+        } catch (error) {
+          // Mailbox retirement carries no error. Give every claim the same
+          // refusal so its owner can distinguish cancellation from failure.
+          abandonAll = () => failAll(error);
+          throw error;
         }
       },
       onAdopted: async () => {

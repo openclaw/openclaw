@@ -110,6 +110,29 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     }
   });
 
+  it("reports a deferred dispatch refusal to every claim on retirement", async () => {
+    const stopped = AbortSignal.abort(new Error("watch stopped"));
+    const sources = [
+      {
+        ...createCancellableLifecycle(),
+        abortSignal: stopped,
+        assertDispatchable: () => stopped.throwIfAborted(),
+      },
+      createCancellableLifecycle(),
+    ];
+    const { lifecycle } = fanInChannelIngressLifecycles(sources);
+    lifecycle?.onDeferred();
+    expect(() => lifecycle?.assertDispatchable?.()).toThrow(stopped.reason);
+    await lifecycle?.onAbandoned();
+    await lifecycle?.onAbandoned();
+    for (const source of sources) {
+      expect(source.onFailed).toHaveBeenCalledExactlyOnceWith(stopped.reason);
+      expect(source.onCancelled).not.toHaveBeenCalled();
+      expect(source.onAbandoned).not.toHaveBeenCalled();
+      expect(source.onAdopted).not.toHaveBeenCalled();
+    }
+  });
+
   it("stops forwarding claim cancellation after a failed release", async () => {
     const stop = new AbortController();
     const source = {

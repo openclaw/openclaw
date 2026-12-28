@@ -54,6 +54,10 @@ export { isIngressAdoptionLostError } from "./ingress-drain-state.js";
 export const DEFAULT_INGRESS_ADOPTION_STALL_MS = 5 * 60 * 1000;
 export const DEFAULT_INGRESS_START_LIMIT = 32;
 
+// An ordinary delivery failure can also be the owner's abort reason. Only
+// refusal at the dispatch boundary is cancellation for the whole batch.
+class IngressDispatchStoppedError extends Error {}
+
 type DeferredLaneOccupancy = "hold" | "release";
 
 export type CreateChannelIngressDrainOptions<
@@ -236,7 +240,7 @@ export function createChannelIngressDrainOwner<
     err: unknown,
   ) => {
     const { claim } = state;
-    if (err instanceof GatewayDrainingError) {
+    if (err instanceof GatewayDrainingError || err instanceof IngressDispatchStoppedError) {
       await releaseClaim(claim, { recordAttempt: false });
       return;
     }
@@ -326,6 +330,7 @@ export function createChannelIngressDrainOwner<
   const createLifecycle = (
     state: ActiveHandlerState<TPayload, TMetadata>,
   ): ChannelIngressDispatchLifecycle => {
+    let dispatchRefused = false;
     const onFailed = (error: unknown) =>
       isPreAdoptionState(state)
         ? state.settleOnce(() => applyFailureDisposition(state, error))
@@ -335,8 +340,11 @@ export function createChannelIngressDrainOwner<
       assertDispatchable: () => {
         // Only shutdown cancels a still-owned claim. Reclaimed or superseded
         // claims report their specific adoption errors in onAdopted.
-        if (isPreAdoptionState(state)) {
-          state.abortController.signal.throwIfAborted();
+        if (isPreAdoptionState(state) && state.abortController.signal.aborted) {
+          dispatchRefused = true;
+          throw new IngressDispatchStoppedError("ingress dispatch stopped", {
+            cause: state.abortController.signal.reason,
+          });
         }
       },
       readLaneBacklog: async (readOptions) => {
@@ -412,7 +420,9 @@ export function createChannelIngressDrainOwner<
       onAbandoned: () =>
         releaseUnadopted(
           state,
-          options.abortSignal?.aborted ? { recordAttempt: false } : { lastError: "turn-abandoned" },
+          options.abortSignal?.aborted || dispatchRefused
+            ? { recordAttempt: false }
+            : { lastError: "turn-abandoned" },
         ),
       onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };
@@ -496,7 +506,13 @@ export function createChannelIngressDrainOwner<
           });
           return;
         }
-        if (disposed) {
+        if (
+          disposed &&
+          !(
+            result?.kind === "failed-retryable" &&
+            result.error instanceof IngressDispatchStoppedError
+          )
+        ) {
           return;
         }
         if (
@@ -525,7 +541,10 @@ export function createChannelIngressDrainOwner<
           await lifecycle.onAdopted();
         }
       } catch (err) {
-        if (isStopped() || state.phase === "settled") {
+        if (
+          (isStopped() && !(err instanceof IngressDispatchStoppedError)) ||
+          state.phase === "settled"
+        ) {
           return;
         }
         if (state.guillotined || state.superseded) {

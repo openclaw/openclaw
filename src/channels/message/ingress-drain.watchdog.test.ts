@@ -9,6 +9,7 @@ import {
 } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import { fanInChannelIngressLifecycles } from "../../plugin-sdk/channel-ingress-runtime.js";
 import { runDetachedWebhookWork } from "../../plugin-sdk/webhook-request-guards.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -315,8 +316,43 @@ describe("channel ingress drain watchdog", () => {
     });
   });
 
+  it("releases every deferred claim when disposal blocks a batch before dispatch", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      const claims: ChannelIngressDispatchLifecycle[] = [];
+      const drain = createChannelIngressDrain({
+        queue,
+        dispatchClaimedEvent: (_event, lifecycle) => {
+          claims.push(lifecycle);
+          return { kind: "deferred" };
+        },
+      });
+      try {
+        for (const id of ["first", "second"]) {
+          await queue.enqueue(id, { text: id }, { laneKey: id });
+        }
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        expect(claims).toHaveLength(2);
+        const { lifecycle } = fanInChannelIngressLifecycles(claims);
+        drain.dispose();
+        expect(() => lifecycle?.assertDispatchable?.()).toThrow("ingress dispatch stopped");
+        await lifecycle?.onAbandoned();
+        expect(await queue.listClaims()).toEqual([]);
+        const pending = await queue.listPending();
+        expect(pending.map((row) => [row.attempts, row.lastError])).toEqual([
+          [0, undefined],
+          [0, undefined],
+        ]);
+      } finally {
+        drain.dispose();
+      }
+    });
+  });
+
   it.each([
     { terminal: "cancelled", attempts: 0, lastError: undefined },
+    { terminal: "refused", attempts: 0, lastError: undefined },
     { terminal: "abandoned", attempts: 1, lastError: "turn-abandoned" },
     { terminal: "failed", attempts: 1, lastError: "provider failed" },
   ])(
@@ -330,7 +366,12 @@ describe("channel ingress drain watchdog", () => {
           owner.drain.dispose();
           if (terminal === "cancelled") {
             await expectDefined(owner.lifecycle.onCancelled, "cancel callback")();
-          } else if (terminal === "abandoned") {
+          } else if (terminal === "abandoned" || terminal === "refused") {
+            if (terminal === "refused") {
+              expect(() => owner.lifecycle.assertDispatchable?.()).toThrow(
+                "ingress dispatch stopped",
+              );
+            }
             await owner.lifecycle.onAbandoned();
           } else {
             await expectDefined(
@@ -418,6 +459,51 @@ describe("channel ingress drain debounce failures", () => {
   afterEach(() => {
     vi.useRealTimers();
     closeOpenClawStateDatabaseForTest();
+  });
+
+  it("keeps a stopped debounce admission replayable without spending an attempt", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("stopped", { text: "queued" });
+      const abort = new AbortController();
+      const onError = vi.fn();
+      const debouncer = createInboundDebouncer<ChannelIngressDispatchLifecycle>({
+        debounceMs: 0,
+        buildKey: () => "shared",
+        onFlush: (entries, createFlush) =>
+          createFlush({
+            lifecycle: entries[0],
+            dispatch: async (lifecycle) => {
+              abort.abort(new Error("watch stopped"));
+              lifecycle.assertDispatchable?.();
+              await lifecycle.onAdopted();
+            },
+          }),
+        onError,
+      });
+      const drain = createChannelIngressDrain({
+        queue,
+        abortSignal: abort.signal,
+        retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
+        dispatchClaimedEvent: async (_event, lifecycle) => {
+          await debouncer.enqueue(lifecycle);
+          return { kind: "deferred" };
+        },
+      });
+      try {
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        await debouncer.drain();
+        expect(onError).toHaveBeenCalledOnce();
+        expect(await queue.listClaims()).toEqual([]);
+        expect(await queue.listFailed?.()).toEqual([]);
+        const pending = await queue.listPending();
+        expect(pending).toMatchObject([{ id: "stopped", attempts: 0 }]);
+        expect(pending[0]?.lastError).toBeUndefined();
+      } finally {
+        drain.dispose();
+      }
+    });
   });
 
   it("retries a pre-admission failure without waiting for the watchdog", async () => {

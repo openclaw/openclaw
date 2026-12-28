@@ -111,19 +111,22 @@ export async function executeQueuedFollowupTurnForTest(
       ]);
       const lease = vi
         .spyOn(replyAdmission, "admitReplyTurn")
-        .mockImplementationOnce(async ({ captureRunSelection, mailboxClaim }) => {
-          captureRunSelection?.();
-          assert(mailboxClaim, "Expected the queued source's mailbox claim");
-          admittedOperation = createReplyOperation({
-            sessionKey: queued.run.sessionKey ?? queued.run.sessionId,
-            sessionId: queued.run.sessionId,
-            agentId: queued.run.agentId,
-            resetTriggered: false,
-            turnKind: "queued_followup",
-            mailboxClaim,
-          });
-          return { status: "owned", operation: admittedOperation };
-        });
+        .mockImplementationOnce(
+          async ({ captureRunSelection, mailboxClaim, upstreamAbortSignal }) => {
+            captureRunSelection?.();
+            assert(mailboxClaim, "Expected the queued source's mailbox claim");
+            admittedOperation = createReplyOperation({
+              sessionKey: queued.run.sessionKey ?? queued.run.sessionId,
+              sessionId: queued.run.sessionId,
+              agentId: queued.run.agentId,
+              resetTriggered: false,
+              turnKind: "queued_followup",
+              mailboxClaim,
+              upstreamAbortSignal,
+            });
+            return { status: "owned", operation: admittedOperation };
+          },
+        );
       const durableOwner = vi
         .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
         .mockResolvedValue(undefined);
