@@ -802,7 +802,7 @@ struct ChatProTab: View {
                 viewModel.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
             // Keep the keyboard and unsent text while the first Home owner resolves.
             // A cached route after account retirement is not an editable destination.
-            let allowsSubmission = allowsComposer && !self.appModel.awaitingHomeRoster
+            let allowsSubmission = allowsComposer && self.appModel.allowsChatSubmission(in: viewModel)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -860,7 +860,7 @@ struct ChatProTab: View {
                         action: start)
                 })
                 .environment(\.openClawChatAllowsSubmission, allowsSubmission)
-                .environment(\.openClawChatAllowsRetry, self.appModel.allowsChatRetry)
+                .environment(\.openClawChatAllowsRetry, self.appModel.allowsChatSubmission)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }

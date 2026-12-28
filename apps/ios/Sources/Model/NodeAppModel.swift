@@ -4275,23 +4275,29 @@ extension NodeAppModel {
         return agentID
     }
 
-    /// A cached default describes routing, not the new operator's permission to use Home.
+    private var isHomeChat: Bool {
+        guard let focus = self.focusedChatSessionKey else { return true }
+        let key = OpenClawChatSessionKey.comparisonKey(focus)
+        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
+        if key == base || key == "main" || (key == "global" && self.gatewaySessionScope == "global") { return true }
+        guard let owner = OpenClawChatSessionKey.agentID(from: key) else { return false }
+        return key == "agent:\(owner):main" || key == "agent:\(owner):\(base)"
+    }
+
     var awaitingHomeRoster: Bool {
+        guard self.isHomeChat else { return false }
         let owner = self.chatDeliveryAgentId
-        if let focus = self.focusedChatSessionKey {
-            let key = OpenClawChatSessionKey.comparisonKey(focus)
-            let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey).lowercased()
-            let isGlobalHome = key == "global" && self.gatewaySessionScope == "global"
-            let isAgentHome = owner.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } ?? false
-            guard isGlobalHome || isAgentHome || key == base || key == "main" else { return false }
-        }
         if let home = self.offlineHomeAgentID, owner == home { return false }
         return !self.isSelectableChatAgent(owner)
     }
 
-    func allowsChatRetry(in chat: OpenClawChatViewModel) -> Bool {
+    func allowsChatSubmission(in chat: OpenClawChatViewModel) -> Bool {
         if chat.ownsNewChatDraft { return self.isSelectableChatDraft(sessionKey: chat.sessionKey) }
-        return chat.sessionKey == self.chatSessionKey && !self.awaitingHomeRoster
+        guard chat.sessionKey == self.chatSessionKey else { return false }
+        guard self.isHomeChat else { return true }
+        let target = chat.currentSessionTarget
+        let owner = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
+        return owner?.lowercased() == self.chatDeliveryAgentId && !self.awaitingHomeRoster
     }
 
     var canStartNewChat: Bool {

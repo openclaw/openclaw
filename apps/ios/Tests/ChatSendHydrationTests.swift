@@ -470,22 +470,29 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testRemovedDraftAgentBlocksRetryButKeepsEdit() async throws {
-        try await self.checkFailedRetry(isDraft: true)
+        try await self.checkFailedRetry(.draft)
     }
 
     func testRetiredHomeBlocksRetryButKeepsEdit() async throws {
-        try await self.checkFailedRetry(isDraft: false)
+        try await self.checkFailedRetry(.home)
     }
 
     func testHomeRetiredAfterRetryTapStaysFailed() async throws {
-        try await self.checkFailedRetry(isDraft: false, retireAfterTap: true)
+        try await self.checkFailedRetry(.home, retireAfterTap: true)
     }
 
     func testRetiredHomeBlocksQualifiedMainRetryWithCustomMainKey() async throws {
-        try await self.checkFailedRetry(isDraft: false, customMain: true)
+        try await self.checkFailedRetry(.customHome)
     }
 
-    private func checkFailedRetry(isDraft: Bool, retireAfterTap: Bool = false, customMain: Bool = false) async throws {
+    func testBareHomeOwnerReplacedAfterRetryTapStaysFailed() async throws {
+        try await self.checkFailedRetry(.bareHome, retireAfterTap: true)
+    }
+
+    private enum RetryRoute { case draft, home, customHome, bareHome }
+
+    private func checkFailedRetry(_ target: RetryRoute, retireAfterTap: Bool = false) async throws {
+        let isDraft = target == .draft
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
@@ -495,15 +502,25 @@ final class ChatSendHydrationTests: XCTestCase {
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let store = databases.store(gatewayID: "retry")
-        let key = isDraft ? "agent:bravo:ios-draft" : "agent:bravo:main"
-        let route = customMain ? "per-sender|port|main" : "per-sender|main|main"
-        if customMain {
+        let key = switch target {
+        case .draft: "agent:bravo:ios-draft"
+        case .bareHome: "main"
+        case .home, .customHome: "agent:bravo:main"
+        }
+        let route = target == .customHome ? "per-sender|port|main" : "per-sender|main|main"
+        if target == .customHome {
             app.applyMainSessionKey("port")
             app.focusChatSession(key)
+        } else if target == .bareHome {
+            app.gatewayDefaultAgentId = "main"
+            app.setSelectedAgentId("bravo")
+            app.focusChatSession(key)
+            XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
         }
         let command = OpenClawChatOutboxCommand(
             id: "refused",
             sessionKey: key,
+            deliverySessionKey: target == .bareHome ? "agent:bravo:main" : key,
             routingContract: route,
             agentID: "bravo",
             text: "Keep this",
@@ -547,7 +564,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let rechecked = retireAfterTap ? self.expectation(description: "Retry checked after retirement") : nil
         let retry = try XCTUnwrap(actions.retryAction { chat in
             checkedKey = chat.sessionKey
-            let allowed = app.allowsChatRetry(in: chat)
+            let allowed = app.allowsChatSubmission(in: chat)
             if !allowed { rechecked?.fulfill() }
             return allowed
         })
@@ -555,11 +572,17 @@ final class ChatSendHydrationTests: XCTestCase {
         if retireAfterTap { retry() }
         if isDraft {
             app.applyGatewayAgentRoster([AgentSummary(id: "charlie", name: "Charlie")])
+        } else if target == .bareHome {
+            app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+            XCTAssertEqual(app.chatSessionKey, model.sessionKey)
+            XCTAssertEqual(app.chatDeliveryAgentId, "main")
+            XCTAssertEqual(model.currentSessionTarget.agentID, "bravo")
+            XCTAssertFalse(app.awaitingHomeRoster)
         } else {
             app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
             XCTAssertTrue(app.awaitingHomeRoster)
         }
-        XCTAssertNil(actions.retryAction(allowing: app.allowsChatRetry))
+        XCTAssertNil(actions.retryAction(allowing: app.allowsChatSubmission))
         checkedKey = nil
         if let rechecked {
             await self.fulfillment(of: [rechecked], timeout: 3)
