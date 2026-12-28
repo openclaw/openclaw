@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -17,6 +18,7 @@ import {
   matchesChatHistoryTarget,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
+import { projectedPrompts } from "./chat-history-stream.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { pendingReconnectPaint } from "./chat-reconnect-reply.ts";
 import type { ChatRunStartupPhase } from "./chat-run-startup.ts";
@@ -86,7 +88,7 @@ export async function loadChatHistory(
 ): Promise<ObservedChatHistoryResult | undefined> {
   const { client, ...target } = historyTarget(state);
   const { sessions, connectionEpoch, sessionKey, requestAgentId } = target;
-  const previous = getChatHistoryLoadState(state);
+  let previous = getChatHistoryLoadState(state);
   const startup =
     opts.startup === true ||
     ((previous.phase === "pending-presentation" || previous.phase === "pending-connection") &&
@@ -119,6 +121,16 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
+  const terminal = !requests.historyRead && opts.supersedeInFlight && opts.completedRun?.();
+  const defer = terminal && projectedPrompts.get(previous)?.item.sendRunId === terminal;
+  if (defer) {
+    const read = new AbortController();
+    requests.historyRead = read;
+    const done = () => undefined;
+    const request = sleepWithAbort(64, read.signal).then(done, done);
+    const key = requestKey;
+    previous = { ...connection, phase: "in-flight", key, startup, request, promise: request };
+  }
   if (
     opts.reconcileBeforeSend ||
     startup ||
@@ -171,6 +183,10 @@ export async function loadChatHistory(
       ) {
         return undefined;
       }
+      if (defer) {
+        delete requests.historyRead;
+        setChatHistoryLoad(state, { phase: "idle" });
+      }
       const pending = loadChatHistory(state, refresh);
       const next = requests.historyLoad;
       if (
@@ -183,6 +199,11 @@ export async function loadChatHistory(
       return pending;
     });
     inFlight.refresh = refresh;
+    if (defer) {
+      state.chatLoading = true;
+      inFlight.promise = refresh.promise;
+      setChatHistoryLoad(state, inFlight);
+    }
     return refresh.promise;
   }
   const promise = hydrateChatHistory(

@@ -464,6 +464,7 @@ export function advanceProjectedInputLeaf(
   owner: ChatSessionProjectionOwner,
   entryId: string,
   inputIndex = owner.chatMessages.length - 1,
+  followsHistory = false,
 ): boolean {
   const current = chatSessionProjections.get(owner);
   const projection = current?.projection;
@@ -480,10 +481,11 @@ export function advanceProjectedInputLeaf(
   }
   const leaf = owner.chatDisplayedLeafEntryId;
   const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const anchored = previous?.id === leaf || (followsHistory && !previous?.isImported);
   const followsLeaf =
     leaf === null
       ? input.identity.sequence === 1
-      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+      : leaf && previous?.id && anchored && previous.sequence === input.identity.sequence - 1;
   if (!followsLeaf) {
     return false;
   }

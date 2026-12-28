@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
@@ -11,6 +11,7 @@ import {
   sessionKey,
 } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { requestChatSend } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -25,7 +26,7 @@ const user = {
 };
 useChatSendBrowserFixture();
 
-async function live(selectedKey = sessionKey) {
+async function live(selectedKey = sessionKey, activeLeafEntryId = "start") {
   const active = {
     sessionKey: selectedKey,
     sessionId,
@@ -38,7 +39,7 @@ async function live(selectedKey = sessionKey) {
     key: selectedKey,
     kind: "direct",
     sessionId,
-    activeLeafEntryId: "start",
+    activeLeafEntryId,
     hasActiveRun: false,
   };
   const host = makeChatPageHost({
@@ -88,6 +89,65 @@ async function live(selectedKey = sessionKey) {
   const reads = () => requestCalls(host.request, "chat.history");
   return { host, deliver, change, settle, reads };
 }
+
+it("keeps one terminal read when the saved prompt beats its acknowledgment", async () => {
+  const { host, deliver, change, settle, reads } = await live(sessionKey, "prior");
+  const send = { id: "pending", text: user.content, createdAt: 1, sessionId, sendRunId: runId };
+  Object.assign(host, { chatRunId: null, chatStream: null, chatSending: true });
+  host.chatQueue = [{ ...send, sendState: "sending", sendAttempts: 1 }];
+  host.request.mockResolvedValueOnce({ runId, status: "started" });
+  const ack = requestChatSend(host, { message: user.content, runId, expectedLeafEntryId: "prior" });
+  deliver();
+  await Promise.all([ack, settle()]);
+  Object.assign(host, { chatQueue: [], chatSending: false, chatRunId: runId });
+  change("agent.run.started");
+  await settle();
+  expect.soft(reads()).toHaveLength(0);
+  expect(host.chatDisplayedLeafEntryId).toBe("input");
+  host.request.mockClear();
+  const message = { role: "assistant", content: "In ten minutes." };
+  const answer = { ...message, stopReason: "stop", __openclaw: { id: "answer", seq: 3, runId } };
+  const fields = { runId, messageId: "answer", messageSeq: 3 };
+  deliver(answer, fields);
+  await settle();
+  expect(reads()).toHaveLength(0);
+  const idle = { status: "done", hasActiveRun: false, activeRunIds: [], lastRunId: runId };
+  const row = { key: sessionKey, sessionId, kind: "direct", updatedAt: 3 };
+  const session = { ...row, ...idle };
+  const sessionInfo = { ...session, activeLeafEntryId: "reply-anchor" };
+  const messages = [seed, user, answer];
+  const saved = { sessionId, sessionInfo, messages, deltaCursor: "saved" };
+  const held = Promise.withResolvers<typeof saved>();
+  host.request.mockReturnValue(held.promise);
+  const payload = { sessionKey, runId, state: "final", message };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    handlePageGatewayEvent(host, { type: "event", event: "chat", payload });
+    await vi.advanceTimersByTimeAsync(10);
+    change("agent.input.settled", { session });
+    change("agent.input.queued", { session });
+    held.resolve(saved);
+    await vi.advanceTimersByTimeAsync(64);
+    await settle();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect.soft(reads()).toHaveLength(1);
+  expect(host.chatMessages).toEqual(messages);
+  expect(host.chatDisplayedLeafEntryId).toBe("reply-anchor");
+  host.request.mockClear();
+  const correction = { ...answer, content: "In five minutes." };
+  host.request.mockResolvedValue({ ...saved, messages: [seed, user, correction] });
+  deliver(correction, { ...fields, session });
+  await settle();
+  expect(reads()).toHaveLength(1);
+  expect(host.chatMessages.at(-1)).toEqual(correction);
+  host.request.mockResolvedValue({ status: "started", runId: "next" });
+  await handleSendChat(host, "From which platform?");
+  const sends = requestCalls(host.request, "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toMatchObject({ sessionId, expectedLeafEntryId: "reply-anchor" });
+});
 
 it("folds only the selected Matrix thread's echo when stored keys coincide", async () => {
   const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";

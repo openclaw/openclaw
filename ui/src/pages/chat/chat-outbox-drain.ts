@@ -32,6 +32,7 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
+import { projectedPrompts } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -54,7 +55,7 @@ import {
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
 import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
+import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -144,7 +145,25 @@ export function scheduleStoredChatOutboxRetry(
     host,
     key,
     delayMs,
-    (owner) => void scheduleStoredChatOutboxDrain(owner, scope, dependencies),
+    (owner) => {
+      const saved = projectedPrompts.get(getChatHistoryLoadState(owner));
+      if (
+        saved &&
+        guard?.matchesSession?.(owner.sessionKey) &&
+        saved.item.sessionId === owner.currentSessionId &&
+        saved.leaf === owner.chatDisplayedLeafEntryId &&
+        saved.prompt === owner.chatMessages.at(-1)
+      ) {
+        const retry = { ...saved.item, sendState: "waiting-reconnect" as const };
+        if (
+          owner.chatQueue.some((row) => sameQueuedDeliveryVersion(row, retry)) &&
+          removeQueuedMessage(owner, retry.id) === "rejected"
+        ) {
+          return;
+        }
+      }
+      void scheduleStoredChatOutboxDrain(owner, scope, dependencies);
+    },
     guard,
   );
 }

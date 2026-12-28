@@ -31,6 +31,8 @@ import { reconcileChatAccessProgram } from "./chat-session.ts";
 import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+export const submittedChatLeaves = new WeakMap<ChatHost["chatQueue"][number], string>();
+
 export function prepareChatSendSettings(
   state: ChatHost,
   sessionKey: string,
@@ -114,6 +116,7 @@ export async function requestChatSend(
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
+  const item = state.chatQueue[0]?.sendRunId === params.runId && state.chatQueue[0];
   try {
     if (!params.settingsPrepared && row) {
       const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
@@ -173,6 +176,9 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
+    if (item && canReuseCurrentSessionId && item.sessionId === sessionId && expectedLeafEntryId) {
+      submittedChatLeaves.set(item, expectedLeafEntryId);
+    }
     payload = await client.request(
       "chat.send",
       {
@@ -214,6 +220,9 @@ export async function requestChatSend(
       },
     );
   } finally {
+    if (item) {
+      submittedChatLeaves.delete(item);
+    }
     request.release();
   }
   if (controlUiReconnectResume) {
