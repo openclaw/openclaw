@@ -102,6 +102,8 @@ import { runCli } from "./run-main.js";
 describe("runCli environment and passive startup", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const envSnapshot = captureEnv([
+    "HOME",
+    "OPENCLAW_HOME",
     "OPENCLAW_UPDATE_IN_PROGRESS",
     "OPENCLAW_PROFILE",
     "OPENCLAW_STATE_DIR",
@@ -186,6 +188,28 @@ describe("runCli environment and passive startup", () => {
       expect(process.env.OPENCLAW_PROFILE).toBe(replacesProfile ? "work" : "my profile");
     },
   );
+
+  it("keeps explicit default-location state and config when replacing an invalid OPENCLAW_PROFILE", async () => {
+    const home = tempDirs.make("cli-explicit-default-home-");
+    const defaultStateDir = path.join(home, ".openclaw");
+    const defaultConfigPath = path.join(defaultStateDir, "openclaw.json");
+    setTestEnvValue("HOME", home);
+    deleteTestEnvValue("OPENCLAW_HOME");
+    deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    setTestEnvValue("OPENCLAW_STATE_DIR", defaultStateDir);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", defaultConfigPath);
+    startup.selectGatewayRunEnvironment.mockRejectedValueOnce(new Error("default state admission"));
+    await expect(
+      runCli(["node", "openclaw", "--profile", "work", "gateway", "run"]),
+    ).rejects.toThrow("default state admission");
+    expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+    expect(startup.selectGatewayRunEnvironment).toHaveBeenCalledOnce();
+    expect(process.env.OPENCLAW_PROFILE).toBe("work");
+    expect(process.env.OPENCLAW_STATE_DIR).toBe(defaultStateDir);
+    expect(process.env.OPENCLAW_CONFIG_PATH).toBe(defaultConfigPath);
+    expect(existsSync(path.join(home, ".openclaw-work"))).toBe(false);
+  });
 
   it("preserves container dispatch for an invalid OPENCLAW_PROFILE", async () => {
     setTestEnvValue("OPENCLAW_PROFILE", "my profile");

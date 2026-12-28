@@ -746,7 +746,6 @@ async function runCliWithPreparedOutputMode(
     return;
   }
   if (earlyProfile.ok && earlyProfile.profile) {
-    dropInvalidCliProfileEnv();
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   if (!parsedContainer.ok) {

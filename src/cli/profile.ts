@@ -154,20 +154,36 @@ export function applyCliProfileEnv(params: {
     return;
   }
 
-  const inheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE) ?? "default";
+  const rawInheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE);
+  const inheritedProfileIsInvalid = Boolean(
+    rawInheritedProfile && !isValidProfileName(rawInheritedProfile),
+  );
+  const inheritedProfile = rawInheritedProfile ?? "default";
   const existingStateDir = normalizeOptionalString(env.OPENCLAW_STATE_DIR);
   const existingConfigPath = normalizeOptionalString(env.OPENCLAW_CONFIG_PATH);
-  const inheritedProfileStateDir = resolveProfileStateDir(inheritedProfile, env, homedir);
+  const inheritedProfileStateDir = inheritedProfileIsInvalid
+    ? undefined
+    : resolveProfileStateDir(inheritedProfile, env, homedir);
   const selectedProfileStateDir = resolveProfileStateDir(profile, env, homedir);
-  const switchesInheritedProfile = inheritedProfileStateDir !== selectedProfileStateDir;
-  const inheritedSystemdServiceName = resolveGatewaySystemdServiceName(inheritedProfile);
-  const inheritedServiceSelectors = {
-    OPENCLAW_LAUNCHD_LABEL: [resolveGatewayLaunchAgentLabel(inheritedProfile)],
-    OPENCLAW_SYSTEMD_UNIT: [inheritedSystemdServiceName, `${inheritedSystemdServiceName}.service`],
-    OPENCLAW_WINDOWS_TASK_NAME: [resolveGatewayWindowsTaskName(inheritedProfile)],
-  };
+  const switchesInheritedProfile =
+    inheritedProfileStateDir !== undefined && inheritedProfileStateDir !== selectedProfileStateDir;
+  const inheritedSystemdServiceName = inheritedProfileIsInvalid
+    ? undefined
+    : resolveGatewaySystemdServiceName(inheritedProfile);
+  const inheritedServiceSelectors =
+    inheritedSystemdServiceName === undefined
+      ? undefined
+      : {
+          OPENCLAW_LAUNCHD_LABEL: [resolveGatewayLaunchAgentLabel(inheritedProfile)],
+          OPENCLAW_SYSTEMD_UNIT: [
+            inheritedSystemdServiceName,
+            `${inheritedSystemdServiceName}.service`,
+          ],
+          OPENCLAW_WINDOWS_TASK_NAME: [resolveGatewayWindowsTaskName(inheritedProfile)],
+        };
   const switchesInheritedProfileState = Boolean(
     existingStateDir &&
+    inheritedProfileStateDir !== undefined &&
     switchesInheritedProfile &&
     resolveHomeRelativePath(existingStateDir, {
       env,
@@ -175,6 +191,7 @@ export function applyCliProfileEnv(params: {
     }) === inheritedProfileStateDir,
   );
   const replacesInheritedProfileConfig = Boolean(
+    inheritedProfileStateDir !== undefined &&
     switchesInheritedProfile &&
     (!existingStateDir || switchesInheritedProfileState) &&
     existingConfigPath &&
@@ -207,7 +224,7 @@ export function applyCliProfileEnv(params: {
     env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
   }
 
-  if (switchesInheritedProfile && !inheritedManagedServiceSelectors) {
+  if (inheritedServiceSelectors && switchesInheritedProfile && !inheritedManagedServiceSelectors) {
     for (const [key, inheritedValues] of Object.entries(inheritedServiceSelectors)) {
       const activeValue = normalizeOptionalString(env[key]);
       if (activeValue && inheritedValues.includes(activeValue)) {

@@ -156,7 +156,6 @@ async function runEntryMain(): Promise<void> {
   process.argv = normalizeWindowsArgv(process.argv);
   const earlyProfile = parseCliProfileArgs(process.argv);
   if (earlyProfile.ok && earlyProfile.profile) {
-    dropInvalidCliProfileEnv();
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   const startupEnv = { ...fsSafeEnvInput(process.env) };
