@@ -23,7 +23,7 @@ import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
-import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatAttachmentPreviewEnglish } from "../../../i18n/locales/en-chat-attachment-preview.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
@@ -37,7 +37,7 @@ import { readAttachmentText } from "./chat-attachment-text-reader.ts";
 import { HtmlPreview } from "./chat-html-preview-view.tsx";
 import { isHtmlDocument } from "./chat-html-preview.ts";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatAttachmentPreviewEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 

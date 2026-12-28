@@ -322,12 +322,7 @@ const catalog = {
       download: "Download",
       expand: "Open {filename} in the side panel",
       open: "Open",
-      chooseLinkedFile: "Browse Files to choose “{path}”. This attachment stays open.",
       previewUnavailable: "Preview unavailable",
-      textPreviewUnavailable:
-        "Could not preview this file. Text previews require UTF-8 files up to 256 KiB. Download it to read the full file.",
-      htmlPreviewUnavailable:
-        "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Couldn’t attach this file. Try adding it again.",
       imagesOnly: "Side chat accepts image attachments only.",
@@ -337,11 +332,6 @@ const catalog = {
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",
-      compressToFit: "Compress to fit",
-      retryCompression: "Retry compression",
-      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
-      compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
-      compressing: "Compressing · {progress}%",
       compressionUnsupported:
         "This browser can’t compress this video. Attach a smaller video instead.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",

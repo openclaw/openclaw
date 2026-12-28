@@ -16,6 +16,7 @@ import { registerBoardDocumentEnglish } from "../../ui/src/i18n/locales/en-board
 import { registerBoardWebsiteEnglish } from "../../ui/src/i18n/locales/en-board-website.ts";
 import { registerBoardEnglish } from "../../ui/src/i18n/locales/en-board.ts";
 import { registerBrowserEnglish } from "../../ui/src/i18n/locales/en-browser.ts";
+import { registerChatAttachmentPreviewEnglish } from "../../ui/src/i18n/locales/en-chat-attachment-preview.ts";
 import { registerChatCameraEnglish } from "../../ui/src/i18n/locales/en-chat-camera.ts";
 import { registerChatCiEnglish } from "../../ui/src/i18n/locales/en-chat-ci.ts";
 import { registerChatCommandResultsEnglish } from "../../ui/src/i18n/locales/en-chat-command-results.ts";
@@ -177,6 +178,7 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-attachment-preview.ts",
   "en-chat-outbox-recovery.ts",
   "en-chat-private-draft-review.ts",
   "en-chat-queue-blocked.ts",
@@ -421,6 +423,19 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const composer = registerChatComposerEnglish.catalog.chat;
+  const { chooseLinkedFile, textPreviewUnavailable, htmlPreviewUnavailable, ...compression } =
+    registerChatAttachmentPreviewEnglish.catalog.chat.attachments;
+  const attachments: TranslationMap = {};
+  for (const [key, value] of Object.entries(composer.attachments)) {
+    attachments[key] = value;
+    if (key === "open") {
+      attachments.chooseLinkedFile = chooseLinkedFile;
+    } else if (key === "previewUnavailable") {
+      Object.assign(attachments, { textPreviewUnavailable, htmlPreviewUnavailable });
+    } else if (key === "compressingVideo") {
+      Object.assign(attachments, compression);
+    }
+  }
   const recovery = registerChatPrivateDraftReviewEnglish.catalog.chat;
   const { resumeAfterReview, resumeUnavailable, states, ...queueActions } =
     registerChatQueueBlockedEnglish.catalog.chat.queue;
@@ -757,7 +772,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         questions: registerChatQuestionPanelEnglish.catalog.chat.questions,
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
-        attachments: registerChatComposerEnglish.catalog.chat.attachments,
+        attachments,
         privateDraftReload,
         pullRequests,
       },
@@ -805,6 +820,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerChatComposerEnglish.catalog.chat,
+        attachments,
         queue,
         mentions,
         composer: {

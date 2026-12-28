@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
+import { registerChatAttachmentPreviewEnglish } from "../../../i18n/locales/en-chat-attachment-preview.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
@@ -18,6 +19,8 @@ import { AttachmentPreviewChip } from "./chat-attachment-preview-chip.tsx";
 import type { AttachmentPreviewEntry } from "./chat-attachments.tsx";
 import { ComposerPastedText } from "./chat-composer-pasted-text.tsx";
 import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
+
+registerEnglishCatalog(registerChatAttachmentPreviewEnglish);
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
