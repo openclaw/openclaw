@@ -139,6 +139,7 @@ export function MembershipPanel(props: {
   deviceReview: DeviceReview;
   waitingRow: (row: HTMLElement) => void;
   listRef: (list: HTMLElement) => void;
+  requestRow: (request: string, row: HTMLElement) => void;
   reachable: boolean;
   local: boolean;
   host: AccessHost;
@@ -360,6 +361,7 @@ export function MembershipPanel(props: {
     },
     waitingDevice: () => props.waitingDevice,
     waitingRow: (row) => props.waitingRow(row),
+    requestRow: (request, row) => props.requestRow(request, row),
     roles: () => props.inventory.roles ?? [],
     now,
     disabled,

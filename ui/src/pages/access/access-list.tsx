@@ -112,9 +112,12 @@ function waitingFor(page: AccessModel, focus: AccessFocus): Waiting[] {
     if (!invite.pending) {
       continue;
     }
+    const request = `${invite.kind}:${invite.inviteId}`;
+    const mounted = (row: HTMLElement) => page.requestRow(request, row);
     if (invite.kind === "node") {
       rows.push({
         id: invite.inviteId,
+        mounted,
         title: invite.label,
         detail: roleText("wantsToRunTools"),
         disabled: page.disabled(),
@@ -122,9 +125,10 @@ function waitingFor(page: AccessModel, focus: AccessFocus): Waiting[] {
       });
       continue;
     }
-    const params = { request: `member:${invite.inviteId}` };
+    const params = { request };
     rows.push({
       id: invite.inviteId,
+      mounted,
       person: invite.label,
       title: invite.label,
       detail: roleText("wantsToJoin", { device: memberTarget(invite.pending)?.label ?? "" }),

@@ -886,18 +886,24 @@ it.each(["backoff", "starting", "unavailable"])(
   },
 );
 
-it("starts an invite from the role with the least access to invited conversations", () => {
-  const role = (name: string, maxInvitedAccess?: "read" | "suggest" | "send") => ({
-    name,
-    defined: true as const,
-    admin: false,
-    sessions: "invited" as const,
-    requiresSandbox: false,
-    maxInvitedAccess,
-  });
-  const roles = [role("a"), role("b", "send"), role("c", "suggest"), role("d", "read")];
-  expect(rolesByAccess(roles).map(({ name }) => name)).toEqual(["d", "c", "b", "a"]);
-});
+it.each([
+  ["invited", ["read", "suggest", "send", undefined]],
+  ["view", [undefined, "read", "suggest", "send"]],
+  ["suggest", [undefined, "read", "suggest", "send"]],
+] as const)(
+  "starts an invite from the %s role with the least access when invited",
+  (sessions, order) => {
+    const roles = order.map((maxInvitedAccess, index) => ({
+      name: String(9 - index),
+      defined: true as const,
+      admin: false,
+      requiresSandbox: false,
+      sessions,
+      maxInvitedAccess,
+    }));
+    expect(rolesByAccess(roles.toReversed())).toEqual(roles);
+  },
+);
 
 it("leaves a join request to the popup when the list on screen doesn't have it", async () => {
   const { list, emit, container } = setup();
@@ -940,4 +946,41 @@ it("leaves a join request to the popup after a failed refresh even while another
   await waitForSolid(() => expect(list).toHaveBeenCalledTimes(3));
   expect(button(container, "Retry")).toBeDefined();
   expect(accessPageView.requestView(added)).toBe("hidden");
+});
+
+it("prompts for a new join request that is out of view, but not for one already seen", async () => {
+  const { container } = setup();
+  const request = "?request=member%3Ainv-a";
+  const row = () => container.querySelector('[aria-label="Review: invited@example.test"]');
+  let top = -200;
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(0, top, 300, 60));
+  try {
+    await waitForSolid(() => expect(row()).toBeTruthy());
+    expect(accessPageView.requestView(request)).toBe("hidden");
+    top = 100;
+    expect(accessPageView.requestView(request)).toBe("shown");
+    top = -200;
+    expect(accessPageView.requestView(request)).toBe("shown");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+it("updates whether the claw can be reached even if the list can't be refreshed", async () => {
+  const { container, summary, list, emit } = setup();
+  Object.assign(summary, {
+    channel: "local_operator",
+    status: { state: "on", tunnel: { state: "running", relayOnline: true } },
+  });
+  emit();
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+  const status = () => container.querySelector(".access-status")?.textContent;
+  expect(status()).toContain("On");
+  Object.assign(summary, { status: { state: "on", tunnel: { state: "backoff" } } });
+  list.mockRejectedValueOnce(new Error("unavailable"));
+  emit();
+  await waitForSolid(() => expect(status()).toContain("Can’t be reached right now"));
+  expect(container.textContent).toContain("other-account");
 });

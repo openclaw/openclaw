@@ -153,12 +153,26 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       }
     }
   };
+  const requestRows = new Map<string, HTMLElement>();
+  const seenRequests = new Set<string>();
+  const requestRow = (request: string, row: HTMLElement) => requestRows.set(request, row);
+  const rowView = (request: string): RequestView => {
+    const row = requestRows.get(request);
+    if (!row?.isConnected) {
+      return "loading";
+    }
+    const { top, bottom } = row.getBoundingClientRect();
+    if (top >= 0 && bottom <= window.innerHeight) {
+      seenRequests.add(request);
+    }
+    return seenRequests.has(request) ? "shown" : "hidden";
+  };
   const requestView = (search: string): RequestView => {
     const current = latest(state);
     if (!current) {
       return latest(readError) ? "hidden" : "loading";
     }
-    const wanted = new URLSearchParams(search).get("request");
+    const wanted = new URLSearchParams(search).get("request") ?? "";
     const { member, device, request: opened } = props.params ?? {};
     const inventory = current.inventory;
     const inView = inventory
@@ -180,7 +194,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           current.link.nodeInvites?.some(
             (invite) => invite.status === "pending" && `node:${invite.inviteId}` === wanted,
           ));
-    return listed ? "shown" : observer?.refreshing && !latest(readError) ? "loading" : "hidden";
+    if (listed) {
+      return opened === wanted ? "shown" : rowView(wanted);
+    }
+    return observer?.refreshing && !latest(readError) ? "loading" : "hidden";
   };
   onSettled(() => {
     const go = () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true });
@@ -655,6 +672,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   <Show when={!props.params?.member}>
                     <PendingRequests
                       motion={motion}
+                      requestRow={requestRow}
                       invites={pendingMembers()}
                       reviewing={Boolean(request())}
                       fingerprints={latest(fingerprints)}
@@ -713,6 +731,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                     error={latest(error)?.target === "nodes" ? latest(error) : null}
                   />
                   <NodeSection
+                    requestRow={requestRow}
                     link={current().link}
                     onlyInvite={requestedNode()}
                     disabled={!canManage()}
@@ -762,12 +781,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               host={host()}
               motion={motion}
               local={latest(state)?.channel === "local_operator"}
-              reachable={isReachable(latest(state)!)}
+              reachable={isReachable(latest(v2Status) ?? latest(state)!)}
               sandboxSetup={sandboxSetup}
               waitingDevice={waitingDevice()?.listed ? waitingDevice()?.device : undefined}
               deviceReview={review}
               waitingRow={(row) => (pendingRow = row)}
               listRef={(element) => (requestList = element)}
+              requestRow={requestRow}
               refresh={refreshMembership}
             />
           </Show>

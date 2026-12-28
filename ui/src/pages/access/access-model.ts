@@ -31,6 +31,7 @@ export type AccessModel = {
   setCreatedInvite: (invite: CreatedInvite | undefined) => void;
   waitingDevice: () => PendingDevice | undefined;
   waitingRow: (row: HTMLElement) => void;
+  requestRow: (request: string, row: HTMLElement) => void;
   deviceReview: DeviceReview;
   roles: () => Role[];
   now: () => number;

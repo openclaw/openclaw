@@ -39,7 +39,7 @@ it("offers Signed-in devices on a v2 owner tunnel", () => {
 });
 
 function setup(member = false) {
-  const { host, request } = hostFor([]);
+  const { emit, host, request } = hostFor([]);
   const device = (
     peerKey: string,
     label: string,
@@ -94,7 +94,7 @@ function setup(member = false) {
     }
     return params?.action === "list" ? structuredClone(inventory) : mutate(params);
   });
-  return { ...mountRouted(host), mutate, head, inventory };
+  return { emit, ...mountRouted(host), mutate, head, inventory };
 }
 
 it("protects the owner chain and confirms descendant tools before submitting the reviewed device", async () => {
@@ -154,7 +154,7 @@ it("sends an owner to the computer that can reset when someone has their kit", a
 it.each([false, true])(
   "tells a member to stop a misused kit before removing devices, only when they have one (kit: %s)",
   async (hasKit) => {
-    const { container, open, inventory } = setup(true);
+    const { container, open, inventory, emit } = setup(true);
     Object.assign(inventory, {
       members: [
         {
@@ -177,5 +177,12 @@ it.each([false, true])(
     );
     expect(steps).toEqual(["Stop the old kit", "Remove devices you don’t recognize"]);
     expect(button(container, "Get a new recovery kit")).toBeDefined();
+    Object.assign(inventory.members[0]!, { hasKit: false });
+    emit();
+    await waitForSolid(() => expect(button(container, "Get a new recovery kit")).toBeUndefined());
+    expect(container.querySelector(".access-step h3")?.textContent).toBe(
+      "Remove devices you don’t recognize",
+    );
+    expect(container.querySelector(".access-step a")).not.toBeNull();
   },
 );

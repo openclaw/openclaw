@@ -101,20 +101,22 @@ export function StolenKit(props: { page: AccessModel }) {
       <Show
         when={props.page.owner()}
         fallback={
-          <Show
-            when={props.page.self()?.recoveryKit}
-            fallback={<p class="access-note">{roleText("stepNoKit")}</p>}
-          >
+          <>
+            <Show when={!props.page.self()?.recoveryKit}>
+              <p class="access-note">{roleText("stepNoKit")}</p>
+            </Show>
             <ol class="access-steps-list">
-              <Step title={roleText("stepNewKit")} body={roleText("stepNewKitBody")}>
-                <MemberKitActions page={props.page} />
-              </Step>
+              <Show when={props.page.self()?.recoveryKit}>
+                <Step title={roleText("stepNewKit")} body={roleText("stepNewKitBody")}>
+                  <MemberKitActions page={props.page} />
+                </Step>
+              </Show>
               <Step title={roleText("stepRemoveUnknown")}>
                 <DeviceRows page={props.page} exceptCurrent />
                 <p class="access-note">{roleText("askOwner")}</p>
               </Step>
             </ol>
-          </Show>
+          </>
         }
       >
         <ol class="access-steps-list">
