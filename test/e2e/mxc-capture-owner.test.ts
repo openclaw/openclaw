@@ -9,7 +9,10 @@ import {
   retainNativePath,
 } from "../../src/plugins/plugin-native-admission-state.js";
 import { withPluginSourceCaptureStorage } from "../../src/plugins/plugin-source-capture-context.js";
-import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-capture-directory.js";
+import {
+  createPluginSourceCaptureRoot,
+  retainPluginSourceCaptureInstance,
+} from "../../src/plugins/plugin-source-capture-directory.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import { withMxcFixtureGateway } from "./mxc-autoreview-gateway.test-support.js";
 import {
@@ -247,8 +250,35 @@ it("observes the case's real capture token until its last local borrower release
       { id: 1, layout: "ordinary", paired: false, ownership: { references: 0, owned: false } },
     ]);
 
+    const compact = retainPluginSourceCaptureInstance(state, "state", "compact-generation");
+    try {
+      const contents = compact.createDirectory("p");
+      const generation = path.dirname(path.dirname(contents));
+      const journal = path.join(generation, "owner.sqlite-journal");
+      const live = await inspectFixtureCaptureRoots(state);
+      expect(live.counts.compact).toMatchObject({ databases: 1, journals: 1, owned: 1 });
+      expect(live.pairs).toEqual([[path.join(generation, "owner.sqlite"), journal]]);
+      expect(describeFixtureClaimHistory(live.pairs, journals, observer)[1]).toMatchObject({
+        id: 2,
+        layout: "compact",
+        paired: true,
+        ownership: { references: 1 },
+      });
+      await compact.releaseAsync();
+      await expect(fs.lstat(journal)).rejects.toMatchObject({ code: "ENOENT" });
+      const final = await inspectFixtureCaptureRoots(state);
+      expect(describeFixtureClaimHistory(final.pairs, journals, observer)[1]).toMatchObject({
+        id: 2,
+        layout: "compact",
+        paired: false,
+        ownership: { references: 0 },
+      });
+    } finally {
+      await compact.releaseAsync();
+    }
+
     // A linked token must never be registered with the Windows resource query.
-    const directory = path.join(state, "tmp", "pg", "1".repeat(25));
+    const directory = path.join(state, "tmp", "plugin-captures", "1".repeat(25));
     await fs.mkdir(directory, { recursive: true });
     const elsewhere = path.join(temp.make("mxc-capture-foreign-"), "owner.sqlite");
     await fs.writeFile(elsewhere, "fixture");

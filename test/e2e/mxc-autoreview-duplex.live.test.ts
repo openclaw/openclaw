@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -12,6 +13,7 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
+import { isPathInside } from "../../src/infra/path-guards.js";
 import { createPluginCache } from "../../src/plugins/plugin-cache.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import * as brokerHost from "../../src/process/spawn-broker/host.js";
@@ -63,19 +65,26 @@ const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
       ),
     );
     const { counts, pairs } = await inspectFixtureCaptureRoots(state.root);
+    const claims = describeFixtureClaimHistory(pairs, witnessedJournals, claimObserver, caseCache);
     console.info(
       "[mxc-autoreview] capture ownership after runtime teardown",
       JSON.stringify({
         witnessedJournals: states.length,
         absentJournals: states.filter((status) => status === "absent").length,
         unreadableJournals: states.filter((status) => status === "unreadable").length,
-        claims: describeFixtureClaimHistory(pairs, witnessedJournals, claimObserver, caseCache),
+        claims,
         ...counts,
       }),
     );
     expect(counts.capped).toBe(false);
     expect(counts.ordinary.journals + counts.compact.journals).toBe(0);
     expect(states.every((status) => status === "absent")).toBe(true);
+    for (const { ownership } of claims) {
+      expect(ownership.releasedRoots).toBe(ownership.allocatedRoots);
+      expect(ownership.boundPins).toBe(0);
+      expect(ownership.boundRoots).toBe(0);
+      expect(ownership.pinnedReferences).toBe(0);
+    }
   },
 });
 const api = "openai-completions";
@@ -159,9 +168,7 @@ afterAll(async () => {
               counts.sqliteLayout.sharedState++;
             } else if (/^agents\/[^/]+\/agent\/openclaw-agent\.sqlite$/iu.test(database)) {
               counts.sqliteLayout.agentState++;
-            } else if (
-              /^tmp\/(?:pg\/[a-z0-9]{25}|plugin-captures\/[^/]+)\/owner\.sqlite$/iu.test(database)
-            ) {
+            } else if (/^tmp\/plugin-captures\/[^/]+\/owner\.sqlite$/iu.test(database)) {
               counts.sqliteLayout.captureOwner++;
             } else {
               counts.sqliteLayout.other++;
@@ -192,6 +199,7 @@ afterAll(async () => {
 });
 let prepared: {
   external: string;
+  sdkRoot: string;
   workspace: string;
   provider: ReturnType<typeof buildFakeProvider>;
   server: ReturnType<typeof createServer>;
@@ -222,11 +230,15 @@ beforeEach(async () => {
   try {
     const provider = buildFakeProvider(api, origin);
     await writeMxcFixtureConfig(state.root, workspace, provider);
-    await installMxcCandidate(state.root, state.make("mxc-release-archive-"), signal);
+    const sdkRoot = await installMxcCandidate(
+      state.root,
+      state.make("mxc-release-archive-"),
+      signal,
+    );
     await logCaptureRoots("after installer readback");
     expect(unexpectedRequest).not.toHaveBeenCalled();
     server.off("request", unexpectedRequest);
-    prepared = { external, workspace, server, provider };
+    prepared = { external, sdkRoot, workspace, server, provider };
   } catch (error) {
     await closeHttpServer(server);
     throw error;
@@ -392,7 +404,42 @@ it.runIf(enabled)(
       skillsAnchorWorkspace: workspace,
       skillsSnapshot: snapshot,
     });
-    const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
+    const build = sandbox.backend.buildExecSpec.bind(sandbox.backend);
+    let launchedExecutor: string | undefined;
+    let observationFailed = false;
+    const specs = vi.spyOn(sandbox.backend, "buildExecSpec").mockImplementation(async (command) => {
+      const spec = await build(command);
+      if (!launchedExecutor && !observationFailed) {
+        // The native launcher consumes its payload immediately. Observe the real
+        // producer before handing it off, preserving the backend's finalizer.
+        try {
+          const token = spec.finalizeToken as { payloadDir: string; payloadFile: string };
+          const expected = path.join(token.payloadDir, "payload.json");
+          const flag = spec.argv.indexOf("--payload-file");
+          if (flag < 0 || spec.argv[flag + 1] !== token.payloadFile || token.payloadFile !== expected) {
+            throw new Error("Unexpected MXC launch payload argument.");
+          }
+          const descriptor = await fs.lstat(expected);
+          if (
+            !descriptor.isFile() ||
+            descriptor.nlink !== 1 ||
+            descriptor.size > 2_000_000
+          ) {
+            throw new Error("Unexpected MXC launch payload.");
+          }
+          const payload = JSON.parse(await fs.readFile(expected, "utf8")) as {
+            options?: { executablePath?: unknown };
+          };
+          if (typeof payload.options?.executablePath !== "string") {
+            throw new Error("Missing MXC executor.");
+          }
+          launchedExecutor = payload.options.executablePath;
+        } catch {
+          observationFailed = true;
+        }
+      }
+      return spec;
+    });
     const { git, source, sources } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
 
     const assertNoPublishedFiles = async () => {
@@ -591,6 +638,56 @@ it.runIf(enabled)(
         requests,
         delivered,
         removedDirectories,
+      }),
+    );
+    expect(observationFailed).toBe(false);
+    expect(launchedExecutor).toBeDefined();
+    const executor = launchedExecutor!;
+    const generation = [...witnessedJournals]
+      .map((journal) => path.dirname(journal))
+      .find((root) => isPathInside(root, executor));
+    expect(generation, "Launched SDK must reside in a witnessed capture generation").toBeDefined();
+    const arch = process.arch === "arm64" ? "arm64" : "x64";
+    expect(path.basename(generation!)).toMatch(/^[a-z0-9]{25}$/u);
+    const components = path.relative(generation!, executor).split(path.sep);
+    expect(components[0]).toBe("c");
+    expect(components[1]).toMatch(/^p[a-zA-Z0-9]{6}$/u);
+    expect(components[2]).toMatch(/^b[a-zA-Z0-9]{6}$/u);
+    expect(components.slice(3)).toEqual([
+      "0",
+      "node_modules",
+      "@openclaw",
+      "mxc-sandbox",
+      "node_modules",
+      "@microsoft",
+      "mxc-sdk",
+      "bin",
+      arch,
+      "wxc-exec.exe",
+    ]);
+    const artifactDigest = async (file: string) =>
+      createHash("sha256")
+        .update(await fs.readFile(file))
+        .digest("hex");
+    const installed = path.join(prepared.sdkRoot, "bin", arch, "wxc-exec.exe");
+    expect((await fs.lstat(installed)).isFile()).toBe(true);
+    expect(path.relative(installed, await fs.realpath(installed))).toBe("");
+    const physical = await fs.realpath(executor);
+    const admittedPhysical =
+      path.relative(installed, physical) === "" ||
+      [...witnessedJournals].some((journal) => isPathInside(path.dirname(journal), physical));
+    expect(
+      admittedPhysical,
+      "Resolved executor must belong to the installed SDK or a witnessed native generation",
+    ).toBe(true);
+    expect(await artifactDigest(physical)).toBe(await artifactDigest(installed));
+    expect(executor.length).toBeLessThan(260);
+    console.info(
+      "[mxc-autoreview] launched managed SDK",
+      JSON.stringify({
+        stateLength: state.root.length,
+        executorLength: executor.length,
+        matchesInstalledBytes: true,
       }),
     );
   }),

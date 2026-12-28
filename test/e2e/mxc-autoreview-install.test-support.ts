@@ -51,7 +51,7 @@ export async function installMxcCandidate(
   stateDir: string,
   scratch: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   const sourceDir = path.join(repoRoot, "extensions", "mxc");
   const stagedDir = path.join(scratch, "mxc");
   const outputDir = path.join(scratch, "pack");
@@ -165,4 +165,5 @@ export async function installMxcCandidate(
   console.info(
     `[mxc-autoreview] managed install receipt, archive integrity, capability consent, package owner and installed SDK verified in ${Math.round(performance.now() - readbackStart)} ms`,
   );
+  return path.dirname(sdkManifest);
 }

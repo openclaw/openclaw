@@ -14,17 +14,17 @@ import {
 } from "../../src/plugins/plugin-native-admission-state.js";
 import { inspectLocalPluginCaptureForTest } from "../../src/plugins/plugin-source-capture-directory.js";
 import { subscribePluginNativeLoads } from "../../src/plugins/plugin-source-capture-native-loads.js";
+import { resolvePluginSourceCapturesDirectory } from "../../src/plugins/plugin-source-capture-path.js";
 import type { AttachmentBrokerHost } from "../../src/process/spawn-broker/host-contract.js";
 
 const script = fileURLToPath(new URL("../fixtures/mxc-capture-owner.ps1", import.meta.url));
-const rules = [
-  {
-    layout: "ordinary",
-    dir: "plugin-captures",
-    name: /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u,
-  },
-  { layout: "compact", dir: "pg", name: /^[a-z0-9]{25}$/u },
-] as const;
+function captureLayout(generation: string): "ordinary" | "compact" | undefined {
+  const name = path.basename(generation);
+  if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(name)) {
+    return "ordinary";
+  }
+  return /^[a-z0-9]{25}$/u.test(name) ? "compact" : undefined;
+}
 
 /** Track only lease facts originating in this test's state. No observer retires a resource. */
 export function observeFixtureClaimOwnership(stateRoot: string, currentPhase?: () => string) {
@@ -130,7 +130,7 @@ export function describeFixtureClaimHistory(
     const generation = path.dirname(journal);
     return {
       id: index + 1,
-      layout: path.basename(path.dirname(generation)) === "pg" ? "compact" : "ordinary",
+      layout: captureLayout(generation),
       paired: paired.has(journal),
       ownership: observer.counts(generation, cache),
     };
@@ -180,37 +180,36 @@ export async function inspectFixtureCaptureRoots(root: string) {
     return { counts, pairs };
   }
   let visited = 0;
-  for (const { dir, layout, name } of rules) {
-    const parent = path.join(tmp, dir);
-    if (!(await physical(parent, true))) {
+  const parent = resolvePluginSourceCapturesDirectory(root);
+  if (!(await physical(parent, true))) {
+    return { counts, pairs };
+  }
+  const listing = await fs.opendir(parent);
+  for await (const entry of listing) {
+    if (++visited > 64) {
+      counts.capped = true;
+      return { counts, pairs };
+    }
+    const generation = path.join(parent, entry.name);
+    const layout = captureLayout(generation);
+    if (!entry.isDirectory() || !layout || !(await physical(generation, true))) {
       continue;
     }
-    const listing = await fs.opendir(parent);
-    for await (const entry of listing) {
-      if (++visited > 64) {
-        counts.capped = true;
-        return { counts, pairs };
-      }
-      const generation = path.join(parent, entry.name);
-      if (!entry.isDirectory() || !name.test(entry.name) || !(await physical(generation, true))) {
-        continue;
-      }
-      const local = inspectLocalPluginCaptureForTest(await fs.realpath(generation));
-      const count = counts[layout];
-      count.generations++;
-      count.owned += Number(local.owned);
-      count.retained += Number(local.retained);
-      count.references += local.references;
-      count.pendingNative += local.pendingNative;
-      const database = path.join(generation, "owner.sqlite");
-      const journal = path.join(generation, "owner.sqlite-journal");
-      const hasDatabase = await physical(database, false);
-      const hasJournal = await physical(journal, false);
-      count.databases += Number(hasDatabase);
-      count.journals += Number(hasJournal);
-      if (hasDatabase && hasJournal) {
-        pairs.push([database, journal]);
-      }
+    const local = inspectLocalPluginCaptureForTest(await fs.realpath(generation));
+    const count = counts[layout];
+    count.generations++;
+    count.owned += Number(local.owned);
+    count.retained += Number(local.retained);
+    count.references += local.references;
+    count.pendingNative += local.pendingNative;
+    const database = path.join(generation, "owner.sqlite");
+    const journal = path.join(generation, "owner.sqlite-journal");
+    const hasDatabase = await physical(database, false);
+    const hasJournal = await physical(journal, false);
+    count.databases += Number(hasDatabase);
+    count.journals += Number(hasJournal);
+    if (hasDatabase && hasJournal) {
+      pairs.push([database, journal]);
     }
   }
   return { counts, pairs };
