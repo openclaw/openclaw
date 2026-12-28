@@ -25,19 +25,22 @@ private fun JsonObject.nestedDispatchInput(): JsonElement? = this["args"]?.takeU
 private fun JsonObject.preparedDispatch(): JsonObject {
   if ("id" in this || "toolId" in this || "name" in this) return this
   val inner = nestedDispatchInput() as? JsonObject ?: return this
-  if (inner.dispatcherId() == null) return this
+  if (inner.dispatchSelector() == null) return this
   return JsonObject((this - "args" - "input") + inner)
 }
 
-internal fun JsonObject?.dispatcherId(): String? {
-  if (this == null) return null
+private fun JsonObject.dispatchSelector(): String? {
   val selector = this["id"]?.takeUnless { it == JsonNull } ?: this["toolId"]?.takeUnless { it == JsonNull } ?: this["name"]
-  if (selector !is JsonPrimitive || !selector.isString) return null
+  return if (selector is JsonPrimitive && selector.isString) selector.content.takeIf(String::isNotBlank) else null
+}
+
+internal fun JsonObject?.dispatcherId(): String? {
+  val selector = this?.dispatchSelector() ?: return null
   val nested = nestedDispatchInput()
   if (nested == null || nested == JsonNull || (nested is JsonObject && nested.isEmpty())) {
-    if (listOf(this["toolId"], this["name"]).any { it is JsonPrimitive && it.isString && it.content != selector.content }) return null
+    if (listOf(this["toolId"], this["name"]).any { it is JsonPrimitive && it.isString && it.content != selector }) return null
   }
-  return selector.content.trim().takeIf(String::isNotEmpty)
+  return selector.trim()
 }
 
 private fun JsonObject.dispatcherInput(): JsonObject {

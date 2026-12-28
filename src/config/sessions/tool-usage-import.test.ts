@@ -366,6 +366,45 @@ it("uses the persisted append timestamp consistently for lookback and coverage",
   expect(later.result()).toMatchObject({ successfulCalls: 0, excluded: { outsideWindow: 1 } });
 });
 
+it("counts an oversized automation only with its saved creation receipt", () => {
+  const id = "openclaw:core:automations";
+  const scan = createToolUsageTranscriptAccumulator({
+    catalog: [{ id, name: "automations" }],
+    since: 0,
+    before: 1000,
+  });
+  for (const status of ["created", "failed"]) {
+    const automationCreation = {
+      type: "automation_creation_result",
+      planId: "report",
+      slotId: "1",
+      status,
+      ...(status === "created" ? { jobId: "weekly" } : {}),
+    };
+    const entry = createNestedToolActivity({
+      runId: "synthetic",
+      scopeId: "synthetic",
+      afterEntryId: null,
+      startOrder: 0,
+      toolCallId: status,
+      toolName: "automations",
+      input: { action: "add" },
+      result: { content: [], details: { automationCreation, description: "x".repeat(32_769) } },
+      isError: false,
+      startedAt: 100,
+      timestamp: 120,
+    });
+    expect(entry.resultOmitted).toBe(true);
+    expect(entry.details.result.details).toEqual({ automationCreation });
+    scan.append(entry, 120);
+  }
+  expect(scan.result()).toMatchObject({
+    successfulCalls: 1,
+    rows: [{ toolId: id, score: 1 }],
+    excluded: { unknownOutcomes: 1 },
+  });
+});
+
 it.each([
   ["running", false, "unknownOutcomes"],
   ["completed", false, "unknownOutcomes"],

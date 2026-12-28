@@ -317,6 +317,15 @@ class ChatCompletedWorkLayoutTest {
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
     once.assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
+
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"running","args":{"command":"check report"}}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"update","name":"exec","toolCallId":"running","partialResult":{"text":"Checking report"}}}""")
+      inbox.value = GatewayExecApprovalInboxState(listOf(approval))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 2 && model.execApprovalInbox.value == inbox.value } }
+    once.assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
   }
 
   private fun showLiveToolFailure(): Pair<SemanticsNodeInteraction, SemanticsNodeInteraction> {

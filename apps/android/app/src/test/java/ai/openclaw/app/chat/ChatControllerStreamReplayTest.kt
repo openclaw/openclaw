@@ -1907,6 +1907,31 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun wrappedFlatRequestKeepsItsCommandAfterCatalogResolution() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[{"role":"assistant","__openclaw":{"id":"request","runId":"run"},"content":[
+            {"type":"toolCall","id":"outer","name":"dispatch_action","arguments":{"input":{"id":"draft-report","toolId":"openclaw:core:exec","command":"check report"}}}
+          ]}],
+          "activity":[{"messageId":"request","items":[{"itemId":"tool:outer","toolCallId":"outer","kind":"tool","name":"exec","phase":"end","title":"Exec","status":"failed"}]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("exec", row.name)
+      val display = completedToolResultPresentation(row)
+      assertEquals("Requested: check report", display.commandCaption)
+      assertNull(display.shellCommand)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun dispatcherReplayRetiresOnlyTheCopiedFailureWhenPagesJoin() =
     runTest {
       for (copied in listOf(true, false)) {

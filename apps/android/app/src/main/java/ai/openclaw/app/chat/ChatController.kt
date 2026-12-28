@@ -7809,7 +7809,9 @@ class ChatController internal constructor(
               }
 
               phase == "update" -> {
-                if (existing == null || call.isComplete || !call.showsProgress || name != call.name || (name != "exec" && name != "bash")) return
+                if (existing == null || call.isComplete || !call.showsProgress || name != call.name) return
+                val command = unwrapToolCallForDisplay(name, input, call.activity?.name)
+                if (command.name != "exec" && command.name != "bash") return
                 val preview = boundedToolText(toolResultText(data["partialResult"]), CHAT_TOOL_RESULT_MAX_CHARS) ?: return
                 if (preview == call.liveOutput) return
                 call.copy(liveOutput = preview)
@@ -9949,7 +9951,7 @@ private fun JsonElement.toolResultTextBlock(): JsonObject? {
 
 private fun JsonElement?.isClearedToolOutput(): Boolean =
   when (this) {
-    is JsonArray ->
+    is JsonArray -> {
       all {
         it
           .toolResultTextBlock()
@@ -9957,7 +9959,11 @@ private fun JsonElement?.isClearedToolOutput(): Boolean =
           .asJsonStringOrNull()
           ?.isBlank() == true
       }
-    else -> asJsonStringOrNull()?.isBlank() == true
+    }
+
+    else -> {
+      asJsonStringOrNull()?.isBlank() == true
+    }
   }
 
 private fun toolResultText(element: JsonElement?): String? =

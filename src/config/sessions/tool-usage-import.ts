@@ -9,6 +9,7 @@ import {
   type ToolUsageRow,
   TOOL_USAGE_RETENTION_MS,
 } from "../../agents/tool-usage.js";
+import { readAutomationToolCreation } from "../../chat/automation-job-result.js";
 import {
   dropInheritedTranscriptEvents,
   projectUsageScanFields,
@@ -19,6 +20,11 @@ import {
 } from "../../sessions/nested-tool-activity.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { AgentToolUsageImportScan } from "./tool-usage.types.js";
+
+function confirmsCreation(name: string, details: unknown): boolean {
+  const event = readAutomationToolCreation(name, details);
+  return event?.type === "automation_creation_result" && event.status === "created";
+}
 
 function timestamp(value: unknown, fallback: number): number {
   const time = typeof value === "string" ? Date.parse(value) : value;
@@ -166,7 +172,10 @@ export function createToolUsageTranscriptAccumulator(input: {
         const reason = classifyToolUsage({ isError, result });
         if (reason) {
           excluded[reason]++;
-        } else if (isNestedToolActivityResultOmitted(nested)) {
+        } else if (
+          isNestedToolActivityResultOmitted(nested) &&
+          !confirmsCreation(toolName, result.details)
+        ) {
           excluded.unknownOutcomes++;
         } else if (isToolUsageWrapper(toolName)) {
           excluded.wrappers++;

@@ -2887,7 +2887,7 @@ private fun ToolActivityDisclosure(
 
   fun ChatPendingToolCall.isRunning(): Boolean {
     if (isComplete || !showsProgress) return false
-    if (!waitingForApproval) return true
+    if (!waitingForApproval || liveOutput != null) return true
     val display = unwrapToolCallForDisplay(name, args, activity?.name)
     return completedToolKind(display.name) != CompletedToolKind.Command
   }
