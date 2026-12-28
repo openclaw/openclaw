@@ -93,6 +93,7 @@ export function setIrcGroupAccess(
 
 export const ircSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["password"],
+  namedAccountPromotionKeys: ["name", "password"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
   applyAccountName: ({ cfg, accountId, name }) =>
     applyAccountNameToChannelSection({

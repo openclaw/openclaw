@@ -39,6 +39,14 @@ export const zaloSetupAdapter = {
             : {},
   }),
   singleAccountKeysToMove: ["webhookSecret", "tokenFile"],
+  namedAccountPromotionKeys: [
+    "name",
+    "botToken",
+    "tokenFile",
+    "webhookSecret",
+    "webhookPath",
+    "webhookUrl",
+  ] as const,
 };
 
 export const zaloSetupContract = defineChannelSetupContract({

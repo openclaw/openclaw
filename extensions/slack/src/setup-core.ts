@@ -213,6 +213,7 @@ const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
 const slackSetupAdapter: ChannelSetupAdapter = {
   ...slackSetupAdapterBase,
   singleAccountKeysToMove: ["appToken"],
+  namedAccountPromotionKeys: ["name", "botToken", "appToken", "webhookPath"],
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const setupInput = input as SlackSetupInput;
     const identity = setupInput.identity ?? inspectSlackAccount({ cfg, accountId }).config.postAs;

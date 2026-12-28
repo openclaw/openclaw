@@ -115,6 +115,7 @@ export const nextcloudTalkDmPolicy = createChannelDmPolicy({
 
 const nextcloudTalkSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["rooms"],
+  namedAccountPromotionKeys: ["name", "webhookPath"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
   prepareAccountConfigInput: ({ input }) => {
     const setupInput = input as NextcloudSetupInput;

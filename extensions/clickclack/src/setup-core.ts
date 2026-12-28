@@ -195,6 +195,7 @@ export function applyClickClackCredentialConfig(params: {
 }
 
 const clickClackSetupAdapter: ChannelSetupAdapter<ClickClackSetupInput> = {
+  namedAccountPromotionKeys: ["name", "token", "tokenFile"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
   prepareAccountConfigInput: async ({ cfg, accountId, input: setupInput }) => {
     if (!setupInput.code?.trim()) {

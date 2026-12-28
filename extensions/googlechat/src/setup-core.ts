@@ -14,40 +14,43 @@ type GoogleChatSetupInput = ChannelSetupInput & {
   webhookUrl?: string;
 };
 
-export const googlechatSetupAdapter = createPatchedAccountSetupAdapter<GoogleChatSetupInput>({
-  channelKey: channel,
-  validateInput: createSetupInputPresenceValidator({
-    defaultAccountOnlyEnvError:
-      "GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.",
-    whenNotUseEnv: [
-      {
-        someOf: ["token", "tokenFile"],
-        message:
-          "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
-      },
-    ],
+export const googlechatSetupAdapter = {
+  ...createPatchedAccountSetupAdapter<GoogleChatSetupInput>({
+    channelKey: channel,
+    validateInput: createSetupInputPresenceValidator({
+      defaultAccountOnlyEnvError:
+        "GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.",
+      whenNotUseEnv: [
+        {
+          someOf: ["token", "tokenFile"],
+          message:
+            "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
+        },
+      ],
+    }),
+    buildPatch: (setupInput) => {
+      const patch = setupInput.useEnv
+        ? {}
+        : setupInput.tokenFile
+          ? { serviceAccountFile: setupInput.tokenFile }
+          : setupInput.token
+            ? { serviceAccount: setupInput.token }
+            : {};
+      const audienceType = setupInput.audienceType?.trim();
+      const audience = setupInput.audience?.trim();
+      const webhookPath = setupInput.webhookPath?.trim();
+      const webhookUrl = setupInput.webhookUrl?.trim();
+      return {
+        ...patch,
+        ...(audienceType ? { audienceType } : {}),
+        ...(audience ? { audience } : {}),
+        ...(webhookPath ? { webhookPath } : {}),
+        ...(webhookUrl ? { webhookUrl } : {}),
+      };
+    },
   }),
-  buildPatch: (setupInput) => {
-    const patch = setupInput.useEnv
-      ? {}
-      : setupInput.tokenFile
-        ? { serviceAccountFile: setupInput.tokenFile }
-        : setupInput.token
-          ? { serviceAccount: setupInput.token }
-          : {};
-    const audienceType = setupInput.audienceType?.trim();
-    const audience = setupInput.audience?.trim();
-    const webhookPath = setupInput.webhookPath?.trim();
-    const webhookUrl = setupInput.webhookUrl?.trim();
-    return {
-      ...patch,
-      ...(audienceType ? { audienceType } : {}),
-      ...(audience ? { audience } : {}),
-      ...(webhookPath ? { webhookPath } : {}),
-      ...(webhookUrl ? { webhookUrl } : {}),
-    };
-  },
-});
+  namedAccountPromotionKeys: ["name", "webhookPath", "webhookUrl"] as const,
+};
 
 export const googlechatSetupContract = defineChannelSetupContract({
   fields: {
