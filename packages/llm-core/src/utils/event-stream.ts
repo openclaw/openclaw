@@ -392,18 +392,40 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
   }
 }
 
-type ToolPreview = { id: string; name: string; raw: string; decision: { confirmed?: boolean } };
+type ToolPreview = {
+  id: string;
+  name: string;
+  raw: string;
+  prefix: string;
+  decision: { confirmed?: boolean };
+};
 
 function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
   if (!tool || tool.id !== preview.id || tool.name !== preview.name || !preview.raw.trim()) {
     return false;
   }
   try {
-    if (JSON.stringify(tool.arguments).startsWith(preview.raw)) {
-      return true;
-    }
-    const original: unknown = JSON.parse(preview.raw);
-    return stableStringify(original) === stableStringify(tool.arguments);
+    const encoded = JSON.stringify(tool.arguments);
+    const signature = tool.argumentsSignature;
+    const matches = (value: string) => {
+      if (encoded.startsWith(value)) {
+        return true;
+      }
+      if (
+        signature?.value === encoded &&
+        signature.raw.startsWith(value) &&
+        stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
+      ) {
+        return true;
+      }
+      try {
+        const original: unknown = JSON.parse(value);
+        return stableStringify(original) === stableStringify(tool.arguments);
+      } catch {
+        return false;
+      }
+    };
+    return matches(preview.raw) || (preview.prefix !== "" && matches(preview.prefix + preview.raw));
   } catch {
     return false;
   }
@@ -417,11 +439,14 @@ export class AssistantMessageEventStream
   private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview }>;
 
   private toolPreview(event: AssistantMessageEvent) {
-    if (event.type !== "toolcall_delta" && !(event.type === "toolcall_start" && event.buffered)) {
+    if (event.type !== "toolcall_delta" && event.type !== "toolcall_start") {
       return undefined;
     }
     const block = event.partial.content[event.contentIndex];
-    if (block?.type !== "toolCall") {
+    if (
+      block?.type !== "toolCall" ||
+      (event.type === "toolcall_start" && !event.buffered && !block.partialJson)
+    ) {
       return undefined;
     }
     const tools = (this.pendingTools ??= new Map());
@@ -433,7 +458,10 @@ export class AssistantMessageEventStream
       if (preview) {
         preview.decision.confirmed = false;
       }
-      preview = { id: block.id, name: block.name, raw: "", decision: {} };
+      const seed = pending.seed;
+      const prefix =
+        key === "live" && seed?.id === block.id && seed.name === block.name ? seed.raw : "";
+      preview = { id: block.id, name: block.name, raw: "", prefix, decision: {} };
       pending[key] = preview;
     }
     if (event.type === "toolcall_delta") {
@@ -445,7 +473,7 @@ export class AssistantMessageEventStream
         preview.decision.confirmed = false;
       }
     }
-    return preview.decision;
+    return event.type === "toolcall_start" && !event.buffered ? undefined : preview.decision;
   }
 
   override push(
@@ -505,7 +533,6 @@ export class AssistantMessageEventStream
               preview.decision.confirmed = confirmsPreview(preview, event.toolCall);
             }
           }
-          this.pendingTools.delete(event.contentIndex);
         }
       } else if (event.type === "error" || event.type === "done" || event.type === "start") {
         this.settleToolPreviews(event.type === "done" ? event.message : undefined);
@@ -648,7 +675,8 @@ export class AssistantMessageEventStream
           : undefined;
       for (const preview of [pending.seed, pending.live]) {
         if (preview) {
-          preview.decision.confirmed = confirmsPreview(preview, accepted);
+          preview.decision.confirmed =
+            preview.decision.confirmed !== false && confirmsPreview(preview, accepted);
         }
       }
     }

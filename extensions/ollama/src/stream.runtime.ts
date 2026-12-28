@@ -745,25 +745,25 @@ function createRawOllamaStreamFn(
             }
 
             accumulatedVisibleContent = nextVisibleContent;
+            const liveSuffix =
+              rawDelta && visibleContentSanitizer && !delta.endsWith(rawDelta)
+                ? rawDelta.trimEnd()
+                : rawDelta;
+            const held =
+              liveSuffix && delta.endsWith(liveSuffix) ? delta.length - liveSuffix.length : 0;
             stream.push(
               {
                 type: "text_delta",
                 contentIndex: textContentIndex(),
                 delta,
-                ...(buffered || rawDelta === undefined || delta.length > rawDelta.length
+                ...(buffered || rawDelta === undefined || held > 0 || delta.length > rawDelta.length
                   ? { buffered: true }
                   : {}),
               },
               trackTextAppends
                 ? {
                     ...toolTiming,
-                    trackTextAppends:
-                      !buffered &&
-                      rawDelta &&
-                      delta.length > rawDelta.length &&
-                      delta.endsWith(rawDelta)
-                        ? { held: delta.length - rawDelta.length, length: delta.length }
-                        : true,
+                    trackTextAppends: !buffered && held > 0 ? { held, length: delta.length } : true,
                   }
                 : toolTiming,
             );

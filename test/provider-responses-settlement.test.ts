@@ -2270,6 +2270,11 @@ it.each(
         "renamed",
         "seed retained",
         "seed revised",
+        "late revised",
+        "prefix retained",
+        "prefix revised",
+        "signature retained",
+        "signature revised",
         ...(resultOnly ? [] : ["ended retained", "ended revised"]),
       ].map((mode) => ({ reason, resultOnly, mode })),
     ),
@@ -2295,12 +2300,27 @@ it.each(
       id: mode === "replaced" ? "other" : "call",
       name: mode === "renamed" ? "different" : tool.name,
       arguments: mode.endsWith("revised") ? { q: "final" } : tool.arguments,
+      ...(mode.startsWith("signature ")
+        ? { argumentsSignature: { value: JSON.stringify(tool.arguments), raw: '{"q": "ready"}' } }
+        : {}),
     };
     const partial = makeAssistantMessageFixture({ content: [tool] });
+    if (mode.startsWith("prefix ")) {
+      clock.mockReturnValue(start + 40);
+      source.push({
+        type: "toolcall_start",
+        contentIndex: 0,
+        partial: makeAssistantMessageFixture({ content: [{ ...tool, partialJson: '{"q":' }] }),
+      });
+    }
     clock.mockReturnValue(start + 60);
-    const fragments = mode.startsWith("split ")
-      ? ['{"q":"', 'ready"}']
-      : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    const fragments = mode.startsWith("prefix ")
+      ? ['"ready"}']
+      : mode.startsWith("signature ")
+        ? ['{"q": "rea']
+        : mode.startsWith("split ")
+          ? ['{"q":"', 'ready"}']
+          : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
     if (mode.startsWith("seed ")) {
       source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
     } else {
@@ -2316,6 +2336,14 @@ it.each(
       stopReason: reason,
       content: [retained, { type: "text", text: "ready" }],
     });
+    if (mode === "late revised") {
+      source.push({
+        type: "toolcall_end",
+        contentIndex: 0,
+        partial,
+        toolCall: { ...tool, async: true },
+      });
+    }
     if (mode.startsWith("ended ")) {
       source.push({ type: "toolcall_end", contentIndex: 0, partial: message, toolCall: retained });
     }
@@ -2334,12 +2362,22 @@ it.each(
     const first =
       mode === "seed retained"
         ? undefined
-        : ["async", "split retained", "formatted", "ended retained"].includes(mode)
+        : [
+              "async",
+              "split retained",
+              "formatted",
+              "ended retained",
+              "prefix retained",
+              "signature retained",
+            ].includes(mode)
           ? 60
           : 80;
     expect(await exportedTiming()).toEqual({
       first,
-      generation: first === undefined ? undefined : (resultOnly ? 80 : 100) - first,
+      generation:
+        first === undefined
+          ? undefined
+          : (resultOnly && mode !== "late revised" ? 80 : 100) - first,
       bound: mode === "seed retained" ? 60 : undefined,
     });
   },

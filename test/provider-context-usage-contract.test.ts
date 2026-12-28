@@ -215,6 +215,8 @@ describe("Ollama sanitizer timing", () => {
         "held pattern",
         "held partial",
         "held replacement",
+        "held trimmed",
+        "held trimmed keep",
       ].map((rewrite) => ({
         schedule,
         rewrite,
@@ -228,11 +230,14 @@ describe("Ollama sanitizer timing", () => {
       const target = model("ollama", "ollama", "kimi-k2.6:cloud");
       const prefix = "Hello " + "Visible text that crosses the sanitizer window. ".repeat(14);
       const removed = rewrite === "literal" || rewrite === "pattern" || rewrite === "remove live";
-      const held = rewrite === "held literal" || rewrite === "held pattern";
+      const trimmed = rewrite.startsWith("held trimmed");
+      const held =
+        rewrite === "held literal" || rewrite === "held pattern" || rewrite === "held trimmed";
       const partial = rewrite === "held partial";
       const replace = rewrite === "held replacement";
-      const replacements =
-        rewrite === "unmodified"
+      const replacements = trimmed
+        ? [{ from: "Answer:", to: "" }, ...(held ? [{ from: /^ {2}/u, to: "" }] : [])]
+        : rewrite === "unmodified"
           ? []
           : [
               {
@@ -331,8 +336,12 @@ describe("Ollama sanitizer timing", () => {
             }
           }
         };
-        send("Hello ");
-        for (const content of [prefix.slice(6), "Ready", "!"]) {
+        if (!trimmed) {
+          send("Hello ");
+        }
+        for (const content of trimmed
+          ? ["hidden ".repeat(14) + "\uFE0F Answer:  ", held ? "OK " : "OK   ", "Ready", "!"]
+          : [prefix.slice(6), "Ready", "!"]) {
           send(content);
           if (schedule === "immediate") {
             expect(await readDelta()).toBe(true);
@@ -341,19 +350,21 @@ describe("Ollama sanitizer timing", () => {
         send("", true);
         await produced;
         while (await readDelta()) {}
-        const expected = [
-          held
-            ? prefix.slice(6)
-            : partial
-              ? prefix.slice(4)
-              : replace
-                ? "Hi " + prefix.slice(6)
-                : removed
-                  ? ""
-                  : prefix,
-          rewrite === "remove live" ? "" : "Ready",
-          "!",
-        ];
+        const expected = trimmed
+          ? ["", held ? "OK" : "  OK", held ? " Ready" : "   Ready", "!"]
+          : [
+              held
+                ? prefix.slice(6)
+                : partial
+                  ? prefix.slice(4)
+                  : replace
+                    ? "Hi " + prefix.slice(6)
+                    : removed
+                      ? ""
+                      : prefix,
+              rewrite === "remove live" ? "" : "Ready",
+              "!",
+            ];
         expect(delivered).toEqual(schedule === "queued" ? [expected.join("")] : expected);
         expect((await stream.result()).content).toMatchObject([
           { type: "text", text: expected.join("") },
