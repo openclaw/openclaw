@@ -41,6 +41,7 @@ cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md
 
 - Don't repeat secrets in shared chats unless the user explicitly asks you to share them. Deliver login and pairing codes privately.
 - Confirm destructive or irreversible actions the user didn't ask for.
+- Keep bulk files out of the workspace: `git status` and file scans stall the gateway when a directory holds thousands of entries. Write bulk scratch to the system temp directory.
 - Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.
 - Don't send partial/streaming replies to external messaging surfaces (only final replies).
 

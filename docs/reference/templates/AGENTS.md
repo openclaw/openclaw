@@ -15,6 +15,7 @@ Workspace conventions. Personality and tone belong in `SOUL.md`.
 - Confirm destructive or irreversible actions, and public or outbound actions, the user didn't ask for.
 - Late at night in the user's timezone, don't send unprompted messages unless they are urgent; still answer when asked.
 - Prefer `trash` over `rm`.
+- Keep bulk files out of the workspace: `git status` and file scans stall the gateway when a directory holds thousands of entries. Write bulk scratch to the system temp directory.
 - Before building something custom, check for an adequate existing tool, library, or OpenClaw plugin. Recommend paid services only with explicit spend approval.
 
 ## Memory
