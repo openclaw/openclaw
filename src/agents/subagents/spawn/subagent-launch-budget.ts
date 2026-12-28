@@ -50,7 +50,7 @@ function launchScope(scope: Pick<LaunchTurn, "agentId" | "sessionKey" | "storePa
   };
 }
 
-export function inheritedOrigin(
+function inheritedOrigin(
   entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
   agentId: string,
   sessionKey: string,
@@ -122,33 +122,26 @@ export async function prepareLaunchTurn(
 ) {
   if (resumesRunId) {
     await bindLaunchTurn({ resumesRunId, agentId: turn.agentId }, turn);
-    return;
+    return undefined;
   }
+  const { agentId, sessionKey, sessionId, runId } = turn;
+  let owner: SubagentLaunchOrigin | undefined;
   await patchSessionEntryCore(
     launchScope(turn),
     (entry) => {
-      const tasks = entry.subagentTaskLaunches ?? [];
-      if (
-        entry.sessionId !== turn.sessionId ||
-        entry.swarmCollector ||
-        tasks.some((row) => row.taskId === turn.runId) ||
-        inheritedOrigin(entry, turn.agentId, turn.sessionKey, turn.runId)
-      ) {
+      if (entry.sessionId !== sessionId || entry.swarmCollector) {
         return null;
       }
-      return taskHistoryPatch(
-        entry,
-        {
-          agentId: turn.agentId,
-          sessionKey: turn.sessionKey,
-          sessionId: turn.sessionId,
-          taskId: turn.runId,
-        },
-        [],
-      );
+      const inherited = inheritedOrigin(entry, agentId, sessionKey, runId);
+      owner = inherited ?? { agentId, sessionKey, sessionId, taskId: runId };
+      if (inherited || entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
+        return null;
+      }
+      return taskHistoryPatch(entry, owner, []);
     },
     writeOptions,
   );
+  return owner;
 }
 
 export async function bindLaunchTurn(

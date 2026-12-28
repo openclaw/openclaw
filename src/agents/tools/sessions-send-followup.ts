@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../config/sessions/types.js";
+import type { SubagentLaunchOrigin } from "../../config/sessions/types.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -101,7 +101,6 @@ export async function dispatchSessionsSendFollowup(
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
-    requesterEntry?: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">;
     targetSession?: AgentStepSession & { label?: string };
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
@@ -129,16 +128,18 @@ export async function dispatchSessionsSendFollowup(
     replyContext.requesterSession &&
     params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
   ) {
-    const { bindLaunchTurn, inheritedOrigin } =
+    const { bindLaunchTurn, prepareLaunchTurn } =
       await import("../subagents/spawn/subagent-launch-budget.js");
-    const { requesterAgentId: agentId, requesterSessionKey: sessionKey } = options;
-    const sender = options.requesterEntry ?? replyContext.requesterSession;
-    launchOrigin = inheritedOrigin(sender, agentId, sessionKey, registryTurn) ?? {
-      agentId,
-      sessionKey,
-      sessionId: sender.sessionId,
-      taskId: registryTurn,
-    };
+    params.assertSendCurrent?.();
+    launchOrigin = await prepareLaunchTurn({
+      agentId: options.requesterAgentId,
+      sessionKey: options.requesterSessionKey,
+      sessionId: replyContext.requesterSession.sessionId,
+      runId: registryTurn,
+    });
+    if (!launchOrigin) {
+      throw new Error("Child followup requires its original task session.");
+    }
     params.assertSendCurrent?.();
     await bindLaunchTurn(launchOrigin, {
       agentId: params.sessionStoreTarget.agentId,

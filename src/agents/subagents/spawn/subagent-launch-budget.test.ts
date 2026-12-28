@@ -326,80 +326,99 @@ it("retains the original budget while a nested descendant is still active", asyn
   }
 });
 
-it("binds an owned persistent child follow-up before dispatch, not an independent user turn", async () => {
-  const { dispatchSessionsSendFollowup } = await import("../../tools/sessions-send-followup.js");
-  const cfg = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
-  const child = {
-    agentId: "main",
-    sessionKey: "agent:main:subagent:persistent",
-    sessionId: "persistent",
-  };
-  for (const scope of [parent, child]) {
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  }
-  const only = await reserveTaskLaunch({
-    ...parent,
-    entry: await read(parent),
-    turnId: "top",
-    limit: 1,
-    requestId: "only",
-  });
-  assert("origin" in only);
-  await only.bindTurn({ ...child, runId: "original-child" });
-  const runId = "parent-followup";
-  const target = await resolveGatewaySessionStoreTargetInWorker({
-    key: child.sessionKey,
-    cfg,
-    agentId: child.agentId,
-    projection: "full",
-  });
-  let outcome: string | undefined;
-  const callGateway = async () => {
-    const attempt = await reserveTaskLaunch({
-      ...child,
-      entry: await read(child),
-      turnId: runId,
+it.each(["spent", "fresh", "expired"] as const)(
+  "binds an owned persistent child follow-up before dispatch (%s sender)",
+  async (sender) => {
+    const { dispatchSessionsSendFollowup } = await import("../../tools/sessions-send-followup.js");
+    const cfg = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
+    const child = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:persistent",
+      sessionId: "persistent",
+    };
+    for (const scope of [parent, child]) {
+      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    }
+    const only = await reserveTaskLaunch({
+      ...parent,
+      entry: await read(parent),
+      turnId: sender === "spent" ? "top" : "earlier",
       limit: 1,
-      requestId: "nested",
+      requestId: "only",
     });
-    outcome = "error" in attempt ? attempt.error : "accepted";
-    throw new Error("fixture ends at dispatch");
-  };
-  const requester = { requesterSessionKey: parent.sessionKey, requesterAgentId: parent.agentId };
-  await dispatchSessionsSendFollowup(
-    {
+    assert("origin" in only);
+    await only.bindTurn({ ...child, runId: "original-child" });
+    if (sender === "expired") {
+      await bindLaunchTurn({ ...parent, taskId: "pruned-task" }, { ...parent, runId: "top" });
+    }
+    const runId = "parent-followup";
+    const target = await resolveGatewaySessionStoreTargetInWorker({
+      key: child.sessionKey,
       cfg,
-      callGateway,
-      runId,
-      sessionKey: child.sessionKey,
-      sessionStoreTarget: target,
-      sendParams: {
-        agentId: child.agentId,
-        message: "continue",
-        idempotencyKey: runId,
-        inputProvenance: { kind: "inter_session", sourceSessionKey: parent.sessionKey },
-        sourceReplyDeliveryMode: "message_tool_only",
+      agentId: child.agentId,
+      projection: "full",
+    });
+    let outcome: string | undefined;
+    const callGateway = async () => {
+      const attempt = await reserveTaskLaunch({
+        ...child,
+        entry: await read(child),
+        turnId: runId,
+        limit: 1,
+        requestId: "nested",
+      });
+      outcome = "error" in attempt ? attempt.error : "accepted";
+      throw new Error("fixture ends at dispatch");
+    };
+    const requester = { requesterSessionKey: parent.sessionKey, requesterAgentId: parent.agentId };
+    await dispatchSessionsSendFollowup(
+      {
+        cfg,
+        callGateway,
+        runId,
+        sessionKey: child.sessionKey,
+        sessionStoreTarget: target,
+        sendParams: {
+          agentId: child.agentId,
+          message: "continue",
+          idempotencyKey: runId,
+          inputProvenance: { kind: "inter_session", sourceSessionKey: parent.sessionKey },
+          sourceReplyDeliveryMode: "message_tool_only",
+        },
       },
-    },
-    {
-      ...requester,
-      callGateway,
-      displayKey: child.sessionKey,
-      replyTimeoutMs: 0,
-      replyMode: "one-way",
-      requesterSession: { sessionId: parent.sessionId },
-      targetAgentId: child.agentId,
-      targetSessionKey: child.sessionKey,
-    },
-    {
-      ...requester,
-      message: "continue",
-      ownChild: true,
-      nativeChild: true,
-      requesterTurnRunId: "top",
-      targetSession: { sessionId: child.sessionId },
-    },
-  );
-  expect(outcome).toContain("maxLaunchesPerTask");
-  expect(await launch(child, "new-user", "nested")).toHaveProperty("origin");
-});
+      {
+        ...requester,
+        callGateway,
+        displayKey: child.sessionKey,
+        replyTimeoutMs: 0,
+        replyMode: "one-way",
+        requesterSession: { sessionId: parent.sessionId },
+        targetAgentId: child.agentId,
+        targetSessionKey: child.sessionKey,
+      },
+      {
+        ...requester,
+        message: "continue",
+        ownChild: true,
+        nativeChild: true,
+        requesterTurnRunId: "top",
+        targetSession: { sessionId: child.sessionId },
+      },
+    );
+    if (sender === "fresh") {
+      expect(outcome).toBe("accepted");
+      expect(
+        await reserveTaskLaunch({
+          ...parent,
+          entry: await read(parent),
+          turnId: "top",
+          limit: 1,
+          requestId: "another",
+        }),
+      ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask") });
+    } else {
+      expect(outcome).toContain(sender === "spent" ? "maxLaunchesPerTask" : "could not verify");
+    }
+    expect(await launch(child, "new-user", "nested")).toHaveProperty("origin");
+  },
+);

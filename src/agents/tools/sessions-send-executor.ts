@@ -810,7 +810,6 @@ export async function executeSessionsSend(
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
-            requesterEntry: requesterSessionEntry,
             targetSession: targetSessionEntry,
             withRequesterAuthority,
           },
