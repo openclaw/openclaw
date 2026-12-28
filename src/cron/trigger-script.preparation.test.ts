@@ -18,6 +18,7 @@ import {
 } from "../plugins/loader.test-fixtures.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
 import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
@@ -192,6 +193,38 @@ it("borrows the current Gateway plugins for detached conditions before and after
       await expectGeneration(nextRuntime, 2);
     }
   } finally {
+    await owner.close();
+  }
+});
+
+it("starts under fresh plugins while a reload has stopped the old ones", async () => {
+  setRuntimeConfigSnapshot(config, config);
+  const owner = createPluginRegistryOwner(await loadGateway(config), state.workspaceDir);
+  const runScheduled = createScheduledGatewayRunner(undefined, () => owner.registry);
+  const stopped = owner.registry.plugins.map((plugin) => getPluginInstance(plugin));
+  let loads = 0;
+  const runtime = createCronScriptRuntime({
+    loadPluginRegistry: async (input) => {
+      loads += 1;
+      const registry = await loadPreparedInboundPluginRegistry(input);
+      if (loads === 1) {
+        expect(registry).toBe(owner.registry);
+        stopped.forEach((instance) => instance?.quiesce());
+      }
+      return registry;
+    },
+    runHeadless: (params) => executeProbe(params),
+  });
+  try {
+    await expectPayload(
+      runInDetachedAsyncContext(() =>
+        runScheduled(() => runtime.executePayload(invocation("stopped"))),
+      ),
+      { calls: 1 },
+    );
+    expect(loads).toBe(2);
+  } finally {
+    stopped.forEach((instance) => instance?.resume());
     await owner.close();
   }
 });
