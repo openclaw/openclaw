@@ -56,6 +56,7 @@ export function wrapStreamFnWithMessageTransform(
               (fact) => fact.nativeAudio === true,
             ),
       );
+    handoff.required = nextContext.tools?.some((tool) => tool.name === "video_view");
     return streamFn(model, nextContext, {
       ...options,
       [PROVIDER_CONTEXT_HANDOFF]: handoff,

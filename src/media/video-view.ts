@@ -104,7 +104,10 @@ async function decodePart(
         ? await fs.readFile(path.join(dir, "sound.wav"))
         : undefined;
       if (!frames.length && (sound?.length ?? 0) <= WAV_HEADER_BYTES) {
-        throw new VideoViewError(`Nothing to show at ${start}s.`);
+        const hint = duration
+          ? ` This video is ${duration.toFixed(1)}s long. Use an earlier start.`
+          : "";
+        throw new VideoViewError(`Nothing to show at ${start}s.${hint}`);
       }
       const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
       const more =

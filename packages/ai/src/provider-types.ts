@@ -73,6 +73,8 @@ export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>
 };
 export type ProviderContextHandoff = (() => Promise<ProviderContext>) & {
   hasAudio?: () => boolean;
+  /** The host needs the handoff even when the model takes no audio. */
+  required?: boolean;
 };
 export type ProviderStreamOptions = Llm.StreamOptions & {
   [PROVIDER_CONTEXT_HANDOFF]?: ProviderContextHandoff;
