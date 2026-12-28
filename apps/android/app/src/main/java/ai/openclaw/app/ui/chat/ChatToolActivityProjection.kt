@@ -169,7 +169,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
     if (index < 0) {
-      val activity = saved ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)
+      val activity = saved ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, activity = call.activity, activityPrepared = call.activity != null)
       tools.add(single ?: ChatTimelineTool(key.first, activity, saved))
       index = tools.lastIndex
     }
@@ -177,21 +177,34 @@ internal fun PreparedChatHistory.projectToolActivity(
     val tool = entry.activity
     val settled = saved != null || key in group.settledToolKeys
     val liveTarget =
-      if (call.dispatcher && tool.dispatcher && !settled && !tool.hasTerminalOutcome) liveActivity.dispatcherTargetName() else null
+      if (call.dispatcher && tool.dispatcher && !settled && !tool.hasTerminalOutcome) {
+        liveActivity.dispatcherTargetName() ?: displayCall.name.takeIf { it == liveActivity?.name && !isToolDispatcher(it) }
+      } else {
+        null
+      }
+    val childRequest =
+      if ((tool.parentToolCallId != null || call.parentToolCallId != null) && tool.arguments == null && tool.detail == null && completedToolKind(displayCall.name) == CompletedToolKind.Command) {
+        toolPresentationArguments(displayCall.args).commandArgument()
+      } else {
+        null
+      }
+    val liveArgs = displayCall.args.takeIf { childRequest == null }
     val showRawFailure = rawFailure && tool.activity?.status !in setOf("blocked", "skipped")
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
             name = liveTarget ?: if (tool.name == "tool" || isToolDispatcher(tool.name)) displayCall.name else tool.name,
-            detail = tool.detail ?: toolDetail(displayCall.args),
+            detail = tool.detail ?: toolDetail(liveArgs),
+            dispatcher = tool.dispatcher || call.dispatcher,
+            requestedCommand = tool.requestedCommand ?: childRequest,
             result =
               when {
                 saved == null -> call.result
                 tool.isOmittedChildResult -> call.result ?: tool.result
                 else -> tool.result
               },
-            arguments = tool.arguments ?: displayCall.args,
+            arguments = tool.arguments ?: liveArgs,
             isError = tool.isError || showRawFailure,
             activityPrepared = tool.activityPrepared && !showRawFailure,
             activity =

@@ -198,6 +198,68 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun commandProvenanceSeparatesDescriptionFromShellInput() {
+    val args = Json.parseToJsonElement("""{"description":"Count the draft"}""").jsonObject
+    val invalid = second.copy(args = args, isComplete = true, isError = true, result = "Missing command")
+    val groups = timeline(listOf(user), listOf(invalid)).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    val row =
+      groups
+        .single()
+        .tools
+        .single()
+        .activity
+    val display = completedToolResultPresentation(row)
+    assertNull(display.shellCommand)
+    assertEquals("Count the draft", display.commandSummary)
+    assertEquals("Missing command", display.output)
+  }
+
+  @Test fun commandProvenanceKeepsLiveChildArgsOutOfOmittedHistory() {
+    val request = Json.parseToJsonElement("""{"command":"wc -l draft.txt"}""").jsonObject
+    val actual = Json.parseToJsonElement("""{"command":"wc -l checked.txt"}""").jsonObject
+    val child = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "dispatch")
+    val start = second.copy(parentToolCallId = "dispatch", args = request, isComplete = true)
+
+    fun row(input: JsonObject?): ChatToolActivity {
+      val content =
+        listOf(
+          ChatMessageContent(type = "toolCall", toolActivity = child.copy(arguments = input)),
+          ChatMessageContent(type = "toolResult", toolActivity = child.copy(result = "saved count")),
+        )
+      val saved = ChatMessage("inner", "custom", content, 3, runId = "run")
+      val groups = timeline(listOf(user, saved), listOf(start)).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+      return groups
+        .single()
+        .tools
+        .single()
+        .activity
+    }
+
+    val missing = row(null)
+    assertNull(completedToolResultPresentation(missing).shellCommand)
+    assertEquals("Requested: wc -l draft.txt", completedToolResultPresentation(missing).commandSummary)
+    assertNull(missing.arguments)
+    assertEquals("wc -l checked.txt", completedToolResultPresentation(row(actual)).shellCommand)
+  }
+
+  @Test fun commandProvenanceKeepsTheResolvedWorkerStartVisibleWithoutClaimingExecution() {
+    val args = Json.parseToJsonElement("""{"id":"openclaw:core:exec","args":{"id":"draft-report","command":"wc -l draft.txt"}}""").jsonObject
+    val wrapper = second.copy(name = "dispatch_action", dispatcher = true, args = args)
+    for (call in listOf(wrapper, wrapper.copy(isComplete = true, result = "Unable to open draft"))) {
+      val groups = timeline(listOf(user), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+      val row =
+        groups
+          .single()
+          .tools
+          .single()
+          .activity
+      assertEquals("exec", row.name)
+      assertEquals("wc -l draft.txt", completedCommandText(row))
+      assertNull(completedToolResultPresentation(row).shellCommand)
+      assertEquals(call.result, row.result)
+    }
+  }
+
   @Test fun omittedChildUsesOnlyItsOwnSavedDispatcherPreview() {
     val omitted = "[Nested tool output omitted: exceeds display limit]"
     val target = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "dispatch")

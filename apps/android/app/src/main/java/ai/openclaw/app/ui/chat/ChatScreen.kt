@@ -3043,7 +3043,7 @@ private fun ToolActivityItem(
       ?.trim()
   val summary =
     if (kind == CompletedToolKind.Command) {
-      command ?: resultPresentation.commandSummary ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      command ?: resultPresentation.commandCaption ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3192,7 +3192,7 @@ private fun CompletedCommandOutput(resultPresentation: CompletedToolResultPresen
             )
           }
         }
-        resultPresentation.commandSummary?.let { summary ->
+        resultPresentation.commandCaption?.let { summary ->
           Text(text = summary, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
         }
         resultPresentation.output?.let { result ->

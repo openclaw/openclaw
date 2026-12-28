@@ -43,7 +43,11 @@ internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
 
 internal fun JsonObject?.commandArgument(): String? = nonBlankString("command") ?: nonBlankString("cmd")
 
-private fun ChatToolActivity.recordedCommand(): String? = arguments.commandArgument() ?: detail?.substringAfter(": ", detail)
+private fun ChatToolActivity.recordedCommand(): String? =
+  arguments.commandArgument()
+    ?: detail?.takeIf { it.startsWith("command: ") || it.startsWith("cmd: ") }?.substringAfter(": ")?.takeIf(String::isNotBlank)
+
+private fun requestedLabel(command: String): String = nativeString("Requested: \$command", command)
 
 internal fun completedCommandText(
   tool: ChatToolActivity,
@@ -73,7 +77,10 @@ internal data class CompletedToolResultPresentation(
   val outcome: String?,
   val commandSummary: String?,
   val shellCommand: String?,
-)
+  val inputRequest: String?,
+) {
+  val commandCaption: String? get() = inputRequest ?: commandSummary
+}
 
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
@@ -85,16 +92,22 @@ internal fun completedToolResultPresentation(
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
   val command = completedToolKind(tool.name) == CompletedToolKind.Command
-  val requested = tool.requestedCommand?.takeIf { command && tool.recordedCommand() == null }
-  val shellCommand = if (command && requested == null) completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank) else null
-  val hasDetail = if (command) shellCommand != null else tool.detail?.isNotBlank() == true
+  val input = if (command) tool.recordedCommand() else null
+  val shellCommand = if (input != null && !tool.dispatcher) completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank) else null
+  val hasDetail = if (command) input != null else tool.detail?.isNotBlank() == true
   val summary =
-    requested?.let { nativeString("Requested: \$command", it) }
-      ?: commandSummary?.takeIf { command && !hasDetail && it.isNotBlank() }
+    if (command && input == null) {
+      tool.requestedCommand?.let(::requestedLabel)
+        ?: commandSummary?.takeIf(String::isNotBlank)
+        ?: tool.detail?.substringAfter(": ")?.takeIf(String::isNotBlank)
+    } else {
+      null
+    }
   return CompletedToolResultPresentation(
     expandable = result != null || hasDetail || summary != null || isError,
     commandSummary = summary,
     shellCommand = shellCommand,
+    inputRequest = if (tool.dispatcher) input?.let(::requestedLabel) else null,
     output = result ?: if (isError) nativeString("No output — tool failed.") else null,
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =
