@@ -36,7 +36,7 @@ function snapshotScript(taskName?: string) {
           "$folder=$service.GetFolder('\\')",
           "try { $task=$folder.GetTask($taskName) } catch {",
           "$cause=$_.Exception; while($null -ne $cause.InnerException){$cause=$cause.InnerException}",
-          `if($cause.HResult -in @(${[...MISSING_TASK_HRESULTS].join(",")})){return}; throw`,
+          `if($cause.HResult -in @(${MISSING_TASK_HRESULTS.join(",")})){return}; throw`,
           "}; Read-Task $task }",
         ].join("\n");
   const read =

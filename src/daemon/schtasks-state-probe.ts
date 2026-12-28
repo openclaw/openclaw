@@ -45,7 +45,7 @@ export class ScheduledTaskInspectionError extends ServiceInspectionError {
 }
 
 // Only a failed named lookup can report these file/path-not-found HRESULTs as absence.
-export const MISSING_TASK_HRESULTS = new Set([-2147024894, -2147024893]);
+export const MISSING_TASK_HRESULTS = Object.freeze([-2147024894, -2147024893]);
 
 const READ_TASK_RUNTIME = [
   "try { $result.state=[int]$task.State } catch {}",
@@ -159,7 +159,7 @@ function queryTaskScheduler(
     };
   }
   const hresult = Number(probe.stdout.trim());
-  return probe.status === 1 && MISSING_TASK_HRESULTS.has(hresult)
+  return probe.status === 1 && MISSING_TASK_HRESULTS.includes(hresult)
     ? { status: "missing" }
     : {
         status: "unknown",
