@@ -195,15 +195,18 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
 ```
 
 - OpenClaw asks for exactly the listed scopes, separated by spaces. If the server asks
-  for another scope, that request fails with an error that names the scope. The current
-  sign-in keeps working for everything else.
+  for another scope, that request fails with an error that says so. The current sign-in
+  keeps working for everything else.
+- Chats and the sign-in page do not show the refused scope, because its name can contain
+  private data. Find it in the Gateway log, or in the error that `openclaw mcp login` or
+  **Settings → MCP** shows when a sign-in is refused.
 - `offline_access` has no exception. If your provider needs it to keep you signed in,
   list it before you sign in.
 - Use the scope names that the provider returns, with the same upper and lower case. If
   a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
-  the new token. The error names the scope so that you can add it if you accept it.
-  OpenClaw shows `***` for parts that can hold private data, such as everything after
-  `?`, `#`, or `=`. Get the full name from your provider.
+  the new token. If you accept the scope, add it to the list. The log and those errors
+  show `***` for some parts, such as everything after `?`, `#`, or `=`. Get the full name
+  from your provider.
 - When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
   reported for it.
 - OpenClaw saves only scopes that it asked for. If a renewal, or a sign-in that you
