@@ -80,14 +80,23 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
   });
 
   it.each([
-    { fallback: "claude-cli", failed: true, throws: true },
-    { fallback: "claude-cli", failed: false },
-    { fallback: "anthropic", failed: false },
-    { fallback: "claude-cli", failed: true },
-    { fallback: "anthropic", failed: true },
+    { fallback: "claude-cli", outcome: "throw", expected: "CLI launch failed" },
+    { fallback: "anthropic", outcome: "write", expected: "session write failed" },
+    { fallback: "claude-cli", outcome: "ok", expected: "allowlist miss" },
+    { fallback: "anthropic", outcome: "ok", expected: "allowlist miss" },
+    {
+      fallback: "claude-cli",
+      outcome: "error",
+      expected: "cron isolated run failed: fallback failed",
+    },
+    {
+      fallback: "anthropic",
+      outcome: "error",
+      expected: "cron isolated run failed: fallback failed",
+    },
   ])(
-    "reports an embedded denial alongside the selected $fallback result (failed=$failed, throws=$throws)",
-    async ({ fallback, failed, throws = false }) => {
+    "reports an embedded denial alongside the selected $fallback result ($outcome)",
+    async ({ fallback, outcome, expected }) => {
       const { resolveCronPayloadOutcome } =
         await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
       harness.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
@@ -107,24 +116,34 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       );
       const runner =
         fallback === "claude-cli" ? harness.runCliAgentMock : harness.runEmbeddedAgentMock;
-      if (throws) {
+      if (outcome === "throw") {
         runner.mockRejectedValueOnce(new Error("CLI launch failed"));
       } else {
         runner.mockResolvedValueOnce({
           payloads: [{ text: "done" }],
           meta: {
             agentMeta: {},
-            error: failed
-              ? { kind: "incomplete_turn", message: "fallback failed", fallbackSafe: false }
-              : undefined,
+            error:
+              outcome === "error"
+                ? { kind: "incomplete_turn", message: "fallback failed", fallbackSafe: false }
+                : undefined,
           },
         });
       }
       harness.runWithModelFallbackMock.mockImplementation(
         async (params: TestModelFallbackRunnerParams) => {
           await expect(runInitialModelFallbackAttempt(params)).rejects.toThrow("primary failed");
+          const result = await runFallbackModelAttempt(
+            params,
+            fallback,
+            "fallback-model",
+            "unknown",
+          );
+          if (outcome === "write") {
+            harness.patchSessionEntryMock.mockRejectedValueOnce(new Error("session write failed"));
+          }
           return {
-            result: await runFallbackModelAttempt(params, fallback, "fallback-model", "unknown"),
+            result,
             provider: fallback,
             model: "fallback-model",
             attempts: [],
@@ -133,15 +152,10 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       );
       const result = await runJob({});
       expect(harness.runCliAgentMock).toHaveBeenCalledTimes(fallback === "claude-cli" ? 1 : 0);
-      const expected = throws
-        ? "CLI launch failed"
-        : failed
-          ? "cron isolated run failed: fallback failed"
-          : "allowlist miss";
       expect(result).toMatchObject({
         status: "error",
         error: expect.stringContaining(expected),
-        ...(throws ? {} : { outputText: expected }),
+        ...(outcome === "throw" || outcome === "write" ? {} : { outputText: expected }),
         diagnostics: {
           entries: expect.arrayContaining([
             expect.objectContaining({ source: "tool", message: "allowlist miss" }),
