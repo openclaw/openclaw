@@ -75,26 +75,35 @@ const QUOTABLE_OUTBOUND_TYPES: ReadonlySet<Message["type"]> = new Set([
   "sticker",
 ]);
 
-export function canCarryLineQuoteToken(message: Pick<Message, "type">): boolean {
-  return QUOTABLE_OUTBOUND_TYPES.has(message.type);
-}
-
-export function reportLineQuoteCarrierMissing(chatId: string): void {
-  logVerbose(`line: nothing in this reply to ${chatId} can carry a quote; sending it unquoted`);
-}
-
 export function applyLineQuoteToken(
   messages: readonly Message[],
   quoteToken: string | undefined,
+  context?: { chatId: string; media: readonly Message[]; location: Message | undefined },
 ): readonly Message[] {
-  const target = quoteToken ? messages.findIndex(canCarryLineQuoteToken) : -1;
-  return target < 0
-    ? messages
-    : messages.map((message, index) => (index === target ? { ...message, quoteToken } : message));
+  if (!quoteToken) {
+    return messages;
+  }
+  const target = messages.findIndex(
+    (message) =>
+      QUOTABLE_OUTBOUND_TYPES.has(message.type) &&
+      message !== context?.location &&
+      !context?.media.includes(message),
+  );
+  if (target < 0) {
+    if (context && messages.length) {
+      logVerbose(
+        `line: nothing in this reply to ${context.chatId} can carry a quote; sending it unquoted`,
+      );
+    }
+    return messages;
+  }
+  return messages.map((message, index) =>
+    index === target ? { ...message, quoteToken } : message,
+  );
 }
 
 export function withoutLineQuoteTokens(messages: readonly Message[]): Message[] | undefined {
-  if (!messages.some((message) => "quoteToken" in message)) {
+  if (!messages.some((message) => "quoteToken" in message && message.quoteToken)) {
     return undefined;
   }
   return messages.map((message) =>

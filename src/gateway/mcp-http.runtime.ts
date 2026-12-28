@@ -49,6 +49,7 @@ import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
@@ -88,6 +89,7 @@ type McpLoopbackScopeParams = {
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
   bundledTools?: readonly AnyAgentTool[];
   defaultMediatedToolNames?: readonly string[];
   preparedSandbox?: SandboxContext;
@@ -381,6 +383,7 @@ async function constructMcpLoopbackTools(
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     skillsSnapshot: params.skillsSnapshot,
+    skillEnv: params.skillEnv,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,

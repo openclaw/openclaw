@@ -47,7 +47,7 @@ read_when:
   </Accordion>
 
   <Accordion title="How do I enable web search (and web fetch)?">
-    `web_fetch` works without setup. For `web_search`, run `openclaw configure --section web` and pick a provider. DuckDuckGo, Parallel Search (Free), and a self-hosted SearXNG need no API key. Most others do, for example Brave:
+    `web_fetch` works without setup. For `web_search`, run `openclaw configure --section web` and pick a provider. DuckDuckGo, Parallel Search (Free), and a self-hosted SearXNG need no API key. Most others do. For example, to set up Brave by hand, [install its plugin](/tools/brave-search#install-plugin), then add this config:
 
     ```json5
     {

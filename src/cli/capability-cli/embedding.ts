@@ -116,7 +116,8 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
       const { listRegisteredMemoryEmbeddingProviderAdapters } =
         await import("../../plugins/memory-embedding-provider-runtime.js");
       const resolvedMemory = resolveMemorySearchConfig(cfg, agentId);
-      const selectedProvider = resolvedMemory?.provider;
+      const selectedProvider =
+        resolvedMemory?.provider === "none" ? undefined : resolvedMemory?.provider;
       const providers = new Map(
         listRegisteredMemoryEmbeddingProviderAdapters().map((provider) => [
           provider.id,

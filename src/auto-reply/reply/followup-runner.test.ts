@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import {
   resolveSessionTranscriptReadFence,
@@ -12,6 +13,10 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  claimSessionControllerInput,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { createAccounting, createSettledExecution } from "./followup-delivery.test-helpers.js";
@@ -187,6 +192,33 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it("retires the previous reply when the selected input loses access before execution", async () => {
+    const queued = turn.queued;
+    const claim = await claimSessionControllerInput(queued);
+    const superseded = vi.fn();
+    claim.mailbox.replyTakeovers = new Set([superseded]);
+    const cancellation = new AbortController();
+    queued.operatorAuthority = createTestOperatorAuthority({
+      profileId: "queued-operator",
+      scopes: ["operator.write"],
+      signal: cancellation.signal,
+    });
+    cancellation.abort(
+      new OperatorRefusalError("access-ended", { action: "run your queued request" }),
+    );
+    try {
+      await createRunner({ sessionKey: "main" })(queued);
+      expect(state.admit).not.toHaveBeenCalled();
+      expect(state.execute).not.toHaveBeenCalled();
+      expect(state.completeLifecycle).toHaveBeenCalledOnce();
+      expect(claim.retryBeforeExecution).toBe(false);
+    } finally {
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+    }
+    expect(superseded).toHaveBeenCalledOnce();
+  });
+
   it.each(["required", "optional"] as const)(
     "settles queued empty output according to %s",
     async (expectation) => {

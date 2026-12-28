@@ -101,7 +101,9 @@ function runOxfmt(files: string[], repoRoot: string) {
     return;
   }
   const prefixArgs = ["--write", "--threads=1", "--config", path.join(repoRoot, ".oxfmtrc.jsonc")];
-  for (const chunk of chunkFormatFilesForCommand(files, prefixArgs)) {
+  // Leave room for the shim path and its expansion under cmd.exe's 8191-character limit.
+  const maxBytes = process.platform === "win32" ? 6 * 1024 : undefined;
+  for (const chunk of chunkFormatFilesForCommand(files, prefixArgs, maxBytes)) {
     const invocation = resolveOxfmtInvocation([...prefixArgs, ...chunk], { repoRoot });
     const result = spawnSync(invocation.command, invocation.args, {
       cwd: repoRoot,

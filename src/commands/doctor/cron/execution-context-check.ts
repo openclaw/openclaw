@@ -1,4 +1,3 @@
-import { access } from "node:fs/promises";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { note } from "../../../../packages/terminal-core/src/note.js";
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
@@ -177,12 +176,6 @@ async function readParentEntry(cfg: OpenClawConfig, agentId: string, sessionKey:
   });
 }
 
-const exists = (path: string) =>
-  access(path).then(
-    () => true,
-    () => false,
-  );
-
 async function reviewJob(
   report: ScheduledContextReport,
   cfg: OpenClawConfig,
@@ -202,8 +195,7 @@ async function reviewJob(
   let owner: OwnerResult = { owner: undefined, check: "not-needed" };
   if (parent) {
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
-    const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-    parentRow = parentRowFactsFromEntry(entry, worktreePath ? await exists(worktreePath) : false);
+    parentRow = parentRowFactsFromEntry(entry);
     const requester = resolveScheduledRequester(job);
     const requesterProfile =
       requester.kind === "profile" &&

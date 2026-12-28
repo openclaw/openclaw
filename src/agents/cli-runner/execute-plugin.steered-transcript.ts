@@ -39,7 +39,7 @@ export function createSteeredCliMessageInjection(params: {
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
-  let lastUserInput: Promise<void> = Promise.resolve();
+  let lastInput: Promise<void> = Promise.resolve();
   const queueMessage = async (
     originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
@@ -54,7 +54,7 @@ export function createSteeredCliMessageInjection(params: {
     let accepted = false;
     let failure: Error | undefined;
     let markInputRead: (() => void) | undefined;
-    let earlierUserInput: Promise<void> | undefined;
+    let earlierInput: Promise<void> | undefined;
     const settled = createDeferredCore();
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
@@ -119,10 +119,8 @@ export function createSteeredCliMessageInjection(params: {
               readPromptContext();
               submit();
               submitted = true;
-              if (fromUser) {
-                earlierUserInput = lastUserInput;
-                lastUserInput = settled.promise;
-              }
+              earlierInput = lastInput;
+              lastInput = settled.promise;
               if (recorder) {
                 params.context.submittedUserTurns?.push(recorder);
               }
@@ -152,7 +150,7 @@ export function createSteeredCliMessageInjection(params: {
         },
       );
       markInputRead?.();
-      await earlierUserInput;
+      await earlierInput;
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
@@ -176,7 +174,7 @@ export function createSteeredCliMessageInjection(params: {
       failure = toErrorObject(error, "CLI steering failed.");
     } finally {
       markInputRead?.();
-      settled.resolve(earlierUserInput);
+      settled.resolve(earlierInput);
     }
     try {
       options?.onQueueSettled?.();

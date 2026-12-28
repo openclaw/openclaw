@@ -3,13 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { createWorkerPlacementTools } from "../worker/worker-placement-tools.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import {
@@ -41,7 +41,7 @@ vi.mock("../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => supervisor,
 }));
 let supervisor: ReturnType<typeof createProcessSupervisor>;
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const started: number[] = [];
 beforeEach(() => {
   supervisor = createProcessSupervisor();

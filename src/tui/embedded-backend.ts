@@ -19,6 +19,7 @@ import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/age
 import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
@@ -1235,7 +1236,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
         this.emitChatTerminal(runId, run, "final", stopReason);
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        isAgentHarnessPreflightError(error) && error.userMessage
+          ? error.userMessage
+          : error instanceof Error
+            ? error.message
+            : String(error);
       const outcome = findAgentRunTerminalOutcome(error);
       this.projectTerminalOutcome(
         runId,
