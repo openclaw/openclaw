@@ -180,7 +180,7 @@ it.each([
       : "openclaw --profile work update shows the steps for this installation",
   );
   expect(rootCommand.mock.calls).toEqual(
-    latest === "9999.0.0" ? [[process.env, "/fixture/openclaw"]] : [],
+    latest === "9999.0.0" ? [[process.env, "/fixture/openclaw", "9999.0.0"]] : [],
   );
 });
 

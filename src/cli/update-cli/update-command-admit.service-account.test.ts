@@ -355,7 +355,7 @@ describe("candidate admission for a system unit run by another account", () => {
 describe("advice for an unwritable package", () => {
   const spec = "openclaw@2026.12.23";
   const systemService = () =>
-    `System service openclaw-gateway.service runs the package at ${root}. Update that package as root and restart the service.`;
+    `System service openclaw-gateway.service runs the package at ${root}. Update that package to 2026.12.23 as root and restart the service.`;
   const npm = () =>
     `run npm install -g --prefix ${path.join(home, "prefix")} ${spec} --allow-scripts=openclaw`;
   const command = (entry: string) => ({ programArguments: ["/usr/bin/node", entry, "gateway"] });
@@ -385,7 +385,7 @@ describe("advice for an unwritable package", () => {
   it("does not ask for a restart that the update was told to skip", async () => {
     systemd.readCommand.mockRejectedValue(mismatch());
     const advice = await unwritablePackageAdvice(process.env, root, spec, false);
-    expect(advice).toContain("Update that package as root. Steps: ");
+    expect(advice).toContain("Update that package to 2026.12.23 as root. Steps: ");
   });
 
   it.each([

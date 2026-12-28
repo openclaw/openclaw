@@ -100,6 +100,7 @@ export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root:
 export async function systemServiceUpdateAdvice(
   env: NodeJS.ProcessEnv,
   root: string,
+  version: string,
   restart = true,
 ) {
   const own: Array<{ command: GatewayServiceCommandConfig | null; unitName: string }> = [];
@@ -114,7 +115,7 @@ export async function systemServiceUpdateAdvice(
       ? own[0].unitName
       : undefined);
   return unit
-    ? `System service ${unit} runs the package at ${root}. Update that package as root${restart ? " and restart the service" : ""}. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`
+    ? `System service ${unit} runs the package at ${root}. Update that package to ${version} as root${restart ? " and restart the service" : ""}. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`
     : undefined;
 }
 
@@ -124,10 +125,11 @@ export async function unwritablePackageAdvice(
   spec: string | undefined,
   restart = true,
 ) {
-  if (!spec || !/^openclaw@[\w.-]+$/u.test(spec)) {
+  const version = spec?.match(/^openclaw@([\w.-]+)$/u)?.[1];
+  if (!version) {
     return "Get write access to it for this account, then retry the same update.";
   }
-  const systemService = await systemServiceUpdateAdvice(env, root, restart);
+  const systemService = await systemServiceUpdateAdvice(env, root, version, restart);
   if (systemService) {
     return systemService;
   }
