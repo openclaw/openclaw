@@ -828,11 +828,17 @@ it("keeps a file the operator put beside an archived database", async () => {
     await archive(config({ scribe: {} }));
     const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
     fs.writeFileSync(`${database}.upgrade`, "mine");
+    const beside = path.join(archiveOf(stateDir, 1), "upgrade-staging");
+    fs.mkdirSync(beside);
+    fs.writeFileSync(path.join(beside, "note"), "mine");
     setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
     await archive(config({ scribe: {} }));
     expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
     expect(fs.readFileSync(`${database}.upgrade`, "utf8")).toBe("mine");
-    expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "upgrade-staging"))).toBe(false);
+    expect(fs.readFileSync(path.join(beside, "note"), "utf8")).toBe("mine");
+    expect(
+      fs.readdirSync(archiveOf(stateDir, 1)).filter((name) => name.startsWith("upgrade-staging-")),
+    ).toEqual([]);
   });
 });
 
