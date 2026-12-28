@@ -11,8 +11,10 @@ import {
   writablePluginNativeMember,
 } from "./plugin-native-namespace.js";
 import type { PluginNativeNamespaceFact } from "./plugin-source-admission.types.js";
-import { createPluginNativeCaptureRoot } from "./plugin-source-capture-directory.js";
-import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
+import {
+  createPluginNativeCaptureRoot,
+  retainPluginSourceCaptureInstance,
+} from "./plugin-source-capture-directory.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
