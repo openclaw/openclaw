@@ -2,6 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -123,6 +124,8 @@ function policy(
       codeMode: false,
       toolSearch: false,
       exec: { host: "gateway", mode: "full" },
+      // Names the requester had when the command started. They never raise the completion's access.
+      elevated: { allowFrom: { telegram: ["username:alice", "name:Alice"] } },
       toolsBySender: {
         ...(revoke === "sender ID"
           ? { "username:alice": {} }
@@ -147,6 +150,8 @@ const rows: Array<{
   to?: string;
   thread?: string;
   commandOwner?: true;
+  /** The requester is linked to an admin profile, so the completion carries an operator's grant. */
+  operatorOwner?: true;
   wildcard?: "allow";
   outcome: string;
 }> = [
@@ -220,6 +225,31 @@ const rows: Array<{
     commandOwner: true,
     stored: `telegram:${GUEST}`,
     outcome: "ran",
+  },
+  // An operator's owner grant doesn't replace the channel's own rules.
+  {
+    label: "operator owner, DM revoked before admission",
+    requester: OWNER,
+    revoke: "DM",
+    operatorOwner: true,
+    wildcard: "allow",
+    outcome: "gated",
+  },
+  {
+    label: "operator owner allowed by their own entry",
+    requester: OWNER,
+    operatorOwner: true,
+    outcome: "ran",
+  },
+  {
+    label: "operator owner, sender revoked, routed to another DM",
+    requester: OWNER,
+    revoke: "sender",
+    commandOwner: true,
+    operatorOwner: true,
+    wildcard: "allow",
+    stored: `telegram:${GUEST}`,
+    outcome: "gated",
   },
   // A username is mutable, so there it grants nothing.
   {
@@ -348,6 +378,9 @@ it.for(rows)(
         () =>
           captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
             retainRequesterOwner: true,
+            operatorAuthority: row.operatorOwner
+              ? createTestOperatorAuthority({ profileId: "admin", scopes: ["operator.admin"] })
+              : undefined,
           }),
       );
       const revoke = () =>
@@ -359,7 +392,12 @@ it.for(rows)(
         revoke();
       }
       const marker = path.join(state.workspaceDir, "completion-exec.txt");
-      const seen: { offered?: boolean; outcome?: string; senderIsOwner?: boolean } = {};
+      const seen: {
+        offered?: boolean;
+        outcome?: string;
+        senderIsOwner?: boolean;
+        elevated?: boolean;
+      } = {};
       runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
         const { tools, close } = await openEventToolHost(params, "completion admission", {
           includeShellTools: true,
@@ -367,6 +405,7 @@ it.for(rows)(
         const exec = tools.find((tool) => tool.name === "exec");
         seen.offered = Boolean(exec);
         seen.senderIsOwner = params.senderIsOwner;
+        seen.elevated = params.bashElevated?.allowed;
         if (row.after) {
           revoke();
         }
@@ -397,7 +436,8 @@ it.for(rows)(
       expect({ ...seen, ran }).toEqual({
         offered: row.outcome !== "absent",
         outcome: row.outcome,
-        senderIsOwner: row.commandOwner === true,
+        senderIsOwner: row.commandOwner === true || row.operatorOwner === true,
+        elevated: false,
         ran: row.outcome === "ran",
       });
     });

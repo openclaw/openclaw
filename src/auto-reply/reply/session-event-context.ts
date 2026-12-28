@@ -35,7 +35,7 @@ import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, isInternalMessageChannel } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { transferRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
@@ -51,6 +51,7 @@ import {
   readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
+  type CommandOwnerRequester,
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
@@ -393,6 +394,7 @@ export function buildSessionEventContext(params: {
           senderId: scheduled.requester.requester.senderId,
         }
       : undefined;
+  const commandOwner = readSessionEventTargetCommandOwner(target);
   if (operatorAuthority?.grant.owner) {
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
@@ -420,40 +422,41 @@ export function buildSessionEventContext(params: {
         },
       },
     });
-  } else {
-    const commandOwner = readSessionEventTargetCommandOwner(target);
-    if (commandOwner) {
-      const { authority, requester } = commandOwner;
-      const channelPrincipal = {
-        channelId: requester.channel,
-        accountId: normalizeAccountId(requester.accountId),
-        senderId: requester.senderId,
-      };
-      bindCommandOwnerAuthority(ctx, {
+  } else if (commandOwner) {
+    const { authority, requester } = commandOwner;
+    const channelPrincipal = {
+      channelId: requester.channel,
+      accountId: normalizeAccountId(requester.accountId),
+      senderId: requester.senderId,
+    };
+    bindCommandOwnerAuthority(ctx, {
+      channelPrincipal,
+      recoveryReference: authority.recoveryReference,
+      isCurrent: () => {
+        params.assertCurrent();
+        return true;
+      },
+      successor: {
         channelPrincipal,
         recoveryReference: authority.recoveryReference,
         isCurrent: () => {
           params.assertCurrent();
           return true;
         },
-        successor: {
-          channelPrincipal,
-          recoveryReference: authority.recoveryReference,
-          isCurrent: () => {
-            params.assertCurrent();
-            return true;
-          },
-        },
-      });
-      // Owner authority goes wherever the turn goes, so the owner's own sender entry goes with it.
-      // Outside their conversation only the raw ID and number identify them, not a mutable name.
-      if (
-        deliveryContext?.channel === requester.channel &&
-        normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
-      ) {
-        ctx.SenderId = requester.senderId;
-        ctx.SenderE164 = requester.senderE164;
-      }
+      },
+    });
+  }
+  // Whichever grant was bound above, the requester's own rules still limit the tools. An operator
+  // owner's turn on an internal channel has no channel rules, so it stays without a sender.
+  if (!operatorAuthority?.grant.owner || !isInternalMessageChannel(deliveryContext?.channel)) {
+    const onRequesterAccount = (requester: CommandOwnerRequester) =>
+      deliveryContext?.channel === requester.channel &&
+      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId);
+    // Owner authority goes wherever the turn goes, so the owner's own sender entry goes with it.
+    // Outside their conversation only the raw ID and number identify them, not a mutable name.
+    if (commandOwner && onRequesterAccount(commandOwner.requester)) {
+      ctx.SenderId = commandOwner.requester.senderId;
+      ctx.SenderE164 = commandOwner.requester.senderE164;
     }
     // Restore the requester only on their own account, where the raw ID names them, and only in the
     // conversation they spoke in: a shared session's stored route can name another chat. Elsewhere
@@ -461,8 +464,7 @@ export function buildSessionEventContext(params: {
     const requester = readSessionEventTargetRetainedRequester(target);
     if (
       requester &&
-      deliveryContext?.channel === requester.channel &&
-      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
+      onRequesterAccount(requester) &&
       channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
     ) {
       // The type is unset when the session's stored route differs, for example by a Slack thread.
