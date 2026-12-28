@@ -315,7 +315,10 @@
       max-width: none;
     }
   }
+}
 
+.shell--mobile-nav[data-update-strip],
+openclaw-toast-host[data-mobile-update] {
   .app-toast--update > .app-toast__dismiss {
     opacity: 1;
     scale: 1;

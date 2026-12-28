@@ -215,6 +215,10 @@ class ToastOwner {
       this.host.style.removeProperty("--app-toast-shell-top");
     }
     this.host.popover = "manual";
+    this.host.toggleAttribute(
+      "data-mobile-update",
+      inModal && Boolean(this.updateShell?.classList.contains("shell--mobile-nav")),
+    );
     this.host.dataset.toastPlacement = this.homeLayer?.matches(".shell") ? "shell" : "overlay";
     this.syncPresentation();
     this.focused.clear();
