@@ -97,7 +97,7 @@ function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   const config = api.runtime.config.current() as OpenClawConfig;
   const configuredAgentIds = listAgentIds(config);
   if (!configuredAgentIds.includes(agentId)) {
-    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${agentId}".`);
+    throw new InvalidSessionBackfillRequestError("Agent not found. Use a configured agent ID");
   }
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
@@ -142,7 +142,11 @@ function gatewayResult(
 
 function respondInvalid(respond: GatewayRequestHandlerOptions["respond"], error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+  respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, message, { details: { mutationAccepted: false } }),
+  );
 }
 
 export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): void {
