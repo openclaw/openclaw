@@ -245,6 +245,7 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(await times(late, { end: 2.025 })).toEqual([]);
     expect(await times(whole, { end: 1 })).toEqual([0]);
     expect(await times(whole, { end: 1.000001 })).toEqual([0, 1]);
+    expect(await times(whole, { start: 0.5, end: 1.000001, fps: 2 })).toEqual([0.5, 1]);
     // A picture less than 1 ms before the start is outside.
     expect(await times(late, { start: 2.0254, end: 2.5, fps: 4 })).toEqual([2.05, 2.275]);
     // The last sample period may be shorter than the others.

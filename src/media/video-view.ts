@@ -145,17 +145,7 @@ export async function readVideoPage(
       signal.throwIfAborted();
       return await run(
         resolveFfmpegBin(),
-        [
-          ...input,
-          "-nostdin",
-          "-threads",
-          "1",
-          ...seek,
-          "-t",
-          String(end - start),
-          ...output,
-          "pipe:1",
-        ],
+        [...input, "-nostdin", "-threads", "1", ...seek, ...output, "pipe:1"],
         { encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
       ).catch(
         explain(
@@ -228,6 +218,8 @@ export async function readVideoPage(
           await decode(
             ["-i", file, "-ss", String(start)],
             [
+              "-t",
+              String(end - start),
               "-map",
               "0:a:0",
               "-af",
