@@ -574,9 +574,13 @@ describe("requester conversation policy admission", () => {
     ]);
   });
 
-  it.each(["*", "group:plugins", "work*"])(
-    "keeps an optional tool the channel's entry names when the server allows %s",
-    (allow) => {
+  it.each([
+    ["*", ["workboard"]],
+    ["group:plugins", ["workboard"]],
+    ["work*", []],
+  ])(
+    "combines an optional tool the channel's entry names with a server that allows %s",
+    (allow, expected) => {
       const plugin = {
         ...createChannelTestPluginBase({ id: "discord" }),
         groups: {
@@ -600,7 +604,7 @@ describe("requester conversation policy admission", () => {
           senderNamesAtStart: {},
         },
       });
-      expect(policy.explicitToolAllowlist).toEqual(["workboard"]);
+      expect(policy.explicitToolAllowlist).toEqual(expected);
     },
   );
 

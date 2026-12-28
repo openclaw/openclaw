@@ -5,7 +5,6 @@ import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/l
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import {
@@ -343,17 +342,16 @@ function intersectToolPolicies(
   };
 }
 
+/** Keeps an entry that every list names, or that the others cover by allowing every plugin tool. */
 function intersectToolOptIns(lists: string[][]): string[] {
-  return lists.reduce((left, right) => {
-    const inLeft = createPluginToolAllowlist(left);
-    const inRight = createPluginToolAllowlist(right);
-    return [
-      ...new Set([
-        ...left.filter((entry) => inRight.allowsTool(entry, entry)),
-        ...right.filter((entry) => inLeft.allowsTool(entry, entry)),
-      ]),
-    ];
-  });
+  const covers = (list: string[], entry: string) =>
+    list.includes(entry) || list.includes("*") || list.includes("group:plugins");
+  return lists.reduce((left, right) => [
+    ...new Set([
+      ...left.filter((entry) => covers(right, entry)),
+      ...right.filter((entry) => covers(left, entry)),
+    ]),
+  ]);
 }
 
 export function resolveRequesterConversationToolPolicy(
