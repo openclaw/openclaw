@@ -206,7 +206,6 @@ export class FeishuStreamingSession {
     action: string,
     method: "POST" | "PUT" | "PATCH",
     payload: Record<string, unknown>,
-    initialToken?: TenantToken,
   ): Promise<CardKitResponse> {
     const auditContext = `feishu.streaming-card.${operation}`;
     const body = JSON.stringify(payload);
@@ -253,7 +252,7 @@ export class FeishuStreamingSession {
       }
     };
     assertCurrent();
-    const token = initialToken ?? (await this.getToken());
+    const token = await this.getToken();
     let data = await request(token);
     if (data.code === INVALID_TENANT_TOKEN) {
       assertCurrent();
@@ -339,10 +338,9 @@ export class FeishuStreamingSession {
     operation: string,
     action: string,
     body: (sequence: number) => Record<string, unknown>,
-    token?: TenantToken,
   ): Promise<void> {
     const state = this.state!;
-    const put = (initialToken?: TenantToken) => {
+    const put = () => {
       state.sequence += 1;
       return this.requestCardKit(
         `/${state.cardId}/elements/${element}`,
@@ -350,11 +348,10 @@ export class FeishuStreamingSession {
         action,
         "PUT",
         body(state.sequence),
-        initialToken,
       );
     };
     try {
-      await put(token);
+      await put();
     } catch (error) {
       if (!STREAMING_CLOSED_ERROR.test(String(error))) {
         throw error;
@@ -477,18 +474,11 @@ export class FeishuStreamingSession {
     if (!this.state || !this.state.hasNote) {
       return;
     }
-    const token = await this.getToken();
-    await this.putElement(
-      "note/content",
-      "note-update",
-      "Update card note",
-      (sequence) => ({
-        content: `<font color='grey'>${note}</font>`,
-        sequence,
-        uuid: `n_${this.state!.cardId}_${sequence}`,
-      }),
-      token,
-    ).catch((e: unknown) => this.log?.(`Note update failed: ${String(e)}`));
+    await this.putElement("note/content", "note-update", "Update card note", (sequence) => ({
+      content: `<font color='grey'>${note}</font>`,
+      sequence,
+      uuid: `n_${this.state!.cardId}_${sequence}`,
+    })).catch((e: unknown) => this.log?.(`Note update failed: ${String(e)}`));
   }
 
   async closeWithResult(

@@ -637,6 +637,39 @@ describe("FeishuStreamingSession", () => {
     );
   });
 
+  it("retains the visible reply and closes the card when refresh and note token lookup fail", async () => {
+    let exchanges = 0;
+    const writes: string[] = [];
+    const deps = await createStreamingFetch(({ url, res }) => {
+      if (url.pathname.includes("/auth/")) {
+        exchanges++;
+        if (exchanges === 2 || exchanges === 3) {
+          writeJson(res, { code: 1, msg: "temporarily unavailable" });
+        } else {
+          writeJson(res, { code: 0, tenant_access_token: "card-fixture", expire: 7200 });
+        }
+        return;
+      }
+      writes.push(url.pathname);
+      writeJson(res, { code: url.pathname.endsWith("/settings") ? 0 : 99991663 });
+    });
+    const session = createActiveSession(deps, {
+      cardId: "card_note_refresh",
+      text: "visible answer",
+      hasNote: true,
+    });
+    await expect(session.closeWithResult("replacement", { note: "final" })).rejects.toMatchObject(
+      partialDelivery("visible answer", {
+        messageIds: ["om_note_refresh"],
+        finalTextAccepted: false,
+      }),
+    );
+    expect(writes).toEqual([
+      "/open-apis/cardkit/v1/cards/card_note_refresh/elements/content",
+      "/open-apis/cardkit/v1/cards/card_note_refresh/settings",
+    ]);
+  });
+
   it("logs CardKit body errors for note updates and streaming close settings", async () => {
     const { session, noteBodies, settingsBodies, log } = mockActiveSession(
       {
