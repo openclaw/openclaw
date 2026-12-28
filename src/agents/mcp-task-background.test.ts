@@ -15,6 +15,7 @@ import {
   captureExecRequestOwners,
   withExecRequestTurn,
 } from "../infra/exec-request-context.js";
+import * as mediaStore from "../media/store.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -246,6 +247,119 @@ it.each(["returned", "completed", "cancelled", "failed"])(
           /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u,
       };
       expect(output).toMatch(patterns[end]!);
+    });
+  },
+);
+
+it("keeps the start of the error beside a long final status", async () => {
+  await withOpenClawTestState({ label: "mcp-task-status" }, async () => {
+    const sessionKey = "agent:main:mcp-job";
+    const detail = "detail ".repeat(2_000);
+    const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
+    const passages = ["Storage is full.", "Second.", "Third.", "Fourth."].flatMap((reason) => [
+      { type: "text" as const, text: `${reason} ${detail}` },
+      image,
+    ]);
+    await followMcpTask(
+      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      createFollowedMcpTask({
+        handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+        get: async () => ({
+          taskId: "job",
+          status: "completed",
+          statusMessage: `Export stopped. ${detail}`,
+          result: { isError: true, content: passages },
+        }),
+        cancel: vi.fn(),
+        retired: new AbortController().signal,
+      }) as Parameters<typeof followMcpTask>[1],
+      {
+        serverName: "research",
+        toolName: "report",
+        label: "report",
+        waits: false,
+        acquireLease: () => () => {},
+      },
+    );
+    const job = expectDefined(listRunningSessions()[0], "background job");
+    await waitForExecSession(job);
+    const output = getFinishedSession(job.id)?.aggregated ?? "";
+    const text = output.replace(/^Image: .*$/gmu, "");
+
+    expect(output).toMatch(/^Export stopped\. /u);
+    expect(output).toContain("\nStorage is full. ");
+    expect(output.match(/^Image: /gmu)).toHaveLength(4);
+    expect(text.length).toBeLessThanOrEqual(2_020);
+  });
+});
+
+it.each([68, 200])(
+  "keeps the error reason in the notice beside %s-character images",
+  async (length) => {
+    await withOpenClawTestState({ label: "mcp-task-notice" }, async () => {
+      const sessionKey = "agent:main:mcp-job";
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        { sessionId: "mcp-job", updatedAt: Date.now() },
+      );
+      const settled = { status: "completed", executionStarted: true, delivered: true } as const;
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        id: "turn",
+        cancel: vi.fn(() => true),
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve(settled),
+      });
+      const request = { runId: "run", sessionId: "mcp-job", sessionKey, agentId: "main" };
+      const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
+        captureExecRequestOwners(request),
+      );
+      const imagePath = `/state/media/inbound/${"a".repeat(length)}.png`;
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue({
+        id: "image",
+        path: imagePath,
+        size: 1,
+        contentType: "image/png",
+      });
+      const detail = "detail ".repeat(2_000);
+      const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
+      await followMcpTask(
+        { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
+        createFollowedMcpTask({
+          handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+          get: async () => ({
+            taskId: "job",
+            status: "completed",
+            statusMessage: `Export stopped. ${detail}`,
+            result: {
+              isError: true,
+              content: [
+                { type: "text", text: `Storage is full. ${detail}` },
+                ...Array.from({ length: 8 }, () => image),
+              ],
+            },
+          }),
+          cancel: vi.fn(),
+          retired: new AbortController().signal,
+        }) as Parameters<typeof followMcpTask>[1],
+        {
+          serverName: "research",
+          toolName: "report",
+          label: "report",
+          waits: false,
+          acquireLease: () => () => {},
+        },
+      );
+      const job = expectDefined(listRunningSessions()[0], "background job");
+      await waitForExecSession(job);
+      await expect.poll(() => enqueue.mock.calls.length, { timeout: 5_000 }).toBe(1);
+      const notice = JSON.stringify(enqueue.mock.calls[0]);
+      const log = getFinishedSession(job.id)?.aggregated ?? "";
+
+      expect(log).toContain("Storage is full.");
+      expect(notice).toContain("Export stopped.");
+      expect(notice).toContain("Storage is full.");
+      expect(notice.split(imagePath)).toHaveLength(9);
     });
   },
 );
