@@ -8,6 +8,7 @@ describe("operation timeout catalog", () => {
       "src/gateway/live-agent-probes.ts",
       "src/gateway/gateway-cli-backend.live-probe-helpers.ts",
       "src/gateway/server-methods/cron-add.ts",
+      "src/gateway/server-methods/session-discussion.ts",
       "scripts/lib/live-docker-auth.sh",
       "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts",
     ];
@@ -35,8 +36,8 @@ describe("operation timeout catalog", () => {
     expect(operations).toEqual([
       ["OPENCLAW_LIVE_RECONNECT_TIMEOUT", 12],
       ["OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS", "set by caller or enclosing policy"],
-      ["gateway.cron-add-naming", "runtime-dependent"],
-      ["session-title", 5000],
+      ["gateway.cron-add-naming", 5000],
+      ["gateway.discussion-title-wait", 10_000],
     ]);
   });
 

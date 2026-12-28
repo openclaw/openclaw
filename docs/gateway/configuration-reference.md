@@ -123,7 +123,14 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 | ---------- | -------------------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Related operations can inherit it. |
 
-When the Dashboard creates an unnamed automation, it also uses `session-title` for optional naming. The example above raises that wait from 5 to 45 seconds. To keep it at 5 seconds, set `"gateway.cron-add-naming": 5000` alongside `"session-title": 45000` in `timeouts`.
+Two Dashboard requests have independent naming budgets in `timeouts`. Changing `session-title` does not extend either wait.
+
+| Operation key                   | Default  | When the wait ends                                                                              |
+| ------------------------------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `gateway.cron-add-naming`       | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.      |
+| `gateway.discussion-title-wait` | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later. |
+
+Keep these waits well below 60 seconds when using the Dashboard. A visible browser reconnects if the request receives no first reply within 60 seconds; raising either budget does not extend that limit.
 
 Find the key and its default in the [operation timeout catalog (JSON)](https://github.com/openclaw/openclaw/blob/main/docs/reference/operation-timeouts.json). Search by key or by the affected component. Each entry identifies the setting, its unit, and where the default comes from. Some defaults depend on the caller rather than a fixed duration.
 

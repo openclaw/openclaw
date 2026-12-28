@@ -1,6 +1,7 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { isCrustaceanSlug } from "../../agents/session-slug.js";
 import {
   appendReplyMediaFailures,
   setReplyPayloadMetadata,
@@ -524,6 +525,58 @@ it("uses the start of a streamed answer when there is no final delivery", async 
     );
     await finish();
   });
+});
+
+it.each([
+  ["ios-topic", "model response", 999],
+  ["ios-topic", "model failure", 1_000],
+  ["node-device", "model response", 1_250],
+  ["node-device", "store read", 1_000],
+] as const)("names a scheduled %s chat with a %s at %i ms", async (target, stage, elapsed) => {
+  await withTitle(
+    {
+      sessionKey: `agent:main:${target}`,
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, start, fail, finish }) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const patch = sessionAccessor.patchSessionEntryCore;
+      using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+      write.mockImplementation((...args) => {
+        if (stage === "store read") {
+          vi.advanceTimersByTime(1);
+        }
+        return patch(...args);
+      });
+      try {
+        await start("Plan the next release", Promise.resolve());
+        vi.advanceTimersByTime(stage === "store read" ? elapsed - 1 : elapsed);
+        if (stage === "model failure") {
+          await fail();
+        } else {
+          await finish("Release planning");
+        }
+        const entry = loadSessionEntry(scope);
+        if (elapsed < 1_000) {
+          expect(entry?.displayName).toBe("Release planning");
+        } else {
+          expect(isCrustaceanSlug(entry?.displayName ?? "")).toBe(true);
+        }
+        expect(entry?.titleFallbackReady).toBeUndefined();
+        expect(entry?.updatedAt).toBe(1);
+        expect(generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ timeoutMs: 1_000, deadline: 1_000 }),
+        );
+        expect(write).toHaveBeenCalledOnce();
+        expect(sessionTitleRequests.get(scope)).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 it("still infers a native title from the opening after a failed turn", async () => {

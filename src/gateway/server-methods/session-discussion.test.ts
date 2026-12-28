@@ -162,39 +162,51 @@ describe("session discussion gateway methods", () => {
   });
 
   it.each([
-    [undefined, 10_000],
-    [500, 5_500],
-    [60_000, 65_000],
+    ["defaults", {}, 10_000],
+    ["90s session title", { "session-title": 90_000 }, 10_000],
+    [
+      "short discussion override",
+      { "session-title": 90_000, "gateway.discussion-title-wait": 500 },
+      500,
+    ],
+    ["long discussion override", { "gateway.discussion-title-wait": 65_000 }, 65_000],
   ] as const)(
-    "opens the discussion after the %s title budget and grace",
-    async (configured, waitMs) => {
+    "opens at the optional wait cutoff and publishes the later title: %s",
+    async (_case, timeouts, waitMs) => {
       vi.useFakeTimers();
       mockSession("session-timeout");
-      const generation = createDeferredCore<boolean>();
-      const generationStarted = createDeferredCore();
-      mocks.generateTitle.mockImplementation(() => {
-        generationStarted.resolve();
-        return generation.promise;
+      const started = createDeferredCore();
+      mocks.generateTitle.mockImplementation(async ({ onTitleStateChanged }) => {
+        started.resolve();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 75_000);
+        });
+        onTitleStateChanged?.();
+        return true;
       });
       const registered = provider();
-      const responsePromise = invoke(
-        "session.discussion.open",
-        { sessionKey },
-        {
-          timeouts: configured ? { "session-title": configured } : undefined,
-        },
-      );
-      await generationStarted.promise;
+      const reply = vi.fn();
+      const request = invoke("session.discussion.open", { sessionKey }, { timeouts }).then(reply);
+      await started.promise;
       await vi.advanceTimersByTimeAsync(waitMs - 1);
       expect(registered.open).not.toHaveBeenCalled();
+      expect(reply).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
-
-      await expect(responsePromise).resolves.toMatchObject({
-        ok: true,
-        payload: { state: "available" },
-      });
+      expect(reply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ok: true,
+          payload: { state: "available" },
+        }),
+      );
+      await request;
+      expect(mocks.emitSessionTitleChanged).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(75_000 - waitMs);
+      expect(mocks.emitSessionTitleChanged).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ sessionKey, sessionId: "session-timeout" }),
+      );
       expect(registered.open).toHaveBeenCalledOnce();
-      generation.resolve(false);
+      expect(mocks.generateTitle).toHaveBeenCalledOnce();
     },
   );
 

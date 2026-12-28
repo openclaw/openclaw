@@ -574,14 +574,18 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
 
   const sessionKind = autoTitleSessionKind(sessionKey);
   const dashboard = sessionKind === "dashboard";
+  const native = sessionKind === "native";
   const deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
   const sourceAcquisition = () =>
     deadline === undefined
       ? undefined
       : { waitMs: Math.max(0, Math.ceil(remainingMonotonicMs(deadline))) };
-  const persistTitle = async (entry: SessionEntry, title: string | null, signal?: AbortSignal) => {
-    const displayName = title ?? (sessionKind === "native" ? createCrustaceanSlug() : null);
-    if (!displayName && entry.titleFallbackReady) {
+  const persistTitle = async (
+    entry: SessionEntry,
+    modelTitle: string | null,
+    signal = native ? getAsyncWorkSignal() : undefined,
+  ) => {
+    if (!modelTitle && !native && entry.titleFallbackReady) {
       return false;
     }
     const titleExpired = () => deadline !== undefined && remainingMonotonicMs(deadline) <= 0;
@@ -597,7 +601,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       if (assertSourceCurrent) {
         assertCommitAllowed?.();
       }
-      if (displayName && !dashboard && titleExpired()) {
+      if (modelTitle && !sessionKind && titleExpired()) {
         return false;
       }
       let persisted: "title" | "fallback" | false = false;
@@ -607,11 +611,13 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           if (!isSameSessionOccurrence(current, entry) || hasExplicitSessionName(current)) {
             return null;
           }
-          if (displayName && !titleExpired()) {
+          const timelyTitle = modelTitle && !titleExpired() ? modelTitle : null;
+          const displayName = timelyTitle ?? (native ? createCrustaceanSlug() : null);
+          if (displayName) {
             persisted = "title";
             return { displayName };
           }
-          if ((displayName && !dashboard) || current.titleFallbackReady) {
+          if ((modelTitle && !dashboard) || current.titleFallbackReady) {
             return null;
           }
           persisted = "fallback";

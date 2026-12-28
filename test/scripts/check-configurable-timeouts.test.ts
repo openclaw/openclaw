@@ -130,6 +130,59 @@ it.each([
   },
 );
 
+it("checks registered deadline consumers even without a timeout keyword", async () => {
+  const { root, write, git } = timeoutFixture();
+  const existing = [
+    'import { settlesWithin as wait } from "./shared/settle-within.js";',
+    "export const drain = (pending) => wait(pending, 4000);",
+  ].join("\n");
+  write("src/drain.js", existing);
+  git("add", ".");
+  git("commit", "-m", "base");
+
+  write("src/drain.js", existing + "\nexport const signal = AbortSignal.timeout(250);");
+  write(
+    "src/watch.ts",
+    [
+      'import { settlesWithin } from "./shared/settle-within.js";',
+      "export const watch = (pending: Promise<void>) => settlesWithin(pending, 5000);",
+      "export const configurable = (pending: Promise<void>, ms: number) => settlesWithin(pending, ms);",
+    ].join("\n"),
+  );
+  write(
+    "src/metrics.js",
+    [
+      'import { settlesWithin } from "./samples.js";',
+      "settlesWithin(sample, 6000);",
+      'console.log("settlesWithin(sample, 7000)");',
+    ].join("\n"),
+  );
+  write("apps/android/Metrics.kt", "fun record() = sample(timeMillis = 750)");
+  write(
+    "apps/android/Fetch.kt",
+    [
+      "import kotlinx.coroutines.withTimeout as within",
+      "suspend fun fetch() = within(timeMillis = 850) { load() }",
+    ].join("\n"),
+  );
+
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  expect
+    .soft(findings)
+    .toEqual([
+      "src/drain.js:3 fixed AbortSignal.timeout: 250",
+      "apps/android/Fetch.kt:2 fixed timeMillis = 850",
+      "src/watch.ts:2 fixed settlesWithin: 5000",
+    ]);
+  expect(advisories).toEqual([
+    "apps/android/Metrics.kt:1 fixed timeMillis = 750",
+    "src/metrics.js:2 fixed settlesWithin: 6000",
+  ]);
+});
+
 it("only blocks native timeout operands in code, not examples beside them", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");

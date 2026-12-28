@@ -957,27 +957,76 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it.each([
-    { sessionId: "session-2" },
-    { lifecycleRevision: "newer" },
-    { label: "My custom name" },
-    { displayName: "Newer generated name" },
-  ])("leaves an ineligible row unchanged when delivery is late: %o", async (changes) => {
-    vi.useFakeTimers();
-    const row = { ...baseEntry, ...changes };
-    mockSessionUpdate(async () => {
-      await vi.advanceTimersByTimeAsync(1_250);
-      return row;
-    });
-    await expect(
-      maybeGenerateDashboardSessionTitle({
-        ...titleParams(),
-        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
-      }),
-    ).resolves.toBe(false);
-    expectCalls(1, mocks.generate, mocks.patch);
-    expect(mocks.load()).toEqual(row);
-  });
+  it.each(
+    ["dashboard:chat-1", "ios-topic"].flatMap((target) =>
+      [
+        { sessionId: "session-2" },
+        { lifecycleRevision: "newer" },
+        { label: "My custom name" },
+        { displayName: "briny-lobster" },
+      ].map((changes) => ({ target, changes })),
+    ),
+  )(
+    "leaves an ineligible $target row unchanged when delivery is late: $changes",
+    async ({ target, changes }) => {
+      vi.useFakeTimers();
+      const row = { ...baseEntry, ...changes };
+      mockSessionUpdate(async () => {
+        await vi.advanceTimersByTimeAsync(1_250);
+        return row;
+      });
+      await expect(
+        maybeGenerateDashboardSessionTitle({
+          ...titleParams(),
+          sessionKey: `agent:main:${target}`,
+          cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        }),
+      ).resolves.toBe(false);
+      expectCalls(1, mocks.generate, mocks.patch);
+      expect(mocks.load()).toEqual(row);
+    },
+  );
+
+  it.each(["owner closed", "grant revoked"] as const)(
+    "does not commit an expired native fallback after %s",
+    async (reason) => {
+      vi.useFakeTimers();
+      const owner = new AsyncWorkScope();
+      const refusal = new Error(reason);
+      let granted = true;
+      mocks.generate.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(1_000);
+        return null;
+      });
+      mockSessionUpdate(baseEntry, async () => {
+        if (reason === "owner closed") {
+          owner.beginClose(refusal);
+        } else {
+          granted = false;
+        }
+      });
+      try {
+        await expect(
+          owner.run(() =>
+            maybeGenerateDashboardSessionTitle({
+              ...titleParams(),
+              sessionKey: "agent:main:node-device",
+              cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+              commitGuard: () => {
+                if (!granted) {
+                  throw refusal;
+                }
+              },
+            }),
+          ),
+        ).rejects.toBe(refusal);
+        expect(mocks.load()).toEqual(baseEntry);
+        expectCalls(1, mocks.generate, mocks.patch);
+      } finally {
+        await owner.drain();
+      }
+    },
+  );
 
   it.each([
     ["generated", undefined, 30_000],

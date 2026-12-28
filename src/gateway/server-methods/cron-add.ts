@@ -53,8 +53,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
-
 export const cronAddHandler: GatewayRequestHandler = async (request) => {
   const {
     params: rawParams,
@@ -239,11 +237,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   ) {
     const operatorAuthority = creatorAuthority;
     const timeout = new AbortController();
-    const timeoutMs = resolveTimeoutMs(
-      "gateway.cron-add-naming",
-      resolveTimeoutMs("session-title", CRON_ADD_NAMING_TIMEOUT_MS, cfg),
-      cfg,
-    );
+    const timeoutMs = resolveTimeoutMs("gateway.cron-add-naming", 5_000, cfg);
     const deadline = monotonicDeadlineAfter(timeoutMs);
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
     const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;

@@ -40,6 +40,12 @@ const directDeadlineNames = new Map(
   ]),
 );
 
+const deadlineKeyword = /timeout|--max-time/iu;
+const otherDirectDeadlineNames = [...directDeadlineNames.keys()].filter(
+  (name) => !deadlineKeyword.test(name),
+);
+const kotlinDeadlineArgument = "timeMillis";
+
 const nodeRequest = /^https?\.(?:request|get)$/u;
 function isNodeRequest(node: ts.CallExpression | ts.NewExpression, api: string) {
   return ts.isNewExpression(node) ? api === "http.ClientRequest" : nodeRequest.test(api);
@@ -467,7 +473,7 @@ function nativeArgumentField(text: string, language: string) {
           ) &&
           "timeout"
         : language === "kotlin"
-          ? /^kotlinx\.coroutines\.withTimeout(?:OrNull)?$/u.test(path) && "timeMillis"
+          ? /^kotlinx\.coroutines\.withTimeout(?:OrNull)?$/u.test(path) && kotlinDeadlineArgument
           : /^(?:Foundation\.)?URLRequest$/u.test(path) && "timeoutInterval";
     return supported && unshadowed(root) ? supported : undefined;
   };
@@ -3223,10 +3229,16 @@ export async function findNewFixedTimeouts(
   let playwrightDeclarations: string | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
   async function scan(file: string, source: string): Promise<TimeoutHit[]> {
-    if (!/timeout|--max-time/iu.test(source)) {
+    const js = jsSource.test(file);
+    if (
+      !deadlineKeyword.test(source) &&
+      !(js
+        ? otherDirectDeadlineNames.some((name) => source.includes(name))
+        : file.endsWith(".kt") && source.includes(kotlinDeadlineArgument))
+    ) {
       return [];
     }
-    if (!jsSource.test(file)) {
+    if (!js) {
       const shell =
         file.endsWith(".sh") || file === "Dockerfile"
           ? (bash ??= await shellScanner(resources))
