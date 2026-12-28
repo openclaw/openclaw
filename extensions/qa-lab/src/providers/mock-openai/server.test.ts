@@ -1352,6 +1352,17 @@ describe("qa mock openai server", () => {
         arguments: JSON.stringify(native ? { cell_id: "other" } : { runId: "other" }),
       };
       expect(await openAiReply(server, [wrongTarget, resumed], options("waiting"))).toBe("");
+      const stillPending = toolResult(callIdOf(wait, "wait"), pending.output);
+      const chain = [...running, wait, stillPending];
+      const second = findToolCall(await respondOpenAi(server, chain, options("waiting")), "wait");
+      const done = toolResult(callIdOf(second, "wait"), result.output);
+      for (const invalid of [wrongTarget, otherWait]) {
+        const replay = [...running, invalid, stillPending, second, done];
+        expect(await openAiReply(server, replay, options("waiting"))).toBe("");
+        expect(await openAiReply(server, [invalid, done], options("waiting"))).toBe("");
+      }
+      expect(await openAiReply(server, [...chain, second, done], options("waiting"))).toBe(marker);
+      expect(await openAiReply(server, [done], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [...running, wait, resumed], options("resumed"))).toBe(
         marker,

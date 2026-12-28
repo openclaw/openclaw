@@ -56,19 +56,20 @@ export function createMockOpenAiRequestLog() {
     },
     findToolPlan(sessionId: string | undefined, callId: string, task?: MockScenarioState["task"]) {
       const matches = (plan: MockToolPlan) => matchesCall(plan, callId);
-      const wait = task?.waits.findLast(matches);
-      if (wait) {
-        return { ...wait.root, matchedWait: wait };
-      }
-      if (task?.write && matches(task.write)) {
-        return task.write;
-      }
-      const pendingYield = task?.yields.findLast(matches);
-      if (pendingYield) {
-        return pendingYield;
+      if (task) {
+        const matchedWait = task.waits.findLast(matches);
+        const root =
+          matchedWait?.root ??
+          (task.write && matches(task.write) ? task.write : task.yields.findLast(matches));
+        if (root) {
+          // The result identifies one wait. The transcript may echo any earlier wait for
+          // the same operation, including when another session rotated the debug log.
+          const waits = task.waits.filter((wait) => wait.root === root);
+          return { ...root, matchedWait, waits };
+        }
       }
       let pendingCallId = callId;
-      let matchedWait: MockToolPlan | undefined;
+      const waits: MockToolPlan[] = [];
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
         const request = plans[index];
@@ -76,10 +77,10 @@ export function createMockOpenAiRequestLog() {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
-          return matchedWait ? { ...request, matchedWait } : request;
+          return waits.length ? { ...request, matchedWait: waits[0], waits } : request;
         }
-        // Follow the chain to its original tool, keeping the particular wait being answered.
-        matchedWait ??= request;
+        // Walk backward to the original tool. The first wait is the one being answered.
+        waits.push(request);
         pendingCallId = request.toolOutputCallId;
       }
       return undefined;

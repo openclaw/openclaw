@@ -366,6 +366,7 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
 ) {
+  const waits = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   return input.some((call) => {
     if (
       (call.type !== "function_call" && call.type !== "custom_tool_call") ||
@@ -373,8 +374,8 @@ function conflictsWithToolPlan(
     ) {
       return false;
     }
-    const expected = call.call_id === plan.plannedToolCallId ? plan : plan.matchedWait;
-    if (!expected || call.call_id !== expected.plannedToolCallId) {
+    const expected = call.call_id === plan.plannedToolCallId ? plan : waits.get(call.call_id);
+    if (!expected) {
       return false;
     }
     if (expected.plannedToolItemId && call.id && call.id !== expected.plannedToolItemId) {

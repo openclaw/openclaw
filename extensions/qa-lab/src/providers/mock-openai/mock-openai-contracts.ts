@@ -195,7 +195,7 @@ export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
 
 export type FindMockToolPlan = (
   callId: string,
-) => (MockToolPlan & { matchedWait?: MockToolPlan }) | undefined;
+) => (MockToolPlan & { matchedWait?: MockToolPlan; waits?: readonly MockToolPlan[] }) | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
