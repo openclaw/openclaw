@@ -12,7 +12,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { resolveTurnAudio } from "../../../media-understanding/turn-audio.js";
+import { resolveApprovedTurnAudio } from "../../../media-understanding/turn-audio.js";
 import type { MediaFact } from "../../../media/media-facts.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
@@ -28,7 +28,11 @@ import {
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
-import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
+import {
+  projectAudioUploads,
+  transcribeAudioUploads,
+  transcribeTurnClips,
+} from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
@@ -577,31 +581,29 @@ export async function prepareEmbeddedAttemptTransport(input: {
     const message = "Choose a model that accepts audio input to send this recording.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
-  const transcribe = (uploads: Parameters<typeof transcribeAudioUploads>[0]) =>
-    transcribeAudioUploads(uploads, {
-      userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-      config: attempt.config,
-      modelSelectionLocked: attempt.modelSelectionLocked,
-      agentId: input.sessionAgentId,
-      agentDir: input.agentDir,
-      workspaceDir: input.workspaceDir,
-      sessionKey: attempt.sessionKey,
-      messageProvider: attempt.messageProvider ?? attempt.messageChannel,
-      chatType: attempt.chatType,
-      provider: attempt.provider,
-      modelId: attempt.modelId,
-      api: attempt.model.api,
-      signal: input.abortSignal,
-      assertCurrent: assertRunCurrent,
-    });
-  const audioUploadTranscripts = audio ? await transcribe(audio) : undefined;
-  const transcribeTurnAudio = async (clips: readonly MediaFact[]) => {
-    const transcripts = await transcribe(
-      clips.map((fact) => ({ ...fact, url: fact.url ?? fact.path })),
-    );
-    return [...(transcripts?.values() ?? [])];
+  const uploadScope = {
+    userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
+    config: attempt.config,
+    modelSelectionLocked: attempt.modelSelectionLocked,
+    agentId: input.sessionAgentId,
+    agentDir: input.agentDir,
+    workspaceDir: input.workspaceDir,
+    sessionKey: attempt.sessionKey,
+    messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+    chatType: attempt.chatType,
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    api: attempt.model.api,
+    signal: input.abortSignal,
+    assertCurrent: assertRunCurrent,
   };
-  const textOnlyClips = supportsNativeAudio ? [] : (resolveTurnAudio(attempt)?.transcribe ?? []);
+  const audioUploadTranscripts = audio
+    ? await transcribeAudioUploads(audio, uploadScope)
+    : undefined;
+  const transcribeTurnAudio = (clips: readonly MediaFact[]) =>
+    transcribeTurnClips(clips, uploadScope);
+  const turnAudio = await resolveApprovedTurnAudio(attempt, input.sessionAgentId);
+  const textOnlyClips = supportsNativeAudio ? [] : (turnAudio?.transcribe ?? []);
   const textOnlyTranscripts = textOnlyClips.length ? await transcribeTurnAudio(textOnlyClips) : [];
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
@@ -638,7 +640,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        turnAudio: supportsNativeAudio ? resolveTurnAudio(attempt) : undefined,
+        turnAudio: supportsNativeAudio ? turnAudio : undefined,
         transcribeTurnAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),

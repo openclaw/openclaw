@@ -18,6 +18,7 @@ import {
   runWithTurnObjectCensus,
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { readOwedTurnAudio } from "../../media-understanding/turn-audio.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
@@ -38,7 +39,7 @@ import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
-import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
+import { withAudioUploadPrompt, withTurnAudioPrompt } from "../audio-upload-fallback.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { resolveProviderRefusal } from "../embedded-agent-runner/run/provider-refusal.js";
 import type {
@@ -557,10 +558,14 @@ export async function runAgentHarnessAttempt(
     !selection.builtIn && !internalParams.suppressNextUserMessagePersistence
       ? internalParams.userTurnTranscriptRecorder
       : undefined;
+  const owedTurnAudio = selection.builtIn
+    ? []
+    : readOwedTurnAudio(params.userTurnTranscriptRecorder);
   const awaitBaseline = internalParams.awaitSessionDiffBaseline;
   if (
     recorder ||
     audio ||
+    owedTurnAudio.length ||
     (awaitBaseline &&
       (!selection.builtIn ||
         WORKSPACE_EFFECT_HOOKS.some((hook) => hasGlobalHooks(hook)) ||
@@ -579,6 +584,15 @@ export async function runAgentHarnessAttempt(
     assertCurrent();
     if (audio) {
       internalParams = await withAudioUploadPrompt(internalParams, audio, {
+        ...params,
+        api: params.model.api,
+        signal: params.abortSignal,
+        assertCurrent,
+      });
+      assertCurrent();
+    }
+    if (owedTurnAudio.length) {
+      internalParams = await withTurnAudioPrompt(internalParams, {
         ...params,
         api: params.model.api,
         signal: params.abortSignal,

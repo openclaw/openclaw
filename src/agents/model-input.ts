@@ -256,6 +256,37 @@ export function recordingDestinationRevision(target: Parameters<typeof recording
   return recordingDestination(target).revision;
 }
 
+export async function captureConfiguredRecordingRevision(target: {
+  config: OpenClawConfig;
+  agentId: string;
+  agentDir: string;
+  provider: string;
+  model: string;
+  runtime: string;
+  profileId?: string;
+}) {
+  const { config, agentId, agentDir, provider, model, runtime, profileId } = target;
+  const { api, baseUrl } = configuredInput({ cfg: config, provider, modelId: model });
+  if (!api || !baseUrl) {
+    return undefined;
+  }
+  let authStore;
+  if (profileId) {
+    const { ensureAuthProfileStoreAsync } = await import("./auth-profiles/store-runtime.js");
+    authStore = await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false });
+  }
+  return recordingDestinationRevision({
+    agentId,
+    provider,
+    model,
+    runtime,
+    profileId,
+    auth: { authStore, cfg: config, agentDir },
+    api,
+    baseUrl,
+  });
+}
+
 export async function captureQueuedRecordingRevision(target: {
   config: OpenClawConfig;
   agentId: string;

@@ -1,5 +1,6 @@
 import type { RuntimeMsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readOwedTurnAudio } from "../media-understanding/turn-audio.js";
 import {
   asOrdinaryAudioUpload,
   attachRuntimePromptMediaFacts,
@@ -8,7 +9,10 @@ import {
   type MediaFact,
 } from "../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
-import { audioUploadText } from "./embedded-agent-runner/run/images.media-refs.js";
+import {
+  audioUploadText,
+  turnTranscriptText,
+} from "./embedded-agent-runner/run/images.media-refs.js";
 import type { AgentMessage } from "./runtime/index.js";
 
 const transcribedTurns = new WeakMap<
@@ -91,6 +95,26 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
     transcribedTurns.set(turn, { urls: uploads.map((file) => file.url), transcripts });
   }
   return transcripts;
+}
+
+export async function transcribeTurnClips(clips: readonly MediaFact[], scope: UploadContext) {
+  const transcripts = await transcribeAudioUploads(
+    clips.map((fact) => ({ ...fact, url: fact.url ?? fact.path })),
+    scope,
+  );
+  return [...(transcripts?.values() ?? [])];
+}
+
+export async function withTurnAudioPrompt<T extends { prompt: string }>(
+  turn: T,
+  scope: UploadContext,
+): Promise<T> {
+  const clips = readOwedTurnAudio(scope.userTurnTranscriptRecorder);
+  if (!clips.length) {
+    return turn;
+  }
+  const words = await transcribeTurnClips(clips, scope);
+  return { ...turn, prompt: [turn.prompt, ...words.map(turnTranscriptText)].join("\n") };
 }
 
 export function projectAudioUploads(

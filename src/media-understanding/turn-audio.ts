@@ -1,5 +1,10 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { resolveConfiguredOggMode } from "../agents/model-input.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
+import {
+  captureConfiguredRecordingRevision,
+  recordingMatchesAttempt,
+  resolveConfiguredOggMode,
+} from "../agents/model-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
@@ -19,6 +24,7 @@ type TurnAudioGrant = TurnAudio & {
   ctx: MsgContext;
   provider: string;
   model: string;
+  destination: Promise<string | undefined>;
   /** The first account that may receive the recordings. */
   account?: { authProfileId: string | undefined };
 };
@@ -88,9 +94,17 @@ export function deferTurnTranscription(
 /** Binds this turn's recordings to the reply model that the turn starts with. */
 export function grantTurnAudio(
   recorder: UserTurnTranscriptRecorder,
-  params: { cfg: OpenClawConfig; ctx: MsgContext; provider: string; model: string },
+  params: {
+    cfg: OpenClawConfig;
+    ctx: MsgContext;
+    agentId: string;
+    agentDir: string;
+    provider: string;
+    model: string;
+    authProfileId?: string;
+  },
 ): void {
-  const { ctx, provider, model } = params;
+  const { cfg, ctx, agentId, agentDir, provider, model, authProfileId } = params;
   const permitted = selectTurnAudio(params);
   const send = permitted?.clips ?? [];
   const deferred = deferredTurns.get(params.ctx);
@@ -101,7 +115,18 @@ export function grantTurnAudio(
       ? send
       : [];
   if (send.length || transcribe.length) {
-    grants.set(recorder, { ctx, provider, model, send, transcribe });
+    const destination = send.length
+      ? captureConfiguredRecordingRevision({
+          config: cfg,
+          agentId,
+          agentDir,
+          provider,
+          model,
+          runtime: OPENCLAW_AGENT_RUNTIME_ID,
+          profileId: authProfileId,
+        }).catch(() => undefined)
+      : Promise.resolve(undefined);
+    grants.set(recorder, { ctx, provider, model, destination, send, transcribe });
   }
 }
 
@@ -124,6 +149,12 @@ export function admitTurnAudio(
 /** Text-only steering cannot carry this turn's recording, even alongside a transcript. */
 export function turnAudioNeedsOwnExecution(recorder: UserTurnTranscriptRecorder): boolean {
   return grants.has(recorder);
+}
+
+export function readOwedTurnAudio(
+  recorder: UserTurnTranscriptRecorder | undefined,
+): readonly MediaFact[] {
+  return (recorder && grants.get(recorder)?.transcribe) || [];
 }
 
 /** What an attempt gets: originals only on the same reply model and account. */
@@ -152,4 +183,29 @@ export function resolveTurnAudio(attempt: {
   return send.length || grant.transcribe.length
     ? { send, transcribe: grant.transcribe }
     : undefined;
+}
+
+export async function resolveApprovedTurnAudio(
+  attempt: Parameters<typeof recordingMatchesAttempt>[1] & {
+    userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+  },
+  agentId: string,
+): Promise<TurnAudio | undefined> {
+  const audio = resolveTurnAudio(attempt);
+  const recorder = attempt.userTurnTranscriptRecorder;
+  if (!recorder || !audio?.send.length) {
+    return audio;
+  }
+  const revision = await grants.get(recorder)?.destination;
+  const approved =
+    revision !== undefined &&
+    (await recordingMatchesAttempt(
+      { recorder, revision, queuedRevision: undefined, submitted: false },
+      attempt,
+      agentId,
+    ));
+  if (approved) {
+    return audio;
+  }
+  return audio.transcribe.length ? { send: [], transcribe: audio.transcribe } : undefined;
 }

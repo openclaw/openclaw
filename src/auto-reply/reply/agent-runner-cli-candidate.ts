@@ -3,7 +3,7 @@ import {
   readRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-execution-identity.js";
-import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
+import { withAudioUploadPrompt, withTurnAudioPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -296,23 +296,25 @@ export async function runCliFallbackCandidate(
         if (readRunExecutionGrant(params)?.permissionCeiling) {
           current.toolsAllow = narrowToolsAllowToSenderCeiling(current.toolsAllow);
         }
-        const input = audio
-          ? await withAudioUploadPrompt(current, audio, {
-              userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-              config: params.runtimeConfig,
-              modelSelectionLocked: params.candidateRun.modelSelectionLocked,
-              agentId: params.candidateRun.agentId,
-              agentDir: params.candidateRun.agentDir,
-              workspaceDir: params.candidateRun.workspaceDir,
-              messageProvider: hookMessageProvider,
-              chatType: turn.sessionCtx.ChatType,
-              sessionKey,
-              provider: params.provider,
-              modelId: params.model,
-              signal: params.runAbortSignal,
-              assertCurrent: assertSettlementCurrent,
-            })
-          : current;
+        const audioScope = {
+          userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+          config: params.runtimeConfig,
+          modelSelectionLocked: params.candidateRun.modelSelectionLocked,
+          agentId: params.candidateRun.agentId,
+          agentDir: params.candidateRun.agentDir,
+          workspaceDir: params.candidateRun.workspaceDir,
+          messageProvider: hookMessageProvider,
+          chatType: turn.sessionCtx.ChatType,
+          sessionKey,
+          provider: params.provider,
+          modelId: params.model,
+          signal: params.runAbortSignal,
+          assertCurrent: assertSettlementCurrent,
+        };
+        const input = await withTurnAudioPrompt(
+          audio ? await withAudioUploadPrompt(current, audio, audioScope) : current,
+          audioScope,
+        );
         // CLI tooling reads the session entry and MCP also considers the exec override.
         // Keep both projections local to the admitted scheduled turn.
         const scheduledReadOnly =

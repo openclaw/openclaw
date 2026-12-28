@@ -65,6 +65,10 @@ export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefi
   };
 }
 
+export function turnTranscriptText(transcript: string): string {
+  return `[Audio]\nTranscript:\n${transcript}`;
+}
+
 export function audioUploadText(
   fact: MediaFact,
   transcripts?: ReadonlyMap<string, string>,

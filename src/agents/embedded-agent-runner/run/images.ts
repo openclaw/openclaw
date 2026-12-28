@@ -64,6 +64,7 @@ import {
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
+  turnTranscriptText,
   type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
@@ -949,7 +950,7 @@ function appendTurnAudio(
 }
 
 function turnTranscript(text: string): ModelInputContent {
-  return { type: "text", text: `[Audio]\nTranscript:\n${text}` };
+  return { type: "text", text: turnTranscriptText(text) };
 }
 
 export function appendTurnTranscripts(

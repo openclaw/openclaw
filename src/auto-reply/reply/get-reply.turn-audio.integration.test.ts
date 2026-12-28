@@ -73,6 +73,8 @@ type Options = {
   revoke?: (cfg: OpenClawConfig) => void;
   /** A before_model_resolve hook replaces the fallbacks with a CLI runtime; collects its input. */
   cliFallback?: string[];
+  /** Registers a CLI runtime that the queued note can be moved to. */
+  queuedCli?: boolean;
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
 
@@ -240,6 +242,26 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           setActivePluginRegistry(registry);
           initializeGlobalHookRunner(registry);
         }
+        if (options.queuedCli) {
+          const registry = createEmptyPluginRegistry();
+          registry.cliBackends.push({
+            pluginId: "test-runtime",
+            source: "test",
+            backend: {
+              id: "test-cli",
+              modelProvider: "optin",
+              bundleMcp: false,
+              config: {
+                command: "sh",
+                args: ["-c", `cat >> '${cliLog}'; printf ok`],
+                input: "stdin",
+                output: "text",
+                serialize: true,
+              },
+            },
+          });
+          setActivePluginRegistry(registry);
+        }
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
         const inbound = path.join(state.stateDir, "media", "inbound");
@@ -315,26 +337,30 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             // A steered input settles only after the running turn reaches its next model call.
             const unblock = setTimeout(release, 8_000);
             await late;
+            let latest = cfg;
             if (options.revoke) {
               const next = structuredClone(cfg);
               options.revoke(next);
               setRuntimeConfigSnapshot(next);
+              // A merged batch runs on its latest sender's config.
+              latest = options.queuedCli ? next : cfg;
             }
             // A second queued input gives "collect" something to merge.
-            await getReplyFromConfig(turnContext("one more thing", "extra"), {}, cfg);
+            await getReplyFromConfig(turnContext("one more thing", "extra"), {}, latest);
             clearTimeout(unblock);
             release();
             await running;
-            await vi.waitFor(
-              () =>
-                expect(
-                  [text, "one more thing"].every((words) =>
-                    bodies.some((body) => body.includes(words)),
-                  ),
-                ).toBe(true),
-              30_000,
-            );
-            sent.push(bodies.find((body) => body.includes(text)) ?? "");
+            const received = async () => {
+              const log = await fs.readFile(cliLog, "utf8").catch(() => "");
+              return log ? [...bodies, log] : bodies;
+            };
+            await vi.waitFor(async () => {
+              const all = await received();
+              expect(
+                [text, "one more thing"].every((words) => all.some((body) => body.includes(words))),
+              ).toBe(true);
+            }, 30_000);
+            sent.push((await received()).find((body) => body.includes(text)) ?? "");
             continue;
           }
           await getReplyFromConfig(context, {}, cfg);
@@ -494,6 +520,45 @@ describe("channel voice notes from the reply entry to the provider request", () 
       }
     },
   );
+
+  it.each(["original", "with-transcript"] as const)(
+    "keeps a queued %s note away from a replaced endpoint",
+    async (mode) => {
+      const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], {
+        busy: "steer",
+        mode,
+        revoke: (cfg) => {
+          const provider = cfg.models!.providers!.optin!;
+          provider.baseUrl = provider.baseUrl!.replace("/optin/", "/moved/");
+        },
+      });
+      expect(voice).toMatch(/^\/moved\//);
+      expect(originals(voice!)).toEqual([]);
+      const queued = voice!.slice(voice!.lastIndexOf("listen to this"));
+      expect(queued.split("spoken words")).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    // Without the opt-in a steered note joins the running turn, so queue it instead.
+    { mode: null, busy: "collect" as const },
+    { mode: "original" as const, busy: "steer" as const },
+    { mode: "with-transcript" as const, busy: "steer" as const },
+  ])("keeps the words when a queued note moves to a CLI runtime ($mode)", async (options) => {
+    const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], {
+      ...options,
+      queuedCli: true,
+      revoke: (cfg) => {
+        cfg.agents!.defaults!.models!["optin/voice"] = { agentRuntime: { id: "test-cli" } };
+        cfg.models!.providers!.optin!.agentRuntime = { id: "test-cli" };
+      },
+    });
+    // The note reached the new runtime, not the built-in provider request.
+    expect(voice).not.toMatch(/^\//);
+    expect(voice).toContain("listen to this");
+    expect(voice!.split("spoken words")).toHaveLength(2);
+    expect(originals(voice!)).toEqual([]);
+  });
 
   it("keeps the words when a model hook moves the fallback to a CLI runtime", async () => {
     const cli: string[] = [];

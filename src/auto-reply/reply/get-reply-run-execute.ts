@@ -440,7 +440,15 @@ export async function executePreparedReplyRun(
     !opts?.internalEventExecution &&
     (!inputProvenance || inputProvenance.kind === "external_user")
   ) {
-    grantTurnAudio(userTurnTranscriptRecorder, { cfg, ctx, provider, model });
+    grantTurnAudio(userTurnTranscriptRecorder, {
+      cfg,
+      ctx,
+      agentId,
+      agentDir,
+      provider,
+      model,
+      authProfileId,
+    });
   }
   if (userTurnTranscriptRecorder) {
     await opts?.internalEventExecution?.prepareInput?.(

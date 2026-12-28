@@ -12,6 +12,8 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import * as fsSafe from "../../infra/fs-safe.js";
+import { mediaModels } from "../../media-understanding/media-config.test-support.js";
+import { grantTurnAudio } from "../../media-understanding/turn-audio.js";
 import { getMediaDir, readMediaBuffer, saveMediaBuffer } from "../../media/store.js";
 import {
   initializeGlobalHookRunner,
@@ -206,6 +208,60 @@ it("reuses a successful upload transcription only within the same turn", async (
   ).toEqual(["transcript-1", "transcript-2", "transcript-1"]);
   expect(transcribe).toHaveBeenCalledTimes(2);
 });
+
+it.for([
+  { ogg: undefined, words: 0 },
+  { ogg: "original" as const, words: 1 },
+  { ogg: "with-transcript" as const, words: 0 },
+])(
+  "adds the words a plugin harness is owed for a $ogg voice note",
+  async ({ ogg, words }, { onTestFinished }) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+    const media = [{ path: "/inbound/note.ogg", contentType: "audio/ogg" }];
+    const models = mediaModels("optin", "voice", ["text", "audio"], { api: "openai-responses" });
+    if (ogg) {
+      models.providers.optin!.models[0]!.mediaInput = { audio: { ogg } };
+    }
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "listen", media, timestamp: 1 },
+      target: () => undefined,
+    });
+    grantTurnAudio(recorder, {
+      cfg: { models },
+      ctx: { media },
+      agentId: "main",
+      agentDir: "/agent",
+      provider: "optin",
+      model: "voice",
+    });
+    const preprocessing = await import("../../auto-reply/reply/get-reply-preprocessing.js");
+    const transcribe = vi
+      .spyOn(preprocessing, "applyMediaUnderstandingIfNeeded")
+      .mockImplementation(async ({ ctx }) => {
+        ctx.media = ctx.media?.map((file) => ({ ...file, transcribed: true }));
+        ctx.MediaUnderstanding = [
+          {
+            kind: "audio.transcription",
+            attachmentIndex: 0,
+            provider: "fixture",
+            model: "speech",
+            text: "spoken words",
+          },
+        ];
+        return { extractedFileImages: [] };
+      });
+    onTestFinished(() => transcribe.mockRestore());
+    await runAgentHarnessAttempt({
+      ...attempt,
+      prompt: "listen",
+      userTurnTranscriptRecorder: recorder,
+      suppressNextUserMessagePersistence: true,
+    });
+    const prompt = nativeStart.mock.calls[0]?.[0].prompt;
+    expect(prompt?.startsWith("listen")).toBe(true);
+    expect(prompt?.split("spoken words")).toHaveLength(words + 1);
+  },
+);
 
 it("hands Codex a validated recording only on the approved model and profile", async () => {
   const { recordingDestinationRevision } = await import("../model-input.js");

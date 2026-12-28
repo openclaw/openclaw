@@ -3,7 +3,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { mediaModels } from "./media-config.test-support.js";
-import { grantTurnAudio, resolveTurnAudio } from "./turn-audio.js";
+import { grantTurnAudio, resolveApprovedTurnAudio, resolveTurnAudio } from "./turn-audio.js";
 
 const clip = { path: "/inbound/note.ogg", contentType: "audio/ogg; codecs=opus" };
 
@@ -15,7 +15,14 @@ function config(ogg: "original" | "with-transcript" = "with-transcript"): OpenCl
 
 function grant(ctx: MsgContext, cfg = config()) {
   const recorder = {} as UserTurnTranscriptRecorder;
-  grantTurnAudio(recorder, { cfg, ctx, provider: "optin", model: "voice" });
+  grantTurnAudio(recorder, {
+    cfg,
+    ctx,
+    agentId: "main",
+    agentDir: "/agent",
+    provider: "optin",
+    model: "voice",
+  });
   return (overrides: Partial<Parameters<typeof resolveTurnAudio>[0]> = {}) =>
     resolveTurnAudio({
       userTurnTranscriptRecorder: recorder,
@@ -65,4 +72,41 @@ it("grants nothing without the operator's model opt-in", () => {
   const cfg = config();
   delete cfg.models!.providers!.optin!.models[0]!.mediaInput;
   expect(grant({ media: [clip] }, cfg)()).toBeUndefined();
+});
+
+it.each([
+  { name: "the accepted destination", sent: 1 },
+  { name: "another endpoint", baseUrl: "https://moved.example/v1", sent: 0 },
+  { name: "another account profile", authProfileId: "optin:second", sent: 0 },
+  { name: "an endpoint config never named", configured: false, sent: 0 },
+])("decides whether the original leaves for $name", async (change) => {
+  const approved = "https://approved.example/v1";
+  const cfg = config("original");
+  cfg.models!.providers!.optin!.baseUrl = change.configured === false ? "" : approved;
+  const recorder = {
+    message: { __openclaw: {} },
+    isBlocked: () => false,
+  } as unknown as UserTurnTranscriptRecorder;
+  grantTurnAudio(recorder, {
+    cfg,
+    ctx: { media: [clip] },
+    agentId: "main",
+    agentDir: "/agent",
+    provider: "optin",
+    model: "voice",
+  });
+  const audio = await resolveApprovedTurnAudio(
+    {
+      userTurnTranscriptRecorder: recorder,
+      provider: "optin",
+      modelId: "voice",
+      authProfileId: change.authProfileId,
+      model: { api: "openai-responses", baseUrl: change.baseUrl ?? approved },
+      config: cfg,
+    } as Parameters<typeof resolveApprovedTurnAudio>[0],
+    "main",
+  );
+  expect(audio?.send).toHaveLength(change.sent);
+  // A withheld original never drops the words.
+  expect(audio?.transcribe).toHaveLength(1);
 });
