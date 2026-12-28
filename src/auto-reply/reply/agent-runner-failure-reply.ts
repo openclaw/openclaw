@@ -697,7 +697,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           failoverFacts,
           connectionFailureModels: params.internalEvent
             ? ""
-            : resolveAudienceFailureModels(failoverFacts, params.sessionCtx),
+            : resolveAudienceFailureModels(failoverFacts, params.sessionCtx, params.config),
         },
       );
   if (externalRunFailureReply.isGenericRunnerFailure) {

@@ -44,8 +44,10 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
 export function resolveAudienceFailureModels(
   facts: ReturnType<typeof resolveReplyFailoverFacts>,
   ctx: ExternalFailureConversationContext,
+  config?: OpenClawConfig,
 ): string {
   return normalizeChatType(ctx.ChatType) === "direct" &&
+    isProviderErrorDetailsEnabled(config, "direct") &&
     ![ctx.Provider, ctx.Surface].some((channel) => isInternalMessageChannel(channel))
     ? facts.connectionFailureModels
     : "";

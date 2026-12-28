@@ -12,7 +12,7 @@ scenario:
     - Every model call fails to connect, because the mock provider points at a closed local port.
     - 'The DM keeps one error reply to the message, naming the configured primary and fallback in order before "request failed: Couldn''t connect to the AI service."'
     - The reply keeps the completed-work caution and carries no raw error text.
-    - The failure saved in chat history has the generic warning without the model names.
+    - The warning text saved in chat history does not name the models.
   docsRefs:
     - docs/gateway/troubleshooting/agent-replies-and-control-ui.md
   codeRefs:
@@ -108,5 +108,5 @@ flow:
         - assert:
             expr: "!savedCopies.some((text) => text.includes(env.primaryModel) || text.includes(env.alternateModel))"
             message:
-              expr: "`saved history names a model: ${savedCopies.join(' ')}`"
+              expr: "`saved warning names a model: ${savedCopies.join(' ')}`"
       detailsExpr: "`reply: ${replyText}; saved: ${savedCopies.join(' ')}`"

@@ -296,7 +296,7 @@ const refusedConnection = () =>
     status: 408,
   });
 
-it("names the model in a direct reply but not in saved history", async () => {
+it("names the model in a direct reply, not the saved warning", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history: false } } });
     await seed();
@@ -337,7 +337,7 @@ it("names the model in a direct reply but not in saved history", async () => {
   });
 });
 
-it.each(["Control UI", "internal event"])(
+it.each(["Control UI", "internal event", "details-off"])(
   "keeps model names out of a refused %s run",
   async (surface) => {
     state.isInternalMessageChannelMock.mockReturnValue(surface === "Control UI");
@@ -353,7 +353,9 @@ it.each(["Control UI", "internal event"])(
                 onTerminalEvent: vi.fn(),
               },
             }
-          : {},
+          : surface === "details-off"
+            ? { config: { messages: { providerErrorDetails: { direct: false } } } }
+            : {},
       ),
     });
     expect(text).toContain("Couldn't connect to the AI service.");
