@@ -111,6 +111,7 @@ export class DiscordRealtimeSpeakerSession {
       isCurrent: () => this.lifecycle.status !== "stopped",
       warn: (message) => logger.warn(message),
       roomDrains: this.params.recordingDrains ?? new Set(),
+      currentCapture: () => this.params.entry.transcripts,
     });
     this.harness = createRealtimeVoiceSessionHarness<AgentProxyConsultState>({
       talk: {
@@ -276,9 +277,7 @@ export class DiscordRealtimeSpeakerSession {
         if (isFinal && role === "assistant") {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
           if (!duplicate && this.outputEnabled && !this.policy.handlesAgentConsult && text.trim()) {
-            this.playback.recordFinal(text, (replayOf) =>
-              this.recording.reply(text.trim(), replayOf),
-            );
+            this.recording.reply(text.trim(), this.playback.activeExactSpeech());
           }
         }
         if (this.lifecycle.status === "closing") {
@@ -487,8 +486,10 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    replacement.recording.carryCaptureFrom(this.recording);
-    this.playback.transferPendingSpeechTo(replacement.playback);
+    this.playback.transferPendingSpeechTo({
+      deliverRetainedSpeech: (text, saved, recordable = this.recording.acceptsReplies()) =>
+        replacement.playback.deliverRetainedSpeech(text, saved, recordable),
+    });
   }
 
   readVoiceSelection(): RealtimeVoiceSelectionInfo {

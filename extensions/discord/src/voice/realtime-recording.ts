@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { RetainedSpeech } from "./realtime-playback.js";
 import type {
   DiscordVoiceSegmentOutcome,
   DiscordVoiceAudioReceipt,
@@ -118,7 +119,6 @@ export class DiscordRealtimeRecording {
   private readonly registeredWith = new Set<RecordingDrains>();
   private drained: ReturnType<typeof createDeferred<void>> | undefined;
   private latestInputs: DiscordRealtimeRecordingInput[] = [];
-  private carriedCapture: Capture;
   private rows: QueuedRow[] = [];
 
   constructor(
@@ -127,6 +127,7 @@ export class DiscordRealtimeRecording {
       isCurrent: () => boolean;
       warn: (message: string) => void;
       roomDrains: RecordingDrains;
+      currentCapture: () => Capture;
     },
   ) {}
 
@@ -201,19 +202,25 @@ export class DiscordRealtimeRecording {
     });
   }
 
-  /** Returns whether the reply was saved. A replay is saved only if its first save failed. */
-  reply(text: string, replayOf?: Promise<boolean>): Promise<boolean> | undefined {
-    const heard = this.latestInputs.find((input) => input.hasAudio);
-    const capture = heard ? heard.replyCapture : this.carriedCapture;
+  /** Whether the speech being answered may be recorded. */
+  acceptsReplies(): boolean {
+    return this.latestInputs.find((input) => input.hasAudio)?.replyCapture !== undefined;
+  }
+
+  /** Speaking a saved answer again records it only if the first save failed. */
+  reply(text: string, speech?: RetainedSpeech): void {
+    const moved = speech?.recordable !== undefined;
+    const input = moved ? undefined : this.latestInputs.find((latest) => latest.hasAudio);
+    const capture = speech?.recordable ? this.params.currentCapture() : input?.replyCapture;
     if (!capture?.isCurrent()) {
-      return undefined;
+      return;
     }
     const bytes = Buffer.byteLength(text);
     if (this.isFull(bytes)) {
       this.params.warn(
         "discord voice: assistant reply backlog exceeded; check transcript storage.",
       );
-      return undefined;
+      return;
     }
     const row: QueuedRow = {
       text,
@@ -224,20 +231,17 @@ export class DiscordRealtimeRecording {
       reply: true,
       ready: this.draining,
       saved: createDeferred(),
-      replayOf,
-      input: heard,
+      replayOf: speech?.saved,
+      input,
     };
     void Promise.all(this.unsettled).then(() => {
       row.ready = true;
       void this.publish();
     });
+    if (speech) {
+      speech.saved = row.saved.promise;
+    }
     this.accept(row);
-    return row.saved.promise;
-  }
-
-  carryCaptureFrom(previous: DiscordRealtimeRecording): void {
-    const heard = previous.latestInputs.find((input) => input.hasAudio);
-    this.carriedCapture = heard ? heard.replyCapture : previous.carriedCapture;
   }
 
   private accept(row: QueuedRow): void {
@@ -314,7 +318,6 @@ export class DiscordRealtimeRecording {
     this.keep((row) => row.ready);
     this.close();
     this.latestInputs = [];
-    this.carriedCapture = undefined;
   }
 
   close(): void {

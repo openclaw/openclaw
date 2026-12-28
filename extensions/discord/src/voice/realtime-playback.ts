@@ -36,8 +36,11 @@ const DISCORD_REALTIME_MAX_PENDING_OUTPUT_BYTES = DISCORD_RAW_PCM_FRAME_BYTES * 
 
 type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["realtime"];
 
-/** `saved` is set once this answer's final was recorded, so a replay can check the outcome. */
-type RetainedSpeech = { text: string; saved?: Promise<boolean> };
+/**
+ * An answer to speak. `saved` is the outcome of recording it, so speaking it again is not saved
+ * twice. `recordable` is set when a voice change moved it, because its question stayed behind.
+ */
+export type RetainedSpeech = { text: string; saved?: Promise<boolean>; recordable?: boolean };
 
 type RealtimeExactSpeechState =
   | { status: "idle" }
@@ -198,7 +201,12 @@ export class DiscordRealtimePlayback<TState> {
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
     for (const speech of pending) {
-      target.deliverRetainedSpeech(speech.text, ...(speech.saved ? [speech.saved] : []));
+      const { text, saved, recordable } = speech;
+      if (saved || recordable !== undefined) {
+        target.deliverRetainedSpeech(text, saved, recordable);
+      } else {
+        target.deliverRetainedSpeech(text);
+      }
     }
   }
 
@@ -392,18 +400,22 @@ export class DiscordRealtimePlayback<TState> {
     this.drainQueuedExactSpeechMessages();
   }
 
-  deliverRetainedSpeech(text: string, saved?: Promise<boolean>): void {
+  deliverRetainedSpeech(text: string, saved?: Promise<boolean>, recordable?: boolean): void {
     if (this.retainedSpeechClosed) {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text, saved);
-    } else if (this.retainExactSpeechMessage(text, saved)) {
+      this.speechSuccessor.deliverRetainedSpeech(text, saved, recordable);
+    } else if (this.retainExactSpeechMessage(text, saved, recordable)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
 
-  private retainExactSpeechMessage(text: string, saved?: Promise<boolean>): boolean {
+  private retainExactSpeechMessage(
+    text: string,
+    saved?: Promise<boolean>,
+    recordable?: boolean,
+  ): boolean {
     if (!text.trim()) {
       return false;
     }
@@ -426,7 +438,7 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push({ text, saved });
+    this.queuedExactSpeechMessages.push({ text, saved, recordable });
     return true;
   }
 
@@ -522,21 +534,9 @@ export class DiscordRealtimePlayback<TState> {
     return true;
   }
 
-  /** Providers may return a requested sentence without its punctuation. */
-  private isSameSentence(left: string, right: string): boolean {
-    const words = (text: string) =>
-      normalizeControlSpeechText(text.replace(/[^\p{L}\p{N}]+/gu, " "));
-    return left === right || (words(left) !== "" && words(left) === words(right));
-  }
-
-  /** Keeps the save outcome with the exact answer being spoken, in case it is spoken again. */
-  recordFinal(text: string, save: (replayOf?: Promise<boolean>) => Promise<boolean> | undefined) {
-    const active = this.exactSpeechState.status === "active" ? this.exactSpeechState.message : null;
-    if (active && this.isSameSentence(active.text, text)) {
-      active.saved = save(active.saved) ?? active.saved;
-    } else {
-      void save();
-    }
+  /** The exact answer being spoken. Provider finals belong to it until it completes. */
+  activeExactSpeech(): RetainedSpeech | undefined {
+    return this.exactSpeechState.status === "active" ? this.exactSpeechState.message : undefined;
   }
 
   resetProviderContinuity(reason: string): void {

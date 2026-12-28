@@ -407,17 +407,17 @@ it("keeps an answer's save result when another lane speaks it again", async () =
   const { playback: next } = fixture.createLane();
   const { playback: first } = fixture;
   const saved = Promise.resolve(true);
-  const save = vi.fn(() => saved);
   try {
     first.enqueueExactSpeechMessage("On it.");
     first.enqueueExactSpeechMessage("On it.");
-    first.recordFinal("On it.", save);
+    first.activeExactSpeech()!.saved = saved;
     first.close(true);
     first.transferPendingSpeechTo(next);
-    next.recordFinal("On it", save);
+    expect(next.activeExactSpeech()?.saved).toBe(saved);
     next.handleResponseDone({ status: "completed" });
-    next.recordFinal("On it.", save);
-    expect(save.mock.calls).toEqual([[undefined], [saved], [undefined]]);
+    expect(next.activeExactSpeech()).toEqual({ text: "On it." });
+    next.handleResponseDone({ status: "completed" });
+    expect(next.activeExactSpeech()).toBeUndefined();
   } finally {
     fixture.close();
   }

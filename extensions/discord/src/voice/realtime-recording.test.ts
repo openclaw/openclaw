@@ -1,5 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
+import type { RetainedSpeech } from "./realtime-playback.js";
 import { DiscordRealtimeRecording, DiscordRealtimeRecordingInput } from "./realtime-recording.js";
 import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 
@@ -39,6 +40,7 @@ function meeting() {
       isCurrent: () => true,
       warn: vi.fn(),
       roomDrains,
+      currentCapture: () => capture,
     });
   const speak = (recording: DiscordRealtimeRecording, finish = true) => {
     const input = new DiscordRealtimeRecordingInput(true);
@@ -94,10 +96,10 @@ it("saves a replayed answer once", async () => {
   const { saved, session, speak, stop } = meeting();
   const before = session();
   speak(before);
-  const first = before.reply("Thursday at two.");
+  const first: RetainedSpeech = { text: "Thursday at two." };
+  before.reply("Thursday at two.", first);
   const after = session();
-  after.carryCaptureFrom(before);
-  after.reply("Thursday at two.", first);
+  after.reply("Thursday at two.", { ...first, recordable: true });
   await stop();
   expect(saved).toEqual(["Thursday at two."]);
 });
@@ -106,13 +108,13 @@ it("saves the replay when storing the first answer failed", async () => {
   const { saved, session, speak, stop, storage } = meeting();
   const before = session();
   speak(before);
-  const first = before.reply("Thursday at two.");
+  const first: RetainedSpeech = { text: "Thursday at two." };
+  before.reply("Thursday at two.", first);
   await vi.waitFor(() => expect(storage.attempts).toBe(1));
   storage.fail();
   await vi.waitFor(() => expect(storage.failures).toBe(1));
   const after = session();
-  after.carryCaptureFrom(before);
-  after.reply("Thursday at two.", first);
+  after.reply("Thursday at two.", { ...first, recordable: true });
   await stop();
   expect(saved).toEqual(["Thursday at two."]);
 });
@@ -150,11 +152,12 @@ it("saves the replay when the first save fails after it", async () => {
   const { saved, session, speak, stop, storage } = meeting();
   const before = session();
   speak(before);
-  const first = before.reply("Thursday at two.");
+  const first: RetainedSpeech = { text: "Thursday at two." };
+  before.reply("Thursday at two.", first);
   await vi.waitFor(() => expect(storage.attempts).toBe(1));
   const after = session();
-  after.carryCaptureFrom(before);
-  after.reply("Thursday at two.", first);
+  after.reply("Thursday at two.", { ...first, recordable: true });
+  speak(after);
   after.reply("One moment.");
   storage.fail();
   await vi.waitFor(() => expect(storage.failures).toBeGreaterThan(0));
@@ -166,11 +169,11 @@ it("saves a replayed answer once when someone speaks before its final", async ()
   const { saved, session, speak, stop } = meeting();
   const before = session();
   speak(before);
-  const first = before.reply("On it.");
+  const first: RetainedSpeech = { text: "On it." };
+  before.reply("On it.", first);
   const after = session();
-  after.carryCaptureFrom(before);
   speak(after);
-  after.reply("On it.", first);
+  after.reply("On it.", { ...first, recordable: true });
   after.reply("On it.");
   await stop();
   expect(saved).toEqual(["On it.", "On it."]);
@@ -211,6 +214,19 @@ it("drops a waiting reply when leaving after another recording replaced its own"
   recording.finish();
   await stop();
   expect(saved).toEqual([]);
+});
+
+it("records an answer that a voice change moved, whatever is said meanwhile", async () => {
+  const { saved, capture, session, stop } = meeting();
+  const after = session();
+  const input = new DiscordRealtimeRecordingInput(true);
+  after.attach(input, { id: "owner", label: "Owner" });
+  input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
+  input.exclude();
+  after.reply("Thursday at two.", { text: "Thursday at two.", recordable: true });
+  after.reply("Not recorded.", { text: "Not recorded.", recordable: false });
+  await stop();
+  expect(saved).toEqual(["Thursday at two."]);
 });
 
 it("does not let a reply being saved push out waiting questions", async () => {
