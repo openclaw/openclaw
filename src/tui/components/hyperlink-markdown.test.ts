@@ -26,6 +26,16 @@ function osc8Links(lines: string[]) {
   return links;
 }
 
+function renderLinks(text: string, width: number, hyperlinks: boolean) {
+  const capabilities = getCapabilities();
+  setCapabilities({ ...capabilities, hyperlinks });
+  try {
+    return osc8Links(new HyperlinkMarkdown(text, 0, 0, markdownTheme).render(width));
+  } finally {
+    setCapabilities(capabilities);
+  }
+}
+
 describe("HyperlinkMarkdown", () => {
   it("wraps long addresses without inserting spaces into their text", () => {
     const text = "alexandertheodorewilliamson@example.org";
@@ -56,7 +66,9 @@ describe("HyperlinkMarkdown", () => {
   const item = "https://example.test/a/b";
   const path = "https://example.test/path";
   const cube = "https://en.wikipedia.org/wiki/Rubik's_Cube";
+  const song = "https://en.wikipedia.org/wiki/Truckin'";
   const filter = "https://example.test/users?$filter=startswith(name,'A')";
+  const query = "https://example.test/search?q=why?";
   const inc = "https://en.wikipedia.org/wiki/Inc.";
   const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
 
@@ -69,18 +81,23 @@ describe("HyperlinkMarkdown", () => {
     ],
     ["double quotes", 120, `Run \`curl "${item}" -o out\`.`, [link(item)]],
     ["single quotes", 120, fence(`sh -c 'curl ${item}'`), [link(item)]],
+    ["a quoted argument", 120, fence(`curl -H'Origin: ${path}'`), [link(path)]],
+    ["a quoted query", 120, `Run \`curl "${query}"\` or \`${query}\`.`, [link(query), link(query)]],
+    ["a sentence", 120, `\`echo 'Is it ${item}?'\``, [link(item)]],
     ["escaped quotes", 120, fence(`"{\\"url\\":\\"${item}\\"}"`), [link(item)]],
     ["an apostrophe in quotes", 120, `Run \`open '${cube}'\`.`, [link(cube)]],
-    ["quotes in the address", 120, fence(`# Don't open "${filter}"`), [link(filter)]],
+    ["quotes in the address", 120, fence(`# Don't open ${filter}`), [link(filter)]],
+    ["a last apostrophe", 120, `Open \`${song}\`.`, [link(song)]],
     ["Markdown source", 120, `Write \`[Inc.](${inc})\`.`, [link(inc)]],
     ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
     ["one that extends another", 120, `\`${list}\` or \`${item}\``, [link(list), link(item)]],
     [
       "one that continues elsewhere",
       120,
-      `\`"${list}"\` or \`${list}\`/b`,
-      [link(list), link(item)],
+      `\`"${list}"\` or \`${list}\` or \`${list}\`/b`,
+      [link(list), link(list), link(item)],
     ],
+    ["a compact table", 120, `|A|B|\n|---|---|\n|\`${list}\`/b|yes|`, [link(item)]],
     ["alternatives", 120, `\`${item}\`/\`${list}\``, [link(item), link(list)]],
     ["a port outside the quotes", 120, `\`"${list}"\`:3000`, [link(list)]],
     ["separate lines", 120, `\`${path}\`\n${fence('https://\nexample.test/path"x')}`, [link(path)]],
@@ -97,6 +114,7 @@ describe("HyperlinkMarkdown", () => {
       [link(path, "https://"), link(path, "example.test/path")],
     ],
     ["a wrap before the next word", 29, fence(`curl ${list} -o out`), [link(list)]],
+    ["a wrap before a full row", 22, `\`${list}\` abcdefghijklmnopqrstuv`, [link(list)]],
     [
       "a wrap in a table",
       24,
@@ -123,10 +141,53 @@ describe("HyperlinkMarkdown", () => {
     ["**`http://[::1]`**:3000/docs", "http://[::1]:3000/docs"],
     ["`https://example.test/`docs", "https://example.test/docs"],
     ["`https://example.test/a`?page=2", "https://example.test/a?page=2"],
+    ["`https://example.test/a`;format=json", "https://example.test/a;format=json"],
   ])("links the whole address that continues after inline code: %s", (text, url) => {
     const markdown = new HyperlinkMarkdown(`Open ${text} now.`, 0, 0, markdownTheme);
 
     expect(osc8Links(markdown.render(120))).toEqual([link(url)]);
+    for (const width of [url.length - 1, 10]) {
+      const wrapped = osc8Links(markdown.render(width));
+      expect(wrapped.length).toBeGreaterThan(1);
+      expect(wrapped.every((part) => part.endsWith(`](${url})`))).toBe(true);
+    }
+  });
+
+  it.each([
+    ["possessive", `\`${list}\`'s page`, [link(list)]],
+    ["punctuation", `(\`${list}\`), \`${list}\`.`, [link(list), link(list)]],
+    ["other scripts", `\`${list}\`を参照`, [link(list)]],
+    ["a link", `\`${list}\`[1](${path})`, [link(list), link(path, "1")]],
+  ])("keeps text after inline code out of the address: %s", (_name, text, links) => {
+    expect(renderLinks(text, 120, true)).toEqual(links);
+  });
+
+  it.each([
+    [
+      "the same address",
+      `\`${item}\` ${item}`,
+      23,
+      [
+        link(item, "https://example.test/a/"),
+        link(item, "b"),
+        link(item, "https://example.test/a/"),
+        link(item, "b"),
+      ],
+    ],
+    [
+      "a shorter address",
+      `\`${list}\` ${item}`,
+      22,
+      [link(list), link(item, list), link(item, "/b")],
+    ],
+    [
+      "on the same row",
+      `${item} \`http://localhost\``,
+      23,
+      [link(item, "https://example.test/a/"), link(item, "b"), link("http://localhost")],
+    ],
+  ])("links a wrapped plain address next to code: %s", (_name, text, width, links) => {
+    expect(renderLinks(text, width, false)).toEqual(links);
   });
 
   it.each([
@@ -135,15 +196,7 @@ describe("HyperlinkMarkdown", () => {
   ])(
     "keeps the authored target of code in a label with native hyperlinks=%s",
     (hyperlinks, links) => {
-      const capabilities = getCapabilities();
-      setCapabilities({ ...capabilities, hyperlinks });
-      try {
-        const markdown = new HyperlinkMarkdown(`[See \`${list}\`](${item})`, 0, 0, markdownTheme);
-
-        expect(osc8Links(markdown.render(120))).toEqual(links);
-      } finally {
-        setCapabilities(capabilities);
-      }
+      expect(renderLinks(`[See \`${list}\`](${item})`, 120, hyperlinks)).toEqual(links);
     },
   );
 
