@@ -76,28 +76,6 @@ const spooledReplayParticipants = (entries: readonly TelegramDebounceEntry[]) =>
     entry.spooledReplayParticipant ? [entry.spooledReplayParticipant] : [],
   );
 
-function readQueuedContentLength(msg: Record<string, unknown>): number | undefined {
-  const text = [msg.text, msg.caption].find(
-    (value): value is string => typeof value === "string" && value.trim() !== "",
-  );
-  if (text !== undefined) {
-    return text.length;
-  }
-  const buffered = [
-    msg.photo,
-    msg.video,
-    msg.video_note,
-    msg.document,
-    msg.animation,
-    msg.audio,
-    msg.voice,
-    msg.sticker,
-    msg.contact,
-    msg.poll,
-  ].some((value) => isRecord(value) || Array.isArray(value));
-  return buffered ? 0 : undefined;
-}
-
 export function createTelegramInboundBuffers({
   params: { cfg, accountId, bot, runtime, opts },
   message,
@@ -127,8 +105,6 @@ export function createTelegramInboundBuffers({
       ? Math.max(10, Math.floor(opts.testTimings.textFragmentGapMs))
       : 1500;
   const isNearLimit = (entry: TelegramDebounceEntry) => (entry.msg.text?.length ?? 0) >= 4000;
-  const textStartedAt = new WeakMap<TelegramDebounceEntry, number>();
-  const textDeadlineMs = () => Math.max(fragmentGapMs * 5, resolveDebounceMs());
   const resolveTelegramDebounceEntryMs = (
     entry: TelegramDebounceEntry,
     pending?: readonly TelegramDebounceEntry[],
@@ -141,25 +117,9 @@ export function createTelegramInboundBuffers({
       return FORWARD_BURST_QUIET_MS;
     }
     const debounceMs = resolveDebounceMs();
-    const quietMs =
-      isNearLimit(entry) || (debounceMs === 0 && pending?.some(isNearLimit))
-        ? Math.max(debounceMs, fragmentGapMs)
-        : debounceMs;
-    const first = pending?.[0];
-    if (!first) {
-      textStartedAt.set(entry, performance.now());
-      return quietMs;
-    }
-    const startedAt = textStartedAt.get(first);
-    if (startedAt === undefined) {
-      return quietMs;
-    }
-    textStartedAt.set(entry, startedAt);
-    if (quietMs <= 0) {
-      return quietMs;
-    }
-    const textDeadlineAt = startedAt + textDeadlineMs();
-    return Math.max(1, Math.min(quietMs, textDeadlineAt - performance.now()));
+    return isNearLimit(entry) || (debounceMs === 0 && pending?.some(isNearLimit))
+      ? Math.max(debounceMs, fragmentGapMs)
+      : debounceMs;
   };
   const sentWithinTextWindow = (text: Message, forwardDate: number) =>
     forwardDate >= text.date && (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
@@ -227,23 +187,25 @@ export function createTelegramInboundBuffers({
     };
     return batch;
   };
-  const quietClosed = new WeakSet<TelegramDebounceEntry>();
-  const fitsBatch = (pending: readonly TelegramDebounceEntry[], textLength: number) =>
+  const fitsBatch = (pending: readonly TelegramDebounceEntry[], msg: Message) =>
     pending.length < 12 &&
     pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-      textLength <=
+      getTelegramTextParts(msg).text.length <=
       50_000;
-  const followsTypedText = (pending: readonly TelegramDebounceEntry[], forwardDate: number) => {
+  const followsTypedText = (
+    pending: readonly TelegramDebounceEntry[],
+    forward: TelegramDebounceEntry,
+  ) => {
     const typed = pending.findLast((item) => item.debounceLane === "default");
-    return !typed || forwardDate >= typed.msg.date;
+    return (
+      !typed || (forward.msg.date >= typed.msg.date && updateIdOf(forward) >= updateIdOf(typed))
+    );
   };
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
     maxWaitMs: (entry) =>
-      entry.debounceLane === "forward"
-        ? FORWARD_BURST_MAX_WAIT_MS
-        : Math.max(fragmentGapMs * 5, resolveDebounceMs() + FORWARD_BURST_QUIET_MS),
+      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
     resolveAppendMaxWaitMs: (entry, pending) => {
       const joins = entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default";
       const key = entry.debounceKey;
@@ -264,69 +226,45 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      const last = entries.at(-1);
-      if (!first || !last) {
+      if (first?.debounceLane !== "forward") {
         return false;
-      }
-      const forwardPending = last.debounceLane === "forward";
-      if (!forwardPending && entries.some(isNearLimit)) {
-        return false;
-      }
-      if (!forwardPending) {
-        quietClosed.add(last);
       }
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      const next = updates
-        .map((update) => (isRecord(update) ? (update.message ?? update.channel_post) : undefined))
-        .find(
-          (msg) =>
-            isRecord(msg) &&
-            isRecord(msg.chat) &&
-            msg.chat.id === first.msg.chat.id &&
-            isRecord(msg.from) &&
-            msg.from.id === first.msg.from?.id,
+      return updates.some((update) => {
+        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+        return (
+          isRecord(msg) &&
+          msg.forward_origin != null &&
+          isRecord(msg.chat) &&
+          msg.chat.id === first.msg.chat.id &&
+          isRecord(msg.from) &&
+          msg.from.id === first.msg.from?.id
         );
-      if (!isRecord(next) || next.forward_origin == null || next.media_group_id != null) {
-        return false;
-      }
-      const textLength = readQueuedContentLength(next);
-      if (textLength === undefined || typeof next.date !== "number") {
-        return false;
-      }
-      const mixed = entries.some((entry) => entry.debounceLane === "default");
-      if (mixed && !(fitsBatch(entries, textLength) && followsTypedText(entries, next.date))) {
-        return false;
-      }
-      return forwardPending || sentWithinTextWindow(last.msg, next.date);
+      });
     },
     canAppend: (entry, pending) => {
       const previous = pending.at(-1);
       const followsForward = previous?.debounceLane === "forward";
-      const withinLimits = () => fitsBatch(pending, getTelegramTextParts(entry.msg).text.length);
+      const withinLimits = () => fitsBatch(pending, entry.msg);
       if (entry.debounceLane === "forward") {
         if (followsForward) {
           return (
             !pending.some((item) => item.debounceLane === "default") ||
-            (followsTypedText(pending, entry.msg.date) && withinLimits())
+            (followsTypedText(pending, entry) && withinLimits())
           );
         }
         return (
           !pending.some(isNearLimit) &&
           previous !== undefined &&
           sentWithinTextWindow(previous.msg, entry.msg.date) &&
+          followsTypedText(pending, entry) &&
           withinLimits()
         );
       }
-      const startedAt = pending[0] && textStartedAt.get(pending[0]);
-      return (
-        !followsForward &&
-        !(previous && quietClosed.has(previous)) &&
-        (startedAt === undefined || performance.now() - startedAt < textDeadlineMs()) &&
-        withinLimits()
-      );
+      return !followsForward && withinLimits();
     },
     onFlush: (bufferedEntries, createFlush) => {
       const flush = createFlush({

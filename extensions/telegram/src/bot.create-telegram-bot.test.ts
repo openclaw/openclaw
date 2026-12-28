@@ -1919,13 +1919,13 @@ describe("createTelegramBot", () => {
     const messageHandler = getMessageHandler();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      for (const [index, { text, date, forwarded }] of [
+      for (const [index, { text, date, forwarded, updateId }] of [
         { text: "what is this?", date: 1736380810 },
         { text: "new post", date: 1736380810, forwarded: true },
-        { text: "old post", date: 1736380809, forwarded: true },
+        { text: "old post", date: 1736380810, forwarded: true, updateId: 8780 },
       ].entries()) {
         const replay = await dispatchSpooledPrivateText(messageHandler, {
-          updateId: 8781 + index,
+          updateId: updateId ?? 8781 + index,
           messageId: 8781 + index,
           text,
           date,
