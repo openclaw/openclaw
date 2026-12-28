@@ -718,6 +718,7 @@ describe("/model chat UX", () => {
         authProfileOverride: profileId,
         authProfileOverrideSource: "user",
       });
+      expect(queueMocks.refreshQueuedFollowupSession).not.toHaveBeenCalled();
       expect(stickyModelMock.persistBestEffort).not.toHaveBeenCalled();
     },
   );

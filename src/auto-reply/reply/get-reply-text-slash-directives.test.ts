@@ -171,6 +171,15 @@ it("applies a saved account with or without an inline task", async () => {
       const literal = await resolveTextSlashDirective(`/think high ${example}`, options);
       expect(literal.result).toMatchObject({ kind: "continue", result: { cleanedBody: example } });
       expect(literal.read()?.authProfileOverride).toBeUndefined();
+      const question = "Explain what /model options are available";
+      for (const selector of ["@google:work", "google/gemini-4-neon@google:work -s"]) {
+        const chat = await resolveTextSlashDirective(`/model ${selector} ${question}`, options);
+        expect(chat.result, selector).toMatchObject({
+          kind: "continue",
+          result: { cleanedBody: question },
+        });
+        expect(chat.read()?.authProfileOverride).toBe("google:work");
+      }
       const task = "Explain ` /model status ` and ` /current `.";
       const { result, read } = await resolveTextSlashDirective(
         `/model @google:work ${task}`,
@@ -210,6 +219,8 @@ it("applies a saved account with or without an inline task", async () => {
         "@google:work /model -s",
         "-s /model @google:work",
         "@google:work /model @google:key",
+        "@google:work /model gemini-4-neon",
+        "@google:work /model google/gemini-4-neon",
         "google/gemini-4-neon@google:work /model -s",
         "-s /model google/gemini-4-neon@google:work",
         'google/gemini-4-neon@"google:work" /model @google:key',

@@ -280,13 +280,18 @@ export async function resolveReplyDirectives(params: {
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
   const rawModel = directives.rawModelDirective?.trim();
+  const hasInlineName =
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase());
+  const hasModelMention =
+    (directives.rawModelProfile || rawModel?.includes("@")) &&
+    /(?<!\S)\/model(?=$|\s|:)/i.test(directives.cleaned);
   if (
     canInterpretMessageDirectives &&
     directives.hasModelDirective &&
     directives.modelDirectiveSource === "model" &&
-    rawModel &&
-    !rawModel.includes("/") &&
-    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    (hasInlineName || hasModelMention) &&
     !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
   ) {
     ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({

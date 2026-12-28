@@ -61,12 +61,12 @@ function profileSelectionKind(reference?: string) {
 function findDirective(
   text: string,
   pattern: RegExp,
-  options?: { originalBody?: string; accept?: (reference?: string) => boolean },
+  options?: { originalBody?: string; accept?: (match: RegExpExecArray) => boolean },
 ) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
   const commandStart = options?.originalBody?.search(/\S/u);
   for (const match of text.matchAll(pattern)) {
-    if (options?.accept && !options.accept(match[1])) {
+    if (options?.accept && !options.accept(match)) {
       continue;
     }
     if (
@@ -150,13 +150,27 @@ export function extractModelDirective(
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection && /^\S/.test(tail));
   const competingSelection = profileSelection
-    ? findDirective(tail, MODEL_DIRECTIVE_PATTERN) ||
+    ? findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
+        accept: ([directive, ref, ...flags]) => {
+          if (flags.some(Boolean) || /^\/model\s*:/i.test(directive)) {
+            return true;
+          }
+          if (!ref) {
+            return false;
+          }
+          return (
+            /[/@"]/.test(ref) ||
+            /^(?:default|\d+)$/i.test(ref) ||
+            Boolean(options?.isKnownInlineModel?.(ref))
+          );
+        },
+      }) ||
       (aliasPattern &&
         (findDirective(tail, aliasPattern) ||
           findDirective(body.slice(0, modelMatch?.index), aliasPattern, { originalBody })))
     : tail.includes("@") &&
       findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
-        accept: (ref) => Boolean(profileSelectionKind(ref)),
+        accept: (match) => Boolean(profileSelectionKind(match[1])),
       });
   const numericProfileConflict =
     profileSelection === "numeric-suffix" && Boolean(competingSelection);

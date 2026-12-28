@@ -627,7 +627,7 @@ export async function handleDirectiveOnly(
     }
     if (
       sessionKey?.trim() &&
-      (modelSelectionUpdated || touchedSessionFields.includes("thinkingLevel"))
+      ((modelSelection && modelSelectionUpdated) || touchedSessionFields.includes("thinkingLevel"))
     ) {
       refreshQueuedFollowupSession({
         target: resolveFollowupSessionTarget(
@@ -637,15 +637,11 @@ export async function handleDirectiveOnly(
         ),
         ...(modelSelection && modelSelectionUpdated
           ? {
+              explicitModelSelection: true,
               nextProvider: modelSelection.provider,
               nextModel: modelSelection.model,
               nextRouteResolution: "resolved",
               nextModelOverrideSource: modelSelection.isDefault ? undefined : "user",
-            }
-          : {}),
-        ...(modelSelectionUpdated
-          ? {
-              explicitModelSelection: true,
               nextAuthProfileId: sessionEntry.authProfileOverride,
               nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(sessionEntry),
             }

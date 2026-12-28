@@ -25,6 +25,17 @@ it.each([
 });
 
 describe("extractModelDirective", () => {
+  it("distinguishes a model mention in a task from a competing selection", () => {
+    const options = { isKnownInlineModel: (name: string) => name === "known" };
+    const command = "/model @google:work Explain what /model options are available";
+    expect(extractModelDirective(command, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: "Explain what /model options are available",
+    });
+    expect(extractModelDirective(`${command} /model known`, options).rawProfile).toBe("");
+    expect(extractModelDirective(`${command} /model @google:key`, options).rawProfile).toBe("");
+  });
+
   it("keeps indented examples after removing a sibling directive", () => {
     const example = "    /model @google:work\n\nExplain the example.";
     const parsed = parseInlineSessionDirectives(`/think high\n\n${example}`);
