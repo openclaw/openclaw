@@ -76,7 +76,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
           "--user",
           "--no-ask-password",
           "show",
-          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop",
+          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop,ExecStopPost",
           "--",
           UNIT,
         ],
@@ -132,6 +132,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     ["also sends SIGHUP", { SendSIGHUP: "yes" }],
     ["stays active after exit", { RemainAfterExit: "yes" }],
     ["waits for its whole cgroup to exit", { ExitType: "cgroup" }],
+    ["runs a hook after it stops", { ExecStopPost: "{ path=/bin/true ; argv[]=/bin/true }" }],
     ["runs a stop hook", { ExecStop: "{ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no }" }],
   ])("leaves the unit alone when it %s", (_name, override) => {
     spawnSync.mockReturnValue(reply({ ...generated, ...override }));
