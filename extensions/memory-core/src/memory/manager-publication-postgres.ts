@@ -412,7 +412,9 @@ export function bindPostgresMemoryPublication(
             );
           }
           const filter = command.input.preserveSessions ? " WHERE source = 'memory'" : "";
-          db.exec(`DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`);
+          db.exec(
+            `DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`,
+          );
           if (rebuilding.hasVectorTable && metadata.vectorDims) {
             admitSearch(
               { "memory.vector": memoryVectorSearchSchema(metadata.vectorDims) },

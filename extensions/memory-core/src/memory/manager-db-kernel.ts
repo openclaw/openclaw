@@ -10,9 +10,12 @@ import {
   rebuildMemoryChunkFts,
   stageMemoryIndexSchemaExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
-import { runSqliteImmediateTransactionSync, tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
-import type { MemoryPublicationSchema } from "./manager-publication-task.js";
+import type {
+  MemoryPublicationSchema,
+  MemoryPublicationState,
+} from "./manager-publication-task.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 const MEMORY_REINDEX_SCHEMA = "memory_reindex";
@@ -58,6 +61,7 @@ type MemoryDatabasePublication = {
   withCommit?: (commit: () => void) => void;
   vectorIndexComplete?: boolean;
   preserveSessions?: boolean;
+  state?: MemoryPublicationState;
 };
 
 export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): void {
@@ -94,11 +98,7 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           .run(params.metaKey);
 
         const keep = params.preserveSessions;
-        if (
-          keep &&
-          params.sourceSchema.vector &&
-          tableExists(params.targetDb, "memory_index_chunks_vec")
-        ) {
+        if (keep && params.sourceSchema.vector && params.state?.hasVectorTable) {
           params.targetDb.exec(
             `INSERT INTO ${MEMORY_REINDEX_SCHEMA}.memory_index_chunks_vec (id, embedding)
              SELECT id, embedding FROM main.memory_index_chunks_vec
