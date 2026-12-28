@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import vector from "../../../packages/openclaw-id-protocol/fixtures/v2/grant-publication.json" with { type: "json" };
 import {
   bytesToBase64url,
@@ -24,10 +24,12 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { clawOriginOfRecord } from "./claw-origin.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
 import type { V2Node } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
+import { expireLivePeers } from "./live-activity.js";
 import {
   ownerScopeDigest,
   publicationListing,
@@ -277,6 +279,38 @@ it("removes descendants, their accessories and invites together, retaining indep
   expect(await list(local)).toMatchObject({ ownerDevices: [{ label: "D", removable: false }] });
   await expect(remove(local, d.peerKey)).rejects.toThrow(/Membership changed/);
   await expect(remove(local, d.peerKey, next)).rejects.toThrow(/last owner device/);
+});
+
+it("expires only the idle approver and its tools, keeping the devices it approved", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { b, c, d, read } = await fixture();
+  const activity = Object.fromEntries([b, c, d].map(({ peerKey }) => [peerKey, 5000]));
+  const windows = { ownerDeviceSeconds: 4000, memberPeerKeySeconds: 4000, nodeSeconds: 9000 };
+  const next = await expireLivePeers({ ...(await read()), activity }, windows, 5000);
+  expect(next?.subjects[0]?.devices).toEqual([c, b, d]);
+  expect(next?.nodes?.map((n) => n.nodeId)).toEqual(["child", "other", "standalone"]);
+  expect(next?.invites?.map((i) => i.inviteId)).toEqual(["B", "D"]);
+});
+
+it("keeps the claw's address when an idle device expires", async ({ state }) => {
+  state.applyEnv();
+  const { authority, a, b, c, d } = await fixture();
+  await authority.load();
+  const address = clawOriginOfRecord(authority.current());
+  expect(address).toMatch(/^https:/);
+  const hour = 60 * 60;
+  onTestFinished(() => void vi.useRealTimers());
+  vi.setSystemTime(Date.now() + 3 * hour * 1000);
+  for (const { peerKey } of [b, c, d]) {
+    await authority.recordSeen(peerKey);
+  }
+  await authority.dropInactive({ ownerDeviceSeconds: 2 * hour, nodeSeconds: 9 * hour });
+  const { subjects, delivery, revision } = authority.current()!.client_trust!;
+  expect(subjects[0]!.devices).not.toContainEqual(a);
+  expect(delivery!.accepted!.checkpoint.membershipRevision).toBeLessThan(revision);
+  expect(clawOriginOfRecord(authority.current())).toBe(address);
 });
 
 it("records the approving owner peer on a new device and revokes it with that peer", async ({

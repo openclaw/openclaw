@@ -1,5 +1,5 @@
 ---
-summary: "Continue an upstream W3C trace through the Gateway WebSocket, and control what content leaves the process"
+summary: "Continue a W3C trace through Gateway HTTP, WebSocket and CLI requests, and control what content leaves the process"
 title: "Privacy and trace context"
 sidebarTitle: "Privacy and trace context"
 read_when:
@@ -7,6 +7,18 @@ read_when:
   - You need to know exactly what prompt, response, or tool content is exported
   - You are approving `captureContent` against a retention policy
 ---
+
+## Continue an HTTP or CLI trace
+
+HTTP requests start local traces by default, including after an upgrade. To continue a W3C trace through a webhook, OpenAI-compatible request or WebSocket handshake, first configure your reverse proxy to strip untrusted `traceparent` values and supply only trusted ones. Then add its IP address or CIDR to `diagnostics.otel.httpTraceparentProxies`.
+
+The direct peer on an ordinary HTTP connection must match **both** that list and `gateway.trustedProxies`. Forwarded addresses do not count. Other connections and missing or malformed headers start a new trace. A handshake header never applies to later RPCs.
+
+With the default hot reload settings, changing only `httpTraceparentProxies` affects new requests. Requests already in progress keep their trace until the response ends.
+
+The Gateway reads this header before authentication. It can affect trace grouping and sampling, never access. Do not broaden [trusted proxy access](/gateway/trusted-proxy-auth) just to enable tracing. The Gateway does not import `tracestate` or `baggage`.
+
+For scripts, set `TRACEPARENT` in the environment of the `openclaw` command. The CLI sends a valid value on each Gateway RPC after connecting. It ignores malformed values. This does not trace commands that run entirely locally.
 
 ## Continue an upstream WebSocket trace
 
@@ -33,17 +45,31 @@ With tracing on, OpenClaw also sends its own `traceparent` header on outbound mo
 
 ## MCP tool calls
 
-The built-in agent can send the trace and span IDs of an MCP tool call to a trusted server and its proxies. This is off by default. To opt in, enable trace export through `diagnostics-otel` and map the server name to its exact HTTP(S) origin in the Gateway config:
+With trace export enabled, each MCP request made by the built-in agent during a tool call appears as a client span under the tool span. The span shows the method, the server’s tool catalog alias, transport, outcome and, for tool calls, the tool name. It does not record arguments or results.
+
+Sharing trace context with servers and their proxies is off by default. Enable trace export through `diagnostics-otel` and choose one setting per trusted server in the Gateway config:
+
+| Setting                   | Type                                                      | Default | Shares                                                                     |
+| ------------------------- | --------------------------------------------------------- | ------- | -------------------------------------------------------------------------- |
+| `mcp.traceparentOrigins`  | Server name to HTTP(S) origin                             | Empty   | Sampled trace and span IDs (`traceparent`) only                            |
+| `mcp.traceContextTargets` | Server name to HTTP(S) origin or stdio launch fingerprint | Empty   | `traceparent` and vendor-specific `tracestate` when present, never baggage |
 
 ```json5
-{ mcp: { traceparentOrigins: { docs: "https://mcp.example.test" } } }
+{ mcp: { traceContextTargets: { docs: "https://mcp.example.test" } } }
 ```
 
-Use the origin only, without a path or credentials. The name and origin must match a current `mcp.servers` entry in the Gateway config. A server record alone, a bundle manifest or a node-host setting cannot grant this permission. OpenClaw adds `traceparent` only for sampled, recording spans on Streamable HTTP and SSE resource POSTs to that origin. It checks the method and origin again on each redirect. If a connection resolver selects a different origin, the call proceeds without an automatic trace header. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
+The name must match a current `mcp.servers` entry. A server record alone, bundle manifest or node-host setting cannot grant permission. If both settings name a server, `traceContextTargets` takes precedence. Only opt in servers you trust with vendor trace state.
 
-The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) does not forward the CLI run’s `traceparent`. This includes Claude CLI with `tools.exec.host: "node"`, even when the Gateway connects to an opted-in MCP server.
+- **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins. The server needs HTTP instrumentation that reads W3C headers. A server that only reads MCP `_meta` starts a separate trace.
+- **Stdio:** Review the configured launch. Run `openclaw mcp show local --trace-target` in the same working directory and environment as the Gateway and copy the printed `stdio:` fingerprint into `mcp.traceContextTargets.local`. Replace `local` with your server name. OpenClaw sends trace fields in `params._meta` only when the server name, command, arguments, configured environment, resolved executable and physical working directory match. If a `PATH` or symlink change selects a different executable or directory, review it and generate a new fingerprint. The fingerprint does not pin file contents or verify what the program starts. Choose the trusted server or interpreter directly. Docker launches, known dispatchers such as `env`, `env.exe` and `gtimeout`, BusyBox, Toybox, Windows command wrappers and unresolved launches run without automatic trace sharing. On Windows, use an absolute path for a configured working directory. If Windows launchers can select different programs, set `command` to the absolute path of the executable you trust, including its `.exe` or `.com` extension. On Linux, the running executable must also match the fingerprint, even when the command includes a path. If OpenClaw cannot verify the process or a script starts an interpreter, it withholds automatic trace context. On macOS and other Unix systems without this process check, a bare command must resolve to one physical executable across `PATH`. If several programs share the name, or if you use Bun with an empty `PATH`, set `command` to the absolute path you trust. On Unix, the CLI only prints a fingerprint for a recognized native executable (ELF or Mach-O). Direct scripts, including scripts without a `#!` line, do not receive automatic trace context. Set `command` to the interpreter’s absolute path and pass the script in `args`.
 
-With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add an automatic MCP trace header in that mode.
+Changing or removing a stdio launch clears a fingerprint in the file you edit, even when that file owns only part of the launch. A fingerprint in another file stays in place. If an `$include` also defines a fingerprint for the same server, OpenClaw keeps the root override so the included fingerprint cannot authorize the replacement. This applies even when both fingerprints match. Restoring the exact original launch can resume sharing under a retained fingerprint. To prevent that, remove the fingerprint before editing the launch. If both files define it, remove the included grant first, then the root override.
+
+Automatic forwarding for connection handshakes, subscription setup and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
+
+The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) makes the active turn's trace available to plugin tool handlers. A plugin can use the diagnostic SDK to continue that trace on downstream requests. The bridge uses the Gateway's turn context, not trace headers supplied by the caller. Connections reused by another turn do not carry over the previous trace. Automatic forwarding from the bridge to another MCP server requires `mcp.traceContextTargets`. A `traceparentOrigins` entry alone does not opt in loopback calls.
+
+With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add automatic MCP trace context in that mode.
 
 ## Control UI browser telemetry
 

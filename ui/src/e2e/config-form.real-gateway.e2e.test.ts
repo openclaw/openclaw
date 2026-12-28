@@ -10,6 +10,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -108,7 +109,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (frame.type === "req") {
             if (
@@ -137,7 +140,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           if (
             frame.type === "res" &&
             typeof frame.id === "string" &&
@@ -266,7 +274,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (
             frame.type === "req" &&
@@ -293,7 +303,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           const method = typeof frame.id === "string" ? requests.get(frame.id) : undefined;
           if (frame.type === "res" && method) {
             requests.delete(String(frame.id));

@@ -295,6 +295,7 @@
       "cliDescription": "Z.AI API key"
     }
   ],
+  "providerUsageProfileTypes": { "zai": ["api_key"] },
   "contracts": {
     "mediaUnderstandingProviders": ["zai"],
     "videoGenerationProviders": ["zai"],

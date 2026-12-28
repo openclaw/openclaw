@@ -20,6 +20,7 @@ import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
 import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
+import { providerNoticeTitle } from "../../shared/provider-failure-notice.js";
 import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
@@ -89,20 +90,22 @@ export function resolveSharedProviderFailureText(params: {
   config?: OpenClawConfig;
 }): string | undefined {
   const { error, facts, attempts, audience } = params;
+  const summary = isFailoverError(error) ? error : undefined;
+  const allowance =
+    summary?.providerAuthoredUserMessage && facts.reason === "rate_limit" && summary.userMessage;
   if (
-    !audience ||
+    (!audience && !allowance) ||
     !isNonDirectConversationContext(params.sessionCtx) ||
     findCliTimeoutError(error) ||
     findCliTerminalStopError(error) ||
     error instanceof AgentHarnessModelRequestPolicyError ||
-    (isFailoverError(error) && error.providerAuthoredUserMessage) ||
+    (summary?.providerAuthoredUserMessage && !allowance) ||
     facts.providerRequestError?.code === "provider_conversation_state_error" ||
     CLI_LIVE_SESSION_REFUSAL_TEXT.has(facts.code) ||
     facts.code === "incomplete_tool_call"
   ) {
     return undefined;
   }
-  const summary = isFailoverError(error) ? error : undefined;
   const requested = summary?.requested;
   const ownCause =
     !requested || (summary?.provider === facts.provider && summary?.model === facts.model);
@@ -132,6 +135,9 @@ export function resolveSharedProviderFailureText(params: {
       : facts.code === API_KEY_EXPIRED_ERROR_CODE
         ? "expired_key"
         : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
+  if (reason === "rate_limit" && allowance) {
+    return providerNoticeTitle(allowance);
+  }
   const selected = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
