@@ -89,12 +89,15 @@ export function subscribeWarmBootConnection(
       retainedScope = undefined;
       admittedOwner = undefined;
     }
-    if (pendingBoot && needsConfirmation(pendingBoot) && !snapshot.lastErrorAuthReason) {
-      if (snapshot.phase === "connecting" && snapshot.lastErrorPairing?.waitForResolution) {
-        return;
-      }
+    if (needsConfirmation(pendingBoot) && !snapshot.lastErrorAuthReason) {
       if (!snapshot.client && snapshot.phase === "stopped") {
         onRejected();
+      } else if (
+        snapshot.phase === "reload-required" ||
+        snapshot.lastErrorCode === "PROTOCOL_MISMATCH" ||
+        (snapshot.phase === "connecting" && snapshot.lastErrorPairing?.waitForResolution)
+      ) {
+        return;
       }
     }
     if (

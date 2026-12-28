@@ -82,8 +82,7 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 
 After a successful sign-in, the browser can reopen its cached sidebar,
 conversation, and drafts offline with a matching token or directly paired device.
-Password and external sign-ins require confirmation on each reload or new tab,
-including when the page identifies a paired user. Passwords are never
+Password and external sign-ins need confirmation even if paired. Passwords are never
 saved.
 
 - You can read, draft, and queue input offline. Everything else waits for the

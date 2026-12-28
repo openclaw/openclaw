@@ -52,6 +52,7 @@ export type BootRecord = {
   groups: SessionGroupSettings[];
   sectionOrder: string[];
 };
+export const needsConfirmation = (rec: BootRecord | null) => rec?.proxy || rec?.credential === "";
 
 function notifyBootRecordChange(change: BootRecordChange): void {
   notifyListeners(retirementListeners, change, (error) =>
@@ -156,9 +157,6 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
     return null;
   }
 }
-
-export const needsConfirmation = (record: BootRecord | null) =>
-  record?.credential === "" || record?.proxy === true;
 
 function hasExternalViewer(record: BootRecord) {
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
