@@ -286,9 +286,12 @@ function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: obje
     return [groupId, Object.fromEntries(rules)] as const;
   });
   if (groups.some(([, rules]) => "tools" in rules || "toolsBySender" in rules)) {
-    params.entry.groups = Object.fromEntries(groups);
+    const usable = params.entry.groups == null || getRecord(params.entry.groups) !== null;
+    params.entry.groups = usable ? Object.fromEntries(groups) : params.entry.groups;
     params.changes.push(
-      `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`,
+      usable
+        ? `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`
+        : `${params.path}.groups isn't a list of groups, so the tool rules from channels.qqbot.groups weren't copied. To limit tools for this account, set toolPolicy for each group there.`,
     );
   }
 }
@@ -549,9 +552,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
-        const own = item.entry.groups;
-        const empty = singleAccount && Object.keys(getRecord(own) ?? { own }).length === 0;
-        if (item.aliasSuffix && (own == null || empty)) {
+        const own = getRecord(item.entry.groups);
+        if (item.aliasSuffix && (!own || (singleAccount && Object.keys(own).length === 0))) {
           copyRootGroupTools({ changes, ...item }, rootGroups);
         }
         migrateGroupTools({ changes, ...item });

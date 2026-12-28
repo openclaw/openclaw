@@ -524,13 +524,25 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     const convert = (accounts: Record<string, unknown>) =>
       getRecord(migrateChannel({ groups, accounts }).qqbot?.accounts);
 
-    expect(convert({ ops: { groups: own }, work: { groups: {} } })).toMatchObject({
-      ops: { groups: own },
-      work: { groups: {} },
+    const separate = convert({ ops: { groups: own }, work: { groups: {} } });
+    expect(getRecord(separate?.ops)?.groups).toEqual(own);
+    expect(getRecord(separate?.work)?.groups).toEqual({});
+    const single = convert({ work: { groups: {} } });
+    expect(getRecord(single?.work)?.groups).toEqual({ "*": none });
+    const withDefault = convert({ default: {}, work: { groups: {} } });
+    expect(getRecord(withDefault?.work)?.groups).toEqual({});
+  });
+
+  it("names an account whose groups can't take the root's tool rules", () => {
+    const { config, changes, qqbot } = migrateChannel({
+      groups: { "*": denyList() },
+      accounts: { work: { groups: false } },
     });
-    expect(convert({ work: { groups: {} } })).toMatchObject({ work: { groups: { "*": none } } });
-    expect(convert({ default: {}, work: { groups: {} } })).toMatchObject({ work: { groups: {} } });
-    expect(convert({ work: { groups: false } })).toMatchObject({ work: { groups: false } });
+    expect(getRecord(getRecord(qqbot?.accounts)?.work)?.groups).toBe(false);
+    expect(changes).toContainEqual(
+      expect.stringContaining("channels.qqbot.accounts.work.groups isn't a list of groups"),
+    );
+    expect(migrate(config).changes).toEqual([]);
   });
 
   it("doesn't combine a group with another account's default", () => {
