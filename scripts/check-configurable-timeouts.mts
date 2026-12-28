@@ -62,9 +62,10 @@ const listenerMethod =
 const fluentRequestMethod = (name: string) =>
   listenerMethod.test(name) ||
   /^(?:setTimeout|setMaxListeners|setHeader|setHeaders|appendHeader|end)$/u.test(name);
+const bunSpawn = /^bun\.spawn(?:Sync)?$/u;
 const transportOptionSlots: readonly [RegExp, number[]][] = [
   [/^(?:src\/gateway\/call\.js\.callGateway|axios\.create)$/u, [0]],
-  [/^bun\.spawn(?:Sync)?$/u, [0, 1]],
+  [bunSpawn, [0, 1]],
   [/^(?:child_process\.exec(?:Sync)?|axios\.(?:get|delete|head|options))$/u, [1]],
   [/^(?:child_process\.(?:execFile|spawn)(?:Sync)?|execa\.execa)$/u, [1, 2]],
   [/^axios\.(?:(?:post|put|patch)(?:Form)?|query)$/u, [2]],
@@ -1758,6 +1759,9 @@ function fixedTimeouts(
         replacedGlobals.add("AbortSignal." + member);
       }
     }
+    if ((key === undefined || bunSpawn.test("bun." + key)) && globalBuiltin(owner, "Bun")) {
+      replacedSignalImports.add("bun." + (key ?? "*"));
+    }
     const { value: target, binding } = reference(owner);
     const origin = binding && imports.get(binding);
     if (origin && !origin.method) {
@@ -1784,7 +1788,9 @@ function fixedTimeouts(
     }
     if (
       key === undefined ||
-      ["fetch", "Request", "AbortSignal", "Promise", "AbortController", "Error"].includes(key)
+      ["fetch", "Request", "AbortSignal", "Promise", "AbortController", "Error", "Bun"].includes(
+        key,
+      )
     ) {
       if (globalObject(target)) {
         replacedGlobals.add(key);
@@ -2359,7 +2365,14 @@ function fixedTimeouts(
     seen = new Set<ts.Expression>(),
   ): OptionMember | undefined {
     const node = unwrapExpression(expression);
-    const direct = importedMember(node) ?? requestAlias(node);
+    const direct =
+      importedMember(node) ??
+      requestAlias(node) ??
+      (ts.isPropertyAccessExpression(node) &&
+      bunSpawn.test("bun." + node.name.text) &&
+      globalBuiltin(node.expression, "Bun")
+        ? "bun." + node.name.text
+        : undefined);
     let member: OptionMember | undefined;
     if (direct) {
       member = { api: direct, owner: source };
@@ -3360,21 +3373,7 @@ function fixedTimeouts(
     if (!ts.isPropertyAccessExpression(callee)) {
       return [];
     }
-    const owner = callee.expression;
     const method = callee.name.text;
-    if (/^spawn(?:Sync)?$/u.test(method)) {
-      const runtime =
-        ts.isPropertyAccessExpression(owner) && owner.name.text === "Bun"
-          ? owner.expression
-          : owner;
-      if (
-        ts.isIdentifier(runtime) &&
-        runtime.text === (runtime === owner ? "Bun" : "globalThis") &&
-        !checker.getSymbolAtLocation(runtime)?.declarations?.length
-      ) {
-        return [0, 1];
-      }
-    }
     const signature = playwrightMethod(node, callee);
     if (signature && playwright && method !== "isVisible" && method !== "isHidden") {
       const slot = signature.parameters.length - 1;
@@ -3497,6 +3496,20 @@ function fixedTimeouts(
       globalObject(reference(value.arguments[0]!).value)
     );
   }
+  function signalApi(expression: ts.Expression, knownApi?: string) {
+    const api = knownApi || optionMember(reference(expression, true, true).value)?.api || "";
+    return replacedSignalImports.has(api) ||
+      replacedSignalImports.has(api.slice(0, api.lastIndexOf(".") + 1) + "*")
+      ? ""
+      : api;
+  }
+  function requestFetch(expression: ts.Expression) {
+    return globalBuiltin(expression, "Request")
+      ? "fetch"
+      : signalApi(expression) === "undici.Request"
+        ? "undici.fetch"
+        : undefined;
+  }
   function signalOptionSlot(
     node: ts.CallExpression | ts.NewExpression,
     knownApi: string,
@@ -3506,14 +3519,7 @@ function fixedTimeouts(
     if (!args || args.some(ts.isSpreadElement)) {
       return undefined;
     }
-    const api = knownApi || optionMember(reference(node.expression).value)?.api || "";
-    if (
-      api &&
-      (replacedSignalImports.has(api) ||
-        replacedSignalImports.has(api.slice(0, api.lastIndexOf(".") + 1) + "*"))
-    ) {
-      return undefined;
-    }
+    const api = signalApi(node.expression, knownApi);
     if (isNodeRequest(node, api)) {
       return "request";
     }
@@ -3523,21 +3529,24 @@ function fixedTimeouts(
     if (nativeFetch(node.expression)) {
       return "fetch";
     }
+    if (api === "undici.fetch") {
+      return api;
+    }
     if (
-      api === "undici.fetch" ||
-      (api.endsWith(".fetchWithTimeout") &&
-        directDeadlineArguments.has(api) &&
-        (!args[3] || nativeFetch(args[3])))
+      api.endsWith(".fetchWithTimeout") &&
+      directDeadlineArguments.has(api) &&
+      (!args[3] || nativeFetch(args[3]))
     ) {
       return 1;
     }
     if (
       api === "src/gateway/call.js.callGateway" ||
       api === "child_process.exec" ||
+      bunSpawn.test(api) ||
       (api.startsWith("axios.") && api !== "axios.create")
     ) {
-      const slots = optionPositions ?? optionSlots(node, api);
-      return slots !== "overload" ? slots[0] : undefined;
+      const slots = (knownApi && optionPositions) || optionSlots(node, api);
+      return slots === "overload" ? undefined : bunSpawn.test(api) ? slots : slots[0];
     }
     if (api === "child_process.spawn" || api === "child_process.execFile") {
       return api === "child_process.spawn" ? "spawn" : "execFile";
@@ -3601,7 +3610,7 @@ function fixedTimeouts(
         if (
           bags.length &&
           !method &&
-          !(ts.isNewExpression(node) && globalBuiltin(node.expression, "Request")) &&
+          !(ts.isNewExpression(node) && requestFetch(node.expression)) &&
           signalOptionSlot(node, optionMember(node.expression)?.api ?? "") === undefined
         ) {
           for (const bag of bags) {
@@ -3614,7 +3623,7 @@ function fixedTimeouts(
   }
   collectWrites(source);
   const consumedRequests = new Set<ts.NewExpression>();
-  function consumeRequestInput(first: ts.Expression) {
+  function consumeRequestInput(first: ts.Expression, fetch: "fetch" | "undici.fetch") {
     const pending = [first];
     while (pending.length) {
       const { value } = reference(pending.pop()!, true, true);
@@ -3627,7 +3636,7 @@ function fixedTimeouts(
           typeof part !== "object" ||
           !ts.isNewExpression(part) ||
           consumedRequests.has(part) ||
-          !globalBuiltin(part.expression, "Request") ||
+          requestFetch(part.expression) !== fetch ||
           !part.arguments?.[0] ||
           part.arguments.some(ts.isSpreadElement)
         ) {
@@ -3654,10 +3663,13 @@ function fixedTimeouts(
       const api = optionMember(node.expression)?.api ?? "";
       let slots = optionSlots(node, api);
       const request = isNodeRequest(node, api);
-      const signalSlot = signalOptionSlot(node, api, slots);
-      const subprocess = signalSlot === "spawn" || signalSlot === "execFile";
+      let signalSlot = signalOptionSlot(node, api, slots);
+      const subprocess =
+        signalSlot === "spawn" || signalSlot === "execFile" ? signalSlot : undefined;
       const childArgs: ChildArgument[] = [];
-      let inheritsSignal = signalSlot === "fetch";
+      const fetch =
+        signalSlot === "fetch" || signalSlot === "undici.fetch" ? signalSlot : undefined;
+      let inheritsSignal = Boolean(fetch);
       const keys =
         api === "src/gateway/call.js.callGateway"
           ? ["timeoutMs"]
@@ -3670,7 +3682,9 @@ function fixedTimeouts(
           ? position === 1 || position === 2
           : signalSlot === "request"
             ? fields.length > 0
-            : position === (signalSlot === "fetch" ? 1 : signalSlot);
+            : Array.isArray(signalSlot)
+              ? signalSlot.includes(position)
+              : position === (fetch ? 1 : signalSlot);
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
         const object = collectOptions(
@@ -3685,6 +3699,9 @@ function fixedTimeouts(
           undefined,
           slots === "overload" ? "overload" : "options",
         );
+        if (Array.isArray(signalSlot) && object) {
+          signalSlot = undefined;
+        }
         if (slots === "overload") {
           if (!object) {
             continue;
@@ -3716,10 +3733,10 @@ function fixedTimeouts(
         }
       }
       if (subprocess) {
-        consumeChildOptions(signalSlot, childArgs);
+        consumeChildOptions(subprocess, childArgs);
       }
-      if (inheritsSignal && node.arguments?.[0]) {
-        consumeRequestInput(node.arguments[0]);
+      if (fetch && inheritsSignal && node.arguments?.[0]) {
+        consumeRequestInput(node.arguments[0], fetch);
       }
     }
     node.forEachChild(collectRequestObjects);

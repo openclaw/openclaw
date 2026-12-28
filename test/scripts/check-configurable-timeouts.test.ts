@@ -617,7 +617,104 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
     ["callback", child + "execFile(cmd,{signal:A},()=>record({signal:B}))", [1000], [5000]],
     ["callback-only", child + "const cb=()=>{}; execFile(cmd,cb,{signal:A})", [], [1000]],
     ["sync", child + "execFileSync(cmd,paths.map(String),{signal:A})", [], [1000]],
+    [
+      "bun-ignored-options",
+      "const opts={cmd,signal:A}; Bun.spawn(opts,{signal:B})",
+      [1000],
+      [5000],
+    ],
+    ["bun-ignored-data", "Bun.spawn([A],{env:{signal:B}}, {signal:B})", [], [1000, 5000, 5000]],
+    [
+      "bun-sync",
+      "Bun.spawnSync({cmd,signal:A}); globalThis.Bun.spawnSync(cmd,{signal:B})",
+      [1000, 5000],
+      [],
+    ],
+    [
+      "bun-sync-replaced",
+      "globalThis.Bun.spawnSync=local; Bun.spawnSync({cmd,signal:A})",
+      [],
+      [1000],
+    ],
+    ["bun-shadow", "function invoke(Bun){ Bun.spawn(cmd,{signal:A}) }", [], [1000]],
+    ["bun-foreign", "import {spawn} from './tasks.js'; spawn(cmd,{signal:A})", [], [1000]],
+    ["bun-replaced", "globalThis.Bun=local; Bun.spawn({cmd,signal:A})", [], [1000]],
+    ["bun-method-replaced", "Bun.spawn=local; globalThis.Bun.spawn(cmd,{signal:A})", [], [1000]],
+    [
+      "bun-import-replaced",
+      "import * as rt from 'bun'; Object.defineProperty(rt,'spawn',{value:local}); rt.spawn({cmd,signal:A})",
+      [],
+      [1000],
+    ],
   ];
+  for (const [name, setup, launch] of [
+    ["global", "", "Bun.spawn"],
+    ["qualified", "", "globalThis.Bun.spawn"],
+    ["named", "import {spawn as launch} from 'bun';", "launch"],
+    ["named-sync", "import {spawnSync as launch} from 'bun';", "launch"],
+    ["namespace", "import * as rt from 'bun';", "rt.spawn"],
+    ["default", "import rt from 'bun';", "rt.spawn"],
+  ]) {
+    cases.push([
+      `bun-${name}`,
+      `${setup} const opts={cmd,signal:A}; ${launch}(opts); ${launch}(cmd,{signal:B})`,
+      [1000, 5000],
+      [],
+    ]);
+  }
+  for (const [name, setup, send, ctor] of [
+    ["named", "import {fetch as send,Request as R} from 'undici';", "send", "R"],
+    [
+      "namespace",
+      "import * as http from 'undici';const send=http.fetch,R=http.Request;",
+      "send",
+      "R",
+    ],
+  ]) {
+    cases.push(
+      [
+        `undici-${name}-inherit`,
+        `${setup} const init={signal:A}, base=new ${ctor}(url,init), copy=new ${ctor}(base); ${send}(copy,{signal:undefined})`,
+        [1000],
+        [],
+      ],
+      [
+        `undici-${name}-override`,
+        `${setup} ${send}(new ${ctor}(url,{signal:A}),{signal:B})`,
+        [5000],
+        [1000],
+      ],
+      [
+        `undici-${name}-copy-override`,
+        `${setup} const req=new ${ctor}(url,{signal:A}); ${send}(new ${ctor}(req,{signal:null}))`,
+        [],
+        [1000],
+      ],
+    );
+  }
+  const undici = "import * as u from 'undici';";
+  cases.push(
+    ["undici-native-input", undici + "u.fetch(new Request(url,{signal:A}))", [], [1000]],
+    ["native-undici-input", undici + "fetch(new u.Request(url,{signal:A}))", [], [1000]],
+    [
+      "undici-mixed-copy",
+      undici + "u.fetch(new u.Request(new Request(url,{signal:A})))",
+      [],
+      [1000],
+    ],
+    [
+      "undici-opaque-init",
+      undici + "u.fetch(new u.Request(url,{signal:A}),{...unknown})",
+      [],
+      [1000],
+    ],
+    [
+      "undici-replaced-ctor",
+      undici + "u.Request=Local; u.fetch(new u.Request(url,{signal:A}),{signal:B})",
+      [5000],
+      [1000],
+    ],
+  );
   const findings: string[] = [],
     warnings: string[] = [];
   for (const [name, code, blocked, advisory] of cases) {
