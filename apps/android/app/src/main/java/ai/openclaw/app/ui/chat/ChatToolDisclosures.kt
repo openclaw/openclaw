@@ -14,6 +14,12 @@ import androidx.compose.ui.layout.onSizeChanged
 
 internal val LocalExpandedTools = staticCompositionLocalOf<ChatToolDisclosures> { error("Missing chat reader") }
 
+internal fun ChatTimelineItem.ToolActivity.resultKey(entry: ChatTimelineTool): Pair<String, String?> {
+  val id = entry.activity.toolCallId
+  return id?.takeIf { tools.count { tool -> tool.activity.toolCallId == id } == 1 }?.let { it to it }
+    ?: liveTools[entry.identity]?.presentationId?.let { it to id } ?: entry.identity
+}
+
 internal fun ChatTimelineItem.ToolActivity.restoredToolLimit(
   limit: Int,
   boundary: String?,
@@ -28,6 +34,7 @@ internal class ChatToolDetails(
 ) {
   var openResults by mutableStateOf(results)
   val extents = mutableMapOf<String, Int>()
+  var showAllHeight = 0
 }
 
 internal data class ChatToolDisclosure(
@@ -48,15 +55,19 @@ internal data class ChatToolDisclosure(
     spacing: Int = 0,
   ): Modifier = onSizeChanged { details.extents[key] = it.height + spacing }
 
+  fun Modifier.measureShowAllHeight(spacing: Int = 0): Modifier = onSizeChanged { details.showAllHeight = it.height + spacing }
+
+  fun showAllHeight(count: Int): Int = if (count > limit) details.showAllHeight else 0
+
   fun heightAfter(
     group: ChatTimelineItem.ToolActivity,
     boundary: String,
   ): Int {
-    if (limit != Int.MAX_VALUE) return 0
     val index = group.tools.indexOfLast { it.key == boundary }
-    if (index < 0) return 0
-    var height = 0
-    for (i in index + 1 until group.tools.size) height += details.extents[group.tools[i].key] ?: return 0
+    val button = showAllHeight(group.tools.size)
+    if (index < 0) return button
+    var height = button
+    for (i in index + 1 until minOf(limit, group.tools.size)) height += details.extents[group.tools[i].key] ?: return button
     return height
   }
 }
@@ -118,7 +129,7 @@ internal class ChatToolDisclosures(
     limit: Int,
   ) {
     val key = savedKey(group)
-    val boundary = if (limit == Int.MAX_VALUE) null else group.tools.getOrNull(minOf(limit, group.tools.size) - 1)?.key
+    val boundary = group.tools.getOrNull(limit - 1)?.key
     groups[key] =
       groups[key]?.copy(limit = limit, boundary = boundary)
         ?: ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit, boundary)

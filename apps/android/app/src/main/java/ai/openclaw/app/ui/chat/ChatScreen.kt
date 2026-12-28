@@ -1012,10 +1012,13 @@ internal fun ChatScreen(
       streaming = streamingAssistant != null,
       settingsMutationPending = sessionSettingsPending,
     )
+  val previousReader = remember(viewModel, composerOwner) { viewModel.previousChatReaderFor(composerOwner) }
+  if (previousReader != null) SideEffect { viewModel.acknowledgePreviousChatReader(previousReader) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
     fullMessageOwner = composerOwner,
+    previousReader = previousReader,
     selectionGeneration = selectionGeneration,
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
@@ -1776,6 +1779,7 @@ private fun ChatMessageList(
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
+  previousReader: PreviousChatReader?,
   selectionGeneration: Long,
   gatewayCatalogRevision: Long,
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
@@ -1881,12 +1885,14 @@ private fun ChatMessageList(
       historyLoading = historyLoading || historyPaging.loading || historyPaging.failed,
       historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
       ownerKey = remember(workOwner) { chatReaderOwnerKey(workOwner) },
+      previousReader = previousReader,
       olderPagesLoaded = historyPaging.olderPagesLoaded,
+      olderComplete = historyPaging.olderComplete,
       windowRevision = historyPaging.windowRevision,
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
       olderRestoreFailed = historyPaging.failed && !historyPaging.loading,
       onRevealReadingItem = { state ->
-        val folded = history.foldedReadingItem(state, hasOlder = historyPaging.hasOlder)
+        val folded = history.foldedReadingItem(state, olderComplete = historyPaging.olderComplete)
         if (folded != null && folded !in expandedWorkKeys) {
           expandedWorkKeys = expandedWorkKeys + folded
           true
@@ -2835,7 +2841,7 @@ private fun ToolActivityDisclosure(
         item.tools.take(limit).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
+          val rowKey = item.resultKey(entry)
           key(rowKey) {
             ToolActivityItem(
               tool = tool,
@@ -2852,7 +2858,7 @@ private fun ToolActivityDisclosure(
               reader.pause()
               expandedTools[item] = Int.MAX_VALUE
             },
-            modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+            modifier = with(disclosure) { Modifier.measureShowAllHeight(gapPx).fillMaxWidth().semantics { role = Role.Button } },
             shape = RoundedCornerShape(4.dp),
             color = Color.Transparent,
             contentColor = ClawTheme.colors.textMuted,
@@ -3110,7 +3116,7 @@ private fun ProgressToolReceipt(
   }
 }
 
-private const val COMPLETED_TOOL_DETAIL_LIMIT = 20
+internal const val COMPLETED_TOOL_DETAIL_LIMIT = 20
 
 internal fun readableToolName(name: String): String =
   name

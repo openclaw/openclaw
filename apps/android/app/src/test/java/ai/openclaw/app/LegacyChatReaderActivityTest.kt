@@ -1,15 +1,23 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.ui.ShellNavigation
+import ai.openclaw.app.ui.Tab
 import ai.openclaw.app.ui.chat.ChatReaderScrollController
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.ChatTimelineTool
+import ai.openclaw.app.ui.chat.ChatToolDisclosure
+import ai.openclaw.app.ui.chat.PreviousChatReader
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.chatReaderOwnerKey
 import ai.openclaw.app.ui.chat.chatTimelineItemKey
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.rememberChatReaderScrollController
 import android.app.Application
 import android.os.Bundle
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.height
@@ -18,25 +26,125 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h800dp-mdpi")
 class LegacyChatReaderActivityTest {
+  @get:Rule
+  val composeRule = createEmptyComposeRule()
+
   private val session = "gateway|scout|agent:scout:reading"
   private lateinit var reader: ChatReaderScrollController
+
+  @Test
+  fun anOldGroupReopensOnlyTheResultsItCanIdentify() {
+    fun read(vararg open: Boolean): PreviousChatReader {
+      val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", 23)
+      val flags =
+        buildMap {
+          put("group", listOf(mutableStateOf(true), mutableStateOf(false)))
+          open.forEachIndexed { i, value -> put("result-$i", listOf(mutableStateOf(value))) }
+        }
+      val saved =
+        mapOf(
+          "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
+          "reader" to listOf(mutableStateOf(fields)),
+          "visible" to listOf(mapOf("tools:reports" to flags)),
+        )
+      return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(saved) { true }))
+    }
+    val calls = listOf("first", "second").map { ChatTimelineTool(it, ChatToolActivity(it, "read", "report", "done", false)) }
+    val group = ChatTimelineItem.ToolActivity("reports", calls)
+    val disclosure = ChatToolDisclosure(null, null, 20, null)
+    val partial = read(true, false)
+    assertEquals(20, partial.state.readingToolLimit)
+    partial.restoreResults(group, disclosure)
+    assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
+    val open = read(true)
+    open.restoreResults(group, disclosure)
+    open.restoreResults(group.copy(key = "other", disclosureKey = "other", tools = calls.take(1)), disclosure)
+    assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
+    open.restoreResults(group.copy(tools = calls.take(1)), disclosure)
+    assertEquals(setOf("first" to "first"), disclosure.openResults)
+  }
+
+  @Test
+  fun previousActivityRestoresAReaderFromADifferentRegistration() {
+    val state = Bundle()
+    val previous = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      previous.get().setContent {
+        rememberSaveable(saver = ShellNavigation.Saver) { ShellNavigation(Tab.Chat) }
+        rememberSaveable(
+          session,
+          stateSaver =
+            listSaver<String, Any>(
+              save = { listOf(true, session, true, "", true, false, "", false, "", false, "", it, 23) },
+              restore = { it[11] as String },
+            ),
+        ) { mutableStateOf("message:row-20") }
+      }
+      advanceFrames()
+      previous.pause().stop().saveInstanceState(state)
+    } finally {
+      previous.destroy()
+    }
+    val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(state)
+    try {
+      val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
+      val timeline = prepareChatHistory(rows(35), owner.sessionKey, "main").buildTimeline(0, emptyList(), null)
+      restored.get().setContent {
+        val registry = checkNotNull(LocalSaveableStateRegistry.current)
+        val saved = remember { checkNotNull(PreviousChatReader.read(registry)) }
+        assertNull(saved.forOwner(owner.copy(gatewayStableId = "other")))
+        assertNull(saved.forOwner(owner.copy(sessionKey = "other")))
+        assertNull(saved.forOwner(owner.copy(agentId = "other")))
+        assertNull(saved.forOwner(owner.copy(routingVerified = false)))
+        val previousReader = remember { checkNotNull(saved.forOwner(owner)) }
+        key(owner) {
+          reader =
+            rememberChatReaderScrollController(
+              session,
+              timeline,
+              historyLoading = false,
+              ownerKey = chatReaderOwnerKey(listOf("gateway", owner.agentId, owner.sessionKey)),
+              previousReader = previousReader,
+            )
+          LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+            items(timeline.items, key = ::chatTimelineItemKey) { item ->
+              BasicText(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+            }
+          }
+        }
+      }
+      advanceFrames()
+      val visible = reader.listState.layoutInfo.visibleItemsInfo
+      assertEquals("message:row-20", visible.first().key)
+      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+    } finally {
+      restored.pause().stop().destroy()
+    }
+  }
 
   @Test
   fun thirteenFieldSnapshotRestoresTheSameRowAndOffsetOnEitherPage() {
@@ -119,9 +227,7 @@ class LegacyChatReaderActivityTest {
     return loads
   }
 
-  private fun advanceFrames() {
-    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
-  }
+  private fun advanceFrames() = composeRule.waitForIdle()
 
   @Suppress("DEPRECATION")
   private fun readerSnapshot(value: Any?): ArrayList<*>? =

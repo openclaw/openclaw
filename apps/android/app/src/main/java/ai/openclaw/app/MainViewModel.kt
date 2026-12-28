@@ -51,6 +51,7 @@ import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
+import ai.openclaw.app.ui.chat.PreviousChatReader
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
@@ -1881,6 +1882,36 @@ class MainViewModel internal constructor(
   ) {
     val runtime = awaitRuntimeStartup() ?: return
     runtime.restoreChatSession(gatewayStableId, sessionKey, ownerAgentId)
+    awaitChatSelection(runtime)
+  }
+
+  private var previousChatReader: Pair<Long, PreviousChatReader>? = null
+
+  internal suspend fun restorePreviousChatReader(previous: PreviousChatReader) {
+    val runtime = awaitRuntimeStartup() ?: return
+    val gateway = runtime.activeGatewayStableId.value ?: return
+    val session = runtime.mainSessionKey.value
+    val agent = resolveAgentIdFromMainSessionKey(session) ?: return
+    val owner = ChatComposerOwner(gateway, agent, session)
+    val reader = previous.forOwner(owner) ?: return
+    if (requestedHomeDestination.value != null || !runtime.restoreChatSession(gateway, session, agent)) return
+    val generation = runtime.chat.selectionGeneration.value
+    awaitChatSelection(runtime)
+    if (!isCurrentChatSelection(owner, generation) || requestedHomeDestination.value != null) return
+    previousChatReader = generation to reader
+    requestHomeDestination(HomeDestination.Chat)
+  }
+
+  internal fun previousChatReaderFor(owner: ChatComposerOwner): PreviousChatReader? {
+    val (generation, reader) = previousChatReader ?: return null
+    return reader.takeIf { isCurrentChatSelection(owner, generation) }
+  }
+
+  internal fun acknowledgePreviousChatReader(reader: PreviousChatReader) {
+    if (previousChatReader?.second === reader) previousChatReader = null
+  }
+
+  private suspend fun awaitChatSelection(runtime: NodeRuntime) {
     combine(chatSessionKey, chatSessionOwnerAgentId, runtime.chat.sessionKey, runtime.chat.sessionOwnerAgentId) { key, agent, selectedKey, selectedAgent ->
       key != selectedKey || agent != selectedAgent
     }.takeWhile { selectionPending -> selectionPending }.collect()

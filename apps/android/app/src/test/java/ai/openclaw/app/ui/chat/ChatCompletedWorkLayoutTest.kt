@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -43,6 +45,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -94,6 +97,7 @@ class ChatCompletedWorkLayoutTest {
   private var previousRuntime: NodeRuntime? = null
   private var restoreAnimatorScale: (() -> Unit)? = null
   private val chatVisible = mutableStateOf(true)
+  private val readerMounted = mutableStateOf(true)
 
   @Volatile private var historyResponse = HISTORY
 
@@ -176,15 +180,20 @@ class ChatCompletedWorkLayoutTest {
       ClawDesignTheme {
         Box(Modifier.size(width = 360.dp, height = 800.dp).background(ClawTheme.colors.canvas).clipToBounds()) {
           if (chatVisible.value) {
-            ChatScreen(
-              viewModel = model,
-              talkActive = false,
-              showSidebarButton = true,
-              onOpenSidebar = {},
-              onToggleTalk = {},
-              onOpenDashboard = {},
-              onOpenGatewaySettings = {},
-            )
+            val saved = rememberSaveableStateHolder()
+            if (readerMounted.value) {
+              saved.SaveableStateProvider(SESSION) {
+                ChatScreen(
+                  viewModel = model,
+                  talkActive = false,
+                  showSidebarButton = true,
+                  onOpenSidebar = {},
+                  onToggleTalk = {},
+                  onOpenDashboard = {},
+                  onOpenGatewaySettings = {},
+                )
+              }
+            }
           }
         }
       }
@@ -648,6 +657,56 @@ class ChatCompletedWorkLayoutTest {
     group.performClick()
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun previewKeepsTheOpenResultInPlaceWhenTwentyCallsBecomeTwentySix() = checkToolGrowth(showAll = false)
+
+  @Test
+  fun explicitShowAllKeepsTheOpenResultInPlaceAndIncludesNewCalls() = checkToolGrowth(showAll = true)
+
+  @Test
+  fun shortPreviewFillsItsRemainingSlotWithoutHidingTheReader() = checkToolGrowth(showAll = false, initial = 19)
+
+  @Test
+  fun replacingTheLastPreviewCallKeepsTheOpenResultInPlace() = checkToolGrowth(showAll = false, initial = 21, replaceLast = true)
+
+  private fun checkToolGrowth(
+    showAll: Boolean,
+    initial: Int = if (showAll) 21 else 20,
+    replaceLast: Boolean = false,
+  ) {
+    val history = (1..26).map { toolResult("read-$it", "read", "Report $it", isError = false) }
+    val beforeGrowth = history.take(initial).toMutableList()
+    if (replaceLast) beforeGrowth[19] = toolResult("previous", "read", "Previous report", isError = false)
+    showToolResults(beforeGrowth)
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assertIsDisplayed().performClick()
+    val calls = composeRule.onAllNodes(hasText(nativeString("Read")) and hasClickAction())
+    calls.assertCountEquals(minOf(20, initial))
+    if (showAll) {
+      composeRule.onNodeWithText("Show all 21 tools").assertIsDisplayed().performClick()
+      calls.assertCountEquals(21)
+    }
+    calls[17].assertIsDisplayed().performClick()
+    val result = composeRule.onNodeWithText("Report 18")
+    val before = result.assertIsDisplayed().getUnclippedBoundsInRoot()
+    composeRule.runOnIdle { readerMounted.value = false }
+    composeRule.waitForIdle()
+    showToolResults(history)
+    composeRule.runOnIdle { readerMounted.value = true }
+    composeRule.waitForIdle()
+    val after = result.assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertEquals(before.top.value, after.top.value, 1f)
+    val button = composeRule.onNodeWithText("Show all 26 tools")
+    if (showAll) {
+      button.assertDoesNotExist()
+    } else {
+      calls.assertCountEquals(20)
+      button.performScrollTo().assertIsDisplayed().performClick()
+    }
+    calls.assertCountEquals(26)
+    calls[20].performScrollTo().assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Report 21").assertExists()
   }
 
   @Test

@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.OpenClawTheme
 import ai.openclaw.app.ui.RootScreen
+import ai.openclaw.app.ui.chat.PreviousChatReader
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
@@ -20,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -60,7 +62,9 @@ class MainActivity : AppCompatActivity() {
       if (screenshotScene != null) hideScreenshotModeStatusBar()
     }
 
+    val recreated = savedInstanceState != null
     setContent {
+      val registry = LocalSaveableStateRegistry.current
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
       var restoringChat by remember { mutableStateOf(false) }
       var lastChatGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -81,6 +85,12 @@ class MainActivity : AppCompatActivity() {
           restoringChat = true
           readyViewModel.restoreChatSession(restoredGatewayId, restoredSessionKey, lastChatOwnerAgentId)
           restoringChat = false
+        } else if (recreated && restoredSessionKey == null && registry != null) {
+          PreviousChatReader.read(registry)?.let { previous ->
+            restoringChat = true
+            readyViewModel.restorePreviousChatReader(previous)
+            restoringChat = false
+          }
         }
         activateViewModel(readyViewModel)
       }

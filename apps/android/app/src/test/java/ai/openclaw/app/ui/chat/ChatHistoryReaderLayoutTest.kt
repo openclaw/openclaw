@@ -727,11 +727,12 @@ class ChatHistoryReaderLayoutTest {
   fun limitedPreviewKeepsItsLastDisplayedCallWhenOlderCallsJoin() = checkToolRestore(extra = 5)
 
   @Test
-  fun fullGroupKeepsItsVisibleCallWhenMoreResultsArriveBelowIt() = checkToolRestore(extra = 0, appended = 6)
+  fun fullGroupKeepsItsVisibleCallWhenMoreResultsArriveBelowIt() = checkToolRestore(extra = 1, appended = 6, showAll = true)
 
   private fun checkToolRestore(
     extra: Int,
     appended: Int = 0,
+    showAll: Boolean = false,
   ) {
     fun tool(index: Int) =
       row(index).copy(
@@ -784,7 +785,7 @@ class ChatHistoryReaderLayoutTest {
     val group = start.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     composeRule.runOnIdle {
       expandedWork = setOf(beforeKey)
-      reader.expandedTools[group] = 20
+      reader.expandedTools[group] = if (showAll) Int.MAX_VALUE else 20
       checkNotNull(reader.expandedTools[group]).toggle(group.tools[19].identity)
     }
     composeRule.waitForIdle()
@@ -878,7 +879,7 @@ class ChatHistoryReaderLayoutTest {
     val state = ChatReaderState(readingItemKey = chatTimelineItemKey(selected), readingItemVersion = chatTimelineItemVersion(selected))
     val live = reconcileMessageIds(listOf(reply), listOf(row(1, "user"), reply.copy(id = "new", entryId = "entry")))
     assertEquals(reply.id, live.last().id)
-    assertEquals(0, timeline(live).readingIndex(state))
+    assertEquals(0, timeline(live).readingIndex(state, olderComplete = true))
   }
 
   @Test
@@ -924,11 +925,16 @@ class ChatHistoryReaderLayoutTest {
     val reply = cached.copy(id = "live-2", entryId = "entry-2", content = cached.content + ChatMessageContent(type = "image", base64 = "YQ=="))
     val live = reconcileMessageIds(listOf(cached), listOf(row(1, "user"), reply))
     assertTrue(live.last().id != cached.id)
-    assertEquals(0, timeline(live).readingIndex(state))
+    assertEquals(0, timeline(live).readingIndex(state, olderComplete = true))
   }
 
   @Test
-  fun aLaterPromptCannotProveThatTheFirstPageReachedTheClippedReply() {
+  fun aCursorlessSnapshotCannotClaimAClippedReplyBeforeTheSavedPrompt() = checkClippedReplyBeforeSavedPrompt(paged = false)
+
+  @Test
+  fun aLaterPromptCannotProveThatTheFirstPageReachedTheClippedReply() = checkClippedReplyBeforeSavedPrompt(paged = true)
+
+  private fun checkClippedReplyBeforeSavedPrompt(paged: Boolean) {
     fun message(index: Int) =
       when (index) {
         24, 29, 49 -> row(index, "user")
@@ -937,6 +943,10 @@ class ChatHistoryReaderLayoutTest {
       }
     val cache = (1..30).map { message(it).copy(entryId = null) }
     val tail = reconcileMessageIds(cache, (21..60).map(::message))
+    if (!paged) {
+      checkCollapsedHistoryRestore(cache, listOf(tail), restoredKey = "message:row-60", finalPageComplete = false)
+      return
+    }
     val older = listOf(row(0, "user")) + (1..20).map { message(it).copy(id = "live-$it") }
     checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = "message:row-60")
   }
@@ -962,8 +972,8 @@ class ChatHistoryReaderLayoutTest {
       for (images in listOf(emptyList(), listOf(ChatMessageContent(type = "image", base64 = "YQ==")))) {
         val wrong = other.copy(id = "other", entryId = "other", content = other.content + images)
         val correct = cached.copy(id = "original", entryId = "original", content = cached.content + images)
-        assertEquals(-1, timeline(listOf(wrong)).readingIndex(state))
-        assertEquals(0, timeline(listOf(correct)).readingIndex(state))
+        assertEquals(-1, timeline(listOf(wrong)).readingIndex(state, olderComplete = true))
+        assertEquals(0, timeline(listOf(correct)).readingIndex(state, olderComplete = true))
       }
     }
   }
@@ -1101,6 +1111,7 @@ class ChatHistoryReaderLayoutTest {
     disconnectAt: Int? = null,
     reopen: Boolean = false,
     expectedLoads: Int = pages.lastIndex,
+    finalPageComplete: Boolean = true,
   ) {
     var restarted = false
     var reconnected by mutableStateOf(false)
@@ -1116,6 +1127,7 @@ class ChatHistoryReaderLayoutTest {
           historyLoading = false,
           historyFromCache = disconnected,
           olderPagesLoaded = if (disconnected || reopen) 0 else loads,
+          olderComplete = finalPageComplete && !disconnected && loads == pages.lastIndex,
           windowRevision = if (reopen) loads.toLong() else 0,
           onRestoreOlderHistory = if (!disconnected && loads < pages.lastIndex) ({ loads++ }) else null,
         )

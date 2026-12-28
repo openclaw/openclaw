@@ -333,6 +333,17 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun aFoldedClippedReplyNeedsAConfirmedOldestBoundary() {
+    val saved = timeline(assistant("cached", "Done")).restoreAt("cached")
+    val work = assistant("other", "Done").copy(phase = "commentary", entryId = "other-entry")
+    val history = prepareChatHistory(listOf(user("prompt"), work, assistant("report").copy(phase = "final_answer")), "session", "session")
+    val timeline = history.buildTimeline(0, emptyList(), null)
+    val summary = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
+    assertNull(history.foldedReadingItem(saved))
+    assertEquals(summary.disclosureKey, history.foldedReadingItem(saved, olderComplete = true))
+  }
+
+  @Test
   fun foldedRepliesCountWhenCheckingForAnAmbiguousClippedReply() {
     val saved = timeline(assistant("cached", "Done")).restoreAt("cached")
     val loaded =
@@ -345,7 +356,7 @@ class ChatReaderScrollControllerTest {
       )
     assertTrue(loaded.items.any { it is ChatTimelineItem.WorkedSummary })
     assertFalse(loaded.items.any { chatTimelineItemKey(it) == "message:older" })
-    assertEquals(-1, loaded.readingIndex(saved))
+    assertEquals(-1, loaded.readingIndex(saved, olderComplete = true))
   }
 
   @Test
@@ -476,7 +487,7 @@ class ChatReaderScrollControllerTest {
     assertEquals(0, loaded.readingIndex(savedLive))
 
     val savedOffline = cached.restoreAt("cached")
-    assertEquals(0, loaded.readingIndex(savedOffline))
+    assertEquals(0, loaded.readingIndex(savedOffline, olderComplete = true))
     val ambiguous =
       timeline(
         user("prompt-1"),
@@ -484,7 +495,7 @@ class ChatReaderScrollControllerTest {
         user("prompt-2"),
         assistant("image", text = "answer").copy(entryId = "entry", content = liveContent),
       )
-    assertEquals(-1, ambiguous.readingIndex(savedOffline))
+    assertEquals(-1, ambiguous.readingIndex(savedOffline, olderComplete = true))
   }
 
   @Test

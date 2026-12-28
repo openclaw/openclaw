@@ -497,10 +497,10 @@ internal fun ChatTimelineItem.Message.matchesReadingVersion(state: ChatReaderSta
 
 internal fun List<ChatTimelineItem>.clippedReply(
   state: ChatReaderState,
-  hasOlder: Boolean,
+  olderComplete: Boolean,
 ): ChatTimelineItem.Message? {
   val version = state.readingItemVersion ?: return null
-  if (hasOlder || state.readingItemCanonicalVersion != null || state.readingItemKey?.startsWith("message:") != true) return null
+  if (!olderComplete || state.readingItemCanonicalVersion != null || state.readingItemKey?.startsWith("message:") != true) return null
   val messages = asSequence().filterIsInstance<ChatTimelineItem.Message>()
   val before =
     state.latestUserMessageVersion?.let { laterPrompt ->
