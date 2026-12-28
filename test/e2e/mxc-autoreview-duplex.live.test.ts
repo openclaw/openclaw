@@ -254,6 +254,7 @@ async function logCaptureRoots(stage: string) {
     "[mxc-autoreview] capture generations",
     JSON.stringify({ stage, ...counts, claims }),
   );
+  return claims;
 }
 
 function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
@@ -374,8 +375,14 @@ it.runIf(enabled)(
     resources.defer(
       await ensurePluginRegistryLoaded({ scope: "local-agent", config, workspaceDir: workspace }),
     );
-    await logCaptureRoots("after plugin activation");
-    expect(witnessedJournals.size).toBeGreaterThan(0);
+    const activation = await logCaptureRoots("after plugin activation");
+    expect(
+      activation.some(
+        ({ paired, layout, ownership }) =>
+          paired && layout === "ordinary" && ownership.allocatedRoots > 0,
+      ),
+      "Plugin activation must allocate a witnessed ordinary capture",
+    ).toBe(true);
     await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
     const sessionKey = "agent:main:mxc-autoreview";
     claimPhase = "skill snapshot";
