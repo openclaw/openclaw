@@ -312,6 +312,11 @@ export function createEmbeddedRunLaneController<
     task: () => Promise<EmbeddedAgentRunResult>,
     opts?: CommandQueueEnqueueOptions,
   ) => {
+    let releaseTaskWait: (() => void) | undefined;
+    const endTaskWait = () => {
+      releaseTaskWait?.();
+      releaseTaskWait = undefined;
+    };
     let capacityHeld = false;
     let waitingForGlobalLaneAdmission = true;
     const waitingWatchdog = options.getParams().replyOperation?.watchdog ?? executionWatchdog;
@@ -477,6 +482,7 @@ export function createEmbeddedRunLaneController<
         ? "background"
         : sessionLanePolicy.priority,
       onQueued: (wait) => {
+        releaseTaskWait = taskExecution?.trackWait(options.getParams().replyOperation);
         beginCapacityWait();
         noteCapacityWait();
         options
@@ -500,6 +506,7 @@ export function createEmbeddedRunLaneController<
         (ticket) => {
           waitingForGlobalLaneAdmission = true;
           const runTicket = async () => {
+            endTaskWait();
             capacityHeld = true;
             activeGlobalCapacityTickets += 1;
             noteLaneTaskProgress();
@@ -539,6 +546,7 @@ export function createEmbeddedRunLaneController<
     } catch (error) {
       throw (abortSignal.aborted && resolveLaneTimeoutError()) || error;
     } finally {
+      endTaskWait();
       finishGlobalLaneAdmission();
     }
   };

@@ -89,6 +89,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { bindSubagentTaskExecYield } from "./subagents/registry/subagent-task-capacity.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
@@ -170,6 +171,11 @@ export async function awaitExecsForYield(
       (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
     ) {
       session.resumeOwnerRunId = runId;
+      bindSubagentTaskExecYield(
+        getGatewayToolCallerIdentity()?.operationalRunInstance,
+        runId,
+        notificationOwners(session),
+      );
     }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {

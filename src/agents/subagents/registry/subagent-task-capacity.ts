@@ -1,5 +1,7 @@
+import { execRequestMatches, type ExecRequestOwner } from "../../../infra/exec-request-context.js";
 import type { SubagentTaskCapacity } from "../../../process/command-queue.types.js";
 import { SUBAGENT_LANE_PREFIX } from "../../../process/lanes.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -19,12 +21,14 @@ type Member = {
 
 type Launch = { member: Member; sessionId?: string };
 
-const { turns, members, launching } = resolveGlobalSingleton(
+const { turns, members, launching, waiting, execRoots } = resolveGlobalSingleton(
   Symbol.for("openclaw.subagentTaskCapacity"),
   () => ({
     turns: new WeakMap<OperationalRunInstanceRef, Member>(),
     members: new WeakMap<object, Member>(),
     launching: new Map<string, Launch>(),
+    waiting: new WeakMap<ReplyOperation, { capacity: SubagentTaskCapacity }>(),
+    execRoots: new WeakMap<ExecRequestOwner, Map<string, Member>>(),
   }),
 );
 
@@ -88,6 +92,88 @@ export function prepareSubagentTaskLaunch(
       closed = true;
       pending?.[Symbol.dispose]();
     },
+  };
+}
+
+export function bindSubagentTaskExecYield(
+  instance: OperationalRunInstanceRef | undefined,
+  runId: string,
+  owners: readonly ExecRequestOwner[] | undefined,
+) {
+  if (!instance || instance.runId !== runId) {
+    return;
+  }
+  const root = turns.get(instance);
+  if (!root || root.parent) {
+    return;
+  }
+  for (const owner of owners ?? []) {
+    if (
+      owner.signal.aborted ||
+      !execRequestMatches(owner, { runId, sessionKey: root.sessionKey })
+    ) {
+      continue;
+    }
+    const roots = execRoots.get(owner) ?? new Map<string, Member>();
+    roots.set(runId, root);
+    execRoots.set(owner, roots);
+  }
+}
+
+export function inheritSubagentTaskExecWake(
+  instance: OperationalRunInstanceRef,
+  target: { sessionKey: string; sessionId: string; agentId: string },
+  resumesRunId: string,
+  owners: readonly ExecRequestOwner[] | undefined,
+) {
+  if (turns.has(instance)) {
+    return;
+  }
+  let root: Member | undefined;
+  for (const owner of owners ?? []) {
+    const candidate = execRoots.get(owner)?.get(resumesRunId);
+    if (
+      !candidate ||
+      owner.signal.aborted ||
+      !execRequestMatches(owner, { ...target, runId: resumesRunId })
+    ) {
+      continue;
+    }
+    if (candidate.sessionKey !== target.sessionKey || (root && root !== candidate)) {
+      return;
+    }
+    root = candidate;
+  }
+  if (root) {
+    turns.set(instance, root);
+  }
+}
+
+export function isSubagentTaskMailboxBlocked(
+  instance: OperationalRunInstanceRef | undefined,
+  operation: ReplyOperation | undefined,
+) {
+  const member = instance && turns.get(instance);
+  return Boolean(
+    member?.parent &&
+    member.capacity.active >= member.capacity.maxConcurrent &&
+    operation &&
+    !operation.abortSignal.aborted &&
+    !operation.result &&
+    waiting.get(operation)?.capacity === member.capacity,
+  );
+}
+
+function trackWait(capacity: SubagentTaskCapacity, operation: ReplyOperation | undefined) {
+  if (!operation) {
+    return undefined;
+  }
+  const wait = { capacity };
+  waiting.set(operation, wait);
+  return () => {
+    if (waiting.get(operation) === wait) {
+      waiting.delete(operation);
+    }
   };
 }
 
@@ -173,7 +259,13 @@ export function resolveSubagentTaskExecution(
     return undefined;
   }
   turns.set(instance, member);
-  return member.parent
-    ? { lane: SUBAGENT_LANE_PREFIX + member.parent.sessionKey, capacity: member.capacity }
-    : undefined;
+  if (!member.parent) {
+    return undefined;
+  }
+  const { capacity } = member;
+  return {
+    lane: SUBAGENT_LANE_PREFIX + member.parent.sessionKey,
+    capacity,
+    trackWait: (operation: ReplyOperation | undefined) => trackWait(capacity, operation),
+  };
 }

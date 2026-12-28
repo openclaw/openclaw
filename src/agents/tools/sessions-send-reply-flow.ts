@@ -12,6 +12,8 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import { getExistingSessionControllerMailbox } from "../../sessions/session-controller.mailbox.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -20,6 +22,7 @@ import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import { isSubagentTaskMailboxBlocked } from "../subagents/registry/subagent-task-capacity.js";
 import {
   getGatewayToolCallerIdentity,
   readRetainedRequesterToolCaller,
@@ -363,6 +366,25 @@ export async function finishSessionsSendReply(params: {
     log.warn("failed to record session participant", { error });
   }
   const runId = start.runId;
+  let blocked = false;
+  if (
+    timeoutSeconds > 0 &&
+    start.targetDisposition === "queued" &&
+    cfg.agents?.defaults?.subagents?.maxConcurrentPerTask
+  ) {
+    const caller = getGatewayToolCallerIdentity()?.operationalRunInstance;
+    const sessionId = targetSession.store[acceptedTargetSessionKey]?.sessionId;
+    if (caller && sessionId) {
+      const target = captureSessionTarget({
+        storeScope: targetSession.storePath,
+        agentId: replyContext.targetAgentId,
+        sessionKey: acceptedTargetSessionKey,
+      });
+      const owner = getExistingSessionControllerMailbox(acceptedTargetSessionKey, target)?.claim
+        ?.operation;
+      blocked = owner?.sessionId === sessionId && isSubagentTaskMailboxBlocked(caller, owner);
+    }
+  }
   const accepted = () =>
     jsonResult({
       runId,
@@ -370,6 +392,11 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
+      ...(blocked
+        ? {
+            note: "The message is queued behind work waiting for this task's execution slot. End this turn to free the slot. Do not resend.",
+          }
+        : {}),
     });
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,
@@ -387,7 +414,7 @@ export async function finishSessionsSendReply(params: {
     });
   const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
   const result =
-    timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0
+    timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0 || blocked
       ? undefined
       : completion
         ? await completion.take(remainingMs)

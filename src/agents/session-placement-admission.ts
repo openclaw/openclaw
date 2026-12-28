@@ -486,8 +486,12 @@ export async function withLocalSessionPlacementTurnSettlement(
                 ).priority,
                 onQueued: () => {
                   operation?.markWaitingForGlobalLane();
-                  releaseWait =
-                    registerAgentRunCapacityWait(claim.runId, lifecycleGeneration) ?? (() => {});
+                  const releaseTask = taskExecution.trackWait(operation);
+                  const releaseRun = registerAgentRunCapacityWait(claim.runId, lifecycleGeneration);
+                  releaseWait = () => {
+                    releaseTask?.();
+                    releaseRun?.();
+                  };
                 },
               },
             ).finally(endWait)

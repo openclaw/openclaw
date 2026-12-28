@@ -4,6 +4,7 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -36,12 +37,15 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
+import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -49,6 +53,8 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { createTestPreparedRunAdmission } from "../admitted-run-context.test-support.js";
+import { createLaneControllerFixture } from "../embedded-agent-runner/run/lane-controller.test-support.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   createDurableSessionsSendTestRun,
@@ -414,13 +420,19 @@ describe("sessions_send dispatch admission", () => {
   it.each([
     { relation: "sibling", title: "waits for the new sibling turn, not the running sibling" },
     {
+      relation: "blocked",
+      title: "returns a queued receipt behind a sibling waiting for the sender's slot",
+    },
+    {
       relation: "child",
       title: "gives a pinned caller a supported way to request a return message",
     },
     { relation: "supervised", title: "explains passive reports to a pinned caller" },
   ] as const)("$title", async ({ relation }) => {
-    const { root, caller, cfg } = prepareTaskSender(2);
-    const sibling = relation === "sibling";
+    const blocked = relation === "blocked";
+    const cap = blocked ? 1 : 2;
+    const { root, caller, cfg } = prepareTaskSender(cap);
+    const sibling = relation === "sibling" || blocked;
     const parent = sibling ? root.sessionKey : requesterSessionKey;
     await putSession(root.sessionKey, { sessionId: "origin-session", updatedAt: Date.now() });
     await putSession(requesterSessionKey, {
@@ -440,14 +452,39 @@ describe("sessions_send dispatch admission", () => {
       spawnDepth: sibling ? 1 : 2,
       ...(relation === "supervised" ? { completionOwnerSessionKey: requesterSessionKey } : {}),
     });
-    using incumbent = sibling ? prepareSubagentTaskLaunch(2, root.sessionKey, root) : undefined;
-    incumbent?.bind("earlier-run", targetSessionKey, "target-session");
+    const sender = resolveSubagentTaskExecution(
+      caller.operationalRunInstance,
+      requesterSessionKey,
+      "requester-session",
+    );
+    if (!sender) {
+      throw new Error("missing sender task");
+    }
+    const target = {
+      agentId: "main",
+      sessionId: "target-session",
+      sessionKey: targetSessionKey,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const release = createDeferredCore(),
+      ready = createDeferredCore();
+    const starts: string[] = [];
+    let response: Promise<string> | undefined;
+    let queued = false;
     const callGateway = mockGateway(async (request) => {
       if (request.method === "agent") {
+        response = withSessionTurn(target, async () => {
+          starts.push("new");
+          return "new reply";
+        });
         return { runId, status: "accepted" };
       }
       if (request.method === "agent.wait") {
-        return { status: "ok", terminalReply: { disposition: "visible", text: "new reply" } };
+        if (blocked) {
+          return { status: "timeout" };
+        }
+        release.resolve();
+        return { status: "ok", terminalReply: { disposition: "visible", text: await response } };
       }
       return unexpectedRequest(request);
     });
@@ -457,24 +494,85 @@ describe("sessions_send dispatch admission", () => {
       completionOwner: "caller",
       expectedTargetSessionId: "target-session",
     });
-    const result = await withGatewayToolCallerIdentity(caller, () =>
-      execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
-    );
+    const send = () =>
+      withGatewayToolCallerIdentity(caller, () =>
+        execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
+      );
     if (sibling) {
-      if (isRecord(result.details) && typeof result.details.error === "string") {
-        throw new Error(result.details.error);
-      }
-      expect(result.details).toMatchObject({
-        status: "ok",
-        runId,
-        reply: "new reply",
-        delivery: { status: "skipped" },
+      using incumbent = prepareSubagentTaskLaunch(cap, root.sessionKey, root);
+      incumbent?.bind("earlier-run", targetSessionKey, target.sessionId);
+      let earlier: Promise<unknown> | undefined;
+      const unlisten = onSessionLifecycleEvent((event) => {
+        if (event.reason === "agent.input.queued" && event.sessionKey === targetSessionKey) {
+          queued = true;
+        }
       });
-      expect(requestParams(callGateway, "agent")).toMatchObject([
-        { idempotencyKey: runId, expectedExistingSessionId: "target-session" },
-      ]);
-      expect(requestParams(callGateway, "agent.wait")).toMatchObject([{ runId }]);
+      try {
+        const result = await enqueueCommandInLane(
+          "subagent:test-sender",
+          async () => {
+            earlier = withSessionTurn(target, async (replyOperation) => {
+              const { controller } = createLaneControllerFixture(
+                {
+                  ...target,
+                  sessionPersistence: "detached",
+                  replyOperation,
+                  runId: "earlier-run",
+                  preparedRunAdmission: createTestPreparedRunAdmission("earlier-run"),
+                  sessionFile: target.sessionId,
+                  workspaceDir: ".",
+                  prompt: "previous",
+                  timeoutMs: 15000,
+                  config: cfg,
+                },
+                { globalLane: "main", configureRuntime: false },
+              );
+              return controller.enqueueGlobal(
+                async () => {
+                  starts.push("earlier");
+                  ready.resolve();
+                  await release.promise;
+                  return { meta: { durationMs: 1 } };
+                },
+                { onQueued: () => ready.resolve() },
+              );
+            });
+            await awaitGateBeforeSettlement(
+              ready.promise,
+              earlier,
+              "incumbent ended before taking its mailbox",
+            );
+            expect(starts).toEqual(blocked ? [] : ["earlier"]);
+            return send();
+          },
+          { subagentTask: sender.capacity },
+        );
+        release.resolve();
+        expect(queued).toBe(true);
+        expect(result.details).toMatchObject(
+          blocked
+            ? {
+                status: "accepted",
+                targetDisposition: "queued",
+                delivery: { status: "skipped" },
+                note: expect.stringContaining("slot"),
+              }
+            : { status: "ok", runId, reply: "new reply", delivery: { status: "skipped" } },
+        );
+        expect(requestParams(callGateway, "agent")).toMatchObject([
+          { idempotencyKey: runId, expectedExistingSessionId: target.sessionId },
+        ]);
+        expect(requestParams(callGateway, "agent.wait")).toMatchObject(blocked ? [] : [{ runId }]);
+        await Promise.all([earlier, response]);
+        expect(starts).toEqual(["earlier", "new"]);
+        expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
+      } finally {
+        release.resolve();
+        unlisten();
+        await Promise.allSettled([earlier, response]);
+      }
     } else {
+      const result = await send();
       expect(result.details).toMatchObject({
         status: "forbidden",
         error: expect.stringContaining("timeoutSeconds: 0"),
