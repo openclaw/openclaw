@@ -1,3 +1,4 @@
+import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayContextResolver,
@@ -127,6 +128,7 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     } catch (cause) {
       const failure = classifyGatewayStorageFailure(cause);
       if (
+        cause instanceof SessionPendingInputCustodyError ||
         failure === "session_actor_reconciliation" ||
         failure === "unavailable" ||
         failure === "SQLITE_FULL"

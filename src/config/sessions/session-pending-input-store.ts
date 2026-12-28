@@ -526,7 +526,10 @@ export async function preparePendingInputStore(
                     row.lifecycle_generation !== input.lifecycleGeneration ||
                     row.consumed_event_id !== null ||
                     (row.state !== "queued" &&
-                      !(row.state === "cancelled" && row.end_cause === "user-stop"))
+                      !(
+                        row.state === "cancelled" &&
+                        (row.end_cause === "user-stop" || row.end_cause === "delete")
+                      ))
                   ) {
                     throw error;
                   }
