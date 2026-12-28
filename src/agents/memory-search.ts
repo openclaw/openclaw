@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { embeddingProviderOwnsDestination } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -227,8 +228,16 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
+  const keepsDefaultRemoteDestination =
+    overrideRemote?.baseUrl === undefined ||
+    (defaultRemote?.baseUrl !== undefined &&
+      embeddingProviderOwnsDestination({
+        baseUrl: overrideRemote.baseUrl,
+        providerBaseUrl: defaultRemote.baseUrl,
+      }));
   const inheritedRemote =
-    sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
+    keepsDefaultRemoteDestination &&
+    (sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim()))
       ? defaultRemote
       : undefined;
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";

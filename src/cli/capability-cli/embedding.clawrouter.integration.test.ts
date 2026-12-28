@@ -136,3 +136,143 @@ it("uses the agent's configured and explicitly requested ClawRouter embeddings w
     }
   }
 });
+
+it("keeps provider-only embeddings on the agent endpoint without inherited default memory credentials", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    globalHeader?: string | string[];
+    providerHeader?: string | string[];
+    model?: string;
+    dimensions?: number;
+  };
+  const globalRequests: RecordedRequest[] = [];
+  const agentRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          const body = JSON.parse(text) as { model?: string; dimensions?: number };
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            globalHeader: request.headers["x-global-route"],
+            providerHeader: request.headers["x-provider-route"],
+            model: body.model,
+            dimensions: body.dimensions,
+          });
+          if (request.url !== "/v1/embeddings") {
+            response.writeHead(404).end();
+            return;
+          }
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const defaultFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(globalRequests),
+  });
+  try {
+    const agentFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(agentRequests),
+    });
+    try {
+      const defaultBaseUrl = `http://127.0.0.1:${defaultFixture.claim.port}/v1`;
+      const agentBaseUrl = `http://127.0.0.1:${agentFixture.claim.port}/v1`;
+      await withOpenClawTestState({ label: "embedding-endpoint-boundary" }, async (state) => {
+        await state.writeConfig(
+          completionConfig(
+            "embedding",
+            {
+              api: "openai-completions",
+              baseUrl: agentBaseUrl,
+              apiKey: "synthetic-provider-key",
+              headers: { "x-provider-route": "provider" },
+              models: [],
+            },
+            {
+              memory: {
+                search: {
+                  enabled: true,
+                  provider: "embedding",
+                  model: "bge-m3",
+                  outputDimensionality: 4,
+                  remote: {
+                    baseUrl: defaultBaseUrl,
+                    apiKey: "synthetic-default-key",
+                    headers: { "x-global-route": "default" },
+                  },
+                },
+              },
+              agents: {
+                entries: {
+                  main: {
+                    memory: {
+                      search: {
+                        provider: "embedding",
+                        remote: {
+                          baseUrl: agentBaseUrl,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              plugins: { enabled: false },
+            },
+          ),
+        );
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv =
+          "infer embedding create --agent main --provider embedding --text hello --json".split(" ");
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await program.parseAsync(argv, { from: "user" });
+        expect(output).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ok: true,
+            provider: "openai-compatible",
+            model: "bge-m3",
+            outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+          }),
+          2,
+        );
+        expect(globalRequests).toEqual([]);
+        expect(agentRequests).toEqual([
+          {
+            url: "/v1/embeddings",
+            authorization: "Bearer synthetic-provider-key",
+            globalHeader: undefined,
+            providerHeader: "provider",
+            model: "bge-m3",
+            dimensions: 4,
+          },
+        ]);
+      });
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      agentFixture.listener.closeAllConnections();
+      try {
+        await agentFixture.releaseListener();
+      } finally {
+        await agentFixture.claim.release();
+      }
+    }
+  } finally {
+    defaultFixture.listener.closeAllConnections();
+    try {
+      await defaultFixture.releaseListener();
+    } finally {
+      await defaultFixture.claim.release();
+    }
+  }
+});

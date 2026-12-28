@@ -503,20 +503,21 @@ describe("memory search config", () => {
     });
   });
 
-  it("preserves SecretRef remote apiKey when merging defaults with agent overrides", () => {
+  it("preserves SecretRef remote apiKey for an inherited same-destination override", () => {
     const resolved = resolve(
       {
         provider: "openai",
         remote: {
+          baseUrl: "https://agent.example/v1",
           apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" }, // pragma: allowlist secret
           headers: { "X-Default": "on" },
         },
       },
-      { remote: { baseUrl: "https://agent.example/v1" } },
+      { remote: { baseUrl: "https://agent.example/v1/" } },
     );
 
     expect(resolved?.remote).toEqual({
-      baseUrl: "https://agent.example/v1",
+      baseUrl: "https://agent.example/v1/",
       apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
       headers: { "X-Default": "on" },
       batch: {
@@ -526,6 +527,57 @@ describe("memory search config", () => {
         pollIntervalMs: 2000,
         timeoutMinutes: 60,
       },
+    });
+  });
+
+  it.each([
+    { defaultBaseUrl: "https://default.example/v1", overrideBaseUrl: "https://agent.example/v1" },
+    { defaultBaseUrl: undefined, overrideBaseUrl: "https://agent.example/v1" },
+  ])(
+    "does not inherit default memory credentials when a same-provider override selects another endpoint: $defaultBaseUrl -> $overrideBaseUrl",
+    ({ defaultBaseUrl, overrideBaseUrl }) => {
+      const resolved = resolve(
+        {
+          provider: "openai",
+          remote: {
+            baseUrl: defaultBaseUrl,
+            apiKey: "shared-owner-key",
+            headers: { Authorization: "Bearer shared-owner", "X-Default": "on" },
+          },
+        },
+        { provider: "openai", remote: { baseUrl: overrideBaseUrl } },
+      );
+
+      expect(resolved?.remote?.baseUrl).toBe(overrideBaseUrl);
+      expect(resolved?.remote?.apiKey).toBeUndefined();
+      expect(resolved?.remote?.headers).toBeUndefined();
+    },
+  );
+
+  it("keeps destination-scoped credentials from an overridden endpoint", () => {
+    const resolved = resolve(
+      {
+        provider: "openai",
+        remote: {
+          baseUrl: "https://default.example/v1",
+          apiKey: "shared-owner-key",
+          headers: { "X-Default": "on" },
+        },
+      },
+      {
+        provider: "openai",
+        remote: {
+          baseUrl: "https://agent.example/v1",
+          apiKey: "agent-owner-key",
+          headers: { "X-Agent": "on" },
+        },
+      },
+    );
+
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://agent.example/v1",
+      apiKey: "agent-owner-key",
+      headers: { "X-Agent": "on" },
     });
   });
 

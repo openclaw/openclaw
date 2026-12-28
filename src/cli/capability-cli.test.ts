@@ -4,6 +4,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/config.js";
 import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
@@ -2174,8 +2175,8 @@ describe("capability cli", () => {
           },
         },
       },
-    };
-    mocks.loadConfig.mockReturnValue(config as never);
+    } satisfies OpenClawConfig;
+    mocks.loadConfig.mockReturnValue(config);
     mocks.resolveAgentConfig.mockReturnValue({
       memory: { search: { provider: "google", model: "agent-google-embed" } },
     });
