@@ -73,20 +73,20 @@ describe("discordSetupWizard.groupAccess", () => {
 describe("Discord setup with existing named accounts", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  const settings = {
+  const settings: Parameters<typeof config>[0] = {
     dmPolicy: "allowlist",
     allowFrom: ["123"],
     groupPolicy: "disabled",
     actions: { reactions: false },
-  } as const;
+  };
   const work = { token: "work-token" };
 
-  it.each([
+  it.each<{ name: string; env?: string; discord: Parameters<typeof config>[0] }>([
     { name: "a top-level token", discord: { token: "main-token", accounts: { work } } },
     {
       name: "a protected top-level token",
       discord: {
-        token: { source: "env", provider: "default", id: "MAIN_DISCORD" } as const,
+        token: { source: "env", provider: "default", id: "MAIN_DISCORD" },
         accounts: { work },
       },
     },
@@ -131,5 +131,20 @@ describe("Discord setup with existing named accounts", () => {
     expect(confirm).not.toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("token") }),
     );
+  });
+
+  it("does not create a default account from the channel name", () => {
+    const cfg = config({ name: "Work Bot", accounts: { work } });
+    const next = discordSetupContract.applyAccountConfig({
+      cfg: moveSingleAccountChannelSectionToDefaultAccount({
+        cfg,
+        channelKey: "discord",
+        setupSurface: discordSetupContract,
+      }),
+      accountId: "ops",
+      input: { token: "ops-token" },
+    });
+    expect(Object.keys(next.channels?.discord?.accounts ?? {})).toEqual(["work", "ops"]);
+    expect(next.channels?.discord?.accounts?.work?.name).toBe("Work Bot");
   });
 });

@@ -16,7 +16,7 @@ const discordSetupAdapter: ChannelSetupAdapter = {
         : null,
     buildPatch: (input) => (input.token ? { token: input.token } : {}),
   }),
-  namedAccountPromotionKeys: [],
+  namedAccountPromotionKeys: ["name"],
 };
 
 export const discordSetupContract = defineChannelSetupContract({
