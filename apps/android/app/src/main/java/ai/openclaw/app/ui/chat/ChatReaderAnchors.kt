@@ -26,6 +26,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
+import androidx.compose.ui.layout.Remeasurement
+import androidx.compose.ui.layout.RemeasurementModifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
@@ -72,7 +74,17 @@ internal class ChatReaderAnchors(
   private var pendingReply: ReplyPosition? = null
   private val rows = mutableMapOf<Any, Row>()
   private var viewport: LayoutCoordinates? = null
+  private var remeasurement: Remeasurement? = null
   private var reading by mutableStateOf<Reading?>(null)
+  val viewportModifier =
+    Modifier
+      .then(
+        object : RemeasurementModifier {
+          override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
+            this@ChatReaderAnchors.remeasurement = remeasurement
+          }
+        },
+      ).onGloballyPositioned(::viewportPlaced)
   var revision by mutableIntStateOf(0)
     private set
   val layoutInfo: LazyListLayoutInfo? get() = listState?.layoutInfo
@@ -180,7 +192,7 @@ internal class ChatReaderAnchors(
     previous?.pins?.forEach { it.release() }
   }
 
-  fun viewportPlaced(coordinates: LayoutCoordinates) {
+  private fun viewportPlaced(coordinates: LayoutCoordinates) {
     viewport = coordinates
     revision++
   }
@@ -318,6 +330,18 @@ internal class ChatReaderAnchors(
   }
 
   fun needsCorrection(): Boolean = current()?.let { (point, y) -> (point.targetY - y).roundToInt() != 0 } == true
+
+  fun remeasureForDraw(): Boolean {
+    if (reading == null) return false
+    val handle = remeasurement ?: return false
+    handle.forceRemeasure()
+    return true
+  }
+
+  fun settledForDraw(): Boolean {
+    val (point, y) = current() ?: return reading == null
+    return (point.targetY - y).roundToInt() == 0
+  }
 
   fun correct(
     scroll: (Float) -> Float,

@@ -2047,7 +2047,7 @@ private fun ChatMessageList(
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).then(readerScroll.navigation.anchors.viewportModifier),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -8,6 +8,7 @@ import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Base64
 import android.view.ViewConfiguration
@@ -32,13 +33,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.assertCountEquals
@@ -60,7 +63,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertEquals
@@ -69,12 +76,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.config.ConfigurationRegistry
+import org.robolectric.shadows.ShadowView
 import java.io.ByteArrayOutputStream
 
 /** Reader-owner animation proof; the app's separate code-reading test owns real nested dragging. */
@@ -87,7 +97,26 @@ class ChatReaderScrollOwnershipLayoutTest {
       override val scaleFactor = 1f
     }
 
-  @get:Rule
+  @get:Rule(order = 0)
+  val drawTraversals = TestRule { base, description ->
+    object : Statement() {
+      override fun evaluate() {
+        val enabled =
+          description.methodName in setOf(
+            "pausedStreamingGrowthPreservesVisibleGlyphsAndJumpResumesFollowing",
+            "explicitPauseAtTheSamePositionStillAnchorsTheNextGrowth",
+          )
+        if (enabled) ShadowView.setUseRealDrawTraversals(true)
+        try {
+          base.evaluate()
+        } finally {
+          if (enabled) ShadowView.setUseRealDrawTraversals(false)
+        }
+      }
+    }
+  }
+
+  @get:Rule(order = 1)
   val composeRule = createComposeRule(effectContext = animationScale)
 
   private lateinit var reader: ChatReaderScrollController
@@ -337,7 +366,8 @@ class ChatReaderScrollOwnershipLayoutTest {
   }
 
   private fun assertPausedStreamingGrowth(pauseAgain: Boolean) {
-    showReader(initialStreamingLines = 24)
+    var sampleDraw: (() -> Unit)? = null
+    showReader(initialStreamingLines = 24, onStreamingDraw = { sampleDraw?.invoke() })
     composeRule.waitForIdle()
     assertEquals(GraphicsMode.Mode.NATIVE, ConfigurationRegistry.get(GraphicsMode.Mode::class.java))
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
@@ -359,8 +389,55 @@ class ChatReaderScrollOwnershipLayoutTest {
     val height = before.second.size.height
 
     if (pauseAgain) click("Read here")
-    click("Append stream")
-    composeRule.waitForIdle()
+    val drawnGlyphs = mutableListOf<Pair<String, Rect>>()
+    composeRule.runOnIdle {
+      sampleDraw = {
+        val layouts = mutableListOf<TextLayoutResult>()
+        check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(layouts))
+        val layout = layouts.single()
+        drawnGlyphs += layout.layoutInput.text.text to markerBounds(before.first to layout, marker)
+      }
+    }
+    val append = checkNotNull(composeRule.onNodeWithText("Append stream").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    val root = checkNotNull(before.first.root) as ViewRootForTest
+    val canvasBitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
+    val originalAutoAdvance = composeRule.mainClock.autoAdvance
+    composeRule.mainClock.autoAdvance = false
+    try {
+      composeRule.runOnUiThread {
+        check(append())
+        Snapshot.sendApplyNotifications()
+      }
+      composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+      val traversal =
+        composeRule.runOnUiThread {
+          CoroutineScope(StandardTestDispatcher(composeRule.mainClock.scheduler)).launch(start = CoroutineStart.UNDISPATCHED) {
+            delay(16)
+            root.measureAndLayoutForTest()
+            val measured = mutableListOf<TextLayoutResult>()
+            check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(measured))
+            assertEquals("The same-turn traversal must measure the grown text", streamText(48), measured.single().layoutInput.text.text)
+            val cancelled = root.view.viewTreeObserver.dispatchOnPreDraw()
+            println("READER_TRAVERSAL cancelled=$cancelled")
+            if (!cancelled) root.view.draw(Canvas(canvasBitmap))
+          }
+        }
+      composeRule.mainClock.advanceTimeByFrame()
+      assertTrue("The same-turn native traversal must execute", traversal.isCompleted)
+      composeRule.mainClock.autoAdvance = true
+      composeRule.waitForIdle()
+    } finally {
+      composeRule.mainClock.autoAdvance = originalAutoAdvance
+      sampleDraw = null
+      canvasBitmap.recycle()
+    }
+    val grownDraws = drawnGlyphs.filter { it.first == streamText(48) }.map { it.second }
+    println("READER_DRAW marker=$marker before=$reading grownDraws=$grownDraws sampledDraws=${drawnGlyphs.size}")
+    assertTrue("Grown text must reach an actual Compose draw, not only settle in layout", grownDraws.isNotEmpty())
+    grownDraws.forEachIndexed { index, glyph ->
+      assertEquals("Paused growth must preserve the reading glyph in draw $index, including the first grown-text draw", reading.top, glyph.top, 1f)
+      assertTrue("The reading glyph must remain visible in draw $index", inside(clip, glyph))
+    }
     val after = renderedStream()
     assertEquals(streamText(48), after.second.layoutInput.text.text)
     assertTrue("The same streaming text layout must actually grow", after.second.size.height > height)
@@ -1006,6 +1083,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     viewportHeight: () -> Dp = { 480.dp },
     historyAssistantCount: Int = 60,
     heldReading: CompletableDeferred<Unit>? = null,
+    onStreamingDraw: (() -> Unit)? = null,
   ) {
     val initialMessages =
       if (collapsedUserPrompt) {
@@ -1094,7 +1172,7 @@ class ChatReaderScrollOwnershipLayoutTest {
                 Modifier
                   .size(width = viewportWidth(), height = viewportHeight())
                   .nestedScroll(current.nestedScrollConnection)
-                  .onGloballyPositioned(current.navigation.anchors::viewportPlaced),
+                  .then(current.navigation.anchors.viewportModifier),
             ) {
               items(timeline.items, key = ::chatTimelineItemKey) { item ->
                 ChatReaderItem(chatTimelineItemKey(item)) {
@@ -1104,7 +1182,14 @@ class ChatReaderScrollOwnershipLayoutTest {
                       if (captionedStream) {
                         ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
                       } else {
-                        ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+                        Box(
+                          Modifier.drawWithContent {
+                            drawContent()
+                            onStreamingDraw?.invoke()
+                          },
+                        ) {
+                          ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+                        }
                       }
                     }
 

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -25,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -124,14 +126,17 @@ internal class ChatReaderNavigation(
   private data class Request(
     val job: Job,
     val automatic: Boolean,
+    val anchoring: Boolean,
   )
 
   private var active by mutableStateOf<Request?>(null)
   val isNavigating: Boolean get() = active != null
+  val isAnchoring: Boolean get() = active?.anchoring == true
 
   fun launch(
     owner: CoroutineScope,
     automatic: Boolean = false,
+    anchoring: Boolean = false,
     action: suspend () -> Unit,
   ): Job =
     owner.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -145,7 +150,7 @@ internal class ChatReaderNavigation(
       }
       retire()
       val request = coroutineContext.job
-      active = Request(request, automatic)
+      active = Request(request, automatic, anchoring)
       try {
         listState?.stopScroll()
         action()
@@ -343,6 +348,39 @@ internal fun rememberChatReaderScrollController(
     applyTransition(transition)
   }
 
+  fun correctPausedReader(owner: CoroutineScope): Job? {
+    if (!readerState.initialized || readerState.followTarget != null || restoring || navigation.isNavigating || listState.isScrollInProgress) return null
+    val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
+    if (replyIndex == null && !navigation.anchors.needsCorrection()) return null
+    return navigation.launch(owner, automatic = true, anchoring = true) {
+      if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
+      listState.scroll {
+        if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
+      }
+    }
+  }
+
+  val view = LocalView.current
+  DisposableEffect(navigation, view) {
+    val observer = view.viewTreeObserver
+    val listener =
+      ViewTreeObserver.OnPreDrawListener {
+        if (!readerState.initialized || readerState.followTarget != null || restoring ||
+          (!navigation.isAnchoring && (navigation.isNavigating || listState.isScrollInProgress)) ||
+          !navigation.anchors.remeasureForDraw()
+        ) {
+          true
+        } else {
+          if (correctPausedReader(scope) != null) navigation.anchors.remeasureForDraw()
+          val settled = !navigation.isAnchoring && navigation.anchors.settledForDraw()
+          if (!settled) view.requestLayout()
+          settled
+        }
+      }
+    observer.addOnPreDrawListener(listener)
+    onDispose { if (observer.isAlive) observer.removeOnPreDrawListener(listener) }
+  }
+
   LaunchedEffect(sessionKey) {
     var previousViewport: ChatReaderViewport? = null
     snapshotFlow {
@@ -391,15 +429,7 @@ internal fun rememberChatReaderScrollController(
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
       } else {
-        val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
-        if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
-        navigation
-          .launch(this, automatic = true) {
-            if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
-            listState.scroll {
-              if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
-            }
-          }.join()
+        correctPausedReader(this)?.join()
       }
     }
   }
