@@ -5,9 +5,10 @@ import type { ProviderPresentation } from "../../../components/provider-icon-dat
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
-import { formatContextTokenCapacity } from "../../../lib/format.ts";
 import "../../../components/tooltip.ts";
+import { formatContextTokenCapacity } from "../../../lib/format.ts";
 import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
@@ -25,6 +26,8 @@ import {
 import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+registerEnglishCatalog(registerModelPickerEnglish);
 
 export const FAVORITES_GROUP = "$favorites";
 
