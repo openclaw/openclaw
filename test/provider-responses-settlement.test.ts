@@ -1,5 +1,6 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
+  copyAssistantEventTimes,
   createAssistantMessageEventStream,
   getAssistantEventTimes,
 } from "@openclaw/llm-core/event-stream";
@@ -693,6 +694,7 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "live resumed",
       "live completed",
       "live extended",
+      "live extended with revised suffix",
       "live replaced after text",
     ] as const
   )
@@ -814,10 +816,12 @@ it.each([...crossSlotOrders, ...toolSettlement])(
             now = start + 35;
             yield fragment('"draft"}');
           } else {
-            yield fragment(toolCase.mode === "live extended" ? '{"q":"fi' : draft);
+            yield fragment(toolCase.mode.startsWith("live extended") ? '{"q":"fi' : draft);
           }
           now = start + 50;
-          if (toolCase.mode.endsWith("resumed")) {
+          if (toolCase.mode === "live extended with revised suffix") {
+            yield revision('{"q":"first"}');
+          } else if (toolCase.mode.endsWith("resumed")) {
             yield revision(" ");
             now = start + 55;
             yield fragment('{"q":"final"}');
@@ -996,7 +1000,13 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           toolCase.mode === "live reformatted" ||
           toolCase.mode.startsWith("live fragmented") ||
           (toolCase.mode === "live completed" && toolCase.boundary === "item");
-        const args = { q: keepsDraft ? "draft" : "final" };
+        const args = {
+          q: keepsDraft
+            ? "draft"
+            : toolCase.mode === "live extended with revised suffix" && toolCase.boundary === "item"
+              ? "first"
+              : "final",
+        };
         expect(accepted).toEqual([args]);
         expect(reply.stopReason).toBe("toolUse");
         expect(reply.content).toMatchObject([
@@ -1004,7 +1014,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           { type: "text", text: "ready" },
         ]);
         const first =
-          keepsDraft || toolCase.mode === "live extended"
+          keepsDraft || toolCase.mode.startsWith("live extended")
             ? 30
             : toolCase.mode.endsWith("resumed")
               ? 55
@@ -1575,6 +1585,7 @@ it.each(
     { schedule, buffered: 2, keep: true },
     { schedule, buffered: 2, keep: false },
     { schedule, buffered: 2, keep: false, partial: true },
+    { schedule, buffered: 1, keep: false, copied: true },
   ]),
 )(
   "managed Completions retains the first surviving append: $schedule / buffered=$buffered / keep=$keep",
@@ -1635,7 +1646,21 @@ it.each(
       yield makeCompletionsChunk({}, "stop");
     }
     const message = createAssistantOutput(openRouterModel);
-    const terminalAt = await processCompletionsStream(wire(), message, openRouterModel, source, {
+    const sink: Parameters<typeof processCompletionsStream>[3] =
+      "copied" in row
+        ? {
+            push(event) {
+              if (event.type === "text_delta" && event.buffered) {
+                const copy = { ...event };
+                copyAssistantEventTimes(event, copy, true);
+                source.push(copy);
+              } else {
+                source.push(event);
+              }
+            },
+          }
+        : source;
+    const terminalAt = await processCompletionsStream(wire(), message, openRouterModel, sink, {
       mode: "managed",
       bufferedChunkCount: buffered,
     });

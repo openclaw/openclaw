@@ -122,7 +122,7 @@ export async function processResponsesStream<TApi extends Api>(
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
-    argumentTiming?: { confirmed?: boolean };
+    argumentTiming?: { live: string; decision: { confirmed?: boolean } };
     bufferedTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
@@ -140,10 +140,10 @@ export async function processResponsesStream<TApi extends Api>(
     accepted?: Pick<ToolCall, "arguments" | "argumentsSignature">,
   ) => {
     if (tool.argumentTiming) {
-      tool.argumentTiming.confirmed =
+      tool.argumentTiming.decision.confirmed =
         accepted !== undefined &&
         retainsResponsesToolArguments(
-          tool.block.partialJson,
+          tool.argumentTiming.live,
           accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments),
           accepted.arguments,
         );
@@ -616,9 +616,9 @@ export async function processResponsesStream<TApi extends Api>(
             toolCall.block.partialJson = doneArguments;
             if (
               toolCall.argumentTiming &&
-              !retainsResponsesToolArguments(previousPartialJson, doneArguments)
+              !retainsResponsesToolArguments(toolCall.argumentTiming.live, doneArguments)
             ) {
-              toolCall.argumentTiming.confirmed = false;
+              toolCall.argumentTiming.decision.confirmed = false;
               toolCall.argumentTiming = undefined;
             }
             outputs.observeToolArguments(toolCall.timingSource, doneArguments);
@@ -637,8 +637,10 @@ export async function processResponsesStream<TApi extends Api>(
           if (options?.requestObservation && delta) {
             if (provisionalOnly) {
               toolCall.bufferedTiming ??= {};
+            } else if (toolCall.argumentTiming) {
+              toolCall.argumentTiming.live = toolCall.block.partialJson;
             } else {
-              toolCall.argumentTiming ??= {};
+              toolCall.argumentTiming = { live: toolCall.block.partialJson, decision: {} };
             }
           }
           stream.push(
@@ -650,7 +652,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             },
             undefined,
-            provisionalOnly ? toolCall.bufferedTiming : toolCall.argumentTiming,
+            provisionalOnly ? toolCall.bufferedTiming : toolCall.argumentTiming?.decision,
           );
         }
       } else if (event.type === "response.output_item.done") {
