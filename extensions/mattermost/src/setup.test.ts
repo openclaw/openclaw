@@ -1,5 +1,5 @@
 import {
-  createSetupWizardAdapter,
+  createPluginSetupWizardAdapter,
   createQueuedWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -108,10 +108,7 @@ describe("mattermost setup", () => {
       value?.startsWith("http") ? value : undefined,
     );
     const queued = createQueuedWizardPrompter({ textValues: ["bot-token", baseUrl] });
-    const adapter = createSetupWizardAdapter({
-      plugin: mattermostSetupPlugin,
-      wizard: mattermostSetupWizard,
-    });
+    const adapter = createPluginSetupWizardAdapter(mattermostSetupPlugin);
     const result = await runSetupWizardConfigure({
       configure: adapter.configure,
       cfg: config(),
