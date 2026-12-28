@@ -652,10 +652,15 @@ export function reduceChatSessionProjection(
   options: {
     scope?: SessionProjectionScope;
     runActive?: boolean;
+    /** Selected pending and concurrent entries, not an intermediate publication. */
+    snapshotBase?: SessionProjectionState;
   } = {},
 ): SessionProjectionState {
   const scope = options.scope ?? readChatSessionProjectionScope(owner);
-  const current = getChatSessionProjection(owner, scope);
+  const current =
+    event.type === "snapshotLoaded" && options.snapshotBase
+      ? options.snapshotBase
+      : getChatSessionProjection(owner, scope);
   const submissions = readChatSubmissionBatch(owner, scope);
   const handoff = submissions?.initial;
   const initialRunId = handoff?.pending ? handoff.pendingRunId : undefined;

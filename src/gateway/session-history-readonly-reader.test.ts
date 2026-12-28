@@ -128,6 +128,7 @@ it("batches exact linked senders on a cold history page without reading login gr
     };
     const alex = person("alex");
     const sam = person("sam");
+    const attachmentMetadata = { description: "Invoice ".repeat(970) };
     const { transcript } = target;
     const row = (
       accountId: string,
@@ -158,11 +159,23 @@ it("batches exact linked senders on a cold history page without reading login gr
       messageEvent("b", row("alex", alex, "a"), "a"),
       messageEvent("c", row("sam", alex), "b"),
       messageEvent("d", row("sam", null), "c"),
-      messageEvent("one", row("alex", alex, "a"), "d"),
+      messageEvent(
+        "invoice",
+        {
+          ...row("alex", alex),
+          content: "Review the attached invoice",
+          attachmentMetadata,
+          provider: "example",
+          model: "historical",
+        },
+        "d",
+      ),
+      messageEvent("one", row("alex", alex, "a"), "invoice"),
       messageEvent("two", row("sam", sam, "b"), "one"),
       messageEvent("reassigned", row("sam", alex, "c"), "two"),
       messageEvent("unlinked", row("other", alex, "d"), "reassigned"),
       messageEvent("again", row("alex", alex, "a"), "unlinked"),
+      messageEvent("invoice-reply", row("alex", alex, "invoice"), "again"),
     ]);
     await waitForSessionTranscriptProjection(transcript);
     const reads = observeHistorySql(database.db, (sql) => sql.includes('from "user_profile'));
@@ -172,7 +185,7 @@ it("batches exact linked senders on a cold history page without reading login gr
         readSessionHistoryRequest(
           {
             kind: "rpc",
-            params: { ...historyParams({ ...transcript, storePath: database.path }), max: 5 },
+            params: { ...historyParams({ ...transcript, storePath: database.path }), max: 6 },
           },
           { ...target, stateDatabase: { ...state, environment } },
         ),
@@ -181,7 +194,7 @@ it("batches exact linked senders on a cold history page without reading login gr
         throw new Error("Expected RPC page");
       }
       const messages = result.page.messages;
-      expect(messages).toHaveLength(5);
+      expect(messages).toHaveLength(6);
       expect(messages[0]).toHaveProperty("__openclaw.senderDisplayProfileId", alex);
       expect(messages[1]).toHaveProperty("__openclaw.senderDisplayName", "sam");
       expect(messages[2]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
@@ -196,6 +209,21 @@ it("batches exact linked senders on a cold history page without reading login gr
         } else {
           expect(messages[i]).not.toHaveProperty(quote + ".senderDisplayProfileId");
         }
+      }
+      // The sanitized invoice fits in 8 KiB, but adding the linked name and avatar would not.
+      const preview = "__openclaw.replyToMessage.message";
+      expect(messages[5]).toHaveProperty("__openclaw.replyToMessage.ok", true);
+      expect(messages[5]).toHaveProperty(preview + ".content", "Review the attached invoice");
+      expect(messages[5]).toHaveProperty(preview + ".attachmentMetadata", attachmentMetadata);
+      for (const field of [
+        "provider",
+        "model",
+        "__openclaw.requesterOrigin",
+        "__openclaw.senderDisplayProfileId",
+        "__openclaw.senderDisplayName",
+        "__openclaw.senderProfileAvatarUrl",
+      ]) {
+        expect(messages[5]).not.toHaveProperty(preview + "." + field);
       }
       expect(reads.queries).toHaveLength(2);
       expect(reads.queries.join(" ")).not.toMatch(/user_profile_emails|canonical_login/);

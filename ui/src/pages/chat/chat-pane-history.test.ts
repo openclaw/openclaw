@@ -924,6 +924,69 @@ it.each([
   },
 );
 
+it.each(["reset", "cursorless"])(
+  "retires a linked older page on a same-session %s refresh",
+  async (mode) => {
+    const sessionId = "session-current";
+    const tail = { ...historyPage([5, 6], { sessionId }), ...pagination(6, 2) };
+    const senderIdentity = {
+      type: "observation",
+      senderKind: "human",
+      pluginId: "telegram",
+      accountId: "default",
+      id: "42",
+    };
+    const original = { ...nativeHistoryMessage(3), __openclaw: { seq: 3, senderIdentity } };
+    const linked = {
+      ...original,
+      __openclaw: {
+        ...original["__openclaw"],
+        senderDisplayProfileId: "alex",
+        senderDisplayName: "Alex",
+        senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
+      },
+    };
+    const older = { sessionId, ...pagination(6, 4) };
+    const { pane, state, request } = historyPane(
+      mode === "reset" ? { ...tail, deltaCursor: "before-unlink" } : tail,
+      { ...older, messages: [linked, nativeHistoryMessage(4)] },
+      ...(mode === "reset"
+        ? [{ kind: "reset" }, { ...tail, deltaCursor: "after-unlink" }]
+        : [tail]),
+      { ...older, messages: [original, nativeHistoryMessage(4)] },
+      ...(mode === "reset"
+        ? [{ kind: "reset" }, { ...tail, deltaCursor: "after-relink" }]
+        : [tail]),
+      { ...older, messages: [linked, nativeHistoryMessage(4)] },
+    );
+    await loadChatHistory(state, { deferBranches: true });
+    await pane.loadOlderMessages(false);
+    expect(state.chatMessages[0]).toEqual(linked);
+    expect(state.chatHistoryPagination).toEqual(pagination(6, 4));
+    state.chatMessage = "unsent draft";
+    await loadChatHistory(state, { deferBranches: true });
+    expect(request.mock.calls[2]?.[1].cursor).toBe(mode === "reset" ? "before-unlink" : undefined);
+    expect(state.chatMessages).toEqual(tail.messages);
+    expect(state.chatHistoryPagination).toEqual(pagination(6, 2));
+    expect(
+      readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey: state.sessionKey }),
+    ).toMatchObject({
+      messages: tail.messages,
+      ...(mode === "reset" ? { deltaCursor: "after-unlink" } : {}),
+      pagination: pagination(6, 2),
+    });
+    await pane.loadOlderMessages(false);
+    expectOlderRequest(request, state.sessionKey);
+    expect(state.chatMessages).toEqual([original, nativeHistoryMessage(4), ...tail.messages]);
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.chatMessages).toEqual(tail.messages);
+    await pane.loadOlderMessages(false);
+    expectOlderRequest(request, state.sessionKey);
+    expect(state.chatMessages).toEqual([linked, nativeHistoryMessage(4), ...tail.messages]);
+    expect(state.chatMessage).toBe("unsent draft");
+  },
+);
+
 it("preserves the older-page cursor when a tail refresh fails", async () => {
   const { state } = testPane(vi.fn().mockRejectedValue(new Error("gateway unavailable")));
   const savedPagination = { hasMore: true as const, nextOffset: 2, totalMessages: 4 };

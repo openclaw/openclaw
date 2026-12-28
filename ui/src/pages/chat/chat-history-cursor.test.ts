@@ -553,6 +553,342 @@ describe("chat history cursor revalidation", () => {
     },
   );
 
+  it.each(["same", "append", "shared-ancestor", "branch"])(
+    "reopens the whole aged-out linked delta with %s leaf custody",
+    async (transition) => {
+      const before = message("user", "Before", "before", 2);
+      const linked = message("user", "Linked", "linked", 3, {
+        senderIdentity: {
+          type: "observation",
+          senderKind: "human",
+          pluginId: "telegram",
+          accountId: "default",
+          id: "42",
+        },
+        senderDisplayProfileId: "alex",
+      });
+      const after = message("assistant", "After", "after", 4);
+      const fresh = message("assistant", "Recent", "recent", 103);
+      const newer = message("user", "Still live", "live", 104);
+      const tail =
+        transition === "append" || transition === "shared-ancestor" ? [after, fresh] : [fresh];
+      const handler = vi
+        .fn()
+        .mockResolvedValueOnce(
+          delta("cursor-linked", [persisted(before), persisted(linked), persisted(after)], {
+            activeLeafEntryId: transition === "same" ? "recent" : "after",
+          }),
+        )
+        .mockResolvedValueOnce({ kind: "reset" })
+        .mockResolvedValueOnce({
+          messages: tail,
+          sessionInfo: sessionInfo({ activeLeafEntryId: "recent" }),
+          hasMore: true,
+          olderCursor: "older",
+          deltaCursor: "cursor-fresh",
+        });
+      const state = createState(handler);
+      seedCachedHistory(state, [message("user", "First", "first", 1)], "cursor-first");
+      await loadChatHistory(state);
+      expect(state.chatMessages.slice(1)).toEqual([before, linked, after]);
+      if (transition === "shared-ancestor") {
+        for (const seq of [103, 104]) {
+          const sibling = message("user", "Other branch", "sibling-" + seq, seq);
+          applySessionMessagePayload(state, persisted(sibling), false, {
+            kind: "live",
+            activeRunId: null,
+          });
+          expect(state.chatMessages).toContainEqual(sibling);
+        }
+      }
+      const pending = {
+        role: "user",
+        content: "Pending",
+        __openclaw: { idempotencyKey: "local:user" },
+      };
+      reduceChatSessionProjection(state, { type: "sendPending", runId: "local", message: pending });
+      const refresh = loadChatHistory(state);
+      applySessionMessagePayload(state, persisted(newer), false, {
+        kind: "live",
+        activeRunId: null,
+      });
+      await refresh;
+      if (transition === "branch") {
+        expect(state.chatMessages).toEqual(tail);
+      } else {
+        expect(state.chatMessages).toContainEqual(pending);
+        expect(state.chatMessages.filter((row) => row !== pending)).toEqual([...tail, newer]);
+      }
+      expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older" });
+      expect(cachedSnapshot(state)?.messages).toEqual(state.chatMessages);
+    },
+  );
+
+  it("keeps pending sends and native arrivals across a cursorless append", async () => {
+    const previous = message("assistant", "Previous", "previous", 2);
+    const appended = message("user", "Linked", "appended", 3, { senderDisplayProfileId: "alex" });
+    const state = createState(() => ({
+      messages: [previous, appended],
+      sessionInfo: sessionInfo({ activeLeafEntryId: "appended" }),
+      hasMore: true,
+      totalMessages: 250,
+      olderCursor: "cli-older",
+    }));
+    state.chatDisplayedLeafEntryId = "previous";
+    seedCachedHistory(state, [previous]);
+    const pending = {
+      role: "user",
+      content: "Pending",
+      __openclaw: { idempotencyKey: "local:user" },
+    };
+    reduceChatSessionProjection(state, { type: "sendPending", runId: "local", message: pending });
+    const refresh = loadChatHistory(state);
+    const newer = message("user", "Live", "live", 4);
+    applySessionMessagePayload(state, persisted(newer), false, { kind: "live", activeRunId: null });
+    await refresh;
+    expect(state.chatMessages).toContainEqual(pending);
+    expect(state.chatMessages.filter((row) => row !== pending)).toEqual([
+      previous,
+      appended,
+      newer,
+    ]);
+  });
+
+  it.each([false, true])(
+    "does not age a native arrival against a mixed CLI page offset (imports only: %s)",
+    async (importsOnly) => {
+      const senderIdentity = {
+        type: "observation",
+        senderKind: "human",
+        pluginId: "telegram",
+        accountId: "default",
+        id: "42",
+      };
+      const imported = {
+        role: "user",
+        content: "Imported",
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "external",
+          externalId: "external-turn",
+        },
+      };
+      const previous = message("assistant", "Previous", "previous", 2);
+      const tail = importsOnly ? [imported] : [imported, previous];
+      const state = createState(() => ({
+        messages: tail,
+        sessionInfo: sessionInfo({ activeLeafEntryId: "previous" }),
+        hasMore: true,
+        totalMessages: 250,
+        nextOffset: 2,
+        olderCursor: "cli-older",
+      }));
+      state.chatDisplayedLeafEntryId = "previous";
+      const old = message("user", "Older", "old", 1, {
+        senderIdentity,
+        senderDisplayProfileId: "alex",
+      });
+      seedCachedHistory(state, [old, previous]);
+      applySessionMessagePayload(
+        state,
+        persisted(message("user", "Older", "old", 1, { senderIdentity })),
+        false,
+        { kind: "live", activeRunId: null },
+      );
+      expect(state.chatMessages[0]).toHaveProperty("__openclaw.senderDisplayProfileId", "alex");
+      const refresh = loadChatHistory(state);
+      const newer = message("user", "Live", "live", 3, { senderIdentity });
+      applySessionMessagePayload(state, persisted(newer), false, {
+        kind: "live",
+        activeRunId: null,
+      });
+      await refresh;
+      expect(state.chatMessages).toEqual([...tail, newer]);
+    },
+  );
+
+  it("keeps a history-resolved author across duplicate live delivery and an empty delta", async () => {
+    const senderIdentity = {
+      type: "observation",
+      senderKind: "human",
+      pluginId: "telegram",
+      accountId: "default",
+      id: "42",
+    };
+    const raw = message("user", "Hello", "hello", 1, { senderIdentity });
+    const linked = message("user", "Hello", "hello", 1, {
+      senderIdentity,
+      senderDisplayProfileId: "alex",
+      senderDisplayName: "Alex",
+      senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
+    });
+    const state = createState(() => delta("unchanged", []));
+    seedCachedHistory(state, [linked], "unchanged");
+    applySessionMessagePayload(state, persisted(raw), false, { kind: "live", activeRunId: null });
+    await loadChatHistory(state);
+    expect(state.chatMessages).toEqual([linked]);
+    expect(cachedSnapshot(state)?.messages).toEqual([linked]);
+    const other = message("user", "Hello", "hello", 1, {
+      senderIdentity: { ...senderIdentity, id: "43" },
+    });
+    applySessionMessagePayload(state, persisted(other), false, { kind: "live", activeRunId: null });
+    expect(state.chatMessages).toEqual([other]);
+  });
+
+  it.each(["before", "during"])(
+    "keeps only unsequenced finals arriving during a leaf refresh (arrival: %s)",
+    async (arrival) => {
+      const common = message("user", "Shared parent", "parent", 1);
+      const selected = message("assistant", "Selected child", "selected", 2);
+      const page = createDeferred();
+      const state = createState(async (params) => {
+        if (asOptionalRecord(params)?.cursor) {
+          return { kind: "reset" };
+        }
+        await page.promise;
+        return {
+          messages: [common, selected],
+          sessionInfo: sessionInfo({ activeLeafEntryId: "selected" }),
+        };
+      });
+      state.chatDisplayedLeafEntryId = "parent";
+      seedCachedHistory(state, [common], "cursor-parent");
+      state.chatMessage = "Unsent draft";
+      const deliver = () => {
+        handleChatGatewayEvent(state, {
+          state: "final",
+          sessionKey: state.sessionKey,
+          runId: "live-run",
+          message: { role: "assistant", content: "Unsequenced final" },
+        });
+        expect(state.chatMessages.map(extractText)).toEqual(["Shared parent", "Unsequenced final"]);
+      };
+      if (arrival === "before") {
+        deliver();
+      }
+      const refresh = loadChatHistory(state);
+      if (arrival === "during") {
+        deliver();
+      }
+      page.resolve();
+      await refresh;
+      expect(state.chatMessages.map(extractText)).toEqual([
+        "Shared parent",
+        "Selected child",
+        ...(arrival === "during" ? ["Unsequenced final"] : []),
+      ]);
+      expect(cachedSnapshot(state)?.messages).toEqual(state.chatMessages);
+      expect(state.chatMessage).toBe("Unsent draft");
+      expect(getChatSessionProjection(state).runs["live-run"]?.status).toBe(
+        arrival === "during" ? "completed" : undefined,
+      );
+    },
+  );
+
+  it.each(["append", "cursorless", "rewind", "rewrite"])(
+    "checks concurrent final custody when a bounded %s omits the previous leaf",
+    async (mode) => {
+      const cli = mode === "cursorless";
+      const imported = {
+        role: "user",
+        content: "Imported",
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "external",
+          externalId: "cli-turn",
+        },
+      };
+      const previous = message("user", "Previous", "previous", 20, {
+        transcriptPosition: { source: "native", rawSeq: 22 },
+      });
+      const recent = message("user", "Recent", "recent", 102, {
+        transcriptPosition: {
+          source: mode === "rewrite" ? "other" : "native",
+          rawSeq: mode === "rewind" ? 106 : 104,
+        },
+      });
+      const started = createDeferred();
+      const release = createDeferred();
+      const state = createState(async (params) => {
+        if (asOptionalRecord(params)?.cursor) {
+          return { kind: "reset" };
+        }
+        started.resolve();
+        await release.promise;
+        return {
+          messages: cli ? [imported, recent] : [recent],
+          sessionInfo: sessionInfo({ activeLeafEntryId: "recent" }),
+          hasMore: true,
+          olderCursor: "older",
+          nextOffset: cli ? 2 : 1,
+          totalMessages: cli ? 240 : 102,
+          ...(!cli ? { deltaCursor: "fresh" } : {}),
+        };
+      });
+      state.chatDisplayedLeafEntryId = "previous";
+      seedCachedHistory(state, [previous], cli ? undefined : "old");
+      state.chatHistoryPagination = { hasMore: true, olderCursor: "prior" };
+      const pending = {
+        role: "user",
+        content: "Pending",
+        __openclaw: { idempotencyKey: "queued:user" },
+      };
+      if (cli) {
+        reduceChatSessionProjection(state, {
+          type: "sendPending",
+          runId: "queued",
+          message: pending,
+        });
+      }
+      const refresh = loadChatHistory(state);
+      await started.promise;
+      handleChatGatewayEvent(state, {
+        state: "final",
+        sessionKey: state.sessionKey,
+        runId: "live",
+        message: { role: "assistant", content: "Concurrent final" },
+      });
+      expect(state.chatMessages.map(extractText)).toContain("Concurrent final");
+      release.resolve();
+      await refresh;
+      if (cli) {
+        expect(state.chatMessages).toContainEqual(pending);
+      }
+      expect(state.chatMessages.filter((item) => item !== pending).map(extractText)).toEqual(
+        cli
+          ? ["Imported", "Recent", "Concurrent final"]
+          : mode === "append"
+            ? ["Recent", "Concurrent final"]
+            : ["Recent"],
+      );
+      expect(cachedSnapshot(state)?.messages).toEqual(state.chatMessages);
+      expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older" });
+    },
+  );
+
+  it("retains matching live pairing and compaction presentation on a leaf advance", async () => {
+    const text = { type: "text", text: "Pairing details" };
+    const qr = { type: "openclaw_pairing_qr", image_url: "data:image/png;base64,AA==" };
+    const saved = message("assistant", [text], "pair", 1);
+    const marker = message("assistant", "Compacted", "marker", 2, {
+      kind: "compaction",
+      runId: "compact",
+    });
+    const state = createState(() => ({
+      messages: [saved, marker],
+      sessionInfo: sessionInfo({ activeLeafEntryId: "marker" }),
+    }));
+    state.chatDisplayedLeafEntryId = "pair";
+    seedCachedHistory(state, [message("assistant", [text, qr], "pair", 1)]);
+    const status = { phase: "complete" as const, runId: "compact", startedAt: 1, completedAt: 2 };
+    state.compactionStatus = status;
+    await loadChatHistory(state);
+    expect({
+      content: asOptionalRecord(state.chatMessages[0])?.content,
+      status: state.compactionStatus,
+    }).toEqual({ content: [text, qr], status });
+  });
+
   it("replaces a rejected cursor after accepting the full tail fetch", async () => {
     const cached = message("user", "cached", "cached-user", 1);
     const fresh = message("assistant", "fresh", "fresh-assistant", 2);

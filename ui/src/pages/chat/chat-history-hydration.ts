@@ -1,5 +1,12 @@
+import {
+  readSessionMessageIdentity,
+  readSessionMessageSequence,
+} from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
   isHiddenAssistantStreamText,
   isVisibleChatHistoryMessage,
@@ -17,6 +24,8 @@ import {
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   type ObservedChatHistoryResult,
+  hasMutableChannelDisplay,
+  retainedRawHistoryStart,
   isHistoryCursor,
   resolveChatHistoryPagination,
   historySessionId,
@@ -66,6 +75,28 @@ import {
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
+
+// A bounded tail can omit the old leaf. Within the same native generation,
+// matching forward distances exclude a skipped branch or a reset-relative jump.
+function continuesNativeTail(leaf: unknown, first: unknown): boolean {
+  const position = (message: unknown) =>
+    readTranscriptDisplayPosition(
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.transcriptPosition,
+    );
+  const before = position(leaf);
+  const after = position(first);
+  const from = readSessionMessageSequence(leaf);
+  const to = readSessionMessageSequence(first);
+  return Boolean(
+    before &&
+    after &&
+    before.source === after.source &&
+    from !== null &&
+    to !== null &&
+    to > from &&
+    after.rawSeq - before.rawSeq === to - from,
+  );
+}
 
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
@@ -173,6 +204,7 @@ export async function hydrateChatHistory(
     }
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
+    const messagesAtRequest = state.chatMessages;
     let response = await request(readChatHistoryCursor(state));
     if (!isCurrent()) {
       return undefined;
@@ -315,9 +347,9 @@ export async function hydrateChatHistory(
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
+    const windowReset = requests.windowReset?.isCurrent() || res.windowReset === true;
     const retainsTranscriptIdentity =
-      !requests.windowReset?.isCurrent() &&
-      res.windowReset !== true &&
+      !windowReset &&
       (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId) &&
       (previousDisplayedLeafEntryId === undefined ||
         previousDisplayedLeafEntryId === nextDisplayedLeafEntryId);
@@ -339,6 +371,98 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
+    // CLI page ordinals include imports. Only a native row can establish continuity.
+    const firstNative = authoritativeMessages.find(
+      (message) =>
+        !readSessionMessageIdentity(message)?.isImported &&
+        readSessionMessageSequence(message) !== null,
+    );
+    // A shared parent does not establish custody of its previous child rows.
+    const carriesPending = Boolean(
+      !windowReset &&
+      nextSessionId &&
+      previousSessionId === nextSessionId &&
+      previousDisplayedLeafEntryId &&
+      nextDisplayedLeafEntryId &&
+      previousDisplayedLeafEntryId !== nextDisplayedLeafEntryId &&
+      (visibleMessages.some(
+        (message) =>
+          nativeHistoryMessageSourceIdentity(message) === "id:" + previousDisplayedLeafEntryId,
+      ) ||
+        (nextPagination.hasMore &&
+          continuesNativeTail(
+            messagesAtRequest.findLast(
+              (message) =>
+                nativeHistoryMessageSourceIdentity(message) ===
+                "id:" + previousDisplayedLeafEntryId,
+            ),
+            firstNative,
+          ))),
+    );
+    const selected = getChatSessionProjection(state, scope);
+    let snapshotBase = selected;
+    if (carriesPending) {
+      const previous = getChatSessionProjection(state, {
+        ...scope,
+        activeLeafEntryId: previousDisplayedLeafEntryId,
+      });
+      const held = new Set(messagesAtRequest);
+      // CLI totals include imports. Only the selected native leaf bounds arrivals.
+      const leaf = messages.findLast(
+        (message) =>
+          nativeHistoryMessageSourceIdentity(message) === "id:" + nextDisplayedLeafEntryId,
+      );
+      const head =
+        readSessionMessageSequence(leaf) ?? (res.deltaCursor ? nextPagination.totalMessages : null);
+      const entries = previous.entries.filter((entry) => {
+        if (entry.pending) {
+          return true;
+        }
+        const seq = entry.identity?.sequence;
+        return (
+          entry.live && !held.has(entry.message) && (seq == null || head == null || seq > head)
+        );
+      });
+      const runs = Object.fromEntries(
+        Object.entries(previous.runs).filter(([id, run]) => previousRunProjections[id] !== run),
+      );
+      snapshotBase = {
+        ...selected,
+        entries,
+        messages: entries.map((entry) => entry.message),
+        runs,
+      };
+    }
+    // Durable deltas enter the reducer as live events. When a channel display
+    // reopens the older boundary, retire the entire prefix, not just its author.
+    const start =
+      readSessionMessageSequence(firstNative) ??
+      (res.deltaCursor
+        ? retainedRawHistoryStart(reconciledHistory?.pagination ?? nextPagination)
+        : null);
+    // An import-only tail has no native cutoff either. Retire held rows as a
+    // group when their sender needs revalidation, never arrivals during the read.
+    const held = start === null ? new Set(messagesAtRequest) : undefined;
+    const retiredLive = new Set<unknown>();
+    let reopen = false;
+    for (const entry of selected.entries) {
+      const identity = entry.identity;
+      if (entry.pending || !identity || identity.isImported || identity.sequence === null) {
+        continue;
+      }
+      if (start === null ? !held?.has(entry.message) : identity.sequence >= start) {
+        continue;
+      }
+      reopen ||= hasMutableChannelDisplay(entry.message);
+      if (entry.live) {
+        retiredLive.add(entry.message);
+      }
+    }
+    if (reopen && retiredLive.size) {
+      for (const message of authoritativeMessages) {
+        retiredLive.delete(message);
+      }
+    }
     // Only the pane-owned reducer proves which live and pending rows survive;
     // terminal-renderer cleanup must not reclassify them as history. A new
     // session or leaf starts empty.
@@ -347,10 +471,14 @@ export async function hydrateChatHistory(
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage: (message) =>
+            !(reopen && retiredLive.has(message)) && isVisibleChatHistoryMessage(message),
+        },
       },
       {
         scope,
+        snapshotBase,
         runActive:
           res.sessionInfo &&
           (typeof res.sessionInfo.hasActiveRun === "boolean" ||

@@ -1,8 +1,15 @@
-# Issue #197730: 1173 net test lines, 773 above the default allowance.
+# Issue #197730: 1606 net test lines, 1206 above the default allowance.
 # Native admission/persistence and pending-message parity; real Gateway + built UI
 # link/unlink/reassignment (including warm history cursors); independent renderer
 # own-side/source and raw-identity/reprojection contracts. Existing harnesses reused.
 # Cold pages and off-page quotes share bounded display SQL. Websocket tests cover
 # sanitized full-body delivery alongside UI refresh, independently of CLI and HTTP.
 # Delegated creator and quote agreement; one shared-state read per delta or CLI page.
-773
+# Older-page, cursorless and live delta refresh retire stale display without losing drafts or pending sends.
+# Relink, contiguous aged-out deltas alongside newer arrivals, and exact remote sender ID.
+# Bound pending and live custody to verified native appends, including cursorless CLI pages.
+# Mixed and import-only CLI tails and late duplicate delivery preserve newer rows and exact attribution.
+# Real RPC quote coverage: optional display overflow preserves the sanitized bounded preview.
+# Leaf changes distinguish an already displayed sibling final from an in-flight arrival.
+# Bounded native and cursorless continuity and one-shot pairing/compaction publication across leaf changes.
+1206

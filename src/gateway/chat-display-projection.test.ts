@@ -413,6 +413,7 @@ it("requires exact attestation and historical requester agreement for channel pr
     row(),
     row({ requesterOrigin: { ...origin, operatorProfileId: "other" } }),
     row({ requesterOrigin: undefined }),
+    row({ senderIdentity: { ...identity, id: "other-native-id" } }),
     row({ senderIdentity: { ...identity, accountId: "other" } }),
     row({ senderIdentity: { ...identity, pluginId: "discord" } }),
     row({ senderIdentity: { ...identity, senderKind: "bot" } }),
@@ -423,7 +424,11 @@ it("requires exact attestation and historical requester agreement for channel pr
   const before = structuredClone(messages);
   const resolveLinkedChannelSenderDisplay = await prepareLinkedChannelSenderDisplay(messages, {
     readLink: (source) =>
-      source.channelId === "telegram" && source.accountId === "default" ? "canonical" : undefined,
+      source.channelId === "telegram" &&
+      source.accountId === "default" &&
+      source.senderId === "native-id"
+        ? "canonical"
+        : undefined,
     profiles: new Map(
       ["old-profile", "other"].map((id) => [
         id,
@@ -448,6 +453,7 @@ it("requires exact attestation and historical requester agreement for channel pr
   for (const message of result.slice(1)) {
     expect(message["__openclaw"]).not.toHaveProperty("senderDisplayProfileId");
     expect(message["__openclaw"]).not.toHaveProperty("senderDisplayName");
+    expect(message["__openclaw"]).not.toHaveProperty("senderProfileAvatarUrl");
   }
   for (const message of result) {
     expect(message["__openclaw"]).not.toHaveProperty("requesterOrigin");

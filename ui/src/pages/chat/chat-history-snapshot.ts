@@ -1,4 +1,5 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type {
   ChatInputReceipts,
@@ -129,7 +130,7 @@ export function historySessionId(result: ChatHistoryResult): string | null {
   );
 }
 
-function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | null {
+export function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | null {
   const totalMessages = asSafeIntegerInRange(pagination.totalMessages, { min: 0 });
   if (totalMessages === undefined) {
     return null;
@@ -140,6 +141,26 @@ function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | nu
   }
   const start = totalMessages - retainedDepth + 1;
   return asSafeIntegerInRange(start, { min: 1 }) ?? null;
+}
+
+function hasChannelSender(metadata: Record<string, unknown> | undefined): boolean {
+  const sender = asOptionalRecord(metadata?.senderIdentity);
+  // A missing link is a display result too. Only the Gateway has the private creator evidence.
+  return Boolean(
+    metadata?.senderDisplayProfileId ||
+    (sender?.type === "observation" &&
+      sender.senderKind === "human" &&
+      sender.pluginId &&
+      sender.accountId &&
+      sender.id),
+  );
+}
+
+/** The visible sender or its single quoted original can change without a transcript edit. */
+export function hasMutableChannelDisplay(message: unknown): boolean {
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+  const quote = asOptionalRecord(asOptionalRecord(metadata?.replyToMessage)?.message);
+  return hasChannelSender(metadata) || hasChannelSender(asOptionalRecord(quote?.["__openclaw"]));
 }
 
 export function reconcileHistoryTail(options: {
@@ -197,6 +218,11 @@ export function reconcileHistoryTail(options: {
   }
   const prefix =
     overlap >= 0 ? options.previousMessages.slice(0, overlap) : options.previousMessages;
+  // A full tail (also used by cursorless CLI sessions) cannot attest to a held link.
+  // Reopen the fresh boundary instead of keeping a hole or an obsolete portrait.
+  if (prefix.some(hasMutableChannelDisplay)) {
+    return reconciled;
+  }
   const unavailable =
     options.previousPagination.hasMore &&
     !options.previousPagination.olderCursor &&

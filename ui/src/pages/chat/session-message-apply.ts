@@ -5,8 +5,10 @@ import {
   readSessionMessageSequence,
 } from "@openclaw/gateway-client/browser";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTranscriptSenderIdentity } from "../../../../src/chat/sender-identity.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { sessionParticipantIdentityKey } from "../../lib/chat/sender-label.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
@@ -128,6 +130,39 @@ export function applySessionMessagePayload(
       ...(producerRunId ? { runId: producerRunId } : {}),
     },
   };
+  // Shared live fanout omits viewer-specific display. A late duplicate cannot
+  // revoke a history projection; an empty catch-up delta would not restore it.
+  if (
+    source.kind === "live" &&
+    incoming.role === "user" &&
+    !incoming.isImported &&
+    incoming.id &&
+    incoming.sequence !== null &&
+    !sourceMetadata.senderDisplayProfileId
+  ) {
+    const sender = readTranscriptSenderIdentity(sourceMetadata.senderIdentity);
+    if (sender?.type === "observation") {
+      const previous = getChatSessionProjection(state, scope).entries.find(
+        ({ identity }) =>
+          identity?.id === incoming.id &&
+          identity.sequence === incoming.sequence &&
+          !identity.isImported,
+      );
+      const metadata = asNonArrayRecord(asNonArrayRecord(previous?.message)["__openclaw"]);
+      const prior = readTranscriptSenderIdentity(metadata.senderIdentity);
+      if (
+        metadata.senderDisplayProfileId &&
+        prior &&
+        sessionParticipantIdentityKey(prior) === sessionParticipantIdentityKey(sender)
+      ) {
+        Object.assign(message["__openclaw"], {
+          senderDisplayProfileId: metadata.senderDisplayProfileId,
+          senderDisplayName: metadata.senderDisplayName,
+          senderProfileAvatarUrl: metadata.senderProfileAvatarUrl,
+        });
+      }
+    }
+  }
   const projection = reduceChatSessionProjection(
     state,
     {

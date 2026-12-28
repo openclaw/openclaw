@@ -161,12 +161,10 @@ export async function prepareChatHistoryReplyMessages(
       replies.get(messageId)?.message,
       () => display,
     );
-    replies.set(
-      messageId,
-      jsonUtf8Bytes(message) > 8 * 1024
-        ? { ok: false, unavailableReason: "oversized" }
-        : { ok: true, message },
-    );
+    // Optional author details must not displace an already bounded, sanitized preview.
+    if (jsonUtf8Bytes(message) <= 8 * 1024) {
+      replies.set(messageId, { ok: true, message });
+    }
   }
   return {
     resolveLinkedChannelSenderDisplay,
