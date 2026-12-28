@@ -1,7 +1,4 @@
-import {
-  hasSqliteWorkerOutcomeUnknown,
-  isSqliteWorkerError,
-} from "../infra/sqlite-worker-error.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -128,7 +125,8 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     try {
       await entry.adapter.pendingInputCancellation;
     } catch (cause) {
-      if (hasSqliteWorkerOutcomeUnknown(cause) || isSqliteWorkerError(cause, "unavailable")) {
+      const failure = classifyGatewayStorageFailure(cause);
+      if (failure === "session_actor_reconciliation" || failure === "unavailable") {
         throw new UnconfirmedQueuedStopError(cause);
       }
       throw cause;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import {
@@ -33,6 +34,7 @@ import {
   type PendingInputMutationReceipt,
   type PendingInputRead,
 } from "./session-pending-input-operations.types.js";
+import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import {
@@ -40,6 +42,19 @@ import {
   type SessionWorkerReceiptAdmission,
 } from "./session-worker-receipt.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+
+export class RetiredPendingStopError extends SqliteWorkerError {
+  constructor(
+    cause: unknown,
+    readonly reconcile: (
+      assertCurrent: () => void,
+      ownsInput?: (row: SessionPendingInputRow) => boolean,
+    ) => Promise<void>,
+  ) {
+    super("Stopped worker did not confirm the queued cancellation", "outcome-unknown");
+    this.cause = cause;
+  }
+}
 
 export type PendingInputScope = SessionAccessScope & {
   sessionActor?: import("./session-actor-storage-binding.js").SessionActorStorageBinding;
@@ -115,6 +130,7 @@ export async function preparePendingInputStore(
   phase.mark("persist.stage.store.kernel");
   const { mutatePendingInput } = await import("./session-pending-input-operations.kernel.js");
   assertSource();
+  let retiring = false;
   let revoked = false;
   let revokeCustody = () => {};
   const pending = new Set<Promise<unknown>>();
@@ -192,7 +208,23 @@ export async function preparePendingInputStore(
       () => {},
     );
   };
-  return {
+  const readInput = async (input: PendingInputRead, verify: () => void) => {
+    verify();
+    const result = await withSessionEntryWorker(
+      options,
+      identity.key.slice(5),
+      verify,
+      (execution, source) =>
+        execution.runExisting(source, (worker) =>
+          worker.execute({ type: "session.pendingInputs.read", input }),
+        ),
+    );
+    if (!result) {
+      throw new Error("Pending input lost its existing database");
+    }
+    return result;
+  };
+  const store = {
     sessionActor: undefined,
     preparePendingClaim: () => readTarget.preparePendingClaim(prepareExistingWorker),
     assertCurrent: assertOpen,
@@ -233,6 +265,7 @@ export async function preparePendingInputStore(
     },
     settled,
     retire(operation: Promise<void>) {
+      retiring = true;
       void track(operation);
       void operation.then(unregister, (error: unknown) => {
         if (!hasSqliteWorkerOutcomeUnknown(error)) {
@@ -249,27 +282,10 @@ export async function preparePendingInputStore(
     },
     read(input: PendingInputRead) {
       return track(
-        (async () => {
+        readInput(input, () => {
           assertOpen();
           assertCurrent();
-          return withSessionEntryWorker(
-            options,
-            identity?.key.slice(5),
-            () => {
-              assertOpen();
-              assertCurrent();
-            },
-            async (execution, source) => {
-              const result = await execution.runExisting(source, (worker) =>
-                worker.execute({ type: "session.pendingInputs.read", input }),
-              );
-              if (!result) {
-                throw new Error("Pending input lost its existing database");
-              }
-              return result;
-            },
-          );
-        })(),
+        }),
       );
     },
     nativeMutation,
@@ -280,7 +296,7 @@ export async function preparePendingInputStore(
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
       ) => void,
-    ) {
+    ): Promise<PendingInputMutationReceipt> {
       return track(
         (async () => {
           const renewal =
@@ -377,6 +393,7 @@ export async function preparePendingInputStore(
             }
             return receipt;
           }
+          let cancellation: SessionWorkerReceiptAdmission | undefined;
           let admitted: SessionWorkerReceiptAdmission | undefined;
           let committedFacts: PendingInputCustodyGrant | undefined;
           const checkGrant = (stage: "transaction" | "commit", facts: unknown) => {
@@ -396,7 +413,6 @@ export async function preparePendingInputStore(
             identity?.key.slice(5),
             assertMutationOpen,
             async (execution, source) => {
-              let cancellation: SessionWorkerReceiptAdmission | undefined;
               const mutationSource: typeof source =
                 input.kind === "finish" &&
                 input.disposition === "cancelled" &&
@@ -421,26 +437,7 @@ export async function preparePendingInputStore(
                   readPendingInputMutationReceipt,
                   "Pending input has no confirmed native completion and commit receipt",
                   "Pending input native commitment is unknown; do not replay",
-                ).catch(async (error: unknown) => {
-                  if (cancellation && !admitted && isSqliteWorkerError(error, "outcome-unknown")) {
-                    const { admission, retained } = cancellation;
-                    const settlement = await retained.settled;
-                    if (
-                      settlement.kind === "unknown" &&
-                      settlement.nativeStopped &&
-                      !admitted &&
-                      !admission.committed &&
-                      !admission.cleanupFailures.length &&
-                      admission.failureSource !== "protocol"
-                    ) {
-                      throw new SqliteWorkerError(
-                        "Database worker stopped before the cancellation was admitted to commit",
-                        "unavailable",
-                      );
-                    }
-                  }
-                  throw error;
-                });
+                );
                 if (publish) {
                   assertMutationOpen();
                   publish(committedFacts, assertMutationOpen);
@@ -467,9 +464,114 @@ export async function preparePendingInputStore(
             undefined,
             undefined,
             (facts) => checkGrant("transaction", facts),
-          );
+          ).catch(async (error: unknown) => {
+            if (!cancellation || !isSqliteWorkerError(error, "outcome-unknown")) {
+              throw error;
+            }
+            const { admission, retained } = cancellation;
+            const settlement = await retained.settled;
+            if (
+              settlement.kind !== "unknown" ||
+              !settlement.nativeStopped ||
+              admission.committed ||
+              admission.cleanupFailures.length ||
+              admission.failureSource === "protocol"
+            ) {
+              throw error;
+            }
+            if (admitted) {
+              if (
+                admitted.admission !== admission ||
+                getDatabaseEngineInput("agent") ||
+                input.kind !== "finish" ||
+                input.legacyOwedOutput ||
+                committedFacts?.receipt.withdrawnInputId !== input.inputId
+              ) {
+                throw error;
+              }
+              const original = committedFacts.candidate;
+              if (!original || original.state !== "queued" || original.consumed_event_id !== null) {
+                throw error;
+              }
+              let unresolved = false;
+              throw new RetiredPendingStopError(error, async (assertRecoveryCurrent, ownsInput) => {
+                assertRecoveryCurrent();
+                if (getDatabaseEngineInput("agent")) {
+                  throw error;
+                }
+                const refreshed = await readTarget.preparePendingSettlement(prepareExistingWorker);
+                const verify = () => {
+                  assertRecoveryCurrent();
+                  assertLifetimeCurrent();
+                  (refreshed ?? assertMutationOpen)();
+                };
+                const snapshot = await readInput(
+                  {
+                    kind: "source",
+                    pendingOnly: true,
+                    sessionKey: input.sessionKey,
+                    sessionId: input.sessionId,
+                    idempotencyKey: input.idempotencyKey,
+                  },
+                  verify,
+                );
+                verify();
+                const row =
+                  snapshot?.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+                if (
+                  !row ||
+                  row.seq !== original.seq ||
+                  row.input_id !== input.inputId ||
+                  row.run_id !== input.runId ||
+                  row.request_hash !== input.requestHash ||
+                  row.lifecycle_generation !== input.lifecycleGeneration ||
+                  row.consumed_event_id !== null ||
+                  (row.state !== "queued" &&
+                    !(row.state === "cancelled" && row.end_cause === "user-stop"))
+                ) {
+                  throw error;
+                }
+                if (row.state === "queued") {
+                  if (unresolved || ownsInput?.(row)) {
+                    throw error;
+                  }
+                  const retry = await store
+                    .mutate(input, (stage, facts, current) => {
+                      assertRecoveryCurrent();
+                      current();
+                      if (
+                        facts.candidate?.seq !== original.seq ||
+                        facts.candidate.state !== "queued" ||
+                        facts.candidate.consumed_event_id !== null
+                      ) {
+                        throw error;
+                      }
+                      guard(stage, facts, current);
+                    })
+                    .catch((failure: unknown) => {
+                      unresolved =
+                        hasSqliteWorkerOutcomeUnknown(failure) &&
+                        !(failure instanceof RetiredPendingStopError);
+                      throw failure;
+                    });
+                  if (retry.withdrawnInputId !== input.inputId) {
+                    throw error;
+                  }
+                }
+                if (retiring) {
+                  revokeCustody();
+                  unregister();
+                }
+              });
+            }
+            throw new SqliteWorkerError(
+              "Database worker stopped without saving the cancellation",
+              "unavailable",
+            );
+          });
         })(),
       );
     },
   };
+  return store;
 }

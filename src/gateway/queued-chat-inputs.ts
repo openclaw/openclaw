@@ -13,7 +13,10 @@ import {
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
-import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
+import {
+  preparePendingInputStore,
+  RetiredPendingStopError,
+} from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
   isMissingOwedExecRequester,
@@ -374,7 +377,7 @@ export async function continueSessionQueuedInputs(
   let through = -1;
   let replayActive = false;
   let settlingStops = 0;
-  type Stop = { id: string; uncertain: boolean };
+  type Stop = { id: string; error: unknown };
   const cancellations = new Map<
     string,
     {
@@ -398,7 +401,7 @@ export async function continueSessionQueuedInputs(
       try {
         await cancellation.settlement;
       } catch (error) {
-        cancellation.failed ??= { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+        cancellation.failed ??= { id, error };
         if (!retry) {
           failure ??= { error };
           continue;
@@ -424,14 +427,19 @@ export async function continueSessionQueuedInputs(
       ? settleCancellations(preparing)
       : undefined;
   const reconcileStop = async (stop: Stop) => {
-    const { id, uncertain } = stop;
-    const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
+    const { id } = stop;
+    if (stop.error instanceof RetiredPendingStopError) {
+      return stop.error.reconcile(assertCurrent, options.ownsInput);
+    }
+    const row = hasSqliteWorkerOutcomeUnknown(stop.error)
+      ? undefined
+      : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
     if (row && !options.ownsInput?.(row)) {
       try {
         await cancelInput(row);
       } catch (error) {
-        stop.uncertain = hasSqliteWorkerOutcomeUnknown(error);
+        stop.error = error;
         throw error;
       }
     } else if (!row && (await readSessionPendingInput(target, id))?.state === "queued") {
@@ -442,7 +450,7 @@ export async function continueSessionQueuedInputs(
     try {
       await settlement;
     } catch (error) {
-      const stop = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+      const stop = { id, error };
       let delay = 250;
       while (!options.signal.aborted) {
         try {
