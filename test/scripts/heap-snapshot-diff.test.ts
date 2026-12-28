@@ -252,16 +252,16 @@ it.each([
 
 it.each([false, true])(
   "rejects a damaged outgoing reference even if traversal ends early (retained=%s)",
-  (retained) => {
+  (hasMarker) => {
     const graph = JSON.parse(
       snapshot([
         [1, "root", 0, properties({ 1: "Symbol(openclaw.activeReplyDispatchers)" })],
-        [3, "Set", 0, retained ? properties({ 2: "entry" }) : internals(2)],
+        [3, "Set", 0, hasMarker ? properties({ 2: "entry" }) : internals(2)],
         [
           5,
-          retained ? "DispatcherRetentionProbeContext" : "Array",
+          hasMarker ? "DispatcherRetentionProbeContext" : "Array",
           0,
-          retained ? properties({ 3: "unrelated" }) : [],
+          hasMarker ? properties({ 3: "unrelated" }) : [],
         ],
         [7, "Object", 0],
       ]),
@@ -271,7 +271,7 @@ it.each([false, true])(
     writeFileSync(file, JSON.stringify(graph));
     const result = spawnSync(
       process.execPath,
-      ["scripts/perf/dispatcher-retention-snapshot.mjs", file, retained ? "1" : "0"],
+      ["scripts/perf/dispatcher-retention-snapshot.mjs", file, hasMarker ? "1" : "0"],
       { encoding: "utf8" },
     );
     expect(result.status).toBe(1);
