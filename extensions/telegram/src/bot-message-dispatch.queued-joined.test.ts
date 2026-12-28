@@ -1,5 +1,6 @@
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import {
   createBot,
   createContext,
@@ -57,6 +58,7 @@ function setup() {
       bot,
       context: createContext(context),
       cfg: options.cfg,
+      telegramCfg: mergeTelegramAccountConfig(options.cfg ?? {}, "default"),
       turnAdoptionLifecycle: options.lifecycle ?? lifecycle(),
     });
     if (!accepted) {
@@ -176,6 +178,22 @@ describeTelegramDispatch("queued and joined signs", () => {
     expect(send).not.toHaveBeenCalled();
     expect(react.mock.calls.map((call) => call[2])).toEqual([[{ type: "emoji", emoji: "👍" }]]);
   });
+
+  it.each([
+    ["group-mentions", "all", 1],
+    ["all", "group-mentions", 0],
+  ] as const)(
+    "uses the account's scope for a joined message (%s over %s)",
+    async (account, messages, reactions) => {
+      const { react, defer } = setup();
+      const cfg = {
+        messages: { ackReactionScope: messages },
+        channels: { telegram: { accounts: { default: { ackReactionScope: account } } } },
+      };
+      await defer("steer", {}, { cfg });
+      await vi.waitFor(() => expect(react).toHaveBeenCalledTimes(reactions));
+    },
+  );
 
   it("leaves an acknowledgement or status reaction in place", async () => {
     const { react, defer } = setup();

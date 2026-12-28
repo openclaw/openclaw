@@ -8,6 +8,7 @@ import { bindReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
+import { resolveTelegramAckReactionScope } from "./account-config.js";
 import type {
   RegisterTelegramHandlerParams,
   TelegramTurnAdoptionLifecycle,
@@ -93,10 +94,7 @@ export function resolveTelegramMessageTurnSettings(params: {
     ? TELEGRAM_RICH_TEXT_LIMIT
     : TELEGRAM_TEXT_CHUNK_LIMIT;
   return {
-    ackReactionScope:
-      params.telegramCfg.ackReactionScope ??
-      params.cfg.messages?.ackReactionScope ??
-      "group-mentions",
+    ackReactionScope: resolveTelegramAckReactionScope(params.cfg, params.telegramCfg),
     allowFrom,
     dmPolicy: params.telegramCfg.dmPolicy ?? "pairing",
     dmHistoryLimit: resolveTelegramDmHistoryLimit({

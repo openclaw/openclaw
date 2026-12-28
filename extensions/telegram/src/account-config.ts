@@ -37,6 +37,14 @@ export function mergeTelegramAccountConfig(
   });
 }
 
+/** `accountConfig` is the merged account config, so the order is account, channel, messages. */
+export function resolveTelegramAckReactionScope(
+  cfg: OpenClawConfig,
+  accountConfig: TelegramAccountConfig,
+) {
+  return accountConfig.ackReactionScope ?? cfg.messages?.ackReactionScope ?? "group-mentions";
+}
+
 export function resolveTelegramLegacyWebhookListener(
   configured: TelegramAccountConfig["legacyWebhook"],
 ): { port: number; host: string } | undefined {
