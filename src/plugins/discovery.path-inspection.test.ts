@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { pluginPathFailureDiagnostic } from "./discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths, discoverOpenClawPlugins } from "./discovery.js";
 import { resolveRetainedPluginResources } from "./manifest-backup-resources.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
@@ -537,4 +538,15 @@ it.skipIf(process.platform === "win32")("retains a cached stat failure's ELOOP d
       configDisposition: "preserve",
     }),
   ]);
+});
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+])("keeps the selected CLI context in the plugin path repair hint for %j", (env, command) => {
+  const source = path.join(tempDirs.make("openclaw-path-hint-"), "missing-plugin");
+  const diagnostic = pluginPathFailureDiagnostic(source, "config", undefined, env);
+  expect(diagnostic.message).toContain(`then run \`${command}\`.`);
 });

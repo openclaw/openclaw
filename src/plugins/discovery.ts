@@ -939,7 +939,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   ) {
     const resolved = resolveUserPath(params.rawPath, env);
     const firstDiagnostic = diagnostics.length;
-    const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
+    const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics, env);
     const missing = diagnostics
       .slice(firstDiagnostic)
       .some((diagnostic) => diagnostic.code === "configured-plugin-path-unavailable");

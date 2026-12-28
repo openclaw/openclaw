@@ -1,4 +1,5 @@
 import path from "node:path";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractErrorCode, formatErrorMessageWithCode, hasErrnoCode } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -113,6 +114,7 @@ export function pluginPathFailureDiagnostic(
   source: string,
   origin: PluginOrigin,
   error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
 ): PluginDiagnostic {
   if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
     const errorCode = extractErrorCode(error) ?? "UNKNOWN";
@@ -122,7 +124,7 @@ export function pluginPathFailureDiagnostic(
         : errorCode === "ELOOP"
           ? `Fix the symbolic link loop at ${source}`
           : `Resolve the filesystem inspection error on ${source}`;
-    const fixHint = `${recovery}, then run \`${PLUGIN_AVAILABILITY_POLICY.repairCommand}\`.`;
+    const fixHint = `${recovery}, then run \`${formatRecoveryCommand(PLUGIN_AVAILABILITY_POLICY.repairCommand, env)}\`.`;
     return {
       level: "warn",
       code:
@@ -142,7 +144,7 @@ export function pluginPathFailureDiagnostic(
         code: CONFIGURED_PLUGIN_PATH_UNAVAILABLE,
         configDisposition: "preserve",
         source,
-        message: `Configured plugin load path is unavailable: ${source}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`${PLUGIN_AVAILABILITY_POLICY.repairCommand}\`.`,
+        message: `Configured plugin load path is unavailable: ${source}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`${formatRecoveryCommand(PLUGIN_AVAILABILITY_POLICY.repairCommand, env)}\`.`,
       }
     : { level: "error", source, message: `plugin path not found: ${source}` };
 }
@@ -151,11 +153,12 @@ export function inspectPluginLoadPath(
   source: string,
   origin: PluginOrigin,
   diagnostics: PluginDiagnostic[],
+  env: NodeJS.ProcessEnv = process.env,
 ): PluginStatFacts | null {
   try {
     const stat = pluginCacheStatSync(source, true);
     if (!stat && !pluginCacheExistsSync(source)) {
-      diagnostics.push(pluginPathFailureDiagnostic(source, origin, undefined));
+      diagnostics.push(pluginPathFailureDiagnostic(source, origin, undefined, env));
     }
     if (origin === "config" && stat) {
       if (stat.isDirectory()) {
@@ -168,7 +171,7 @@ export function inspectPluginLoadPath(
     }
     return stat;
   } catch (error) {
-    diagnostics.push(pluginPathFailureDiagnostic(source, origin, error));
+    diagnostics.push(pluginPathFailureDiagnostic(source, origin, error, env));
     return null;
   }
 }
