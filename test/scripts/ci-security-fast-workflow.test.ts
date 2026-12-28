@@ -406,6 +406,88 @@ it.each([0, 1, 2, 130])(
   },
 );
 
+it.each([0, 1, 130])("preserves scanner arguments, reports, and exit %s", (exitCode) => {
+  const root = tempDirs.make("openclaw-scanner-call-");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const record = join(root, "arguments.json");
+  const config = join(root, "trusted config.yaml");
+  const files = [".github/workflows/a.yml", ".github/workflows/build package.yaml"];
+  writeFileSync(join(root, "security-workflow-files"), `${files.join("\n")}\n`);
+  writeExecutable(join(bin, "prek"), [
+    `#!${process.execPath}`,
+    `require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({
+      args: process.argv.slice(2),
+      gitAllowProtocol: process.env.GIT_ALLOW_PROTOCOL,
+      gitConfigCount: process.env.GIT_CONFIG_COUNT,
+    }));`,
+    'console.log("ordinary scanner report");',
+    `process.exit(${exitCode});`,
+  ]);
+  const result = runStep(securityStep("Audit changed GitHub workflows with zizmor"), root, {
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    RUNNER_TEMP: root,
+    PRE_COMMIT_CONFIG_PATH: config,
+  });
+  expect(result.status, result.stderr).toBe(exitCode);
+  expectIncludes(result.stdout, ["Auditing workflow files:", ...files, "ordinary scanner report"]);
+  expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
+    args: ["run", "--config", config, "zizmor", "--files", ...files],
+    gitAllowProtocol: "file",
+    gitConfigCount: "0",
+  });
+});
+
+it.each([
+  ["X64", "x86_64-unknown-linux-gnu", "manylinux_2_28_x86_64"],
+  ["ARM64", "aarch64-unknown-linux-gnu", "manylinux_2_24_aarch64"],
+  ["unsupported", null, null],
+] as const)("refuses unverified scanner downloads for %s", (arch, target, platform) => {
+  const root = tempDirs.make("openclaw-scanner-install-");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const downloads = join(root, "downloads");
+  const checksums = join(root, "checksums");
+  const publishedPath = join(root, "github-path");
+  writeExecutable(join(bin, "curl"), [
+    `#!${process.execPath}`,
+    `require("node:fs").appendFileSync(${JSON.stringify(downloads)}, process.argv.at(-1) + "\\n");`,
+  ]);
+  writeExecutable(join(bin, "sha256sum"), [
+    "#!/bin/sh",
+    `cat > ${quoteShell(checksums)}`,
+    "exit 1",
+  ]);
+  for (const command of ["tar", "unzip", "chmod"]) {
+    writeExecutable(join(bin, command), ["#!/bin/sh", 'echo "unverified extraction" >&2', "exit 97"]);
+  }
+  const result = runStep(securityStep("Install security scanners"), root, {
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    RUNNER_ARCH: arch,
+    RUNNER_TEMP: root,
+    GITHUB_PATH: publishedPath,
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(existsSync(publishedPath)).toBe(false);
+  expect(result.stderr).not.toContain("unverified extraction");
+  if (target && platform) {
+    expect(readFileSync(downloads, "utf8").split("\n").filter(Boolean)).toEqual([
+      `https://github.com/j178/prek/releases/download/v0.6.2/prek-${target}.tar.gz`,
+      `https://files.pythonhosted.org/packages/py3/z/zizmor/zizmor-1.31.1-py3-none-${platform}.whl`,
+    ]);
+    expect(readFileSync(checksums, "utf8").trim().split("\n")).toEqual([
+      expect.stringMatching(new RegExp(`^[a-f0-9]{64}  prek-${target}\\.tar\\.gz$`, "u")),
+      expect.stringMatching(
+        new RegExp(`^[a-f0-9]{64}  zizmor-1\\.31\\.1-py3-none-${platform}\\.whl$`, "u"),
+      ),
+    ]);
+  } else {
+    expect(result.stderr).toContain("Unsupported security-fast runner architecture: unsupported");
+    expect(existsSync(downloads)).toBe(false);
+    expect(existsSync(checksums)).toBe(false);
+  }
+});
+
 it("generates the exact local-only scanner contract from trusted policy", () => {
   const checkoutHarness = securityStep("Checkout trusted CI harness");
   const prepare = securityStep("Prepare trusted scanner config");
@@ -419,9 +501,12 @@ it("generates the exact local-only scanner contract from trusted policy", () => 
   });
   expectIncludes(checkoutHarness.with?.["sparse-checkout"], [".github/zizmor.yml", scannerPath]);
   expect(securitySteps.some((step) => step.name === "Resolve Python runtime")).toBe(false);
-  expect(install.run).toContain("python3 --version");
-  expect(install.run).toContain("pre-commit==4.7.0 zizmor==1.31.1");
-  expect(install.run).not.toContain("pre-commit-hooks");
+  expectIncludes(install.run, [
+    "releases/download/v0.6.2/",
+    "zizmor-1.31.1.data/scripts/zizmor",
+    "sha256sum -c -",
+  ]);
+  expect(`${install.run}\n${zizmor.run}`).not.toMatch(/\bpython[\d.]*\b|\bpip\b|\bpre-commit run\b/u);
   expect(prepare.run).not.toMatch(/origin\/|BASE_REF|PRE_COMMIT_CONFIG_PATH:-/u);
   expect(detect.run).toBe('node "$PRIVATE_KEY_SCANNER_PATH"');
   expect(securityStepIndex("Setup Node.js")).toBeLessThan(securityStepIndex(detect.name!));
