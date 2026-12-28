@@ -410,6 +410,30 @@ describe("memory.search gateway method", () => {
     expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "omits manual rebuild advice only while a rebuild runs (active=%s)",
+    async (active) => {
+      const cfg = createConfig(testState.workspaceDir);
+      const manager = createStubManager();
+      const notice = { sequence: 0, warning: "" };
+      manager.status.mockReturnValue({
+        backend: "builtin",
+        provider: "none",
+        dirty: false,
+        custom: { automaticRebuildNotice: notice, indexRebuildActive: active },
+      });
+      manager.search.mockImplementation(async () => {
+        notice.sequence += 1;
+        notice.warning = "To rebuild manually, run the index command.";
+        return [];
+      });
+      getActiveMemorySearchManagerCore.mockResolvedValue({ manager });
+      const respond = await invokeMemorySearch({ query: "alpha" }, cfg);
+      const payload = respond.mock.calls[0]?.[1] as { warning?: string };
+      expect(payload.warning).toBe(active ? undefined : notice.warning);
+    },
+  );
+
   it("keeps automatic rebuild disclosure when subsequent retrieval fails", async () => {
     const cfg = createConfig(testState.workspaceDir);
     const manager = createStubManager();

@@ -1,5 +1,6 @@
 import {
   resolveMemorySearchStaleness,
+  type MemoryProviderStatus,
   type MemorySearchDeadlineControl,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -245,9 +246,10 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
         const memoryManagersToClose = new Set<ActiveMemoryManagerContext["manager"]>();
         let cleanupStarted = false;
         let searchSignal: AbortSignal | undefined;
-        const rebuildNotices: Array<() => string | undefined> = [];
-        const readRebuildWarning = () =>
-          [...new Set(rebuildNotices.map((read) => read()).filter(Boolean))].join(" ") || undefined;
+        const rebuildNotices: Array<(latest?: MemoryProviderStatus) => string | undefined> = [];
+        const readRebuildWarning = (latest?: MemoryProviderStatus) =>
+          [...new Set(rebuildNotices.map((read) => read(latest)).filter(Boolean))].join(" ") ||
+          undefined;
         const acquireMemoryManager = async (): Promise<MemoryManagerContext> => {
           const context = await getMemoryManagerContextWithPurpose({
             cfg,
@@ -373,7 +375,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
               fallback: status.fallback,
               mode: executed.searchMode,
               staleness: resolveMemorySearchStaleness(status, agentId) ?? undefined,
-              automaticRebuildWarning: readRebuildWarning(),
+              automaticRebuildWarning: readRebuildWarning(status),
               debug:
                 attempted.outcome === "partial" && executed.debug
                   ? {

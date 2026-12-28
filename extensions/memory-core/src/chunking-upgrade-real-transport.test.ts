@@ -314,7 +314,8 @@ it("serves keyword results while a slow upgrade rebuild is still running", async
     expect(result.details).toMatchObject({
       results: [expect.objectContaining({ path: "memory/UpgradeSlowRebuild.md" })],
       stale: true,
-      warning: expect.stringContaining("rebuild is in progress"),
+      warning:
+        "Memory index rebuild is in progress. Results use the last published index and may be incomplete.",
       action: "Retry the search after the rebuild finishes.",
     });
     expect(result.details).not.toHaveProperty("timedOut");

@@ -14,7 +14,7 @@ export async function searchMemoryForCli(
 ): Promise<MemoryCliSearchResult> {
   const { manager, agentId, query, assertCurrent } = params;
   assertCurrent?.();
-  let readRebuildWarning: () => string | undefined = () => undefined;
+  let readRebuildWarning: ReturnType<typeof captureMemoryRebuildNotice> = () => undefined;
   let results: MemorySearchResult[];
   try {
     readRebuildWarning = captureMemoryRebuildNotice(
@@ -41,7 +41,7 @@ export async function searchMemoryForCli(
   assertCurrent?.();
   const status = await readMemorySearchManagerStatus(manager, { includeCounts: false });
   const staleness = resolveMemorySearchStaleness(status, agentId);
-  const warning = [staleness?.warning, readRebuildWarning()].filter(Boolean).join(" ");
+  const warning = [staleness?.warning, readRebuildWarning(status)].filter(Boolean).join(" ");
   assertCurrent?.();
   return { results, ...staleness, ...(warning ? { warning } : {}) };
 }
