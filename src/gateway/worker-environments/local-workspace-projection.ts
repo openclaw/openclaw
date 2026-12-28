@@ -440,24 +440,36 @@ export async function withSettledLocalWorkspacePath<T>(
 const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceOwner) =>
   row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision;
 
-// The prompt names the copy's documentation and the state of its dependencies.
-async function hasSamePromptFacts(sourceDir: string, projectionPath: string): Promise<boolean> {
-  const readFacts = async (directory: string) => {
-    const docs = await lstatIfExists(path.join(directory, "docs", "docs.json"));
-    const filePath = path.join(directory, "pnpm-lock.yaml");
-    const lockfile = (await lstatIfExists(filePath))
-      ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
-      : undefined;
-    return { docs: docs?.isFile(), lockfile };
+async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: string) {
+  const kind = async (directory: string, relative: string) => {
+    const stat = await lstatIfExists(path.join(directory, relative));
+    return stat && (stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "other");
   };
+  const lockfile = async (directory: string) => {
+    const filePath = path.join(directory, "pnpm-lock.yaml");
+    return (await kind(directory, "pnpm-lock.yaml"))
+      ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
+      : Buffer.alloc(0);
+  };
+  const createdBySetup = new Set(["skills", ".agents", path.join(".agents", "skills")]);
+  const docs = path.join("docs", "docs.json");
   try {
-    const [source, copy] = await Promise.all([readFacts(sourceDir), readFacts(projectionPath)]);
-    return (
-      source.docs === copy.docs &&
-      (source.lockfile && copy.lockfile
-        ? source.lockfile.equals(copy.lockfile)
-        : source.lockfile === copy.lockfile)
-    );
+    const same = await Promise.all([
+      ...[...createdBySetup, docs, cwd, path.join(cwd, docs)].map(async (relative) => {
+        const [source, copy] = await Promise.all([
+          kind(sourceDir, relative),
+          kind(copyDir, relative),
+        ]);
+        return (
+          source === copy ||
+          (source === undefined && copy === "directory" && createdBySetup.has(relative))
+        );
+      }),
+      Promise.all([lockfile(sourceDir), lockfile(copyDir)]).then(([source, copy]) =>
+        source.equals(copy),
+      ),
+    ]);
+    return same.every(Boolean);
   } catch {
     return false;
   }
@@ -466,6 +478,7 @@ async function hasSamePromptFacts(sourceDir: string, projectionPath: string): Pr
 /** Returns the sandbox copy when only its unchanged check is left, without taking the workspace lease. */
 export async function readSettledLocalWorkspaceProjection(
   owner: LocalWorkspaceOwner,
+  cwd = "",
 ): Promise<string | undefined> {
   const context = captureWorktreeRunEndContext(owner.env ?? process.env);
   const reply = await executeExistingOpenClawStateRead(
@@ -495,7 +508,7 @@ export async function readSettledLocalWorkspaceProjection(
   const directory = await fs.lstat(projectionPath).catch(() => undefined);
   const settled =
     directory?.isDirectory() === true &&
-    (await hasSamePromptFacts(owner.worktree.path, projectionPath));
+    (await hasSameSetupInputs(owner.worktree.path, projectionPath, cwd));
   owner.assertCurrent();
   return settled ? projectionPath : undefined;
 }

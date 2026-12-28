@@ -214,8 +214,12 @@ export async function prepareLocalSandboxWorkspace(params: {
         },
       );
     phases.mark("attempt.setup.sandbox.workspace_selection.reuse.acquire");
+    const relativeCwd = path.relative(
+      owner.worktree.path,
+      params.workspaceDir ?? owner.worktree.path,
+    );
     const settledDir = params.checkReuseInBackground
-      ? await readSettledLocalWorkspaceProjection(executionOwner)
+      ? await readSettledLocalWorkspaceProjection(executionOwner, relativeCwd)
       : undefined;
     if (settledDir) {
       const release = retainOwner();
@@ -226,10 +230,7 @@ export async function prepareLocalSandboxWorkspace(params: {
     assertCurrent();
     return {
       workspaceDir,
-      workspaceCwd: path.join(
-        workspaceDir,
-        path.relative(owner.worktree.path, params.workspaceDir ?? owner.worktree.path),
-      ),
+      workspaceCwd: path.join(workspaceDir, relativeCwd),
       assertCurrent,
       protectRuntimeScope: async (scopeKey: string) => {
         const use = await acquireSandboxRuntimeUse({ scopeKey });

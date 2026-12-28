@@ -620,19 +620,38 @@ export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWo
   await expectMissing(owner.worktree.path, "");
 }
 
-export async function provePromptFactsAreCheckedFirst(owner: LocalWorkspaceOwner) {
+export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner) {
   using sandbox = await prepareSandboxCheckpointFixture(owner);
-  const lockfile = path.join(owner.worktree.path, "pnpm-lock.yaml");
-  const copy = path.join(sandbox.workspaceDir, "pnpm-lock.yaml");
-  expect(await readSettledLocalWorkspaceProjection(owner)).toBe(sandbox.workspaceDir);
-  await fs.writeFile(lockfile, "lockfileVersion: '9.0'\n");
-  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
-  await fs.symlink(lockfile, copy);
-  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
-  await fs.rm(copy);
-  await fs.copyFile(lockfile, copy);
-  expect(await readSettledLocalWorkspaceProjection(owner)).toBe(sandbox.workspaceDir);
-  await fs.mkdir(path.join(owner.worktree.path, "docs"));
-  await fs.writeFile(path.join(owner.worktree.path, "docs", "docs.json"), "{}\n");
-  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
+  const source = (...parts: string[]) => path.join(owner.worktree.path, ...parts);
+  const copy = (...parts: string[]) => path.join(sandbox.workspaceDir, ...parts);
+  const expectEarly = async (early: boolean, cwd?: string) =>
+    expect(await readSettledLocalWorkspaceProjection(owner, cwd)).toBe(
+      early ? sandbox.workspaceDir : undefined,
+    );
+  await expectEarly(true);
+
+  await fs.writeFile(source("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  await expectEarly(false);
+  await fs.symlink(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
+  await expectEarly(false);
+  await fs.rm(copy("pnpm-lock.yaml"));
+  await fs.copyFile(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
+  await expectEarly(true);
+
+  await fs.rm(copy("skills"), { recursive: true, force: true });
+  await fs.writeFile(copy("skills"), "tracked file\n");
+  await expectEarly(false);
+  await fs.rm(copy("skills"));
+  await fs.mkdir(copy("skills"));
+  await expectEarly(true);
+
+  const app = path.join("packages", "app");
+  await expectEarly(true, app);
+  for (const root of [source, copy]) {
+    await fs.mkdir(root(app, "docs"), { recursive: true });
+  }
+  await expectEarly(true, app);
+  await fs.writeFile(copy(app, "docs", "docs.json"), "{}\n");
+  await expectEarly(false, app);
+  await expectEarly(true);
 }
