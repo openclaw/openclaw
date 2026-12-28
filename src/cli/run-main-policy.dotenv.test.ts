@@ -88,6 +88,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
   });
 
+  it("reloads the original dotenv file when it selected a named profile and port", () => {
+    vi.stubEnv("HOME", undefined);
+    vi.stubEnv("USERPROFILE", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
+    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\nOPENCLAW_GATEWAY_PORT=19442\n");
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_PROFILE).toBe("work");
+    expect(process.env.OPENCLAW_GATEWAY_PORT).toBe("19442");
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
   it("replays a dotenv profile with an inherited default state directory", () => {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));

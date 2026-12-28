@@ -33,7 +33,7 @@ export function recordConfigDotEnvSelection(
   for (const key of appliedKeys) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
     if (name === "OPENCLAW_PROFILE") {
-      for (const path of pathKeys) {
+      for (const path of [...pathKeys, name]) {
         if (env[path]) {
           dotEnvSelection.set(target, { ...dotEnvSelection.get(target), [path]: env[path] });
         }
@@ -54,14 +54,24 @@ export function callerValue(env: NodeJS.ProcessEnv, key: string): string | undef
   const actual =
     owned && process.platform === "win32" ? findCaseInsensitiveEnvKey(owned, key) : key;
   const value = env[key];
-  return (actual && owned?.[actual] === value) || dotEnvSelection.get(target)?.[key] === value
+  return (actual && owned?.[actual] === value) ||
+    (key === "OPENCLAW_CONTAINER_HINT" && dotEnvSelection.get(target)?.[key] === value)
     ? undefined
     : value;
 }
 
 export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
   const target = resolveEnvironmentKey(env);
-  const sources = [dotEnvSelection.get(target), appliedConfigEnvOwnership.get(target)];
+  const dotenv = dotEnvSelection.get(target);
+  if (
+    dotenv?.OPENCLAW_PROFILE &&
+    dotenv.OPENCLAW_PROFILE === env.OPENCLAW_PROFILE &&
+    !env.OPENCLAW_CONFIG_PATH?.trim() &&
+    !env.OPENCLAW_STATE_DIR?.trim()
+  ) {
+    return true;
+  }
+  const sources = [dotenv, appliedConfigEnvOwnership.get(target)];
   const supplied = (key: string) => {
     const current = env[key];
     if (!current) {
