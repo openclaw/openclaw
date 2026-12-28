@@ -23,7 +23,7 @@ function hasSamples(wav: Buffer): boolean {
   return false;
 }
 const unwritableTemp =
-  "The Gateway temporary directory is missing or not writable. Fix TMPDIR on the Gateway host, then retry.";
+  "The Gateway temporary directory is missing or not writable. Fix TMPDIR (TEMP or TMP on Windows) on the Gateway host, then retry.";
 const storageAdvice: Partial<Record<string, string>> = {
   ENOSPC: "Gateway temporary storage is full. Free disk space on the Gateway host, then retry.",
   EDQUOT: "Gateway disk quota is exhausted. Free disk space on the Gateway host, then retry.",
@@ -47,17 +47,23 @@ const request = z.strictObject({
 });
 const probe = z.object({
   format: z.object({
+    format_name: z.string(),
     duration: z.coerce.number().positive(),
     start_time: z.coerce.number().catch(0),
   }),
   streams: z.array(
     z.object({
+      index: z.number(),
       codec_type: z.string(),
       width: z.number().optional(),
       height: z.number().optional(),
+      disposition: z.object({ attached_pic: z.number() }).optional(),
     }),
   ),
 });
+// Decoded PTS are whole microseconds, so rounding a bound up keeps `>=` and `<` exact.
+// The slack of one nanosecond only absorbs binary float noise.
+const micros = (seconds: number) => Math.ceil(seconds * 1e6 - 0.001);
 
 export async function readVideoPage(
   bytes: Buffer,
@@ -103,7 +109,7 @@ export async function readVideoPage(
       [
         ...input,
         "-show_entries",
-        "format=duration,start_time:stream=codec_type,width,height",
+        "format=format_name,duration,start_time:stream=index,codec_type,width,height:stream_disposition=attached_pic",
         "-of",
         "json",
         file,
@@ -112,13 +118,30 @@ export async function readVideoPage(
     )
       .then((raw) => probe.parse(JSON.parse(raw)))
       .catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
-    const video = streams.find((s) => s.codec_type === "video");
+    // Cover art is also a video stream; size and pictures must come from the same moving one.
+    const video = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
     if (!video?.width || !video.height || video.width * video.height > 16_777_216) {
       throw new Error("Unsupported video dimensions");
     }
     const hasAudio = streams.some((s) => s.codec_type === "audio");
+    // Request times, frame times, sound and duration all count from a positive container start.
+    const base = Math.max(0, format.start_time);
+    let duration = format.duration;
+    if (base > 0 && format.format_name.startsWith("matroska")) {
+      // FFmpeg stores the last end timestamp as Matroska duration; other writers store a length.
+      const packets = await runFfprobe(
+        [...input, "-show_entries", "packet=pts_time", "-of", "csv=p=0", file],
+        { timeoutMs: 5000, maxBufferBytes: 4 * 1024 * 1024, signal },
+      ).catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
+      const last = packets
+        .split("\n")
+        .reduce((max, line) => Math.max(max, Number.parseFloat(line) || 0), 0);
+      if (duration >= last) {
+        duration = micros(duration - base) / 1e6;
+      }
+    }
     const metadata = {
-      duration: format.duration,
+      duration,
       width: video.width,
       height: video.height,
       hasAudio,
@@ -127,20 +150,21 @@ export async function readVideoPage(
     if (!modes.length) {
       return { metadata, frames };
     }
-    const stop = Math.min(format.duration, args.end ?? format.duration);
+    const stop = Math.min(duration, args.end ?? duration);
     if (start >= stop) {
       throw new Error("Requested range is outside the video");
     }
+    const withFrames = modes.includes("frames");
     // Bound even high-entropy PNG pages, not only typical compressed frames.
     const short = Math.min(video.width, video.height);
     const long = Math.max(video.width, video.height);
     const side = Math.min(args.resolution, Math.floor((960 * short) / long));
-    if (side < 1) {
+    if (withFrames && side < 1) {
       throw new Error("Unsupported video aspect ratio");
     }
     const frameBytes = (Math.ceil((side * long) / short) + 2) * side * 4 + 4096;
     const frameLimit = Math.min(8, Math.floor((4 * 1024 * 1024) / frameBytes));
-    const end = Math.min(stop, start + 10, start + frameLimit / args.fps);
+    const end = Math.min(stop, start + 10, withFrames ? start + frameLimit / args.fps : stop);
     const decode = async (seek: string[], output: string[]) => {
       signal.throwIfAborted();
       return await run(
@@ -153,20 +177,19 @@ export async function readVideoPage(
         ),
       );
     };
-    if (modes.includes("frames")) {
+    if (withFrames) {
       const scale = video.width >= video.height ? `-2:${side}` : `${side}:-2`;
       // Keep container timestamps so the interval is checked against each picture's own time.
-      // Request times count from the container start when that start is positive.
-      const base = Math.max(0, format.start_time);
       const from = base + start;
+      const origin = Math.round(base * 1e6);
       const bucket = (time: string) => `floor((${time}-${from}+0.001)*${args.fps})`;
       // settb=AVTB puts pts in microseconds. Keep the requested range half-open.
-      const inside = `gte(pts,${Math.round(from * 1e6)})*lt(pts,${Math.round((base + end) * 1e6)})`;
+      const inside = `gte(pts,${origin + micros(start)})*lt(pts,${origin + micros(end)})`;
       const { stdout: data, stderr: printed } = await decode(
         ["-ss", String(start), "-i", file, "-copyts"],
         [
           "-map",
-          "0:v:0",
+          `0:${video.index}`,
           "-vf",
           // Take the first picture of each sample period, record its time, then renumber so
           // the PNG pipe neither drops the time nor pads gaps with duplicate pictures.
@@ -187,7 +210,7 @@ export async function readVideoPage(
       // `settb` makes each printed pts the decoded timestamp in microseconds.
       const times = Array.from(
         printed.toString("utf8").matchAll(/^frame:\d+\s+pts:(-?\d+)/gm),
-        (match) => Math.round(Number(match[1]) - base * 1e6) / 1e6,
+        (match) => (Number(match[1]) - origin) / 1e6,
       );
       let index = 0;
       // PNG chunks carry their own lengths; never split on bytes inside compressed pixels.
@@ -242,7 +265,7 @@ export async function readVideoPage(
         start,
         end,
         cursor: end < stop ? end : undefined,
-        ...(modes.includes("frames") && !frames.length ? { intervalHasVideoFrames: false } : {}),
+        ...(withFrames && !frames.length ? { intervalHasVideoFrames: false } : {}),
         ...(modes.includes("audio") ? { intervalHasAudioSamples: Boolean(samples) } : {}),
       },
       frames,

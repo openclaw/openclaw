@@ -53,7 +53,7 @@ This table lists common tools, not all of them.
 | Automation              | Schedule work or respond to background events                                                | `automations` (`cron` alias)                                                                                        | [Automation](/automation)                                                                                                     |
 | Gateway and nodes       | Inspect Gateway state or paired target devices                                               | `gateway`, `nodes`                                                                                                  | [Gateway configuration](/gateway/configuration), [Nodes](/nodes)                                                              |
 | Plugin lifecycle        | Inspect, enable, disable, remove, or reload plugins                                          | `plugins`                                                                                                           | [Agent plugin management](/plugins/manage-plugins#manage-plugins-from-an-agent-conversation)                                  |
-| Media                   | Analyze, generate, or speak media                                                            | `view_image`, `image_generate`, `music_generate`, `video_generate`, `tts`                                           | [Media overview](/tools/media-overview)                                                                                       |
+| Media                   | Analyze, generate, or speak media                                                            | `view_image`, `video_view`, `image_generate`, `music_generate`, `video_generate`, `tts`                             | [Media overview](/tools/media-overview)                                                                                       |
 | Large OpenClaw catalogs | Search, call, and combine many eligible tools without sending every schema to the model      | `exec`, `wait`, `tool_search`, `tool_describe`, `dispatch_action`                                                   | [Code Mode](/tools/code-mode), [Tool Search](/tools/tool-search)                                                              |
 
 On Gateways with several users:
@@ -122,6 +122,30 @@ more pages. The file is temporary. Treat channel content in it as untrusted.
 `view_image` accepts `path` for one local image or permitted URL, or `paths` for several.
 `maxImages` limits the list (default 20). Codex sessions use Codex's own version, which accepts one
 local `path`.
+
+### Inspect attached videos
+
+`video_view` lets the reply model read timed frames, and optionally sound, from an attached
+video. One read covers at most 10 seconds. It needs:
+
+- FFmpeg and ffprobe on the Gateway host.
+- An image-capable Responses model on the OpenClaw runtime, not Codex. A model that declares
+  video input receives the video itself instead.
+- An MP4, MOV, MKV, or WebM attachment of 16 MiB or less. Reattach a Chat upload to inspect
+  it in a later turn.
+- For sound, **Settings → Labs → Audio recordings** and a model with **Audio input**.
+
+**Permissions.** The `coding` and `full` profiles include `video_view`, as does an unset profile,
+so existing setups get it when they upgrade. It is in `group:media` and `group:openclaw`.
+`minimal` and `messaging` do not include it. Sandboxed sessions also need it in
+`tools.sandbox.tools.alsoAllow`. To turn it off, add it to `tools.deny`. It reads only the
+attachments that OpenClaw offers, not paths or URLs. It runs FFmpeg on the Gateway host, so
+denying `exec` does not disable it.
+
+**What the provider receives.** A read sends video details, PNG frames, and, when sound is
+available, the soundtrack of that range to the selected model's provider. Frames stay in the
+session history like other image tool results, so later requests can send them again, also to
+another provider if you switch models. The soundtrack is not saved in the history.
 
 ### Listen to a local recording
 

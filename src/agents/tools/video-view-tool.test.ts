@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createVideoViewTool, prepareVideoView } from "./video-view-tool.js";
+// mock-isolation: this test owns result assembly and the sound budget; FFmpeg must not run.
 vi.mock("../../media/video-view.js", () => ({
   readVideoPage: async () => ({
     metadata: { hasAudio: true },

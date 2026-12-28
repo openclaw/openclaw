@@ -9,6 +9,7 @@ import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-to
 import { materializeProviderContext } from "./images.js";
 
 const sound = vi.hoisted(() => ({ bytes: Buffer.from("SPOKEN-CUE") }));
+// mock-isolation: these tests own sound admission and request projection; FFmpeg must not run.
 vi.mock("../../../media/video-view.js", () => ({
   readVideoPage: async (_bytes: Buffer, args: { modalities?: string[] }) => ({
     metadata: { hasAudio: true },

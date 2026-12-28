@@ -10,7 +10,12 @@ import { readVideoPage } from "./video-view.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, writeFile: vi.fn(actual.writeFile), rm: vi.fn(actual.rm) };
+  return {
+    ...actual,
+    mkdtemp: vi.fn(actual.mkdtemp),
+    writeFile: vi.fn(actual.writeFile),
+    rm: vi.fn(actual.rm),
+  };
 });
 vi.mock("./ffmpeg-exec.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ffmpeg-exec.js")>();
@@ -107,19 +112,14 @@ it.skipIf(!ffmpeg || !ffprobe)(
 );
 
 // A seekable output keeps the container duration that the reader requires.
-async function render(args: string[]) {
+async function encode(args: string[], name: string) {
   const dir = await mkdtemp(path.join(tmpdir(), "video-view-test-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const file = path.join(dir, "clip.mkv");
-  await promisify(execFile)(
-    ffmpeg!,
-    ["-v", "error", ...args, "-c:v", "mpeg4", "-c:a", "aac", file],
-    {
-      timeout: 10000,
-    },
-  );
+  const file = path.join(dir, name);
+  await promisify(execFile)(ffmpeg!, ["-v", "error", ...args, file], { timeout: 10000 });
   return await readFile(file);
 }
+const render = (args: string[]) => encode([...args, "-c:v", "mpeg4", "-c:a", "aac"], "clip.mkv");
 const red = ["-f", "lavfi", "-i", "color=red:s=96x64:r=10:d="];
 const tone = ["-f", "lavfi", "-i", "sine=f=440:d="];
 const source = (input: string[], seconds: number) => [
@@ -246,6 +246,9 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(await times(whole, { end: 1 })).toEqual([0]);
     expect(await times(whole, { end: 1.000001 })).toEqual([0, 1]);
     expect(await times(whole, { start: 0.5, end: 1.000001, fps: 2 })).toEqual([0.5, 1]);
+    // Bounds finer than a microsecond keep the same half-open comparison.
+    expect(await times(whole, { end: 1.0000004 })).toEqual([0, 1]);
+    expect(await times(whole, { start: 1.0000004, end: 1.5, fps: 4 })).toEqual([1.025, 1.25]);
     // A picture less than 1 ms before the start is outside.
     expect(await times(late, { start: 2.0254, end: 2.5, fps: 4 })).toEqual([2.05, 2.275]);
     // The last sample period may be shorter than the others.
@@ -264,15 +267,22 @@ it("reports a temporary file failure without host paths", async () => {
   await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
     /^Could not prepare this video/,
   );
-  onTestFinished(() => void vi.unstubAllEnvs());
-  vi.stubEnv("TMPDIR", "/nonexistent-video-view");
+  const missing = () =>
+    Object.assign(new Error(`ENOENT: no such file or directory, mkdtemp '${tmpdir()}/x'`), {
+      code: "ENOENT",
+    });
+  vi.mocked(mkdtemp).mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing());
   await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
     /^Could not prepare this video/,
   );
   await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
     /temporary directory is missing or not writable/,
   );
-  vi.unstubAllEnvs();
+  vi.mocked(mkdtemp).mockRejectedValueOnce(missing());
+  // Windows reads TEMP or TMP, so naming only TMPDIR would not repair the fault there.
+  await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
+    /TEMP or TMP on Windows/,
+  );
   vi.mocked(writeFile).mockRejectedValueOnce(hostFailure());
   const full = await readVideoPage(Buffer.from("x"), { source_ref }, true, signal).catch(
     (caught: unknown) => caught,
@@ -306,6 +316,146 @@ it.skipIf(!ffmpeg || !ffprobe)(
       ).frames.map((frame) => frame.time);
     expect(await times(0, 2)).toEqual([0, 1]);
     expect(await times(0.5, 2.5)).toEqual([0.5, 1.5]);
+    const read = (args: Record<string, unknown>) =>
+      readVideoPage(clip, { source_ref, modalities: ["frames"], ...args }, true, signal);
+    expect((await read({ modalities: [] })).metadata.duration).toBe(5);
+    const last = await read({ start: 4 });
+    expect(last.frames.map((frame) => frame.time)).toEqual([4]);
+    expect(last.metadata).toMatchObject({ end: 5, cursor: undefined });
+    await expect(read({ start: 5 })).rejects.toThrow("outside the video");
+  },
+  30000,
+);
+
+// Picture from the start, sound two seconds later, the whole container starting at 10.
+const lateStart = [
+  "-f",
+  "lavfi",
+  "-i",
+  "color=red:s=96x64:r=10:d=5",
+  "-itsoffset",
+  "2",
+  ...source(tone, 3),
+  "-output_ts_offset",
+  "10",
+];
+
+it.skipIf(!ffmpeg || !ffprobe).each(["clip.mkv", "clip.webm", "clip.mp4", "clip.mov"])(
+  "keeps duration, pictures and sound on one timeline for a late-starting %s",
+  async (name) => {
+    const codecs = name.endsWith("webm") ? ["libvpx", "libopus"] : ["mpeg4", "aac"];
+    const clip = await encode([...lateStart, "-c:v", codecs[0]!, "-c:a", codecs[1]!], name);
+    const page = await readVideoPage(clip, { source_ref, start: 1 }, true, signal);
+    expect(page.metadata).toMatchObject({ start: 1, cursor: undefined });
+    expect(page.metadata.duration).toBeCloseTo(5, 1);
+    expect(page.frames.map((frame) => frame.time)).toEqual([1, 2, 3, 4]);
+    expect(loudness(page.audio!).slice(0, 4)).toEqual([false, true, true, true]);
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "does not shorten a late Matroska clip whose duration is already a length",
+  async () => {
+    const clip = await render([
+      "-f",
+      "lavfi",
+      "-i",
+      "color=red:s=96x64:r=10:d=5",
+      "-output_ts_offset",
+      "10",
+    ]);
+    // FFmpeg stores the end timestamp; rewrite the 8-byte Duration element to a length.
+    const at = clip.indexOf(Buffer.from([0x44, 0x89, 0x88]));
+    expect(clip.readDoubleBE(at + 3)).toBe(15000);
+    clip.writeDoubleBE(5000, at + 3);
+    const page = await readVideoPage(clip, { source_ref, start: 4 }, true, signal);
+    expect(page.metadata.duration).toBe(5);
+    expect(page.frames.map((frame) => frame.time)).toEqual([4]);
+  },
+  30000,
+);
+
+// Cover art listed ahead of the moving track: move the MP4 `udta` box before `trak`.
+function coverFirst(mp4: Buffer) {
+  const boxes = (data: Buffer) => {
+    const found: Buffer[] = [];
+    for (let at = 0; at < data.length; at += data.readUInt32BE(at)) {
+      found.push(data.subarray(at, at + data.readUInt32BE(at)));
+    }
+    return found;
+  };
+  const kind = (box: Buffer) => box.toString("ascii", 4, 8);
+  const rank = (box: Buffer) => ["mvhd", "udta"].indexOf(kind(box)) >>> 0;
+  return Buffer.concat(
+    boxes(mp4).map((box) =>
+      kind(box) === "moov"
+        ? Buffer.concat([
+            box.subarray(0, 8),
+            ...boxes(box.subarray(8)).toSorted((a, b) => rank(a) - rank(b)),
+          ])
+        : box,
+    ),
+  );
+}
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "reads size and pictures from the moving track when cover art is listed first",
+  async () => {
+    const clip = coverFirst(
+      await encode(
+        [
+          "-f",
+          "lavfi",
+          "-i",
+          "color=red:s=96x64:r=10:d=2",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=blue:s=320x240:r=1:d=1",
+          "-map",
+          "0",
+          "-map",
+          "1",
+          "-c:v:0",
+          "mpeg4",
+          "-c:v:1",
+          "png",
+          "-disposition:v:1",
+          "attached_pic",
+        ],
+        "clip.mp4",
+      ),
+    );
+    const page = await readVideoPage(clip, { source_ref, modalities: ["frames"] }, true, signal);
+    expect(page.metadata).toMatchObject({ width: 96, height: 64 });
+    expect(page.frames.map((frame) => frame.time)).toEqual([0, 1]);
+    // PNG IHDR width and height: 96x64 scaled to the 360 short side.
+    const png = Buffer.from(page.frames[0]!.data, "base64");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([540, 360]);
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "pages sound alone by its own limit, not by the picture budget",
+  async () => {
+    const clip = await render([
+      "-f",
+      "lavfi",
+      "-i",
+      "color=red:s=128x72:r=10:d=12",
+      ...source(tone, 12),
+    ]);
+    const read = (args: Record<string, unknown>) =>
+      readVideoPage(clip, { source_ref, fps: 4, resolution: 720, ...args }, true, signal);
+    const sound = await read({ modalities: ["audio"], end: 10 });
+    expect(sound.metadata).toMatchObject({ end: 10, cursor: undefined });
+    expect(loudness(sound.audio!)).toEqual(Array.from({ length: 10 }, () => true));
+    expect((await read({ modalities: ["audio"] })).metadata).toMatchObject({ cursor: 10 });
+    // Pictures in the same request keep the bounded page.
+    const both = await read({ modalities: ["frames", "audio"], end: 10 });
+    expect(both.metadata).toMatchObject({ cursor: 0.5 });
   },
   30000,
 );

@@ -9,6 +9,7 @@ import { getMediaDir } from "../../../media/store.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
 
+// mock-isolation: these tests own reference offering and loading; FFmpeg must not run.
 vi.mock("../../../media/video-view.js", () => ({
   readVideoPage: async (bytes: Buffer) => ({ metadata: { bytes: bytes.length }, frames: [] }),
 }));
