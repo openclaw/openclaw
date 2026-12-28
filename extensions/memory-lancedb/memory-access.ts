@@ -1,4 +1,3 @@
-import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
@@ -23,12 +22,6 @@ export function resolveSessionMemoryDenial(
   return undefined;
 }
 
-/**
- * Why a turn's memory tools and automatic recall may not use stored memories, or undefined
- * when they may. Both inputs are fixed for the turn: the audience the host minted when it
- * admitted the turn, and `ownerOnly` as the plugin registered it. Off, the default, leaves
- * stored memories open to every session of the agent.
- */
 export function resolveStoredMemoryDenial(
   audience: MemoryAudience,
   agentId: string,
@@ -37,10 +30,10 @@ export function resolveStoredMemoryDenial(
   return ownerOnly ? resolveSessionMemoryDenial(audience, agentId) : undefined;
 }
 
-/** The result of a refused memory tool call. `action` names the refused work. */
+// Worded here, not by the host: hosts this plugin supports have no refusal text for stored memories.
 export function storedMemoriesRefusal(action: string) {
-  return textResult(operatorRefusalText("owner-private-memory", action), {
-    status: "blocked",
-    reason: "owner_private_memory",
-  });
+  return textResult(
+    `OpenClaw did not ${action}. Stored memories belong to the agent's owner, and this turn did not come from the owner in a direct chat with this agent. Ask the owner to do it there.`,
+    { status: "blocked", reason: "owner_private_memory" },
+  );
 }

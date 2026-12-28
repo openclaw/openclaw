@@ -67,7 +67,7 @@ Gateway methods `memory.status`, `memory.search` with `version: 2`, and
 `memory.get`. Operators and owner-private sessions can read that agent's memories.
 Other sessions receive no stored hits. The plugin's own tools and
 automatic recall follow that rule only with `ownerOnly` on; see
-[Who can read stored memories](#who-can-read-stored-memories).
+[Who can use stored memories](#who-can-use-stored-memories).
 
 The Control UI Memories tab cannot search or open LanceDB memories. Use
 `memory_recall`, `openclaw ltm`, or the Gateway methods instead.
@@ -83,7 +83,7 @@ Status does not test the embedding service.
 If embedding credentials are unavailable, inspect the Gateway log, resolve the
 secret-provider failure, run `openclaw secrets reload`, and retry memory search.
 
-## Who can read stored memories
+## Who can use stored memories
 
 By default, an agent's stored memories are open to its group chats, channels, and
 direct chats with anyone. People there can get your memories in a reply and can
@@ -106,13 +106,20 @@ you can message it:
 }
 ```
 
-With it on, `memory_recall`, `memory_forget`, and automatic recall work only in
-sessions the Gateway gives an owner-private memory audience for that agent: the
-owner's direct chats, the sessions spawned from them, and scheduled runs linked
-to one of them. The owner is whoever `commands.ownerAllowFrom` lists, plus
-Control UI and local WebChat clients with `operator.admin`. A channel's
+With it on, `memory_recall`, `memory_forget`, and automatic recall work only on
+turns the Gateway gives an owner-private memory audience for that agent: the
+owner's own turns in direct chats, the sessions spawned from them, and scheduled
+runs linked to one of them. The owner is whoever `commands.ownerAllowFrom` lists,
+plus Control UI and local WebChat clients with `operator.admin`. A channel's
 `allowFrom` or a pairing approval lets someone talk to the agent but does not
 make them the owner.
+
+`ownerOnly` limits which turns can use stored memories, not who can read the
+replies. Your turn in a dashboard chat counts as an owner's direct chat even if
+other people can read that session. They can see any stored memory the agent uses
+in a reply there, and the reply stays in the session's history for later turns,
+including theirs. The session's [sharing settings](/concepts/multi-user) decide
+who can read it.
 
 Set an owner before you turn it on, or your own channel chats are refused too. If
 none is configured yet, you can
@@ -120,14 +127,14 @@ none is configured yet, you can
 approve their pairing request. `openclaw doctor` warns when no owner is
 configured.
 
-Every other session is refused: group chats and channels (including the owner's
-own messages there), direct chats with anyone else, and sessions with no chat,
-such as unlinked scheduled jobs, hook runs, Gateway `tools.invoke` calls, and
-`openclaw agent --session-key` runs on a key that names no chat.
-The tools return the Gateway's refusal, which names the reason and the next
-step, and automatic recall skips the turn before its prompt reaches the
-embedding provider. Each turn's access is fixed when its tools are prepared,
-from the audience the Gateway gave the session.
+Every other turn is refused: group chats and channels (including the owner's own
+messages there), messages from anyone else in a direct chat, and sessions with no
+chat, such as unlinked scheduled jobs, hook runs, Gateway `tools.invoke` calls,
+and `openclaw agent --session-key` runs on a key that names no chat. The tools
+return a refusal that names the reason and the next step, and automatic recall
+skips the turn before its prompt reaches the embedding provider. Each turn's
+access is fixed when its tools are prepared, from the audience the Gateway gave
+that turn.
 
 `ownerOnly` does not limit saving. `memory_store` works wherever the turn's tool
 policy allows it, and automatic capture also needs `autoCapture`. Neither saves

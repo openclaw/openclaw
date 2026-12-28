@@ -1,5 +1,4 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import memoryPlugin from "./index.js";
@@ -72,7 +71,6 @@ const allowRecall = {
 };
 const isRefused = (result: { details?: { reason?: unknown } }) =>
   result.details?.reason === "owner_private_memory";
-const resultText = (result: { content?: Array<{ text?: string }> }) => result.content?.[0]?.text;
 
 // `ownerOnly` is the plugin config the plugin registered with. `live` is what the runtime
 // config reports afterwards, before the plugin reload that a config change starts.
@@ -179,13 +177,24 @@ describe("stored memory access by session audience", () => {
     expect(turn.summary).toEqual(row.expected);
   });
 
-  test("ownerOnly refuses in the Gateway's words", async () => {
-    const turn = await runTurn(registerMemoryPlugin({ ownerOnly: true }), groupChat);
+  // Hosts this plugin supports have no refusal text for stored memories.
+  test.each([
+    { tool: "memory_recall", params: { query: "synthetic query" }, action: "search" },
+    { tool: "memory_forget", params: { query: "synthetic query" }, action: "delete" },
+  ])("$tool explains a refusal without help from the host", async ({ tool, params, action }) => {
+    const refusedTool = registerMemoryPlugin({ ownerOnly: true }).prepareTool(tool, groupChat);
 
-    expect([resultText(turn.recall), resultText(turn.forget)]).toEqual([
-      operatorRefusalText("owner-private-memory", "search stored memories"),
-      operatorRefusalText("owner-private-memory", "delete stored memories"),
-    ]);
+    await expect(refusedTool.execute("refused", params)).resolves.toEqual({
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            new RegExp(`^OpenClaw did not ${action} stored memories\\. .+ Ask the owner .+\\.$`),
+          ),
+        },
+      ],
+      details: { status: "blocked", reason: "owner_private_memory" },
+    });
   });
 
   // A config change reaches the next turn through the plugin reload it starts. A turn whose

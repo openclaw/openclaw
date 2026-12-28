@@ -98,7 +98,7 @@
     },
     "ownerOnly": {
       "label": "Owner Only",
-      "help": "Let only the owner's private sessions recall and forget stored memories. Turn this on if the bot is in group chats or other people can message it. Off by default."
+      "help": "Recall and forget stored memories only on turns from the owner's direct chats. This does not limit who can read the replies: anyone who can read one of those chats sees the memories used in it. Turn this on if the bot is in group chats or other people can message it. Off by default."
     },
     "captureMaxChars": {
       "label": "Capture Max Chars",
