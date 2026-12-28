@@ -20,7 +20,7 @@ export function resetText(window: Pick<UsageWindow, "resetAt">): {
     }),
     relative:
       remaining < durationUnitMs.day
-        ? formatRelativeTimestamp(window.resetAt)
+        ? formatRelativeTimestamp(window.resetAt, { suffix: false })
         : remaining < durationUnitMs.week
           ? formatDurationCompact(remaining - (remaining % durationUnitMs.hour))
           : undefined,

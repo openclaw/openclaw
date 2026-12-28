@@ -165,7 +165,7 @@ describe("ProviderUsagePanel", () => {
     expect(premium?.getAttribute("data-tone")).toBe("error");
     expect(premium?.querySelector(".provider-usage__window-value")?.textContent).toBe("0% left");
     const reset = view.container.querySelector(".provider-usage__window .provider-usage__reset");
-    expect(reset?.textContent).toMatch(/^Resets .+ · in 3h$/u);
+    expect(reset?.textContent).toMatch(/^Resets .+ · 3h$/u);
     expect(view.container.querySelectorAll(".provider-usage__reset")).toHaveLength(1);
   });
 
