@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
+import { loadDotEnv } from "../infra/dotenv.js";
 import { loadCliDotEnv } from "./dotenv.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 import { shouldLoadCliDotEnv } from "./run-main-policy.js";
 
 describe("shouldLoadCliDotEnv gateway.env fallback", () => {
@@ -60,11 +62,44 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     },
   );
 
-  it("retains the profile when dotenv changes home after the config path was selected", () => {
+  it("preserves a custom path from a second dotenv read after a profile change", () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const custom = path.join(root, "custom.json");
+    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\n");
+    writeHomeFile(".openclaw-work/.env", `OPENCLAW_CONFIG_PATH=${custom}\n`);
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_PROFILE).toBe("work");
+    loadDotEnv();
+    expect(process.env.OPENCLAW_CONFIG_PATH).toBe(custom);
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
+  it("retains a dotenv state directory alongside an exported config path", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "custom.json"));
+    const state = path.join(root, "state");
+    writeHomeFile(".openclaw-work/.env", `OPENCLAW_STATE_DIR=${state}\n`);
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_STATE_DIR).toBe(state);
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
+  it("retains the profile when dotenv changes home after the config path was selected", () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_HOME", undefined);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "home", ".openclaw-work", "openclaw.json"));
+    const parsed = parseCliProfileArgs([
+      "node",
+      "openclaw",
+      "--profile",
+      "work",
+      "config",
+      "validate",
+    ]);
+    if (!parsed.ok || !parsed.profile) {
+      throw new Error("expected a profile selection");
+    }
+    applyCliProfileEnv({ profile: parsed.profile });
     const alternate = path.join(root, "alternate");
     writeHomeFile(".openclaw-work/.env", `OPENCLAW_HOME=${alternate}\n`);
     loadCliDotEnv();

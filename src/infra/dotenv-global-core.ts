@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
+import { recordConfigDotEnvPaths } from "../config/config-env-ownership.js";
 import { resolveConfigDir } from "./config-dir.js";
 import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
@@ -184,6 +185,9 @@ function applyGlobalDotEnvFiles(
     (file): file is LoadedDotEnvFile => file !== null,
   );
   const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
+  for (const keys of appliedKeysByFile.values()) {
+    recordConfigDotEnvPaths(env, keys);
+  }
   return {
     dotenvPresentKeys: [...new Set(parsed.flatMap((file) => file.entries.map(({ key }) => key)))],
     stateEnvAppliedKeys: globalEnvs.flatMap((file) =>
