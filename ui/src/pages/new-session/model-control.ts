@@ -27,7 +27,7 @@ import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
   prefetchChatModelAccounts,
   renderChatModelAccountControl,
-} from "../chat/components/chat-model-account-loader.ts";
+} from "../chat/components/chat-model-account-control.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";

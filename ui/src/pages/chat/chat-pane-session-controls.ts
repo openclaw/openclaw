@@ -43,7 +43,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import {
   prefetchChatModelAccounts,
   renderChatModelAccountControl,
-} from "./components/chat-model-account-loader.ts";
+} from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";

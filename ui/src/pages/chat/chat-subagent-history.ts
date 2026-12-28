@@ -16,6 +16,12 @@ const names = createTranscriptMemo<ReadonlyMap<string, string>>();
 
 export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
   return names(messages, [], () => {
+    const stopped = messages.some((message) =>
+      extractToolCardsCached(message).some((card) => readSubagentCancellation(card) !== null),
+    );
+    if (!stopped) {
+      return new Map();
+    }
     const items = buildMessageItems([...messages]);
     const positions = new Map<string, Position>();
     for (const [index, item] of items.entries()) {

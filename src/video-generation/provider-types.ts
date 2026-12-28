@@ -15,7 +15,7 @@ export type VideoGenerationProviderConfiguredContext = {
 
 export type VideoGenerationModelCapabilitiesContext = Pick<
   VideoGenerationRequest,
-  "provider" | "model" | "cfg" | "agentDir" | "authStore" | "timeoutMs"
+  "provider" | "model" | "cfg" | "agentDir" | "authStore" | "timeoutMs" | "providerOptions"
 > & {
   inputImageRoles?: ReadonlyArray<VideoGenerationSourceAsset["role"]>;
 };
