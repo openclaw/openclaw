@@ -160,15 +160,16 @@ suite.define(() => {
       await composer.press("Escape");
       await composer.pressSequentially("e, then");
       await polledCount(menu).toBe(0);
-      await composer.fill("");
-      await composer.pressSequentially("see #rel");
+      await composer.fill("compare and tell me why");
+      await composer.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(8, 8));
+      await composer.pressSequentially("#rel");
       await menu.getByRole("option", { name: "Release checklist" }).waitFor();
       await composer.press("Enter");
-      const linked = `see [Release checklist](/chat?session=${key}) `;
+      const linked = `compare [Release checklist](/chat?session=${key}) and tell me why`;
       await expect.poll(() => composer.inputValue()).toBe(linked);
       await page.locator(".chat-composer-editor").first().waitFor();
       await page.keyboard.press("ControlOrMeta+z");
-      await expect.poll(() => composer.inputValue()).toBe("see #rel");
+      await expect.poll(() => composer.inputValue()).toBe("compare #reland tell me why");
     });
   });
   it("dismisses the menu when its token is scrolled out of view", async () => {

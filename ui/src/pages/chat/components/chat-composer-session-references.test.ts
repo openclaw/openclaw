@@ -56,9 +56,21 @@ describe("findSessionTarget", () => {
     expect(findSessionTarget(value, value.length)).toBeNull();
   });
 
-  it("stays closed in the middle of a word", () => {
-    expect(findSessionTarget("#release", 4)).toBeNull();
+  it("stays closed in front of a number", () => {
+    expect(findSessionTarget("fix #123", 5)).toBeNull();
   });
+
+  it.each(["compare #rel| and why", "compare #rel|and why", "compare #rel|\nand why"])(
+    "opens at the cursor in %j",
+    (marked) => {
+      const caret = marked.indexOf("|");
+      expect(findSessionTarget(marked.replace("|", ""), caret)).toMatchObject({
+        start: 8,
+        end: caret,
+        query: "rel",
+      });
+    },
+  );
 });
 
 describe("createSessionReferences", () => {

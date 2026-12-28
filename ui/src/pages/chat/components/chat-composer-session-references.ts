@@ -28,10 +28,13 @@ export type SessionReferenceSource = {
 
 export function findSessionTarget(value: string, caret: number) {
   const match = SESSION_TOKEN.exec(value.slice(0, caret));
-  if (!match || /[\p{L}\p{N}]/u.test(value[caret] ?? "") || value.trimStart().startsWith("/")) {
+  if (!match || value.trimStart().startsWith("/")) {
     return null;
   }
   const query = match[1] ?? "";
+  if (!query && /\d/u.test(value[caret] ?? "")) {
+    return null; // "#" typed in front of a number, as in "#123"
+  }
   const start = caret - query.length - 1;
   return findMarkdownCodeRegions(value).some((code) => start >= code.start && start < code.end)
     ? null
