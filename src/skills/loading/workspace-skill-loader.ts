@@ -53,6 +53,7 @@ let nextPluginMetadataId = 0;
 type WorkspaceSkillLoadOptions = {
   watch?: boolean;
   matchesSnapshotSkill?: (skill: Skill) => boolean;
+  materializedSkillNames?: ReadonlyMap<string, string>;
   bundledSkillName?: string;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -157,9 +158,24 @@ function mergeSkillTiers(
     : [],
 ): SkillEntry[] {
   const select = (entries: SkillEntry[]) =>
-    entries.filter(
-      (entry) => !opts?.matchesSnapshotSkill || opts.matchesSnapshotSkill(entry.skill),
-    );
+    entries.flatMap((entry) => {
+      const name = opts?.workspaceOnly
+        ? opts.materializedSkillNames?.get(entry.skill.filePath)
+        : undefined;
+      // Library copies keep their authored frontmatter. Restore the delivered
+      // identity before precedence and eligibility can merge or drop that alias.
+      const selected =
+        name && name !== entry.skill.name
+          ? {
+              ...entry,
+              skill: { ...entry.skill, name },
+              metadata: { ...entry.metadata, skillKey: name },
+            }
+          : entry;
+      return !opts?.matchesSnapshotSkill || opts.matchesSnapshotSkill(selected.skill)
+        ? [selected]
+        : [];
+    });
   const collisions: SkillCollision[] = [];
   const entries = mergeSkillRecords(
     mergeRemoteNodeSkillEntries(

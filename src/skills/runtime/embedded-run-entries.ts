@@ -78,6 +78,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
       ...(selectedSkills
         ? {
+            materializedSkillNames: selectedSkills,
             // Remote reload uses this matcher to recover collision-resolved names;
             // local materialized copies retain their existing path-only selection.
             matchesSnapshotSkill: (skill: SkillEntry["skill"]) =>
