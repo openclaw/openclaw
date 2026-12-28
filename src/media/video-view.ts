@@ -170,8 +170,8 @@ export async function readVideoPage(
       const base = Math.max(0, format.start_time);
       const from = base + start;
       const bucket = (time: string) => `floor((${time}-${from}+0.001)*${args.fps})`;
-      // The requested range is half-open; one microsecond only absorbs float error.
-      const inside = `gte(t,${from - 1e-6})*lt(t,${base + end - 1e-6})`;
+      // settb=AVTB puts pts in microseconds. Keep the requested range half-open.
+      const inside = `gte(pts,${Math.round(from * 1e6)})*lt(pts,${Math.round((base + end) * 1e6)})`;
       const { stdout: data, stderr: printed } = await decode(
         ["-ss", String(start), "-i", file, "-copyts"],
         [
