@@ -24,10 +24,11 @@ const packageSave = step("Save SwiftPM cache");
 const metadata = step("Record Swift build input timestamps");
 const buildSave = step("Save Swift build directory cache");
 const saves = [packageSave, metadata, buildSave];
+const wallOffset = 1_700_000_000;
 
 function runClockStep(
   owner: WorkflowStep,
-  now: number,
+  now: number | undefined,
   context: Context = {},
   nativeRecorder = false,
 ) {
@@ -48,12 +49,20 @@ function runClockStep(
     }
   }
   const completedRecord = nativeRecorder
-    ? 'from pathlib import Path\nassert Path("apps/macos/.build/ci-input-metadata.json").is_file()\n'
+    ? 'raise "metadata missing before save budget" unless File.file?("apps/macos/.build/ci-input-metadata.json")\n'
     : "";
-  const code = owner.run!.replace(
-    "<<'PYTHON'",
-    `<<'PYTHON'\n${completedRecord}import time\ntime.time = time.monotonic = lambda: ${now}`,
-  );
+  const code =
+    now === undefined
+      ? owner.run!
+      : owner.run!.replace(
+          "<<'RUBY'",
+          `<<'RUBY'
+${completedRecord}raise "clock inherited ambient variables" if ENV.key?("SWIFT_CLOCK_TEST_AMBIENT")
+# Other hosts exercise the same Darwin clock call with a synthetic clock id.
+Process.const_set(:CLOCK_UPTIME_RAW, :uptime) unless Process.const_defined?(:CLOCK_UPTIME_RAW)
+Process.define_singleton_method(:clock_gettime) { |id| raise unless id == Process::CLOCK_UPTIME_RAW; ${now}.to_f }
+Time.define_singleton_method(:now) { Time.at(${wallOffset + now}) }`,
+        );
   const env = Object.fromEntries(
     Object.entries(owner.env ?? {}).map(([key, expression]) => [
       key,
@@ -62,7 +71,7 @@ function runClockStep(
   );
   const result = runWorkflowCommand("bash", ["-e", "-c", code], {
     cwd,
-    env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    env: { ...process.env, ...env, GITHUB_OUTPUT: output, SWIFT_CLOCK_TEST_AMBIENT: "ambient" },
   });
   expect(result.status, result.stderr).toBe(0);
   if (nativeRecorder) {
@@ -135,7 +144,23 @@ it("bounds the optional cache tail after required Swift work", () => {
     evaluateWorkflow(step("Swift test").env?.MACOS_SWIFT_JOB_DEADLINE, {
       steps: { "swift-cache-clock": { outputs } },
     }),
-  ).toBe(String(1234 + timeout * 60));
+  ).toBe(String(wallOffset + 1234 + timeout * 60));
+});
+
+it.skipIf(process.platform !== "darwin")("shares Darwin uptime across processes", () => {
+  const sample = () => {
+    const result = runWorkflowCommand("ruby", [
+      "--disable=gems",
+      "-e",
+      "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    return Number(result.stdout);
+  };
+  const before = sample();
+  const started = Number(runClockStep(clock, undefined).started);
+  expect(started).toBeGreaterThanOrEqual(before);
+  expect(started).toBeLessThanOrEqual(sample());
 });
 
 it.each([
@@ -144,10 +169,13 @@ it.each([
   [30 * 60 + 13, "1000", 5, false, 2],
   [33 * 60 + 43, "1000", 5, false, 1],
   [33 * 60 + 43, "1000", 18, false, 0],
+  [34 * 60, "1000", 0, false, 1],
+  [34 * 60 + 0.001, "1000", null, false, 0],
   [34 * 60 + 53, "1000", null, false, 0],
   [-1, "1000", null, false, 0],
   [1, "", null, false, 0],
   [1, "broken", null, false, 0],
+  [1, "0x3e8", null, false, 0],
   [1, "nan", null, false, 0],
 ] as const)(
   "budgets elapsed %s / clock %s / work seconds %s",
