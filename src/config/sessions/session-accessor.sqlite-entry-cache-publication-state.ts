@@ -52,7 +52,6 @@ const unknownSharingAuthorities = resolveGlobalSet<string>(
   "close-and-restart",
 );
 
-/** Wire code for a session refused until the Gateway restarts; clients must not retry it. */
 export const SESSION_RESTART_REQUIRED_CODE = "SESSION_RESTART_REQUIRED";
 
 export class SessionSharingAuthorityUnknownError extends Error {

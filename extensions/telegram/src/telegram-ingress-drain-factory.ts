@@ -65,6 +65,7 @@ export function createTelegramTransportIngressMonitor(
       ...(params.botInfo?.username ? { botUsername: params.botInfo.username } : {}),
       getConfig: getRuntimeConfig,
       ...(params.onLog ? { onLog: params.onLog } : {}),
+      ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     }),
     onDurableAdmission: (update, context) => {
       const widgetQueryId = readTelegramWidgetQueryId(update);

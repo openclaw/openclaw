@@ -1,4 +1,3 @@
-import { setImmediate } from "node:timers/promises";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -13,7 +12,10 @@ const cfg: OpenClawConfig = {
 };
 
 beforeEach(() => setTelegramRuntime(createPluginRuntimeMock()));
-afterEach(() => closeOpenClawStateDatabaseForTest());
+afterEach(() => {
+  vi.restoreAllMocks();
+  closeOpenClawStateDatabaseForTest();
+});
 
 const dm = (senderId: number) => ({
   update_id: 7,
@@ -36,9 +38,8 @@ const tap = (senderId: number) => ({
 });
 const restart = { reason: "session-restart-required" };
 
-// Notice memory lives for the process, so each test uses its own account.
-function setup(accountId: string, config: OpenClawConfig = cfg) {
-  const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
+function setup(accountId: string, config: OpenClawConfig = cfg, abortSignal?: AbortSignal) {
+  const sendMessage = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({}));
   const onLog = vi.fn();
   const create = () =>
     createTelegramDeadLetterNotice({
@@ -46,6 +47,7 @@ function setup(accountId: string, config: OpenClawConfig = cfg) {
       accountId,
       getConfig: () => config,
       onLog,
+      ...(abortSignal ? { abortSignal } : {}),
     });
   return { notice: create(), create, sendMessage, onLog, signal: new AbortController().signal };
 }
@@ -59,7 +61,7 @@ it("tells an authorized sender once per chat that the Gateway needs a restart", 
       OWNER_ID,
       expect.stringMatching(/Gateway restarts.*send your message again/),
       undefined,
-      signal,
+      expect.any(AbortSignal),
     ],
   ]);
 });
@@ -99,22 +101,38 @@ it("tells a chat again after the Gateway restarts in the same process", async ()
 });
 
 it("lets the next refusal notify the chat when a queued notice misses its deadline", async () => {
-  const { notice, sendMessage, signal } = setup("missed-deadline");
+  const { notice, sendMessage, onLog, signal } = setup("missed-deadline");
   const deadline = new AbortController();
-  sendMessage.mockImplementationOnce(() => {
-    queueMicrotask(() => deadline.abort());
-    return new Promise(() => {});
-  });
-  const outcome = notice(tap(OWNER_ID), restart, deadline.signal).catch((error: unknown) => error);
-  await new Promise<void>((resolve) => {
-    deadline.signal.addEventListener("abort", () => resolve(), { once: true });
-  });
-  expect(await Promise.race([outcome, setImmediate("still claimed")])).toMatchObject({
-    name: "AbortError",
-  });
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  sendMessage.mockImplementationOnce(() => new Promise(() => {}));
+  const returned = vi.fn();
+  void notice(tap(OWNER_ID), restart, signal).then(returned);
+  await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
+  await notice(tap(OWNER_ID), restart, signal);
+  expect(sendMessage).toHaveBeenCalledTimes(1);
 
+  deadline.abort();
+  await vi.waitFor(() =>
+    expect(onLog).toHaveBeenCalledWith(expect.stringContaining("notice failed for chat 111")),
+  );
   await notice(tap(OWNER_ID), restart, signal);
   expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+
+it("cancels a pending notice when the ingress monitor stops", async () => {
+  const stop = new AbortController();
+  const { notice, sendMessage, onLog, signal } = setup("stopped-monitor", cfg, stop.signal);
+  sendMessage.mockImplementationOnce(() => new Promise(() => {}));
+  const returned = vi.fn();
+  void notice(tap(OWNER_ID), restart, signal).then(returned);
+  await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
+  expect(sendMessage.mock.calls[0]?.[3]).toHaveProperty("aborted", false);
+
+  stop.abort();
+  expect(sendMessage.mock.calls[0]?.[3]).toHaveProperty("aborted", true);
+  await vi.waitFor(() =>
+    expect(onLog).toHaveBeenCalledWith(expect.stringContaining("notice failed for chat 111")),
+  );
 });
 
 it("follows reply visibility for ordinary messages but still answers a button tap", async () => {

@@ -110,6 +110,18 @@ function telegramApiError(
   );
 }
 
+function restartRequiredError(): Error {
+  return Object.assign(
+    new Error("Session access facts are unavailable after an uncertain write."),
+    {
+      name: "GatewayClientRequestError",
+      gatewayCode: "UNAVAILABLE",
+      retryable: false,
+      details: { code: "SESSION_RESTART_REQUIRED" },
+    },
+  );
+}
+
 function forumFlag(chatId: number, isForum: boolean) {
   return resolveTelegramForumFlag({ chatId, chatType: "supergroup", isGroup: true, isForum });
 }
@@ -429,23 +441,43 @@ describe("createTelegramIngressMonitor", () => {
     });
   });
 
+  it("runs the next tap in a chat while its restart notice still waits to be sent", async () => {
+    await withTempState(async ({ monitor: makeMonitor, enqueue }) => {
+      const first = await enqueue(5, true);
+      const second = await enqueue(6, true);
+      expect(second.laneKey).toBe(first.laneKey);
+      const dispatch = vi
+        .fn<MonitorOptions["dispatch"]>()
+        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
+      const sent = deferred<unknown>();
+      const sendMessage = vi.fn(() => sent.promise);
+      const monitor = makeMonitor({
+        dispatch,
+        onDeadLetter: createTelegramDeadLetterNotice({
+          api: { sendMessage },
+          accountId: "restart-required-lane",
+          getConfig: () => cfg,
+        }),
+      });
+
+      monitor.start();
+      try {
+        await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), { timeout: 5_000 });
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+      } finally {
+        sent.resolve({});
+        await monitor.stop();
+      }
+    });
+  });
+
   it("dead-letters a session that needs a Gateway restart instead of replaying it", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
       await enqueue(3, true);
       await enqueue(4);
-      // An approval tap resolves over the Gateway, so it sees the refusal's wire code.
-      const restartRequired = Object.assign(
-        new Error("Session access facts are unavailable after an uncertain write."),
-        {
-          name: "GatewayClientRequestError",
-          gatewayCode: "UNAVAILABLE",
-          retryable: false,
-          details: { code: "SESSION_RESTART_REQUIRED" },
-        },
-      );
       const dispatch = vi
         .fn<MonitorOptions["dispatch"]>()
-        .mockResolvedValue({ kind: "failed-retryable", error: restartRequired });
+        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
       const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
       const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(
         createTelegramDeadLetterNotice({
@@ -471,7 +503,6 @@ describe("createTelegramIngressMonitor", () => {
         [callbackPayload(3).update, "session-restart-required"],
         [updatePayload(4).update, "session-restart-required"],
       ]);
-      // The notice must recognize the reason that core's policy reports.
       await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
       await monitor.stop();
     });

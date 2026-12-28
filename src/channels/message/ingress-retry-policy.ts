@@ -92,7 +92,6 @@ export function shouldDeadLetterRetryableIngressEvent(
   return attempt >= maxAttempts && now - event.receivedAt >= deadLetterMinAgeMs;
 }
 
-/** In-process refusals keep their type; Gateway clients see its wire code instead. */
 function isSessionRestartRequired(error: unknown): boolean {
   if (error instanceof SessionSharingAuthorityUnknownError) {
     return true;

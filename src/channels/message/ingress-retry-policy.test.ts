@@ -40,7 +40,6 @@ describe("ingress retry policy", () => {
     const restart = new SessionMutationFactsUnavailableError({
       cause: new SessionSharingAuthorityUnknownError(),
     });
-    // A channel resolving an approval sees the refusal only as the Gateway's wire shape.
     const overGateway = new GatewayClientRequestError(
       structuredClone(errorShapeFromError(ErrorCodes.UNAVAILABLE, restart)),
     );

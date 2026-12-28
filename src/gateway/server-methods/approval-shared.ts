@@ -129,7 +129,6 @@ export function respondApprovalStorageUnavailable(params: {
   params.respond(
     false,
     undefined,
-    // Channels stop replaying the request only if this code survives.
     isSessionRestartRequiredError(params.error)
       ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, { message })
       : errorShape(ErrorCodes.UNAVAILABLE, message),

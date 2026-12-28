@@ -430,7 +430,6 @@ class GroupRequestScheduler {
       cancel = () => {
         const queue = this.lanes.get(laneKey);
         const index = queue?.indexOf(request) ?? -1;
-        // A request that already left the queue is settled by its own call.
         if (index < 0) {
           return;
         }
