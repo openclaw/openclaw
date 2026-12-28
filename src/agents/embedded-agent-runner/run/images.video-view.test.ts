@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import {
+  applyRunHydrationSuppression,
+  attachRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
 import { getMediaDir } from "../../../media/store.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
@@ -11,6 +15,7 @@ vi.mock("../../../media/video-view.js", () => ({
 
 it.each([
   { url: "media://inbound/demo.mp4" },
+  { url: "media://inbound/upload.mp4", hydrationSuppressed: true },
   { path: path.join(getMediaDir(), "inbound", "demo.mp4") },
 ])("offers a scoped video_view reference for %o", async (source) => {
   const message = {
@@ -31,6 +36,31 @@ it.each([
     type: "text",
     text: expect.stringMatching(/video_view.*source_ref=/),
   });
+});
+
+it("does not offer suppressed history, quotes or unresolved uploads", async () => {
+  const owner = new AbortController().signal;
+  const video = {
+    kind: "video" as const,
+    url: "media://inbound/upload.mp4",
+    hydrationSuppressed: true,
+  };
+  const turn = { role: "user" as const, content: "inspect", timestamp: 1 };
+  const history = { ...turn, __openclaw: { media: [video] } };
+  const current = attachRuntimePromptMediaFacts({ ...turn, timestamp: 2 }, [
+    ...applyRunHydrationSuppression([video], [{ ...video, unresolvedThisTurn: true }]),
+    { ...video, source: "quote" },
+  ]);
+  const result = await materializeProviderContext({
+    context: {
+      messages: [history, current],
+      tools: [createVideoViewTool(owner)],
+    },
+    workspaceDir: process.cwd(),
+    supportsNativeVideo: false,
+    videoViewOwner: owner,
+  });
+  expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
 });
 
 it("rejects paths, foreign and expired references without reading any bytes", async () => {

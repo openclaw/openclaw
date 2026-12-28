@@ -833,7 +833,9 @@ async function materializePromptMediaMessages(
             options.videoView &&
             ref?.type === "media-uri" &&
             !fact.source &&
-            !fact.hydrationSuppressed &&
+            // Chat suppresses automatic loading of offloaded videos, not an explicit tool read.
+            (!fact.hydrationSuppressed ||
+              (index === activeUserIndex && source?.type === "media-uri")) &&
             !fact.unresolvedThisTurn
           ) {
             projected.push(

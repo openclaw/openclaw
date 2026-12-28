@@ -82,7 +82,7 @@ export function applyRunHydrationSuppression(
   return recorded.map((fact) => {
     const key = fact.url ?? fact.path;
     const suppressed = key ? runFlagsByKey.get(key)?.shift() : undefined;
-    return suppressed ? { ...fact, hydrationSuppressed: true } : fact;
+    return suppressed ? { ...fact, hydrationSuppressed: true, unresolvedThisTurn: true } : fact;
   });
 }
 
@@ -387,6 +387,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
+    ...(input.unresolvedThisTurn === true ? { unresolvedThisTurn: true } : {}),
   };
 }
 
