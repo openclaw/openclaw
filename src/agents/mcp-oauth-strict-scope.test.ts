@@ -7,9 +7,11 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
+import { reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import {
@@ -118,17 +120,31 @@ function seedGrant(
 }
 
 function openSession(oauth: ScopedMcpOAuthConfig) {
+  const cfg = {
+    plugins: { enabled: false },
+    mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } },
+  };
   const runtime = createSessionMcpRuntime({
     sessionId: "strict-scope",
     workspaceDir: process.cwd(),
     manifestRegistry: { plugins: [] },
-    cfg: {
-      plugins: { enabled: false },
-      mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } },
-    },
+    cfg,
   });
   return {
     call: (tool: string) => runtime.callTool("docs", tool, {}),
+    ownerChat: async () => {
+      const { tools } = await materializeBundleMcpToolsForRun({
+        runtime,
+        operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
+      });
+      return (name: string) => {
+        const tool = tools.find((candidate) => candidate.name === `docs__${name}`);
+        if (!tool) {
+          throw new Error(`Expected the docs tool ${name}`);
+        }
+        return tool.execute("owner-call", {});
+      };
+    },
     [Symbol.asyncDispose]: () => runtime.dispose(),
   };
 }
@@ -614,4 +630,144 @@ it("replaces a pending sign-in link that asks for more than the limit", async ()
   const limited = await link(READ_ONLY);
   expect(new URL(limited).searchParams.get("scope")).toBe("docs.read");
   expect(await link(READ_ONLY)).toBe(limited);
+});
+
+const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
+const expireGrant = () => seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
+const loseSignIn = () =>
+  seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
+
+it.each<{ loss: string; oauth?: ScopedMcpOAuthConfig; tool?: string; lose: () => void }>([
+  { loss: "a saved refusal", lose: loseSignIn },
+  {
+    loss: "an uncertain earlier refresh",
+    lose: () => seedGrant("docs.read", { refreshClaim: "x" }),
+  },
+  { loss: "a saved sign-in outside the limit", lose: () => seedGrant("docs.read docs.write") },
+  {
+    loss: "expiry without a refresh token",
+    lose: () =>
+      seedGrant("docs.read", {
+        tokens: {
+          access_token: "fixture-saved",
+          token_type: "Bearer",
+          issuer: fixture.origin,
+          scope: "docs.read",
+        },
+        tokenExpiresAt: Date.now() - 1,
+      }),
+  },
+  {
+    loss: "invalid_grant without strictScope",
+    oauth: { scope: "docs.read" },
+    lose: () => {
+      expireGrant();
+      fixture.revokeRefresh("fixture-saved-refresh");
+    },
+  },
+  {
+    loss: "invalid_scope",
+    lose: () => {
+      expireGrant();
+      fixture.control.rejectsRefreshScope = true;
+    },
+  },
+  {
+    loss: "an unusable refresh response",
+    lose: () => {
+      expireGrant();
+      fixture.control.expiresIn = 0;
+    },
+  },
+  {
+    loss: "a renewed grant outside the limit",
+    lose: () => {
+      expireGrant();
+      fixture.control.refreshScope = "docs.read docs.write";
+    },
+  },
+  {
+    loss: "a second 401",
+    lose: () => {
+      fixture.control.rejectsBearers = true;
+    },
+  },
+  { loss: "a first 403 for an allowed scope", oauth: READ_WRITE, tool: "write_page", lose() {} },
+  {
+    loss: "a 401 and then a 403 without a scope",
+    oauth: READ_WRITE,
+    tool: "write_page",
+    lose: () => {
+      fixture.revoke("fixture-saved");
+      fixture.control.refreshScope = "docs.read";
+      fixture.control.writeChallenge = 'error="insufficient_scope"';
+    },
+  },
+])(
+  "offers the owner a sign-in when a call fails because of $loss",
+  async ({ oauth = READ_ONLY, tool = "read_page", lose }) => {
+    seedGrant("docs.read");
+    await using session = openSession(oauth);
+    const call = await session.ownerChat();
+    lose();
+    const result = await call(tool);
+    expect(result.details).toMatchObject({
+      status: "error",
+      mcpTool: tool,
+      mcpConnect: { serverName: "docs" },
+    });
+    expect(await statusOf(oauth)).toBe("requires-authorization");
+    expect(fixture.registrations).toEqual([]);
+  },
+);
+
+it.each([
+  { kind: "error result", tool: "read_page", text: "page is locked" },
+  { kind: "rejection", tool: "read_page", text: "page is locked" },
+  { kind: "refused scope", tool: "write_page", text: 'asked for OAuth scope "docs.write"' },
+] as const)(
+  "keeps the $kind of a tool when the sign-in is lost during the call",
+  async ({ kind, tool, text }) => {
+    seedGrant("docs.read");
+    await using session = openSession(READ_ONLY);
+    const call = await session.ownerChat();
+    Object.assign(fixture.control, { readFailure: kind, duringCall: loseSignIn });
+    const outcome = await call(tool).then(
+      (result) => ({ result: JSON.stringify(result) }),
+      (error: unknown) => ({ error: String(error) }),
+    );
+    expect(outcome).toEqual({
+      [kind === "error result" ? "result" : "error"]: expect.stringContaining(text),
+    });
+    expect(JSON.stringify(outcome)).not.toContain("mcpConnect");
+    expect(await statusOf(READ_ONLY)).toBe("requires-authorization");
+    expect((await readStore()).lastAuthorizationUrl).toBeUndefined();
+  },
+);
+
+it.each([
+  { startup: "needs a sign-in", lost: true, prepare: loseSignIn },
+  {
+    startup: "gets its refresh refused",
+    lost: true,
+    prepare: () => {
+      expireGrant();
+      fixture.control.rejectsRefreshScope = true;
+    },
+  },
+  {
+    startup: "finds no server",
+    lost: false,
+    prepare: async () => {
+      seedGrant("docs.read");
+      await fixture.close();
+      fixture = await startScopedMcpServer();
+    },
+  },
+])("reports authorization loss ($lost) when a connection $startup", async ({ lost, prepare }) => {
+  await using session = openSession(READ_ONLY);
+  await prepare();
+  const error = await session.call("read_page").catch((reason: unknown) => reason);
+  expect(String(error)).toContain("is not connected");
+  expect(reportsMcpOAuthAuthorizationLoss(error)).toBe(lost);
 });

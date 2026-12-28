@@ -1,5 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
@@ -103,10 +104,12 @@ export function confirmMcpOAuthGrantedScope(
     return scopeNames(scope).join(" ");
   }
   const refused = scopeNames(scope).filter((name) => !limit.includes(name));
-  throw new McpOAuthScopeLimitError(
-    refused.length > 0
-      ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`
-      : `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`,
+  throw markMcpOAuthAuthorizationLoss(
+    new McpOAuthScopeLimitError(
+      refused.length > 0
+        ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`
+        : `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`,
+    ),
   );
 }
 

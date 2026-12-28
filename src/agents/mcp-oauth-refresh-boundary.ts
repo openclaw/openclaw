@@ -7,6 +7,7 @@ import {
   createOAuthRefreshResponseError,
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
+import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import {
   limitMcpOAuthRefreshRequest,
@@ -27,10 +28,12 @@ export function createMcpOAuthRefreshBoundary(
   let requestedScope: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
-    createOAuthRefreshError(
-      "MCP OAuth refresh outcome is uncertain; sign in again.",
-      { version: 1, phase: "after-token-response", outcome: "unknown" },
-      { cause },
+    markMcpOAuthAuthorizationLoss(
+      createOAuthRefreshError(
+        "MCP OAuth refresh outcome is uncertain; sign in again.",
+        { version: 1, phase: "after-token-response", outcome: "unknown" },
+        { cause },
+      ),
     );
   const check = async () => {
     assertCurrent?.();
@@ -121,10 +124,11 @@ export function createMcpOAuthRefreshBoundary(
               response.status,
               payload,
             );
-            responseFailure =
+            responseFailure = markMcpOAuthAuthorizationLoss(
               scopeLimit && reason === "invalid_scope"
                 ? mcpOAuthRefreshScopeRejectedError(identity, requestedScope, rejected)
-                : rejected;
+                : rejected,
+            );
             throw responseFailure;
           }
           return new Response(text, {

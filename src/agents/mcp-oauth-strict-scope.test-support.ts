@@ -27,8 +27,11 @@ export async function startScopedMcpServer() {
     rejectsRefreshScope?: boolean;
     rotatesOnlyForOfflineAccess?: boolean;
     expiresIn: number;
+    rejectsBearers?: boolean;
     unauthorizedScope?: string;
     writeChallenge: string;
+    duringCall?: () => void;
+    readFailure?: "error result" | "rejection";
   } = {
     expiresIn: 3600,
     writeChallenge: 'error="insufficient_scope", scope="docs.write"',
@@ -108,7 +111,7 @@ export async function startScopedMcpServer() {
     const message = JSON.parse(await readRequestText(request)) as RpcMessage;
     const bearer = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
     bearers.push(bearer);
-    const permissions = accessScopes.get(bearer);
+    const permissions = control.rejectsBearers ? undefined : accessScopes.get(bearer);
     if (permissions === undefined) {
       const scope = control.unauthorizedScope;
       return refuse(response, 401, `error="invalid_token"${scope ? `, scope="${scope}"` : ""}`);
@@ -134,6 +137,16 @@ export async function startScopedMcpServer() {
       });
     }
     if (message.method === "tools/call") {
+      control.duringCall?.();
+      if (message.params?.name === "read_page" && control.readFailure) {
+        return control.readFailure === "error result"
+          ? reply({ content: [{ type: "text", text: "page is locked" }], isError: true })
+          : respondJson(response, {
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32000, message: "page is locked" },
+            });
+      }
       return message.params?.name === "write_page" &&
         !scopeNames(permissions).includes("docs.write")
         ? refuse(response, 403, control.writeChallenge)
@@ -165,6 +178,7 @@ export async function startScopedMcpServer() {
     allow: (accessToken: string, scope: string) => accessScopes.set(accessToken, scope),
     allowRefresh: (refreshToken: string, scope: string) => refreshScopes.set(refreshToken, scope),
     revoke: (accessToken: string) => accessScopes.delete(accessToken),
+    revokeRefresh: (refreshToken: string) => refreshScopes.delete(refreshToken),
     close: () => closeHttpServer(server),
   };
 }

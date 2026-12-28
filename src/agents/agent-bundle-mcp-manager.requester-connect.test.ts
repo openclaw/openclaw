@@ -15,6 +15,7 @@ import {
   resetCodeModeTestState,
   runUntilCompleted,
 } from "./code-mode.test-support.js";
+import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 
 const oauthStatus = vi.hoisted(() => vi.fn());
 const startAuthorization = vi.hoisted(() => vi.fn());
@@ -201,25 +202,22 @@ describe("requester MCP connect runtime", () => {
     await turn.dispose();
   });
 
-  it.each(
-    [
-      { scenario: "offers sign-in after losing it", offersSignIn: true },
-      { scenario: "keeps error while authorized", recoveryState: "authorized" },
-      { scenario: "keeps error for non-owners", senderIsOwner: false },
-      { scenario: "keeps error outside direct chats", chatType: "group" },
-      { scenario: "keeps error on abort in call", abortDuring: "call" },
-      { scenario: "keeps error on abort in lookup", abortDuring: "lookup" },
-      { scenario: "keeps error on abort in sign-in", abortDuring: "link" },
-      { scenario: "keeps error if lookup fails", failing: "lookup" },
-      { scenario: "keeps error if sign-in fails", failing: "link" },
-    ].flatMap((entry) => [
-      { ...entry, outcome: "error result" },
-      { ...entry, outcome: "rejection" },
-    ]),
-  )(
-    "$scenario ($outcome)",
+  it.each([
+    { scenario: "offers sign-in after losing it", offersSignIn: true },
+    { scenario: "keeps error while authorized", recoveryState: "authorized" },
+    { scenario: "keeps error for non-owners", senderIsOwner: false },
+    { scenario: "keeps error outside direct chats", chatType: "group" },
+    { scenario: "keeps error on abort in call", abortDuring: "call" },
+    { scenario: "keeps error on abort in lookup", abortDuring: "lookup" },
+    { scenario: "keeps error on abort in sign-in", abortDuring: "link" },
+    { scenario: "keeps error if lookup fails", failing: "lookup" },
+    { scenario: "keeps error if sign-in fails", failing: "link" },
+    { scenario: "keeps the tool's own error result", outcome: "error result" },
+    { scenario: "keeps the tool's own rejection", outcome: "rejection" },
+  ])(
+    "$scenario",
     async ({
-      outcome,
+      outcome = "authorization loss",
       offersSignIn = false,
       recoveryState = "requires-authorization",
       senderIsOwner = true,
@@ -243,10 +241,15 @@ describe("requester MCP connect runtime", () => {
           throw new Error(`${stage} failed`);
         }
       };
-      const originalError = new Error("Tool call failed");
+      const originalError = new Error("Tool call failed", {
+        cause:
+          outcome === "authorization loss"
+            ? markMcpOAuthAuthorizationLoss(new Error("Sign in again."))
+            : new Error("Sign in again."),
+      });
       const callTool = vi.fn(async () => {
         reach("call");
-        if (outcome === "rejection") {
+        if (outcome !== "error result") {
           throw originalError;
         }
         return { content: [{ type: "text" as const, text: "Tool call failed" }], isError: true };
@@ -261,6 +264,7 @@ describe("requester MCP connect runtime", () => {
         operatorConnect: { cfg, senderIsOwner, chatType },
       });
       expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__events"]);
+      oauthStatus.mockClear();
       oauthStatus.mockImplementation(async () => {
         reach("lookup");
         return [{ state: recoveryState }];
@@ -283,7 +287,7 @@ describe("requester MCP connect runtime", () => {
           mcpTool: "events",
           mcpConnect: { serverName: "calendar", authorizationUrl },
         });
-      } else if (outcome === "rejection") {
+      } else if (outcome !== "error result") {
         await expect(execution).rejects.toBe(originalError);
       } else {
         const result = await execution;
@@ -297,6 +301,9 @@ describe("requester MCP connect runtime", () => {
       }
       const startsLink = offersSignIn || abortDuring === "link" || failing === "link";
       expect(startOperatorLink).toHaveBeenCalledTimes(startsLink ? 1 : 0);
+      if (outcome !== "authorization loss") {
+        expect(oauthStatus).not.toHaveBeenCalled();
+      }
       expect(callTool).toHaveBeenCalledOnce();
       await turn.dispose();
     },

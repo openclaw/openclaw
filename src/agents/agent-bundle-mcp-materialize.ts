@@ -52,7 +52,7 @@ import {
   projectMcpJsonAgentToolResult,
   setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
-import { redactMcpDiagnosticError } from "./mcp-error.js";
+import { redactMcpDiagnosticError, reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
 import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
 import { isAppOnlyMcpTool } from "./mcp-metadata.js";
@@ -586,17 +586,13 @@ export async function materializeBundleMcpToolsForRun(params: {
               runtime.callTool(serverName, toolName, input, ...followed),
             );
           } catch (error) {
-            const recovery = await recoverSignIn();
+            const recovery = reportsMcpOAuthAuthorizationLoss(error)
+              ? await recoverSignIn()
+              : undefined;
             if (recovery) {
               return recovery;
             }
             throw error;
-          }
-          if (result.isError === true) {
-            const recovery = await recoverSignIn();
-            if (recovery) {
-              return recovery;
-            }
           }
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,

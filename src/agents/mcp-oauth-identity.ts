@@ -4,6 +4,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sanitizeServerName } from "./agent-bundle-mcp-names.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
+import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 
 export type McpOAuthIdentity = {
   storeKey: string;
@@ -63,6 +64,7 @@ export class McpOAuthDiagnosticError extends Error {
   constructor(identity: McpOAuthIdentity, reason: string) {
     super(`MCP server "${identity.serverName}" ${reason} ${mcpOAuthSignInHint(identity)}`);
     this.promptMessage = `${reason} ${mcpOAuthPromptSignInHint(identity)}`;
+    markMcpOAuthAuthorizationLoss(this);
   }
 }
 

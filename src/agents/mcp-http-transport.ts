@@ -12,6 +12,7 @@ import {
   type FetchLike,
   type Transport,
   type JSONRPCMessage,
+  extractWWWAuthenticateParams,
   isInitializeRequest,
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
@@ -26,6 +27,7 @@ import {
 import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
+import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
@@ -432,9 +434,16 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
         throwMcpDiscoveryRateLimit(response, init);
-        if (init?.method === "POST" && response.status === 404) {
+        const authorizationLost =
+          response.status === 401 ||
+          (response.status === 403 &&
+            extractWWWAuthenticateParams(response).error === "insufficient_scope");
+        if (init?.method === "POST" && (response.status === 404 || authorizationLost)) {
           const text = await response.text().catch(() => null);
-          throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
+          const message = `Error POSTing to endpoint (HTTP ${response.status}): ${text}`;
+          throw authorizationLost
+            ? markMcpOAuthAuthorizationLoss(new Error(message))
+            : new McpSseSessionExpiredError(message);
         }
         return response;
       },

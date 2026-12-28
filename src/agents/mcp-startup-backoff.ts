@@ -23,6 +23,7 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
+  authorizationLost?: boolean;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -70,6 +71,7 @@ let errorModule: Promise<typeof import("./mcp-error.js")> | undefined;
 export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
+  readonly authorizationLost: boolean;
   readonly promptMessage?: string;
 
   constructor(
@@ -94,6 +96,7 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
+    this.authorizationLost = state.authorizationLost === true;
     this.promptMessage = state.promptMessage;
   }
 }
@@ -147,7 +150,8 @@ async function connectWithMcpStartupBackoff(
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
 ): Promise<void> {
-  const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
+  const { redactMcpDiagnosticError, reportsMcpOAuthAuthorizationLoss } = await (errorModule ??=
+    import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
     await racePromiseWithAbortSignal(
       startups.get(key)!.pending!.catch(() => undefined),
@@ -228,6 +232,7 @@ async function connectWithMcpStartupBackoff(
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
     state.message = redactMcpDiagnosticError(error);
+    state.authorizationLost = reportsMcpOAuthAuthorizationLoss(error);
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
       (candidate) => candidate instanceof McpOAuthDiagnosticError,
     );
