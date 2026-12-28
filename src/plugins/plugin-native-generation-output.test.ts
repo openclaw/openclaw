@@ -249,6 +249,7 @@ it.each([
   ["source", "temporary", "full"],
   ["native", "temporary", "full"],
   ["source", "temporary", "direct"],
+  ["source", "temporary", "native dependency"],
   ["source", "temporary", "sibling"],
 ] as const)(
   "handles unpublished %s capture from a %s %s walk",
@@ -256,7 +257,9 @@ it.each([
     await withOpenClawTestState({ label: "unpublished-generation" }, async (fixture) => {
       await using resources = new AsyncDisposableStack();
       const root = fixture.path("package");
-      const vendor = path.join(root, "vendor-data");
+      const dependency =
+        selection === "native dependency" ? fixture.path("external-dependency") : undefined;
+      const vendor = path.join(dependency ?? root, "vendor-data");
       fs.mkdirSync(vendor, { recursive: true });
       const earlierState = fixture.path("earlier-state");
       for (const stateDir of [earlierState, fixture.stateDir]) {
@@ -264,8 +267,23 @@ it.each([
         fs.symlinkSync(vendor, path.join(stateDir, "tmp", "plugin-captures"), "junction");
       }
       const selected = path.join(root, "index.js");
+      if (dependency) {
+        fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+        fs.symlinkSync(dependency, path.join(root, "node_modules", "fixture-dep"), "junction");
+        fs.writeFileSync(
+          path.join(dependency, "package.json"),
+          '{"name":"fixture-dep","version":"1.0.0","main":"index.js"}',
+        );
+        fs.writeFileSync(path.join(dependency, "index.js"), "export default {};\n");
+      }
       fs.writeFileSync(selected, "export const plugin = true;\n");
-      fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          name: "fixture-plugin",
+          ...(dependency ? { dependencies: { "fixture-dep": "1.0.0" } } : {}),
+        }),
+      );
       const notice = path.join(vendor, "notice.txt");
       fs.writeFileSync(notice, "operator companion");
       const earlier = retainPluginSourceCaptureInstance(earlierState, "state");
@@ -292,7 +310,24 @@ it.each([
         resources.defer(() => artifact.disposeAsync());
         return artifact;
       };
-      if (selection === "sibling") {
+      if (dependency) {
+        const addon = path.join(root, "addon.node");
+        const target = fixture.path("native-capture");
+        fs.mkdirSync(target);
+        fs.writeFileSync(addon, "synthetic native source");
+        expect(() =>
+          withPluginSourceCaptureStorage({ stateDir: fixture.stateDir, placement }, () =>
+            withPluginCache(cache, () =>
+              createPluginNativeAdmission(root, target).materialize(
+                addon,
+                root,
+                path.join(target, "addon.node"),
+                fs.statSync(addon, { bigint: true }),
+              ),
+            ),
+          ),
+        ).toThrow("Reinstall the plugin from a clean source directory");
+      } else if (selection === "sibling") {
         const original = fs.realpathSync.native;
         const observe = vi
           .spyOn(fs.realpathSync, "native")
