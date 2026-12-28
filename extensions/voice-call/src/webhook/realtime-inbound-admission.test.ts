@@ -31,8 +31,7 @@ describe("acceptRealtimeInboundRequest", () => {
     const manager = {
       getCallByProviderCallId: (providerCallId: string) =>
         registered.has(providerCallId) ? { callId: providerCallId } : undefined,
-      admitInboundCall: () => true,
-      recordInboundCapacityRejection: vi.fn(async () => {}),
+      admitInboundCall: async () => true,
     };
     const processEvents = vi.fn(async (events: NormalizedEvent[]) => {
       registered.add(events[0]?.providerCallId ?? "");
@@ -69,7 +68,7 @@ describe("acceptRealtimeInboundRequest", () => {
       method: "POST",
     } satisfies WebhookContext;
     const processEvents = vi.fn(async () => {});
-    const recordRejection = vi.fn(async () => {});
+    const admitInbound = vi.fn(async () => false);
 
     await expect(
       acceptRealtimeInboundRequest({
@@ -83,19 +82,16 @@ describe("acceptRealtimeInboundRequest", () => {
         }),
         manager: {
           getCallByProviderCallId: () => undefined,
-          admitInboundCall: () => false,
-          recordInboundCapacityRejection: recordRejection,
+          admitInboundCall: admitInbound,
         },
         provider: { parseWebhookEvent: () => ({ events: [] }) },
         processEvents,
       }),
     ).resolves.toBe(false);
     expect(processEvents).not.toHaveBeenCalled();
-    expect(recordRejection).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerCallId: "CA-limit",
-        from: "+15550003333",
-      }),
+    expect(admitInbound).toHaveBeenCalledWith(
+      "CA-limit",
+      expect.objectContaining({ from: "+15550003333" }),
     );
   });
 });

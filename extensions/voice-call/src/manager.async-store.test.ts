@@ -300,15 +300,15 @@ it("reserves inbound provider slots and reuses an existing call's admission", as
     timestamp: Date.now(),
   });
   expect(manager.getActiveCalls()).toHaveLength(1);
-  expect(manager.admitInboundCall("existing-inbound")).toBe(true);
+  expect(await manager.admitInboundCall("existing-inbound")).toBe(true);
 
   await manager.endCall(manager.getActiveCalls()[0]?.callId ?? "");
   expect(manager.getActiveCalls()).toHaveLength(0);
-  expect(manager.admitInboundCall("provider-new")).toBe(true);
-  expect(manager.admitInboundCall("provider-new")).toBe(true);
-  expect(manager.admitInboundCall("provider-other")).toBe(false);
+  expect(await manager.admitInboundCall("provider-new")).toBe(true);
+  expect(await manager.admitInboundCall("provider-new")).toBe(true);
+  expect(await manager.admitInboundCall("provider-other")).toBe(false);
   manager.releaseInboundCallAdmission("provider-new");
-  expect(manager.admitInboundCall("provider-other")).toBe(true);
+  expect(await manager.admitInboundCall("provider-other")).toBe(true);
 });
 
 it("records an early capacity refusal so a late callback cannot create a phantom call", async () => {
@@ -324,7 +324,7 @@ it("records an early capacity refusal so a late callback cannot create a phantom
     to: "+15550000000",
     timestamp: Date.now(),
   });
-  expect(manager.admitInboundCall("provider-refused")).toBe(false);
+  expect(await manager.admitInboundCall("provider-refused")).toBe(false);
   await manager.recordInboundCapacityRejection({
     providerCallId: "provider-refused",
     from: "+15550002222",
@@ -333,6 +333,7 @@ it("records an early capacity refusal so a late callback cannot create a phantom
   expect((await read("provider-refused"))?.metadata?.rejectionReason).toBe("max-concurrent-calls");
 
   await manager.endCall(manager.getActiveCalls()[0]?.callId ?? "");
+  expect(await manager.admitInboundCall("provider-refused")).toBe(false);
   await manager.processEvent({
     id: "evt-late-refused-callback",
     type: "call.ringing",
@@ -344,6 +345,39 @@ it("records an early capacity refusal so a late callback cannot create a phantom
     timestamp: Date.now(),
   });
   expect(manager.getActiveCalls()).toHaveLength(0);
+});
+
+it("does not reserve or overwrite a retained completed call from a late TwiML", async () => {
+  const { manager, config, read } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await manager.processEvent({
+    id: "evt-completed-call",
+    type: "call.initiated",
+    callId: "completed-call-uuid",
+    providerCallId: "CA-completed",
+    direction: "inbound",
+    from: "+15550004444",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  await manager.processEvent({
+    id: "evt-completed-end",
+    type: "call.ended",
+    callId: "completed-call-uuid",
+    providerCallId: "CA-completed",
+    timestamp: Date.now(),
+    reason: "completed",
+  });
+
+  expect(await manager.admitInboundCall("CA-completed")).toBe(false);
+  await manager.recordInboundCapacityRejection({
+    providerCallId: "CA-completed",
+    from: "+15550004444",
+    to: "+15550000000",
+  });
+  const record = await read("CA-completed");
+  expect(record?.state).not.toBe("hangup-bot");
+  expect(record?.metadata?.rejectionReason).toBeUndefined();
 });
 
 it("keeps a registration-owned reservation when transport cleanup releases it", async () => {

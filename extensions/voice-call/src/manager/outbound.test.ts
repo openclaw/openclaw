@@ -508,3 +508,20 @@ it("fails Telnyx realtime placement when stream issuance is unavailable", async 
   expect(initiateProviderCall).not.toHaveBeenCalled();
   expect(ctx.activeCalls.size).toBe(0);
 });
+
+it("keeps Telnyx carrier-played notify calls when stream issuance is unavailable", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const streamSessionIssuer = vi.fn(() => undefined);
+  const result = await initiateCall(
+    { ...ctx, streamSessionIssuer } as never,
+    "+14155550123",
+    undefined,
+    {
+      mode: "notify",
+      message: "Notice",
+    },
+  );
+  expect(result.success).toBe(true);
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+  expect(initiateProviderCall.mock.calls[0]?.[0]).not.toHaveProperty("streamUrl");
+});

@@ -25,13 +25,14 @@ export async function acceptRealtimeInboundRequest(params: {
   config: VoiceCallConfig;
   manager: {
     getCallByProviderCallId: (providerCallId: string) => unknown;
-    admitInboundCall: (providerCallId: string) => boolean;
-    recordInboundCapacityRejection: (params: {
-      providerCallId: string;
-      from?: string;
-      to?: string;
-      timestamp?: number;
-    }) => Promise<unknown>;
+    admitInboundCall: (
+      providerCallId: string,
+      details?: {
+        from?: string;
+        to?: string;
+        timestamp?: number;
+      },
+    ) => Promise<boolean>;
   };
   provider: Pick<VoiceCallProvider, "parseWebhookEvent">;
   processEvents: (events: NormalizedEvent[]) => Promise<unknown>;
@@ -41,16 +42,11 @@ export async function acceptRealtimeInboundRequest(params: {
     if (!providerCallId) {
       return false;
     }
-    if (params.manager.admitInboundCall(providerCallId)) {
-      return true;
-    }
-    await params.manager.recordInboundCapacityRejection({
-      providerCallId,
+    return await params.manager.admitInboundCall(providerCallId, {
       from: params.form.get("From") ?? undefined,
       to: params.form.get("To") ?? undefined,
       timestamp: Date.now(),
     });
-    return false;
   };
   if (params.config.inboundPolicy === "open") {
     return await admitInbound();

@@ -218,6 +218,7 @@ export class RealtimeCallHandler {
   private readonly toolHandlers = new Map<string, ToolHandlerFn>();
   private readonly pendingStreamTokens = new Map<string, PendingStreamToken>();
   private readonly activeSockets = new Set<WebSocket>();
+  private readonly activeInboundSocketsByCallId = new Map<string, number>();
   private readonly serverClosingSockets = new WeakSet<WebSocket>();
   private readonly idleStateByCall = new WeakMap<CallRecord, RealtimeCallIdleState>();
   private readonly activeBridgesByCallId = new Map<string, ActiveRealtimeVoiceBridge>();
@@ -278,7 +279,22 @@ export class RealtimeCallHandler {
       });
       if (!session) {
         if (direction === "inbound") {
-          this.manager.releaseInboundCallAdmission?.(callId);
+          if (!this.hasUsableInboundStream(callId)) {
+            this.manager.releaseInboundCallAdmission?.(callId);
+            const rejection = this.manager.recordInboundCapacityRejection?.({
+              providerCallId: callId,
+              from: params.get("From") ?? undefined,
+              to: params.get("To") ?? undefined,
+              timestamp: Date.now(),
+            });
+            if (rejection) {
+              void rejection.catch((error: unknown) => {
+                console.warn(
+                  `[voice-call] Failed to record inbound capacity rejection for ${callId}: ${formatErrorMessage(error)}`,
+                );
+              });
+            }
+          }
         }
         return {
           statusCode: 200,
@@ -334,6 +350,12 @@ export class RealtimeCallHandler {
       if (!callerMeta) {
         ws.close(1008, "Stream credential is no longer valid");
         return;
+      }
+      if (callerMeta.direction === "inbound") {
+        this.activeInboundSocketsByCallId.set(
+          callerMeta.callId,
+          (this.activeInboundSocketsByCallId.get(callerMeta.callId) ?? 0) + 1,
+        );
       }
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
@@ -466,7 +488,13 @@ export class RealtimeCallHandler {
         this.activeSockets.delete(ws);
         clearTimeout(preStartTimer);
         if (callerMeta.direction === "inbound") {
-          this.manager.releaseInboundCallAdmission?.(callerMeta.callId);
+          const count = this.activeInboundSocketsByCallId.get(callerMeta.callId) ?? 0;
+          if (count <= 1) {
+            this.activeInboundSocketsByCallId.delete(callerMeta.callId);
+          } else {
+            this.activeInboundSocketsByCallId.set(callerMeta.callId, count - 1);
+          }
+          this.releaseInboundAdmissionIfUnstreamed(callerMeta.callId);
         }
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
@@ -591,6 +619,28 @@ export class RealtimeCallHandler {
     return this.getCallConcurrencyBudget() * 2 + REALTIME_CAPACITY_HEADROOM;
   }
 
+  private hasUsableInboundStream(callId: string): boolean {
+    if ((this.activeInboundSocketsByCallId.get(callId) ?? 0) > 0) {
+      return true;
+    }
+    for (const entry of this.pendingStreamTokens.values()) {
+      if (
+        entry.direction === "inbound" &&
+        entry.callId === callId &&
+        isFutureDateTimestampMs(entry.expiry)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private releaseInboundAdmissionIfUnstreamed(callId: string): void {
+    if (!this.hasUsableInboundStream(callId)) {
+      this.manager.releaseInboundCallAdmission?.(callId);
+    }
+  }
+
   tryIssueStreamSession(request: StreamSessionRequest): StreamSession | undefined {
     if (this.pendingStreamTokens.size >= this.maxPendingStreamTokens()) {
       return undefined;
@@ -611,7 +661,7 @@ export class RealtimeCallHandler {
           return;
         }
         if (request.direction === "inbound") {
-          this.manager.releaseInboundCallAdmission?.(request.callId);
+          this.releaseInboundAdmissionIfUnstreamed(request.callId);
         }
         if (this.closing) {
           return;
@@ -650,7 +700,7 @@ export class RealtimeCallHandler {
     this.pendingStreamTokens.delete(token);
     if (!isFutureDateTimestampMs(entry.expiry)) {
       if (entry.direction === "inbound") {
-        this.manager.releaseInboundCallAdmission?.(entry.callId);
+        this.releaseInboundAdmissionIfUnstreamed(entry.callId);
       }
       return null;
     }
@@ -666,7 +716,7 @@ export class RealtimeCallHandler {
     if (!isFutureDateTimestampMs(entry.expiry)) {
       this.pendingStreamTokens.delete(token);
       if (entry.direction === "inbound") {
-        this.manager.releaseInboundCallAdmission?.(entry.callId);
+        this.releaseInboundAdmissionIfUnstreamed(entry.callId);
       }
       return null;
     }

@@ -227,7 +227,8 @@ export async function initiateCall(
       ctx.config.realtime?.enabled &&
       ctx.provider.name === "telnyx" &&
       ctx.streamSessionIssuer &&
-      !streamSession
+      !streamSession &&
+      mode === "conversation"
     ) {
       throw new Error(
         "Realtime stream capacity is temporarily unavailable; retry when capacity frees",

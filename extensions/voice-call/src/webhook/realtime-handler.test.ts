@@ -442,6 +442,42 @@ describe("RealtimeCallHandler path routing", () => {
     }
   });
 
+  it("keeps an inbound admission while another stream credential remains usable", () => {
+    vi.useFakeTimers();
+    try {
+      const release = vi.fn();
+      const { handler } = makeCallHarness(
+        {},
+        {
+          deps: {
+            manager: {
+              getMaxConcurrentCalls: () => 1,
+              releaseInboundCallAdmission: release,
+            },
+          },
+        },
+      );
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: "CA-shared",
+        direction: "inbound",
+      });
+      vi.advanceTimersByTime(1_000);
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: "CA-shared",
+        direction: "inbound",
+      });
+
+      vi.advanceTimersByTime(29_001);
+      expect(release).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      expect(release).toHaveBeenCalledExactlyOnceWith("CA-shared");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forwards caller-first outbound audio while the provider streams continuous silence", async () => {
     const call = makeCallRecord("CA-continuous", {
       direction: "outbound",
