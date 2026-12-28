@@ -397,6 +397,49 @@ it("keeps a clicked message steering until the runtime reads it after the runnin
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
 });
 
+it.each(["before", "after"])("keeps queued custody on withdrawal %s admission", async (when) => {
+  const { input, injected } = startTurn({
+    adapter: {
+      authority: {
+        assertCurrent() {
+          const pending = input.injection;
+          if (pending && !pending.admitted) {
+            queueMicrotask(() => pending.withdrawal.abort());
+          }
+        },
+      },
+    },
+  });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  const pending = expectDefined(input.injection, "pending steer");
+  if (when === "before") {
+    pending.withdrawal.abort();
+  }
+  expect(await sent).toEqual({ status: "queued", reason: "unavailable" });
+  expect(Boolean(pending.admitted)).toBe(when === "after");
+  expect(await pending.settled).toBe(false);
+  expect(injected).toEqual([]);
+  expect(input).toMatchObject({
+    phase: "waiting",
+    injectionWithdrawn: true,
+    custody: { enqueued: true },
+  });
+  expect(input.injection).toBeUndefined();
+  expect(input.steer).toBeUndefined();
+});
+
 it.each([
   { withdrawn: "before", written: [], result: { status: "queued", reason: "unavailable" } },
   { withdrawn: "after", written: ["Use the blue label"], result: { status: "accepted" } },
