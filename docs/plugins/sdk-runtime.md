@@ -268,20 +268,20 @@ By default, `openclaw plugins reload` waits for turns using the plugin. Long tur
 Declare it for new plugins and any plugin that meets these rules:
 
 - **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's own database.
-- **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for your own workers and timers there.
-- **A context engine keeps turn state durable.** The new version's engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
+- **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for workers and timers there.
+- **A context engine keeps turn state durable.** The new engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-A long tool call still delays handover, and a turn hands over only when every replaced plugin it uses declares the field. If the new version drops the turn's context engine, the turn ends with an error. Reload status names the plugins that kept a turn waiting.
+Long tool calls delay handover. Every replaced plugin a turn uses must declare the field. Dropping the turn's context engine ends the turn with an error. Reload status names the blocking plugins. With handover, deferred updates retry after the delaying turns finish. Each retry can hold new runs up to 20 seconds; after three timeouts, updates wait until the plugin is unused.
 
-If a reload times out, the old version keeps running. If the new version fails to register, OpenClaw restores the previous code and config. A plugin cannot reload itself from one of its own calls. Cleanup hooks receive `reason: "restart"`.
+A timeout leaves the old version running. If the new version fails to register, OpenClaw restores previous code and config. A plugin cannot reload itself from its own calls. Cleanup hooks receive `reason: "restart"`.
 
-To let old and new versions run side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
+To run old and new versions side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
 
-If versions share a resource, omit `generationOverlap` and register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle`. The new version uses it to close the previous version's resources. It does not run for same-version reloads. After a timeout, retry when cleanup finishes. Restart the Gateway if cleanup fails or the host or the new version lacks support.
+If versions share a resource, omit `generationOverlap` and register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle`. The new version uses it to close the previous version's resources, except in same-version reloads. After a timeout, retry when cleanup finishes. Restart the Gateway if cleanup fails or the host or new version lacks support.
 
 ### Plugin value boundary
 
-The host receives hook and tool results, stream events and SessionManager append payloads by reference. Never mutate them afterward, including nested objects and byte buffers. Tool arguments, results and transcript text can expose secrets.
+The host receives hook and tool results, stream events and SessionManager append payloads by reference. Never mutate them afterward, including nested objects and buffers. Tool arguments, results and transcript text can expose secrets.
 
 - `before_tool_call` inputs and approval parameters are detached snapshots.
 - `before_prompt_build` and `agent_turn_prepare` receive frozen transcript payloads. Return contribution fields instead; see the [prompt-hook migration](/plugins/sdk-migration#prompt-hook-history-is-read-only).
