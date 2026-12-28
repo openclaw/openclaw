@@ -2316,19 +2316,35 @@ function fixedTimeouts(
       }
     }
   }
-  function returnedWait(request: ts.Expression) {
-    const value = blockOf(request).statements.find(ts.isReturnStatement)?.expression;
-    return value && boundValue(ts.isAwaitExpression(value) ? value.expression : value);
+  function observesWait(
+    site: ts.Expression,
+    promise: ts.CallExpression | ts.NewExpression,
+    block = blockOf(site),
+  ) {
+    return controlPoints.get(functionOwner(site))?.some((point) => {
+      const read = ts.isReturnStatement(point)
+        ? point.expression
+        : ts.isCallExpression(promise) && ts.isAwaitExpression(point) && point;
+      if (!read || read.pos < site.end || !inSequence(read, block, site.end)) {
+        return false;
+      }
+      const wait = boundValue(ts.isAwaitExpression(read) ? read.expression : read);
+      if (ts.isNewExpression(promise)) {
+        return wait === promise;
+      }
+      const part = resolverPart(wait);
+      return part?.name === "promise" && part.group === promise;
+    });
   }
-  function settlementIntent(value: ts.Expression, onIdle: boolean, request?: ts.Expression) {
+  function settlementIntent(
+    value: ts.Expression,
+    onIdle: boolean,
+    request?: { receiver: ts.Expression; site: ts.Expression },
+  ) {
     const part = resolverPart(value);
     if (part) {
-      if (request) {
-        const wait = returnedWait(request);
-        const returned = wait && resolverPart(wait);
-        if (returned?.name !== "promise" || returned.group !== part.group) {
-          return undefined;
-        }
+      if (request && !observesWait(request.site, part.group, blockOf(request.receiver))) {
+        return undefined;
       }
       return part.name === "reject" ||
         (part.name === "resolve" && (onIdle || raced.has(part.group)))
@@ -2344,7 +2360,9 @@ function fixedTimeouts(
     const promise = inlinePromise(executor);
     if (
       promise &&
-      (!request || functionOwner(request) === executor || returnedWait(request) === promise.call)
+      (!request ||
+        functionOwner(request.receiver) === executor ||
+        observesWait(request.receiver, promise.call))
     ) {
       return parameter === promise.executor.parameters[1] ||
         (parameter === promise.executor.parameters[0] && (onIdle || raced.has(promise.call)))
@@ -2365,18 +2383,6 @@ function fixedTimeouts(
       return binding.name;
     }
     return binding && ts.isFunctionDeclaration(binding) ? binding : value.text;
-  }
-  function canFallThrough(statement: ts.Statement): boolean {
-    if (ts.isBlock(statement)) {
-      return statement.statements.every(canFallThrough);
-    }
-    if (ts.isIfStatement(statement)) {
-      return (
-        canFallThrough(statement.thenStatement) &&
-        (!statement.elseStatement || canFallThrough(statement.elseStatement))
-      );
-    }
-    return ts.isExpressionStatement(statement) || ts.isVariableStatement(statement);
   }
   function terminatesRequest(
     member: ts.PropertyAccessExpression,
@@ -2399,6 +2405,7 @@ function fixedTimeouts(
     handler: ReturnType<typeof callbackIdentity>,
     idle?: {
       receiver: ts.Expression;
+      site: ts.Expression;
       server: boolean;
       request: boolean;
       controller?: ts.NewExpression;
@@ -2452,7 +2459,7 @@ function fixedTimeouts(
     ) {
       const settlement =
         typeof handler !== "string" &&
-        settlementIntent(handler, Boolean(idle), idle?.request ? idle.receiver : undefined);
+        settlementIntent(handler, Boolean(idle), idle?.request ? idle : undefined);
       const name =
         typeof handler === "string"
           ? handler
@@ -2485,27 +2492,11 @@ function fixedTimeouts(
       if (ts.isFunctionLikeDeclaration(node)) {
         return undefined;
       }
-      if (idle?.request && ts.isBlock(node)) {
-        for (const statement of node.statements) {
-          if (provesDeadline(statement)) {
-            return true;
-          }
-          if (!canFallThrough(statement)) {
-            break;
-          }
-        }
-        return undefined;
-      }
       if (idle?.request && ts.isVoidExpression(node)) {
         return provesDeadline(node.expression);
       }
       const target = ts.isCallExpression(node) && unwrapValue(node.expression);
-      if (
-        idle?.request &&
-        !ts.isExpressionStatement(node) &&
-        !ts.isReturnStatement(node) &&
-        (!target || (node.flags | target.flags) & ts.NodeFlags.OptionalChain)
-      ) {
+      if (idle?.request && (!target || (node.flags | target.flags) & ts.NodeFlags.OptionalChain)) {
         return undefined;
       }
       if (target && (!suspension || node.end < suspension.end)) {
@@ -2558,7 +2549,41 @@ function fixedTimeouts(
       }
       return node.forEachChild(provesDeadline);
     }
-    return provesDeadline(handler.body) ? "deadline" : possible ? "possible" : "delay";
+    function requestOutcome(statement: ts.Statement): "continue" | "terminates" | "unresolved" {
+      if (ts.isBlock(statement)) {
+        for (const child of statement.statements) {
+          const outcome = requestOutcome(child);
+          if (outcome !== "continue") {
+            return outcome;
+          }
+        }
+        return "continue";
+      }
+      if (ts.isIfStatement(statement)) {
+        const yes = requestOutcome(statement.thenStatement);
+        const no = statement.elseStatement ? requestOutcome(statement.elseStatement) : "continue";
+        if (yes === no) {
+          return yes;
+        }
+        return yes === "unresolved" || no === "unresolved" ? "unresolved" : "continue";
+      }
+      if (
+        (ts.isExpressionStatement(statement) || ts.isReturnStatement(statement)) &&
+        statement.expression &&
+        provesDeadline(statement.expression)
+      ) {
+        return "terminates";
+      }
+      return ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)
+        ? "continue"
+        : "unresolved";
+    }
+    const deadline =
+      idle?.request && ts.isBlock(handler.body)
+        ? requestOutcome(handler.body) === "terminates"
+        : provesDeadline(handler.body);
+    seen.delete(handler);
+    return deadline ? "deadline" : possible ? "possible" : "delay";
   }
   function directStatement(call: ts.Expression) {
     let parent = call.parent;
@@ -2717,7 +2742,13 @@ function fixedTimeouts(
     if (!callbacks.length) {
       return server && !uncertain;
     }
-    const idle = { receiver, server, request, controller: requestControllers.get(receiver) };
+    const idle = {
+      receiver,
+      site: node,
+      server,
+      request,
+      controller: requestControllers.get(receiver),
+    };
     return callbacks.some(
       ({ handler, method }) => method || timerIntent(handler, idle) === "deadline",
     );

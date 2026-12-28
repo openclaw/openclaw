@@ -3797,3 +3797,56 @@ it("blocks request deadlines through expressions that always evaluate the termin
   expect.soft(findings).toEqual(expected(true));
   expect(warnings).toEqual(expected(false));
 });
+
+it("blocks request timeouts only when every handler path ends the request or its caller's wait", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const setter = (handler: string) => `req.setTimeout(5000, ${handler});`;
+  const reject = setter("() => pending.reject(error)");
+  const cases = [
+    [setter("() => { if (verbose) { req.destroy(error); } else { req.destroy(); } }"), true],
+    [setter("() => { if (verbose) return void req.abort(); notify(); req.destroy(); }"), true],
+    [setter("() => { if (verbose) { req.destroy(); } }"), false],
+    [setter("() => { if (verbose) return; req.destroy(); }"), false],
+    [setter("() => { if (verbose) throw error; req.destroy(); }"), false],
+    [setter("async () => { if (verbose) await ready(); req.destroy(); }"), false],
+    [
+      setter("() => { if (verbose) req.abort(); else queueMicrotask(() => req.destroy()); }"),
+      false,
+    ],
+    [`${reject} const response = await pending.promise; return transform(response);`, true],
+    [`${reject} await pending.promise; notify();`, true],
+    [`${reject} return pending.promise;`, true],
+    [`${reject} return await pending.promise;`, true],
+    [`${reject} return other.promise;`, false],
+    [`${reject} const separate = Promise.withResolvers(); return separate.promise;`, false],
+    [`${reject} if (verbose) await pending.promise;`, false],
+    [`${reject} if (verbose) return; return pending.promise;`, false],
+    [`${reject} await ready(); await pending.promise;`, false],
+    [`${reject} queueMicrotask(async () => { await pending.promise; });`, false],
+    [`${reject} void pending.promise;`, false],
+    [`await pending.promise; ${reject}`, false],
+    [`await ready(); ${reject} return pending.promise;`, true],
+  ] as const;
+  const file = "src/outcomes.ts";
+  write(
+    file,
+    [
+      'import http from "node:http";',
+      ...cases.map(
+        ([body], i) =>
+          `async function run${i}(verbose, other) { const pending = Promise.withResolvers(); const req = http.get(url); ${body} }`,
+      ),
+    ].join("\n"),
+  );
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocking: boolean) =>
+    cases.flatMap(([, blocks], i) =>
+      blocks === blocking ? [`${file}:${i + 2} fixed req.setTimeout: 5000`] : [],
+    );
+  expect.soft(findings).toEqual(expected(true));
+  expect(warnings).toEqual(expected(false));
+});
