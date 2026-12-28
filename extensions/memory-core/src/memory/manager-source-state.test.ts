@@ -154,7 +154,12 @@ it.each([
 
     const added = path.join(media, "added.jpeg");
     await fs.copyFile(photo, added);
-    await expect(status()).resolves.toMatchObject({ dirty: true });
+    await expect(status()).resolves.toMatchObject({
+      dirty: preflight === undefined || preflight.includes("image/jpeg"),
+      eligible: null,
+      issues: [expect.stringContaining("--deep")],
+    });
+    await expect(status(runtime)).resolves.toMatchObject({ dirty: true, eligible: 3 });
     await fs.unlink(added);
     await fs.appendFile(photo, "changed");
     await expect(status()).resolves.toMatchObject({ dirty: true });
@@ -226,7 +231,7 @@ it.each([
       files: { listFiles: listMemoryFiles, inspectFile },
     });
   await expect(status()).resolves.toMatchObject({
-    dirty: indexed,
+    dirty: false,
     eligible: null,
     issues: [expect.stringContaining("--deep")],
   });

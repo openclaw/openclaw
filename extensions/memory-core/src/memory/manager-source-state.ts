@@ -57,7 +57,6 @@ export async function resolveMemorySourceFileEntries(params: {
   signal?: AbortSignal;
   mediaMimeTypes?: readonly string[];
   indexedPaths?: ReadonlyMap<string, MemorySourceFileStateRow>;
-  onSkippedMediaHint?: (mimeType: string) => void;
   onSkippedSymlinkRoot?: (root: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<{ entries: MemoryFileEntry[]; skippedMedia: string[] }> {
@@ -87,7 +86,6 @@ export async function resolveMemorySourceFileEntries(params: {
         if (params.indexedPaths?.has(relativePath)) {
           return true;
         }
-        params.onSkippedMediaHint?.(mimeType);
         skipFormat(relativePath, mimeType);
         return false;
       })
@@ -121,6 +119,7 @@ export async function resolveMemorySourceFileEntries(params: {
 
 export async function inspectMemorySourceState(params: {
   readIndexedRows: () => Promise<MemorySourceFileStateRow[]>;
+  providerPrepared?: boolean;
   mediaMimeTypes?: readonly string[];
   signal?: AbortSignal;
   workspaceDir: string;
@@ -134,7 +133,8 @@ export async function inspectMemorySourceState(params: {
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
   const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
-  const coldMedia = params.mediaMimeTypes === undefined && params.settings.multimodal.enabled;
+  const providerPrepared = params.providerPrepared ?? params.mediaMimeTypes !== undefined;
+  const coldMedia = params.settings.multimodal.enabled && !providerPrepared;
   const indexedFormatHints = new Set<string>();
   if (coldMedia) {
     for (const row of indexedRows) {
@@ -146,16 +146,13 @@ export async function inspectMemorySourceState(params: {
       }
     }
   }
-  let dirty = false;
   const skippedRoots = new Set<string>();
   const { entries, skippedMedia } = await resolveMemorySourceFileEntries({
     ...params,
     indexedPaths: coldMedia ? indexedByPath : undefined,
-    onSkippedMediaHint: (mimeType) => {
-      dirty ||= indexedFormatHints.has(mimeType);
-    },
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
   });
+  let dirty = false;
   let unverifiedMedia = coldMedia && skippedMedia.length > 0;
   for (const entry of entries) {
     const row = indexedByPath.get(entry.path);

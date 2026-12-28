@@ -1127,11 +1127,14 @@ it("keeps local semantic recall after rejecting an oversized audio file during s
   });
   provider.beforeEmbedBatch = reject;
   try {
-    await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
-      process.platform === "win32"
-        ? /media\/cliplong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/
-        : /media\/clip\\nlong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/,
-    );
+    await manager.sync({ reason: "cli" });
+    expect((await manager.statusAsync()).custom?.skippedMediaFiles).toEqual([
+      expect.stringMatching(
+        process.platform === "win32"
+          ? /Skipped media\/cliplong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/
+          : /Skipped media\/clip\\nlong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/,
+      ),
+    ]);
   } finally {
     provider.beforeEmbedBatch = null;
   }

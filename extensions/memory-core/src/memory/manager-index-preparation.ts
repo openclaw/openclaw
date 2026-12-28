@@ -26,6 +26,7 @@ export type MemoryIndexEntry = {
   size: number;
   hash: string;
   kind?: "markdown" | "multimodal";
+  indexedHash?: string;
   contentText?: string;
   sessionId?: string;
   streamSessionExport?: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>;

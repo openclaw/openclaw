@@ -166,22 +166,30 @@ export async function createLlamaCppEmbeddingProvider(
   }
   const acquireLocalService = options.acquireLocalService;
   const acquire: AcquireConfiguredProviderLocalService | undefined = acquireLocalService
-    ? (target, signal) =>
-        acquireLocalService(
+    ? (target, signal) => {
+        const { baseUrl } = target;
+        const authorization = new Headers(target.headers).get("authorization");
+        return acquireLocalService(
           {
             ...target,
-            reconcile: weights.changed
-              ? (ctx) => reconcileLocalService(ctx, weights.changed)
-              : reconcileLocalService,
+            reconcile:
+              weights.changed || authorization
+                ? (ctx) =>
+                    reconcileLocalService(
+                      { baseUrl, signal: ctx.signal, authorization },
+                      weights.changed,
+                    )
+                : reconcileLocalService,
           },
           signal,
-        )
+        );
+      }
     : undefined;
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
     model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
-    remote: undefined,
+    remote: await weights.media?.textAuthorization(options.signal),
     mediaModalities: undefined,
     dimensions: undefined,
     acquireLocalService: acquire,

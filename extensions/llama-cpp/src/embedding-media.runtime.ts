@@ -50,6 +50,7 @@ export function embeddingMedia(
   const url = resolveEmbeddingEndpointUrl(baseUrl, "embeddings");
   const assertDirectLoopback = () => {
     if (
+      config.models?.providers?.[LLAMA_CPP_PROVIDER_ID] !== provider ||
       !isManagedLlamaCppMediaProvider(provider) ||
       provider.baseUrl !== baseUrl ||
       new URL(url).origin !== new URL(baseUrl).origin
@@ -230,5 +231,13 @@ export function embeddingMedia(
       lease?.release();
     }
   };
-  return { mimeTypes, embedBatch };
+  const textAuthorization = async (signal?: AbortSignal) => {
+    if (!configuredKey || configuredKey === LLAMA_CPP_LOCAL_AUTH_MARKER) {
+      return undefined;
+    }
+    const { authorization } = await resolveHeaders(signal);
+    assertDirectLoopback();
+    return authorization ? { headers: { authorization } } : undefined;
+  };
+  return { mimeTypes, embedBatch, textAuthorization };
 }

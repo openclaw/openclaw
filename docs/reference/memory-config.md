@@ -495,7 +495,7 @@ Use a media-capable model such as `gemini-embedding-2` or [managed EmbeddingGemm
 Applies only to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
 </Note>
 
-Unsupported modalities block indexing unless `multimodal.allowPartial: true`. Check **Skipped media** in `openclaw memory status`. Source files stay intact.
+Unsupported modalities block indexing unless `multimodal.allowPartial: true`. If the worker rejects a damaged or oversized file, indexing warns and continues. Repair or shorten the file and rerun `openclaw memory index`. Source files stay intact. Use `openclaw memory status --deep` to verify formats when the offline count is unknown.
 
 | Media  | Formats                                                          |
 | ------ | ---------------------------------------------------------------- |

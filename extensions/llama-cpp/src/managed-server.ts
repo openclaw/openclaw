@@ -594,6 +594,7 @@ async function updatePreset(
 export async function reconcileManagedLlamaServer(
   params: {
     baseUrl: string;
+    authorization?: string | null;
     signal?: AbortSignal;
   },
   embeddingWeightsChanged?: AbortSignal,
@@ -617,8 +618,17 @@ export async function reconcileManagedLlamaServer(
         : action === "reload"
           ? "/models?reload=1"
           : "/models";
+      const headers = new Headers();
+      if (params.authorization) {
+        headers.set("authorization", params.authorization);
+      }
+      if (unload) {
+        headers.set("content-type", "application/json");
+      }
       const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
         url: origin + route,
+        maxRedirects: 0,
+        capture: false,
         configuredLocalOriginBaseUrl: origin,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
         signal,
@@ -631,10 +641,10 @@ export async function reconcileManagedLlamaServer(
         init: unload
           ? {
               method: "POST",
-              headers: { "content-type": "application/json" },
+              headers,
               body: JSON.stringify({ model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID }),
             }
-          : undefined,
+          : { headers },
       });
       try {
         if (!response.ok) {

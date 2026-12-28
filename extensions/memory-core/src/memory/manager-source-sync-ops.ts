@@ -255,7 +255,13 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         this.advanceSyncProgress(params.progress);
         continue;
       }
-      indexItems.push({ entry, source: "memory" });
+      indexItems.push({
+        entry:
+          entry.kind === "multimodal" && existing
+            ? { ...entry, indexedHash: existing.hash }
+            : entry,
+        source: "memory",
+      });
     }
     if (this.batch.enabled) {
       if (params.deferIndex) {

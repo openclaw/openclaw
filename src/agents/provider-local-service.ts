@@ -213,8 +213,13 @@ async function acquireProviderLocalService(
     );
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
-  const healthHeaders = buildHealthProbeHeaders(target.headers);
-  const outputHeaders = diagnosticHeaders ?? healthHeaders;
+  const providerHeaders = buildHealthProbeHeaders(target.headers);
+  const origin = URL.parse(target.baseUrl)?.origin;
+  const healthHeaders =
+    origin && origin !== "null" && URL.parse(healthUrl)?.origin === origin
+      ? providerHeaders
+      : undefined;
+  const outputHeaders = diagnosticHeaders ?? providerHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
   let current = services.get(key);
@@ -223,7 +228,7 @@ async function acquireProviderLocalService(
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0, origin: URL.parse(target.baseUrl)?.origin };
+  const managed = current ?? { active: 0, origin };
   services.set(key, managed);
   syncServiceLifecycle();
   clearIdleTimer(managed);
@@ -263,7 +268,7 @@ async function acquireProviderLocalService(
     return createLocalServiceLease(
       release,
       owned ? managed.diagnostics : undefined,
-      healthHeaders,
+      providerHeaders,
       outputHeaders,
     );
   };

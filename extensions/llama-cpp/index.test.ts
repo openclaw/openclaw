@@ -552,6 +552,53 @@ describe("llama.cpp provider plugin", () => {
     );
   });
 
+  it("authenticates the pending native preset reload before sending media", async () => {
+    const managed =
+      await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+    const preset = path.join(tempDirs.make("llama-media-reload-"), "models.ini");
+    const authorization = "Bearer fixture-key";
+    const requests: string[] = [];
+    await withServer(
+      (req, res) => {
+        req.resume();
+        requests.push(req.url ?? "");
+        if (req.headers.authorization !== authorization) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ embedding: [1, 0] }] }));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        fixture.providerConfig.apiKey = "fixture-key";
+        fixture.providerConfig.localService!.args = ["--models-preset", preset];
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        mocks.prepareServer.mockImplementationOnce((params) =>
+          managed.prepareManagedLlamaServer({ ...params, embeddingSha256: undefined }),
+        );
+        mocks.reconcileServer.mockImplementationOnce(managed.reconcileManagedLlamaServer);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image"],
+          acquireLocalService: async ({ reconcile, baseUrl }) => {
+            await reconcile?.({ baseUrl });
+            return undefined;
+          },
+        });
+        expect(mocks.genericCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ remote: { headers: { authorization } } }),
+        );
+        const vector = await expectDefined(provider, "local adapter").embed({
+          text: "",
+          parts: [{ type: "inline-data", mimeType: "image/png", data: "AA==" }],
+        });
+        expect(vector).toEqual([1, 0]);
+        expect(requests).toEqual(["/models?reload=1", "/v1/embeddings"]);
+      },
+    );
+  });
+
   it("distinguishes a media input limit from a failed llama.cpp worker", async () => {
     const failures = [
       "input (3262 tokens) is too large to process. increase the physical batch size (current batch size: 2048)",

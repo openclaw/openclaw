@@ -349,6 +349,30 @@ describe("provider local service", () => {
     }
   });
 
+  it("only sends provider headers to readiness probes on the configured origin", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.end("ready");
+    });
+    const port = await listen(server);
+    try {
+      const headers = { Authorization: "Bearer probe-test", "X-Tenant": "private" };
+      for (const originPort of [port, await fixture.claimPort()]) {
+        const url = baseUrl(originPort);
+        const acquire = configuredAcquirer("local-probe", url, localService(port));
+        const lease = await acquire({ providerId: "local-probe", baseUrl: url, headers });
+        lease?.release();
+      }
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatchObject({ authorization: "Bearer probe-test", "x-tenant": "private" });
+      expect(seen[1]?.authorization).toBeUndefined();
+      expect(seen[1]?.["x-tenant"]).toBeUndefined();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it("sends provider request headers on local service health probes", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
