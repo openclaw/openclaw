@@ -58,7 +58,7 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
   return runQaGatewayFixture(
     async () => {
       binding = await page.exposeBinding(
-        "__openclawDrawerHistoryReceipt",
+        "openclawDrawerHistoryReceipt",
         ({ frame }, value: NavigationObservation) => {
           expect(frame).toBe(page.mainFrame());
           observed = value;
@@ -72,9 +72,9 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
           }
           const send = (
             window as Window & {
-              __openclawDrawerHistoryReceipt?: (value: NavigationObservation) => Promise<void>;
+              openclawDrawerHistoryReceipt?: (value: NavigationObservation) => Promise<void>;
             }
-          ).__openclawDrawerHistoryReceipt;
+          ).openclawDrawerHistoryReceipt;
           if (typeof send !== "function") {
             throw new Error("Drawer history receipt binding is unavailable");
           }
