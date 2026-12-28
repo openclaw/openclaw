@@ -295,8 +295,11 @@ export function resetRestoredServices(): void {
  * Stops services restored after a restart, whose requester is known only from their saved record.
  * Waits until all of them are restored.
  */
-export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<void> {
+export async function stopRestoredExecServices(
+  startedBy: RestoredRequester | Promise<RestoredRequester>,
+): Promise<void> {
   await restoration.promise;
+  const isStartedBy = await startedBy;
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>
@@ -304,7 +307,7 @@ export async function stopRestoredExecServices(startedBy: RestoredRequester): Pr
         !session.accessLossOwners &&
         session.operatorSource &&
         (!session.exited || session.finalizing) &&
-        startedBy(session.operatorSource),
+        isStartedBy(session.operatorSource),
     ),
     () => {},
     "Service",

@@ -128,13 +128,9 @@ it("reports at once that background commands can't be restored, and keeps waitin
   resetRestoredServices();
   warn.mockClear();
   const closing = effects.stopRemovedMember!("removed-person");
-  // The stop starts waiting once it has read the profile.
-  await vi.waitFor(() => {
-    resetRestoredServices();
-    expect(warn).toHaveBeenCalledTimes(2);
-  });
+  resetRestoredServices();
   await closing;
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining("The Gateway closed"));
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("The Gateway closed"));
 });
 
 it("stops a restored command of someone whose profile was merged after they started it", async ({
@@ -165,4 +161,42 @@ it("stops a restored command of someone whose profile was merged after they star
   });
   await effects.stopRemovedMember!(after.id);
   expect(cancel).toHaveBeenCalledOnce();
+});
+
+it("stops nobody else's commands when the profile is merged into another one during the removal", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const before = await ensureCanonicalUserProfileForEmail("before@example.test");
+  const after = await ensureCanonicalUserProfileForEmail("after@example.test");
+  await mergeCanonicalUserProfiles(before.id, after.id);
+  const command = (id: string, profileId: string) => {
+    const session = createProcessSessionFixture({ id, backgrounded: true });
+    const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
+    // SAFETY: stopping reads only the requester and these durable functions.
+    Object.assign(session, {
+      durable: { cancel, observe: async () => {} },
+      operatorSource: { kind: "gateway", snapshot: { profileId } },
+    });
+    addSession(session);
+    return cancel;
+  };
+  const removed = command("removed", before.id);
+  const other = command("other", after.id);
+  finishRestoringServices();
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const warn = vi.fn();
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn },
+  });
+  await effects.stopRemovedMember!(before.id);
+  expect(removed).toHaveBeenCalledOnce();
+  expect(other).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("merged into another one"));
 });

@@ -54,16 +54,24 @@ async function stopRestoredServicesOf(profileId: string) {
   // Commands started under a profile that was merged into this one since carry its former ID.
   const reading = prepareUserProfileCatalog().then((profiles) => {
     try {
-      return profiles.readCurrentIdentity(profileId)?.aliases;
+      const person = profiles.readCurrentIdentity(profileId);
+      if (person && person.profileId !== profileId) {
+        throw new Error("the profile was merged into another one during the removal");
+      }
+      return person?.aliases;
     } finally {
       profiles.release();
     }
   });
-  const aliases = await reading.catch(() => undefined);
   await stopRestoredExecServices(
-    (source) =>
-      source.kind === "gateway" &&
-      (source.snapshot.profileId === profileId || aliases?.has(source.snapshot.profileId) === true),
+    reading
+      .catch(() => undefined)
+      .then(
+        (aliases) => (source) =>
+          source.kind === "gateway" &&
+          (source.snapshot.profileId === profileId ||
+            aliases?.has(source.snapshot.profileId) === true),
+      ),
   );
   await reading;
 }
@@ -114,15 +122,19 @@ export function createOpenClawIdRemovalEffects(params: {
           },
         ),
         stopRestoredServicesOf(profileId),
-        listServicesWithoutRequester().then((units) => {
-          if (units.length > 0) {
-            params
-              .context()
-              .logGateway.warn(
-                `openclaw-id: a member was removed, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
-              );
-          }
-        }),
+        listServicesWithoutRequester().then(
+          (units) => {
+            if (units.length > 0) {
+              params
+                .context()
+                .logGateway.warn(
+                  `openclaw-id: a member was removed, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
+                );
+            }
+            // The stop above reports a failed restoration.
+          },
+          () => {},
+        ),
       ];
       await Promise.all(
         parts.map((part) =>
