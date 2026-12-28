@@ -1130,6 +1130,53 @@ describe("Ollama non-interactive onboarding", () => {
     expect(nextConfig).toEqual(originalConfig);
   });
 
+  it("checks the automatic model before approving a mixed-inventory reset", async () => {
+    const { runtime, nextConfig, fetchMock } = startNonInteractive({
+      tags: ["smollm2:135m", "gemma4:latest"],
+      show: { "smollm2:135m": 8_192, "gemma4:latest": 2_048 },
+      capabilities: {
+        "smollm2:135m": ["completion"],
+        "gemma4:latest": ["completion"],
+      },
+    });
+    const validate = (customModelId?: string) =>
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: nextConfig,
+        baseConfig: nextConfig,
+        opts: { customModelId },
+        runtime,
+        resolveApiKey: async () => null,
+      });
+
+    await expect(validate()).rejects.toThrow(/gemma4:latest.*2048 available; 4000 required/);
+    await expect(validate("smollm2:135m")).resolves.toBe(true);
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+  });
+
+  it("allows an installed fallback before reset when the automatic model is absent", async () => {
+    const { runtime, fetchMock } = startNonInteractive({
+      tags: ["plain-chat"],
+      show: { "plain-chat": 8_192 },
+      capabilities: { "plain-chat": ["completion"] },
+    });
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).resolves.toBe(true);
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+  });
+
   it("skips non-chat and effectively undersized models in order after a requested download fails", async () => {
     const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);
     const chatNames = [

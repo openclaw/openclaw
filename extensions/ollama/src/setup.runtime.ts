@@ -442,6 +442,10 @@ function createOllamaFallbackError(baseUrl: string, rejection?: string): Error {
   );
 }
 
+function selectNonInteractiveOllamaDefault(models: Iterable<OllamaModelWithContext>): string {
+  return selectAppGuidedOllamaModelFromDiscovery(models) ?? OLLAMA_DEFAULT_MODEL;
+}
+
 export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
 ): Promise<boolean> {
@@ -515,9 +519,19 @@ export async function validateOllamaNonInteractive(
       capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
     });
   } else {
+    const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
+    const selectedModel = findAvailableOllamaModelName(
+      selectNonInteractiveOllamaDefault(discoveredModelsByName.values()),
+      availableModelNames,
+    );
     let modelRejection: string | undefined;
     for (const model of models) {
-      const [inspected] = await enrichOllamaModelsWithContext(baseUrl, [model]);
+      if (selectedModel && model.name !== selectedModel) {
+        continue;
+      }
+      const inspected =
+        discoveredModelsByName.get(model.name) ??
+        (await enrichOllamaModelsWithContext(baseUrl, [model]))[0];
       if (inspected) {
         const rejection = resolveOllamaFallbackRejection(ctx.config, baseUrl, inspected);
         if (!rejection) {
@@ -525,6 +539,17 @@ export async function validateOllamaNonInteractive(
         }
         modelRejection ??= rejection;
       }
+    }
+    if (selectedModel) {
+      throw new Error(
+        [
+          modelRejection
+            ? `${modelRejection}.`
+            : `Ollama model ${selectedModel} is not usable for a chat.`,
+          "Choose another installed chat model with --custom-model-id before resetting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
     }
     throw createOllamaFallbackError(baseUrl, modelRejection);
   }
@@ -576,9 +601,7 @@ export async function configureOllamaNonInteractive(params: {
   );
 
   const requestedDefaultModelId =
-    explicitModel ??
-    selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ??
-    expectDefined(OLLAMA_SUGGESTED_MODELS_LOCAL[0], "default suggested Ollama model");
+    explicitModel ?? selectNonInteractiveOllamaDefault(discoveredModelsByName.values());
   const availableModelNames = new Set(modelNames);
   const availableDefaultModelId = findAvailableOllamaModelName(
     requestedDefaultModelId,
