@@ -4,10 +4,10 @@ import { resolveEnvironmentKey } from "../shared/environment-key.js";
 import {
   appliedConfigEnvOwnership,
   findCaseInsensitiveEnvKey,
-  hasDotEnvConfigPath,
+  shouldReplayConfigSelection,
 } from "./config-env-ownership.js";
 
-const snapshotProfile = new AsyncLocalStorage<string>();
+const snapshotTarget = new AsyncLocalStorage<{ profile: string; replay: boolean }>();
 
 function callerValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const owned = appliedConfigEnvOwnership.get(resolveEnvironmentKey(env));
@@ -24,7 +24,10 @@ function selectedProfile(env: NodeJS.ProcessEnv): string {
 }
 
 export function withConfigReadProfile<T>(env: NodeJS.ProcessEnv, read: () => T): T {
-  return snapshotProfile.run(selectedProfile(env), read);
+  return snapshotTarget.run(
+    { profile: selectedProfile(env), replay: shouldReplayConfigSelection(env) },
+    read,
+  );
 }
 
 export function formatConfigRecoveryCommand(
@@ -32,11 +35,13 @@ export function formatConfigRecoveryCommand(
   env: NodeJS.ProcessEnv = process.env,
   fileProfile?: string,
 ): string {
-  const profile = snapshotProfile.getStore() ?? selectedProfile(env);
+  const target = snapshotTarget.getStore();
+  const profile = target?.profile ?? selectedProfile(env);
   return formatRecoveryCommand(command, {
-    OPENCLAW_PROFILE: hasDotEnvConfigPath(env)
-      ? undefined
-      : profile || (env.OPENCLAW_PROFILE?.trim() || fileProfile ? "default" : undefined),
+    OPENCLAW_PROFILE:
+      (target?.replay ?? shouldReplayConfigSelection(env))
+        ? undefined
+        : profile || (env.OPENCLAW_PROFILE?.trim() || fileProfile ? "default" : undefined),
     OPENCLAW_CONTAINER_HINT: callerValue(env, "OPENCLAW_CONTAINER_HINT"),
   });
 }

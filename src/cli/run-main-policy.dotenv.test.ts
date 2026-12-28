@@ -62,6 +62,25 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     },
   );
 
+  it("replays a dotenv profile with an inherited default state directory", () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));
+    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\n");
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_PROFILE).toBe("work");
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
+  it("reloads the dev Gateway port supplied by dotenv", () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    writeHomeFile(".openclaw-dev/.env", "OPENCLAW_GATEWAY_PORT=19442\n");
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_GATEWAY_PORT).toBe("19442");
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
   it("preserves a custom path from a second dotenv read after a profile change", () => {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     const custom = path.join(root, "custom.json");

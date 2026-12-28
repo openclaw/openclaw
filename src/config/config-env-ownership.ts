@@ -11,42 +11,52 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
   return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
 }
 
-const dotEnvPaths = new WeakMap<object, NodeJS.ProcessEnv>();
+const dotEnvSelection = new WeakMap<object, NodeJS.ProcessEnv>();
+const pathKeys = ["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME"];
 
-export function recordConfigDotEnvPaths(
+export function recordConfigDotEnvSelection(
   env: NodeJS.ProcessEnv,
   appliedKeys: Iterable<string>,
 ): void {
   const target = resolveEnvironmentKey(env);
   for (const key of appliedKeys) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
-    if (
-      name !== "OPENCLAW_CONFIG_PATH" &&
-      name !== "OPENCLAW_STATE_DIR" &&
-      name !== "OPENCLAW_HOME"
-    ) {
-      continue;
+    if (name === "OPENCLAW_PROFILE") {
+      for (const path of pathKeys) {
+        if (env[path]) {
+          dotEnvSelection.set(target, { ...dotEnvSelection.get(target), [path]: env[path] });
+        }
+      }
+    } else if (pathKeys.includes(name) || name === "OPENCLAW_GATEWAY_PORT") {
+      dotEnvSelection.set(target, { ...dotEnvSelection.get(target), [name]: env[key] });
     }
-    dotEnvPaths.set(target, { ...dotEnvPaths.get(target), [name]: env[key] });
   }
 }
 
-export function hasDotEnvConfigPath(env: NodeJS.ProcessEnv): boolean {
-  const paths = dotEnvPaths.get(resolveEnvironmentKey(env));
-  if (!paths) {
-    return false;
-  }
+export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
+  const target = resolveEnvironmentKey(env);
+  const sources = [dotEnvSelection.get(target), appliedConfigEnvOwnership.get(target)];
   const supplied = (key: string) => {
-    const original = paths[key];
     const current = env[key];
-    return Boolean(
-      original &&
-      current &&
-      (original === current || resolveHomeRelativePath(original, { env }) === current),
-    );
+    if (!current) {
+      return false;
+    }
+    return sources.some((source) => {
+      if (!source) {
+        return false;
+      }
+      const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(source, key) : key;
+      const original = actual && source[actual];
+      return (
+        original &&
+        (original === current ||
+          (pathKeys.includes(key) && resolveHomeRelativePath(original, { env }) === current))
+      );
+    });
   };
   return (
     supplied("OPENCLAW_CONFIG_PATH") ||
-    supplied(env.OPENCLAW_STATE_DIR?.trim() ? "OPENCLAW_STATE_DIR" : "OPENCLAW_HOME")
+    supplied(env.OPENCLAW_STATE_DIR?.trim() ? "OPENCLAW_STATE_DIR" : "OPENCLAW_HOME") ||
+    (env.OPENCLAW_PROFILE?.trim() === "dev" && supplied("OPENCLAW_GATEWAY_PORT"))
   );
 }
