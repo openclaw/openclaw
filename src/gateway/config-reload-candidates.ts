@@ -8,6 +8,8 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorStackWithMessage, readErrorCause } from "../infra/errors.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
+import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
+import { pluginHandsOverTurns } from "../plugins/plugin-turn-handover-eligibility.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runOutsideGatewayRootWorkAdmission,
@@ -19,7 +21,10 @@ import type {
   GatewayConfigReloaderOptions,
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
-import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+} from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
 
 export function isConfigReloadSuperseded(error: unknown): boolean {
@@ -70,15 +75,19 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
+const MAX_HELD_RETRIES = 3;
+const heldRetries = new WeakMap<PluginInstanceHandle, number>();
+
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
   retry: AbortController | undefined;
   signal: AbortSignal;
-  onIdle: () => void;
+  onIdle: (instances: readonly PluginInstanceHandle[]) => void;
+  automatic?: boolean;
   log: GatewayConfigReloaderOptions["log"];
 }): AbortController | undefined {
-  const { error, candidate, retry, signal, onIdle, log } = params;
+  const { error, candidate, retry, signal, onIdle, automatic, log } = params;
   const deferred = isDeferredPluginApplication(error) ? error.cause : undefined;
   if (!deferred) {
     settleCandidateApplications(candidate, "failed");
@@ -94,17 +103,37 @@ export function reportConfigReloadFailure(params: {
   if (retry) {
     return retry;
   }
+  const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
+  for (const instance of held ? deferred.instances : []) {
+    const holds = (heldRetries.get(instance) ?? 0) + 1;
+    heldRetries.set(instance, holds);
+    if (holds === MAX_HELD_RETRIES) {
+      log.warn(
+        `plugin updates waited three times for running work; plugin ${instance.pluginId} now updates once it is unused`,
+      );
+    }
+  }
+  const handsOver = (instance: PluginInstanceHandle) =>
+    pluginHandsOverTurns(instance.owner?.record) &&
+    (heldRetries.get(instance) ?? 0) < MAX_HELD_RETRIES;
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
+  const busy = deferred.instances.filter(
+    (instance) => handsOver(instance) && (instance.retainedWorkCount || instance.ordinaryCallCount),
+  );
   void Promise.all([
-    ...deferred.instances.map((instance) => instance.waitForIdle(retrySignal)),
+    ...deferred.instances.map((instance) =>
+      handsOver(instance)
+        ? instance.waitForCurrentWork(retrySignal)
+        : instance.waitForIdle(retrySignal),
+    ),
     ...deferred.retirements.map((retirement) =>
       racePromiseWithAbortSignal(retirement, retrySignal),
     ),
   ]).then(
     () => {
       if (!retrySignal.aborted) {
-        onIdle();
+        onIdle(busy);
       }
     },
     () => {},

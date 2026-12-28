@@ -67,13 +67,22 @@ final class AdaptiveLayoutUITests: XCTestCase {
         let sessions = app.buttons["RootTabs.Rail.sessions"].firstMatch
         XCTAssertTrue(sessions.waitForExistence(timeout: 5))
         let menu = app.buttons["RootTabs.Sidebar.Show"].firstMatch
+        let search = app.buttons["RootTabs.Rail.search"].firstMatch
+        let newChat = app.buttons["RootTabs.Rail.newChat"].firstMatch
+        let chatActions = app.buttons["Chat actions"].firstMatch
+        XCTAssertTrue(chatActions.isHittable)
+        let sharedFrames = [menu, newChat, sessions, search].map(\.frame)
 
         sessions.tap()
-        let search = app.buttons["Sessions.Search"].firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let filter = app.buttons["Sessions.StatusScope"].firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
         XCTAssertTrue(sessions.isSelected)
+        XCTAssertEqual(
+            [menu, newChat, sessions, search].map(\.frame),
+            sharedFrames,
+            "Only the page's own controls change between pages")
         let menuFrame = menu.frame
-        let railControls = [search, app.buttons["Sessions.StatusScope"].firstMatch, sessions]
+        let railControls = [newChat, filter, sessions, search]
         for control in railControls {
             XCTAssertTrue(control.isHittable)
             XCTAssertEqual(control.frame.midX, menuFrame.midX, accuracy: 1)
@@ -87,11 +96,11 @@ final class AdaptiveLayoutUITests: XCTestCase {
         menu.tap()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(sessions.waitForExistence(timeout: 5))
-        XCTAssertTrue(search.isHittable)
+        XCTAssertTrue(filter.isHittable)
 
         app.buttons["RootTabs.Rail.chat"].firstMatch.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
-        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
 
         menu.tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -106,6 +115,8 @@ final class AdaptiveLayoutUITests: XCTestCase {
         self.capture("folded-rail-typing", in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(sessions.waitForNonExistence(timeout: 5), "Page icons make room for the keyboard")
+        XCTAssertTrue(newChat.isHittable)
+        XCTAssertTrue(chatActions.isHittable)
 
         menu.tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -114,6 +125,43 @@ final class AdaptiveLayoutUITests: XCTestCase {
         let readiness = app.descendants(matching: .any)["RootTabs.Ready"].firstMatch
         self.expectation(for: NSPredicate(format: "value BEGINSWITH %@", "ready:settings"), evaluatedWith: readiness)
         self.waitForExpectations(timeout: 10)
+    }
+
+    func testFoldedDuoRailFoldsChatActionsWhileTyping() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat",
+            "--openclaw-screenshot-mode",
+            "--openclaw-shared-chat-fixture",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let input = app.descendants(matching: .any)["chat-message-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        try XCTSkipUnless(Self.isDuoSimulator && !self.hasExpandedWindow(app), "Needs a folded iPhone Duo")
+        let share = app.buttons["Share…"].firstMatch
+        let chatActions = app.buttons["Chat actions"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        let newChat = app.buttons["RootTabs.Rail.newChat"].firstMatch
+        let shareFrame = share.frame
+        XCTAssertGreaterThan(shareFrame.minY, newChat.frame.maxY)
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5), "Share moves into the chat menu")
+        XCTAssertTrue(chatActions.isHittable)
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).press(
+            forDuration: 0.05,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.95)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        let returned = NSPredicate { _, _ in share.frame == shareFrame }
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [self.expectation(for: returned, evaluatedWith: nil)], timeout: 5),
+            .completed,
+            "The buttons return to their own space below New Chat")
     }
 
     func testFoldedDuoRailHidesPagesOnNestedDashboardScreens() throws {
