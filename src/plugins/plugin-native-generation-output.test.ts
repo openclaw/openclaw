@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
@@ -198,6 +199,27 @@ it.each([
       expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
         "first synthetic native member",
       );
+      if (mode !== "older receipt") {
+        return;
+      }
+      const oldRoot = root;
+      root = fixture.path("clean-package");
+      fs.mkdirSync(path.join(root, "vendor-data"), { recursive: true });
+      for (const file of ["index.js", "package.json", "second.node", "vendor-data/notice.txt"]) {
+        fs.copyFileSync(path.join(oldRoot, file), path.join(root, file));
+      }
+      record.rootDir = root;
+      record.source = path.join(root, "index.js");
+      delete record.sourceAdmissions;
+      const relocated = await capture(path.join(root, "second.node"));
+      expect(
+        Object.values(relocated.members).some(
+          (member) => member.source === path.join(root, "vendor-data", "notice.txt"),
+        ),
+      ).toBe(true);
+      expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+        "first synthetic native member",
+      );
       return;
     }
     const next = await capture(nextFile);
@@ -216,31 +238,32 @@ it.each([
     );
     expect(tokenMember).toBe(false);
     expect(priorMember).toBe(false);
-    // The first generation is no longer referenced by this entry after the
-    // second publication. Its token is still present, so do not copy its bytes.
     const thirdFile = path.join(root, "third.node");
     fs.writeFileSync(thirdFile, "third synthetic native member");
-    await expect(capture(thirdFile)).rejects.toThrow(
-      "Reinstall the plugin from a clean source directory",
-    );
+    const third = await capture(thirdFile);
+    const receiptKey = root + "\0";
+    const thirdReceipt = record.sourceAdmissions![receiptKey]!;
+    expect(Object.keys(thirdReceipt.nativeNamespaces)).toEqual([third.capturedRoot]);
+    expect(Object.keys(thirdReceipt.nativeArtifacts)).toEqual([thirdFile]);
+    expect(thirdReceipt.priorGenerationOutputs).toEqual({
+      [first.capturedRoot]: first.redirectedGeneration,
+      [next.capturedRoot]: next.redirectedGeneration,
+    });
+    const members = Object.values(third.members).map((member) => member.source);
+    for (const generation of [previousGeneration, next.redirectedGeneration!.root]) {
+      expect(members.some((file) => file.startsWith(generation + path.sep))).toBe(false);
+    }
+    expect(members).toContain(fs.realpathSync.native(notice));
     expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
       "first synthetic native member",
     );
-    const oldRoot = root;
-    root = fixture.path("clean-package");
-    fs.mkdirSync(path.join(root, "vendor-data"), { recursive: true });
-    for (const file of ["index.js", "package.json", "third.node", "vendor-data/notice.txt"]) {
-      fs.copyFileSync(path.join(oldRoot, file), path.join(root, file));
-    }
-    record.rootDir = root;
-    record.source = path.join(root, "index.js");
-    delete record.sourceAdmissions;
-    const relocated = await capture(path.join(root, "third.node"));
+    fs.renameSync(previousGeneration, fixture.path("retired-generation"));
+    const fourthFile = path.join(root, "fourth.node");
+    fs.writeFileSync(fourthFile, "fourth synthetic native member");
+    await capture(fourthFile);
     expect(
-      Object.values(relocated.members).some(
-        (member) => member.source === path.join(root, "vendor-data", "notice.txt"),
-      ),
-    ).toBe(true);
+      Object.keys(record.sourceAdmissions![receiptKey]!.priorGenerationOutputs!).toSorted(),
+    ).toEqual([next.capturedRoot, third.capturedRoot].toSorted());
   });
 });
 
@@ -440,7 +463,7 @@ it("checks cold source and native walks between token acquisition and payload cr
   });
 });
 
-it.each(["outside", "inside", "denied state lookup"])(
+it.each(["outside", "inside", "denied state lookup", "denied state lookup with only a database"])(
   "preserves a similar-looking operator directory %s storage",
   async (location) => {
     await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
@@ -456,13 +479,24 @@ it.each(["outside", "inside", "denied state lookup"])(
         fs.mkdirSync(path.join(ordinary, "captures"));
       }
       const note = path.join(ordinary, "notice.txt");
-      fs.writeFileSync(note, "durable companion");
+      const hasNote = location !== "denied state lookup with only a database";
+      if (hasNote) {
+        fs.writeFileSync(note, "durable companion");
+      }
       fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
       fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
       const member = path.join(ordinary, "owner.sqlite");
-      fs.writeFileSync(member, "operator fixture data");
+      const database = new DatabaseSync(member);
+      try {
+        database.exec(
+          "CREATE TABLE package_data (value TEXT); INSERT INTO package_data VALUES ('operator fixture data')",
+        );
+      } finally {
+        database.close();
+      }
+      const bytes = fs.readFileSync(member);
       let denied = 0;
-      if (location === "denied state lookup") {
+      if (location.startsWith("denied state lookup")) {
         const configured = path.join(fixture.stateDir, "tmp", "plugin-captures");
         const original = fs.realpathSync.native;
         const lookup = vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
@@ -482,9 +516,12 @@ it.each(["outside", "inside", "denied state lookup"])(
         () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
       );
       resources.defer(() => artifact.disposeAsync());
-      expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
-      expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
-      if (location === "denied state lookup") {
+      expect(fs.readFileSync(artifact.resolve(member))).toEqual(bytes);
+      expect(fs.readFileSync(member)).toEqual(bytes);
+      if (hasNote) {
+        expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
+      }
+      if (location.startsWith("denied state lookup")) {
         expect(denied).toBeGreaterThan(0);
       }
     });

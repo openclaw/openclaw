@@ -6,6 +6,7 @@ import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { preservePriorGenerationOutputs } from "./installed-plugin-index-source-admissions.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { safeRealpathSync } from "./path-safety.js";
@@ -66,9 +67,17 @@ export function adoptPluginNativeAdmissions(
     snapshotOwners.set(root, new Set([state]));
     state.roots.add(root);
   }
+  const publications = new Map(transfer.publications.map((data) => [data.key, data]));
   for (const [key, receipt] of transfer.receipts) {
     const replaced = state.receipts.get(key);
-    state.receipts.set(key, receipt);
+    state.receipts.set(
+      key,
+      preservePriorGenerationOutputs(
+        replaced,
+        receipt,
+        publications.get(key)?.collectedGenerationOutputs,
+      ),
+    );
     for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {
       state.files.set(source, fact);
       retainNativePath(state, fact.capturedPath);
@@ -90,16 +99,18 @@ export function updatePluginNativeAdmissionReceipt(
   state: AdmissionState,
   key: string,
   proposed: PluginSourceAdmissionReceipt,
+  collected?: PluginSourceAdmissionReceipt["priorGenerationOutputs"],
 ): PluginSourceAdmissionReceipt | undefined {
   const replaced = state.receipts.get(key);
+  const merged = preservePriorGenerationOutputs(replaced, proposed, collected);
   if (
     replaced &&
     state.publications.get(key)?.data.receipt === replaced &&
-    isDeepStrictEqual(replaced, proposed)
+    isDeepStrictEqual(replaced, merged)
   ) {
     return undefined;
   }
-  const next = structuredClone(proposed);
+  const next = structuredClone(merged);
   if (isDeepStrictEqual(replaced, next)) {
     return undefined;
   }

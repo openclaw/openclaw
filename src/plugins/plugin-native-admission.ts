@@ -12,7 +12,10 @@ import {
   startNativeAdmissionPublication,
   updatePluginNativeAdmissionReceipt,
 } from "./plugin-native-admission-state.js";
-import { retainedPluginGenerationOutputs } from "./plugin-native-generation-output.js";
+import {
+  collectedPluginGenerationOutputs,
+  retainedPluginGenerationOutputs,
+} from "./plugin-native-generation-output.js";
 import {
   assertPluginNativeNamespaceHost,
   capturePluginNativeDirectoryAliases,
@@ -433,11 +436,20 @@ export function createPluginNativeAdmission(
     for (const id of used) {
       state.namespaces.set(id, namespaceById(id)!);
     }
-    const next = updatePluginNativeAdmissionReceipt(state, key, {
-      ...finalReceipt,
-      nativeArtifacts: Object.fromEntries(files),
-      nativeNamespaces: Object.fromEntries([...used].map((id) => [id, namespaceById(id)!])),
-    });
+    const collectedGenerationOutputs = collectedPluginGenerationOutputs(
+      state.receipts.get(key),
+      state.captureStorage.stateDir,
+    );
+    const next = updatePluginNativeAdmissionReceipt(
+      state,
+      key,
+      {
+        ...finalReceipt,
+        nativeArtifacts: Object.fromEntries(files),
+        nativeNamespaces: Object.fromEntries([...used].map((id) => [id, namespaceById(id)!])),
+      },
+      collectedGenerationOutputs,
+    );
     if (!owner || !publishAdmission) {
       return;
     }
@@ -453,6 +465,7 @@ export function createPluginNativeAdmission(
         installRecordHash: owner.installRecordHash,
         key,
         receipt: next,
+        collectedGenerationOutputs,
       },
       publishAdmission,
     );

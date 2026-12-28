@@ -15,6 +15,39 @@ const relocation =
 
 const generationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const stagingFiles = new Set<string>(SQLITE_STAGING_TOKEN_FILES);
+type GenerationOutput = Pick<PluginNativeNamespaceFact, "capturedRoot" | "redirectedGeneration">;
+
+export function collectedPluginGenerationOutputs(
+  receipt: PluginSourceAdmissionReceipt | undefined,
+  stateDir: string,
+): PluginSourceAdmissionReceipt["priorGenerationOutputs"] {
+  if (!receipt?.priorGenerationOutputs) {
+    return undefined;
+  }
+  const collected: NonNullable<PluginSourceAdmissionReceipt["priorGenerationOutputs"]> = {};
+  let parent: string;
+  try {
+    parent = fs.realpathSync.native(resolvePluginSourceCapturesDirectory(stateDir));
+  } catch {
+    return undefined;
+  }
+  for (const [id, witness] of Object.entries(receipt.priorGenerationOutputs)) {
+    if (
+      path.relative(parent, path.dirname(witness.root)) ||
+      !generationId.test(path.basename(witness.root))
+    ) {
+      continue;
+    }
+    try {
+      if (!fs.lstatSync(witness.root, { throwIfNoEntry: false })) {
+        collected[id] = witness;
+      }
+    } catch {
+      // Only an observed absence retires the allocator's evidence.
+    }
+  }
+  return Object.keys(collected).length ? collected : undefined;
+}
 
 function containsOnlyStagingFiles(root: string): boolean {
   const directory = fs.opendirSync(root);
@@ -36,14 +69,20 @@ export function retainedPluginGenerationOutputs(
   boundary: string,
   entries?: readonly string[],
 ) {
-  const candidates = new Map<string, PluginNativeNamespaceFact>();
+  const candidates = new Map<string, GenerationOutput[]>();
   for (const receipt of receipts) {
-    for (const fact of Object.values(receipt.nativeNamespaces)) {
+    const prior = Object.entries(receipt.priorGenerationOutputs ?? {}).map(
+      ([capturedRoot, redirectedGeneration]) => ({ capturedRoot, redirectedGeneration }),
+    );
+    for (const fact of [...prior, ...Object.values(receipt.nativeNamespaces)]) {
       const native = path.dirname(fact.capturedRoot);
       const root = path.dirname(native);
       if (path.basename(native) === "native" && isPathInside(boundary, root)) {
-        if (!candidates.has(root) || fact.redirectedGeneration) {
-          candidates.set(root, fact);
+        const outputs = candidates.get(root);
+        if (outputs) {
+          outputs.push(fact);
+        } else {
+          candidates.set(root, [fact]);
         }
       }
     }
@@ -53,10 +92,10 @@ export function retainedPluginGenerationOutputs(
   return (file: string) => {
     const match = recorded.find(([root]) => isPathInside(root, file));
     if (match) {
-      const [root, fact] = match;
+      const [root, facts] = match;
       const physicalParent = fs.realpathSync.native(configured);
       if (
-        !fact.redirectedGeneration &&
+        !facts.some((fact) => fact.redirectedGeneration) &&
         (path.relative(physicalParent, path.dirname(root)) ||
           !path.relative(
             physicalParent,
@@ -65,7 +104,7 @@ export function retainedPluginGenerationOutputs(
       ) {
         return false;
       }
-      assertGeneration(root, fact, physicalParent, entries);
+      assertGeneration(root, facts, physicalParent, entries);
       return true;
     }
     const relative = path.relative(boundary, file);
@@ -100,7 +139,7 @@ export function retainedPluginGenerationOutputs(
       const hasPayload = ["native", "captures"].some((name) =>
         fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
       );
-      if (hasPayload || containsOnlyStagingFiles(root)) {
+      if (hasPayload || (lookupFailure === undefined && containsOnlyStagingFiles(root))) {
         throw new Error(relocation, { cause: lookupFailure });
       }
     }
@@ -110,16 +149,12 @@ export function retainedPluginGenerationOutputs(
 
 function assertGeneration(
   root: string,
-  fact: PluginNativeNamespaceFact,
+  facts: GenerationOutput[],
   parent: string,
   entries?: readonly string[],
 ) {
-  const witness = fact.redirectedGeneration;
   if (
-    !witness ||
-    witness.root !== root ||
     path.relative(parent, path.dirname(root)) ||
-    !/^admission-[a-zA-Z0-9]{6}$/u.test(path.basename(fact.capturedRoot)) ||
     entries?.some(
       (file) => isPathInside(root, file) || isPathInside(root, fs.realpathSync.native(file)),
     )
@@ -129,14 +164,21 @@ function assertGeneration(
   try {
     const dir = fs.lstatSync(root, { bigint: true });
     const token = fs.lstatSync(path.join(root, SQLITE_STAGING_TOKEN_FILES[0]), { bigint: true });
+    const directoryIdentity = readSqliteDatabaseAdmissionIdentity(dir);
+    const tokenIdentity = readSqliteDatabaseAdmissionIdentity(token);
     if (
       dir.isDirectory() &&
       token.isFile() &&
       token.nlink === 1n &&
-      readSqliteDatabaseAdmissionIdentity(dir) === witness.directoryIdentity &&
-      readSqliteDatabaseAdmissionIdentity(token) === witness.tokenIdentity &&
-      fs.realpathSync.native(fact.capturedRoot) === fact.capturedRoot &&
-      fs.lstatSync(fact.capturedRoot).isDirectory()
+      facts.some(
+        ({ capturedRoot, redirectedGeneration: witness }) =>
+          witness?.root === root &&
+          witness.directoryIdentity === directoryIdentity &&
+          witness.tokenIdentity === tokenIdentity &&
+          /^admission-[a-zA-Z0-9]{6}$/u.test(path.basename(capturedRoot)) &&
+          fs.lstatSync(capturedRoot, { throwIfNoEntry: false })?.isDirectory() &&
+          fs.realpathSync.native(capturedRoot) === capturedRoot,
+      )
     ) {
       return;
     }

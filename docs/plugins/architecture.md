@@ -148,7 +148,7 @@ Errors you may need to act on:
 
 #### Captured files and cleanup
 
-Backups omit rebuildable captures in `<stateDir>/tmp/plugin-captures/`. The Gateway keeps active captures and reclaims unused ones at startup and hourly while idle. Captures have no disk quota. Keep redirected capture storage outside plugin sources. If an older capture cannot be verified, reinstall the plugin from a clean source directory outside that storage, then reload it.
+Backups omit rebuildable captures in `<stateDir>/tmp/plugin-captures/`. The Gateway keeps active captures and reclaims unused ones at startup and hourly while idle. Captures have no disk quota. Keep redirected capture storage outside plugin sources. If you previously redirected it into a plugin, the Gateway can reload when its saved records identify the earlier captures. Older releases did not record the identities of the capture directory and its owner token. If the Gateway cannot verify an earlier capture, reinstall the plugin from a clean source directory outside that storage, then reload it.
 
 `openclaw doctor` reports untracked copies in state and system temporary directories, `~/.openclaw/tmp`, POSIX `/tmp`, and recorded service `TMPDIR` locations. `openclaw doctor --fix` reports what it removes after verifying other OpenClaw processes have stopped. Windows and containers only report. For shared host temp storage, stop the containers and run Doctor on the host.
 
