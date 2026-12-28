@@ -610,7 +610,7 @@ export DOCKER_GID
 COMPOSE_FILES=("$COMPOSE_FILE")
 COMPOSE_ARGS=()
 
-write_extra_compose() {
+render_extra_compose() {
   local home_volume="$1"
   shift
   local mount service
@@ -625,9 +625,9 @@ write_extra_compose() {
     )
   fi
 
-  printf 'services:\n' >"$EXTRA_COMPOSE_FILE"
+  printf 'services:\n'
   for service in openclaw-gateway openclaw-cli; do
-    printf '  %s:\n    volumes:\n' "$service" >>"$EXTRA_COMPOSE_FILE"
+    printf '  %s:\n    volumes:\n' "$service"
     if [[ -n "$home_volume" ]]; then
       if [[ "$service" == "openclaw-gateway" ]]; then
         for mount in "${home_mounts[@]}"; do
@@ -635,18 +635,18 @@ write_extra_compose() {
         done
       fi
       for mount in "${home_mounts[@]}"; do
-        printf '      - %s\n' "$(quote_yaml_string "$mount")" >>"$EXTRA_COMPOSE_FILE"
+        printf '      - %s\n' "$(quote_yaml_string "$mount")"
       done
     fi
     for mount in "$@"; do
       validate_mount_spec "$mount"
-      printf '      - %s\n' "$(quote_yaml_string "$mount")" >>"$EXTRA_COMPOSE_FILE"
+      printf '      - %s\n' "$(quote_yaml_string "$mount")"
     done
   done
 
   if [[ -n "$home_volume" && "$home_volume" != *"/"* ]]; then
     validate_named_volume "$home_volume"
-    cat >>"$EXTRA_COMPOSE_FILE" <<YAML
+    cat <<YAML
 volumes:
   ${home_volume}:
 YAML
@@ -662,10 +662,9 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
 fi
 
 IMAGE_PREPARED=""
+CHECK_MOUNTED_AUTH=""
 if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
   config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
-  # A container-owned config can be visible but unreadable to the setup user.
-  # Only try the image reader when the host can verify its bind mount.
   if [[ -f "$config_path" && -r "$config_path" ]]; then
     if ! command -v node >/dev/null 2>&1 ||
       ! OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path" 2>/dev/null)"; then
@@ -682,7 +681,9 @@ if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
     if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
       echo "Reusing gateway token from $ROOT_DIR/.env"
     elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
-      fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+      [[ -n "$SKIP_ONBOARDING" ]] ||
+        fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+      CHECK_MOUNTED_AUTH=1
     else
       if command -v openssl >/dev/null 2>&1; then
         OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
@@ -707,13 +708,34 @@ if [[ -n "$EXTRA_MOUNTS" ]]; then
   done
 fi
 
+extra_compose=""
 if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
 
   if [[ ${#VALID_MOUNTS[@]} -gt 0 ]]; then
-    write_extra_compose "$HOME_VOLUME_NAME" "${VALID_MOUNTS[@]}"
+    extra_compose="$(render_extra_compose "$HOME_VOLUME_NAME" "${VALID_MOUNTS[@]}")"
   else
-    write_extra_compose "$HOME_VOLUME_NAME"
+    extra_compose="$(render_extra_compose "$HOME_VOLUME_NAME")"
   fi
+fi
+
+if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
+  prepare_image
+  IMAGE_PREPARED=1
+  # Probe the prospective mounts before replacing either the saved overlay or .env.
+  COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+  if [[ -n "$extra_compose" ]]; then
+    COMPOSE_ARGS+=(-f -)
+  fi
+  if ! auth_mode="$(run_prestart_cli config get gateway.auth.mode <<<"$extra_compose" 2>/dev/null)" ||
+    [[ "$auth_mode" != password ]]; then
+    fail "Cannot confirm password authentication in the mounted Gateway config. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+  fi
+  COMPOSE_ARGS=()
+  echo "Using password authentication from the mounted Gateway config."
+fi
+
+if [[ -n "$extra_compose" ]]; then
+  printf '%s\n' "$extra_compose" >"$EXTRA_COMPOSE_FILE"
   COMPOSE_FILES+=("$EXTRA_COMPOSE_FILE")
 fi
 for compose_file in "${COMPOSE_FILES[@]}"; do
@@ -1012,8 +1034,14 @@ fi
 echo "Access from tailnet devices via the host's tailnet IP."
 echo "Config: $OPENCLAW_CONFIG_DIR"
 echo "Workspace: $OPENCLAW_WORKSPACE_DIR"
-echo "Token: stored in Docker environment/config (not printed)."
+if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  echo "Token: stored in Docker environment/config (not printed)."
+fi
 echo ""
 echo "Commands:"
 echo "  ${COMPOSE_HINT} logs -f openclaw-gateway"
-echo "  ${COMPOSE_HINT} exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token \"\$OPENCLAW_GATEWAY_TOKEN\"'"
+if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  echo "  ${COMPOSE_HINT} exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token \"\$OPENCLAW_GATEWAY_TOKEN\"'"
+else
+  echo "  ${COMPOSE_HINT} exec openclaw-gateway node dist/index.js gateway health"
+fi

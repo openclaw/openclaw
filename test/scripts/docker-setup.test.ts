@@ -89,6 +89,10 @@ if [[ "\${1:-}" == "compose" ]]; then
   fi
   empty_json='{}'
   case "$*" in
+    *"dist/index.js config get gateway.auth.mode"*)
+      if [[ -n "\${DOCKER_STUB_AUTH_OVERLAY:-}" ]]; then cat >"$DOCKER_STUB_AUTH_OVERLAY"; fi
+      printf '%s\\n' "\${DOCKER_STUB_GATEWAY_AUTH_MODE:-}"
+      exit "\${DOCKER_STUB_GATEWAY_AUTH_EXIT:-0}" ;;
     *"dist/index.js onboard --help"*) printf '%s\n' "${supportsDisplayBind ? "--gateway-bind-display" : "Usage: onboard"}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
@@ -744,6 +748,56 @@ describe("scripts/docker/setup.sh", () => {
       expect(rerun.log).not.toContain("/run/openclaw-setup-config.json");
     },
   );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["password", "0", true],
+    ["token", "0", false],
+    ["", "0", false],
+    ["password", "1", false],
+  ] as const)("checks mounted auth mode %j (exit %s) on upgrade", async (mode, exit, starts) => {
+    const host = await dockerOnlyHost();
+    await mkdir(path("config"));
+    await writeFile(path("config", "openclaw.json"), "{}", { mode: 0 });
+    const initial = "EXISTING_FIXTURE_SETTING=1\n";
+    await writeFile(path(".env"), initial);
+    const oldOverlay = "services: {}\n";
+    await writeFile(path("docker-compose.extra.yml"), oldOverlay);
+    const { result, log, lines } = await runLoggedSetup(
+      {
+        ...host,
+        OPENCLAW_SKIP_ONBOARDING: "1",
+        OPENCLAW_HOME_VOLUME: "upgraded-home",
+        DOCKER_STUB_AUTH_OVERLAY: path("probe.yml"),
+        DOCKER_STUB_GATEWAY_AUTH_MODE: mode,
+        DOCKER_STUB_GATEWAY_AUTH_EXIT: exit,
+      },
+      ["--offline"],
+    );
+    const probes = lines.filter((line) =>
+      line.includes("dist/index.js config get gateway.auth.mode"),
+    );
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toContain("--entrypoint node openclaw-gateway");
+    expect(probes[0]).toContain("-f - run");
+    const proposedOverlay = await read("probe.yml");
+    expect(proposedOverlay).toContain("upgraded-home:/home/node");
+    expect(probes[0]).not.toContain("--user");
+    expect(log).not.toContain("/run/openclaw-setup-config.json");
+    expect(log).not.toContain("dist/index.js onboard");
+    expect(lines.some(isGatewayStartLine)).toBe(starts);
+    if (starts) {
+      expect(result.status, result.stderr).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("");
+      expect(await read("docker-compose.extra.yml")).toBe(proposedOverlay);
+      expect(result.stdout).toContain("Using password authentication");
+      expect(result.stdout).not.toContain("gateway health --token");
+    } else {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("Cannot confirm password authentication");
+      expect(await read(".env")).toBe(initial);
+      expect(await read("docker-compose.extra.yml")).toBe(oldOverlay);
+    }
+  });
 
   it.each(["different bind", "unavailable checksum"])("preserves dotenv on %s", async (reason) => {
     const host = {
