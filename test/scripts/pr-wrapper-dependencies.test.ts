@@ -1394,11 +1394,13 @@ EOF_HELD_PROJECTION
     (fault) => {
       const fixture = makeFrozenDependencyFixture();
       writeExecutable(
-        join(fixture.bin, "python3"),
+        join(fixture.bin, "bash"),
         `#!/bin/sh
-'${resolveCommand("python3")}' "$@" || exit
-case "\${7-}" in
-  */install-*) ${fault === "changed manifest" ? "printf 'changed manifest' > \"$7/package.json\"" : 'touch "$7/.pnpmfile.cjs"'} ;;
+case "\${2-}:\${6-}" in
+  */export-tree.sh:*/install-*)
+    '${resolveCommand("bash")}' "$@" || exit
+    ${fault === "changed manifest" ? "printf 'changed manifest' > \"$6/package.json\"" : 'touch "$6/.pnpmfile.cjs"'} ;;
+  *) exec '${resolveCommand("bash")}' "$@" ;;
 esac
 `,
       );
