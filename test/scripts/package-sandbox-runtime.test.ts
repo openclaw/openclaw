@@ -7,6 +7,7 @@ import { root } from "@openclaw/fs-safe/root";
 import { Header } from "tar/raw";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writeUpdateCompatibilityBuildFixture } from "./update-compat-chunks.test-support.js";
 
 const target = vi.hoisted(() => ({
   archiveSha256: "",
@@ -29,6 +30,8 @@ const { SANDBOX_NODE_ARCHIVE, SANDBOX_NODE_ASSETS, sandboxNodeGeneration } =
   await import("../../src/shared/sandbox-node-runtime.js");
 const { SANDBOX_SKILL_MANIFEST } =
   await import("../../src/skills/loading/bundled-sandbox-runtime.js");
+const { runRuntimePostBuild, listCoreRuntimePostBuildOutputs } =
+  await import("../../scripts/runtime-postbuild.mts");
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllGlobals());
 const prefix = "node-v24.24.0-linux-x64/";
@@ -263,3 +266,43 @@ it("withdraws a previous declaration and its unused generated archive", async ()
   expect(manifest.skills).toEqual({});
   expect(fetchSource).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "prepares source-runner assets before stamping and leaves warm assets unchanged (declared=%s)",
+  async (declared) => {
+    const directory = await packageFixture(declared);
+    writeUpdateCompatibilityBuildFixture(directory);
+    const archivePath = declared ? await preparedArchive(directory) : undefined;
+    const manifestPath = path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+    const fetchSource = vi.fn(() => {
+      throw new Error("A cached or undeclared source build must stay offline.");
+    });
+    vi.stubGlobal("fetch", fetchSource);
+    await runRuntimePostBuild({ rootDir: directory, timings: false });
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    expect(Object.keys(manifest.skills)).toEqual(declared ? ["skills/sample"] : []);
+    expect(listCoreRuntimePostBuildOutputs({ rootDir: directory })).toContain(
+      `${SANDBOX_NODE_ASSETS}/${SANDBOX_SKILL_MANIFEST}`,
+    );
+    const files = archivePath ? [manifestPath, archivePath] : [manifestPath];
+    const identity = async () =>
+      Promise.all(
+        files.map(async (file) => {
+          const stat = await fs.stat(file, { bigint: true });
+          return [stat.ino, stat.mtimeNs, stat.size];
+        }),
+      );
+    const before = await identity();
+    await runRuntimePostBuild({ rootDir: directory, timings: false });
+    expect(await identity()).toEqual(before);
+    expect(fetchSource).not.toHaveBeenCalled();
+    if (archivePath) {
+      await fs.rm(archivePath);
+      expect(listCoreRuntimePostBuildOutputs({ rootDir: directory })).toContain(
+        `${SANDBOX_NODE_ASSETS}/${SANDBOX_NODE_ARCHIVE}`,
+      );
+    } else {
+      expect(await fs.readdir(path.dirname(manifestPath))).toEqual([SANDBOX_SKILL_MANIFEST]);
+    }
+  },
+);

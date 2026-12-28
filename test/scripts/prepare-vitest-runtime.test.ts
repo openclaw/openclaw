@@ -156,7 +156,7 @@ it.each(["warm", "postbuild", "locked recheck"])(
     if (preparation === "locked recheck") {
       resolvePreparation.mockReturnValueOnce({ build: true, runtime: true, immutable: false });
     }
-    vi.spyOn(postbuild, "runRuntimePostBuild").mockImplementation(() => {});
+    vi.spyOn(postbuild, "runRuntimePostBuild").mockResolvedValue();
     const build = vi.spyOn(buildAll, "runBuildAllSteps");
     commands.prepare.mockImplementation(async ({ env: commandEnv, signal }) => {
       expect(commandEnv).toBe(env);

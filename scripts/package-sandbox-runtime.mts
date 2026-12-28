@@ -24,6 +24,7 @@ import {
   SANDBOX_SKILL_MANIFEST,
 } from "../src/skills/loading/bundled-sandbox-runtime.js";
 import { readBoundedRegularFile } from "./lib/actions-artifact-archive.mjs";
+import { writeTextFileIfChanged } from "./runtime-postbuild-shared.mjs";
 
 const MAX_DOWNLOAD_BYTES = 96 * 1024 * 1024;
 
@@ -177,7 +178,7 @@ export async function preparePackagedSandboxRuntime(rootDir: string): Promise<vo
     await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
   }
   // An empty manifest records withdrawn declarations without acquiring runtime assets.
-  await fs.writeFile(
+  writeTextFileIfChanged(
     path.join(output, SANDBOX_SKILL_MANIFEST),
     `${JSON.stringify(declarations)}\n`,
   );

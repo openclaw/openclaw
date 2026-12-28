@@ -689,15 +689,18 @@ export async function syncWorkspaceSkills(params: {
     // Allocate ordinary copies only after runtime plans have their real paths.
     // Provisional basenames must not take a suffix from an established ordinary
     // helper or let the stale sweep remove that helper during a live cutover.
-    const usedDirNames = new Set([
-      SANDBOX_NODE_DIRECTORY,
-      ...preservedRuntime,
-      ...plans.flatMap((plan) =>
-        runtimeSources.has(plan.entry) && plan.destinationPath
-          ? [path.basename(plan.destinationPath)]
-          : [],
-      ),
-    ]);
+    const destinationKey = (name: string) => (prepared.caseSensitive ? name : name.toLowerCase());
+    const usedDirNames = new Set(
+      [
+        SANDBOX_NODE_DIRECTORY,
+        ...preservedRuntime,
+        ...plans.flatMap((plan) =>
+          runtimeSources.has(plan.entry) && plan.destinationPath
+            ? [path.basename(plan.destinationPath)]
+            : [],
+        ),
+      ].map(destinationKey),
+    );
     const ordinaryPlans = plans.filter(
       (plan) => plan.destinationPath && !runtimeSources.has(plan.entry),
     );
@@ -710,13 +713,13 @@ export async function syncWorkspaceSkills(params: {
         const previous = manifest?.destinations[plan.identity];
         if (
           typeof previous === "string" &&
-          !usedDirNames.has(previous) &&
+          !usedDirNames.has(destinationKey(previous)) &&
           (previous === base ||
             (previous.startsWith(`${base}-`) &&
               /^(?:[2-9]|[1-9]\d+)$/u.test(previous.slice(base.length + 1))))
         ) {
           plan.destinationPath = path.join(targetSkillsDir, previous);
-          usedDirNames.add(previous);
+          usedDirNames.add(destinationKey(previous));
           priorOrdinaryPlans.add(plan);
         }
       }
@@ -727,10 +730,10 @@ export async function syncWorkspaceSkills(params: {
       }
       const base = path.basename(plan.destinationPath!);
       let name = base;
-      for (let index = 2; usedDirNames.has(name); index += 1) {
+      for (let index = 2; usedDirNames.has(destinationKey(name)); index += 1) {
         name = `${base}-${index}`;
       }
-      usedDirNames.add(name);
+      usedDirNames.add(destinationKey(name));
       plan.destinationPath = path.join(targetSkillsDir, name);
     }
 

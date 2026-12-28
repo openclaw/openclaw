@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   assertDirectoryIdentitySync,
+  probePathCaseInsensitiveSync,
   readDirectoryIdentity,
   type DirectoryIdentity,
 } from "@openclaw/fs-safe/advanced";
@@ -89,7 +90,11 @@ export type SkillsSyncFilesystemOperation =
       revision: string;
     }
   | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown; durable?: boolean };
-type SkillsSyncFilesystemPreparedTarget = { target: SkillsSyncTarget; manifest: unknown };
+type SkillsSyncFilesystemPreparedTarget = {
+  target: SkillsSyncTarget;
+  manifest: unknown;
+  caseSensitive: boolean;
+};
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
   | { executable: string }
@@ -132,8 +137,15 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     phase("manifest_read");
     const manifest = await tryReadJson<unknown>(path.join(request.directory, MANIFEST));
+    // Observe this backing directory, not the host OS: a container mount may be
+    // case-insensitive. Unknown observations must not allocate aliased names.
+    const caseSensitive =
+      probePathCaseInsensitiveSync(path.join(request.directory, ".gitignore"), {
+        allowTemporaryProbe: false,
+      }) === false;
+    assertDirectoryIdentitySync(request.directory + path.sep + ".", identity);
     assertCurrent();
-    return { target: { directory: request.directory, identity }, manifest };
+    return { target: { directory: request.directory, identity }, manifest, caseSensitive };
   }
   let generationAuthorityRefused = false;
   const assertMutationCurrent =
