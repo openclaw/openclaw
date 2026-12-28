@@ -1,6 +1,9 @@
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isFailedOAuthRefreshFence } from "../../agents/auth-profiles/oauth-refresh-marker.js";
-import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
+import {
+  resolveAuthProfileEligibility,
+  resolveAuthProfileOrder,
+} from "../../agents/auth-profiles/order.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import { FailoverError } from "../../agents/failover/error.js";
@@ -212,7 +215,8 @@ export function resolveCronFallbackPolicy(
 ):
   | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">
   | undefined {
-  if (!job || !resolveCronSubscriptionPin(job, undefined)) {
+  const recorded = resolveCronSubscriptionPin(job, undefined);
+  if (!job || !recorded) {
     return undefined;
   }
   const refused = new Set<string>();
@@ -225,7 +229,7 @@ export function resolveCronFallbackPolicy(
       const renewal = classifyOAuthRefreshFailureError(error);
       const failed =
         (error instanceof FailoverError ? error.profileId : undefined) ?? renewal?.profileId ?? pin;
-      if (renewal) {
+      if (renewal && (saved || pin)) {
         if (renewal.reason && nextSubscription && pin && failed === pin && !refused.has(pin)) {
           refused.add(pin);
           if (nextSubscription()) {
@@ -280,7 +284,21 @@ export function resolveCronFallbackPolicy(
       if (selected && failed && (!automatic || selected !== saved)) {
         throw unavailable(selected);
       }
-      if (!auth || !saved || selected !== saved) {
+      const original = auth?.store.profiles[recorded];
+      const replacing =
+        job.inferenceBinding?.source === "auto" &&
+        current.authProfileId === recorded &&
+        !current.configuredProfileId &&
+        (!original || original.type === "api_key");
+      if (
+        replacing &&
+        candidate.configuredFallbackProfileId &&
+        (!credential || credential.type === "api_key")
+      ) {
+        return null;
+      }
+      const needsSubscription = saved ? selected === saved : replacing && !selected;
+      if (!auth || !needsSubscription) {
         return pin;
       }
       if (automatic) {
@@ -292,12 +310,7 @@ export function resolveCronFallbackPolicy(
         });
         const canServe = (id: string) => {
           const profile = store.profiles[id];
-          if (
-            !profile ||
-            profile.type === "api_key" ||
-            refused.has(id) ||
-            (profile.type === "oauth" && isFailedOAuthRefreshFence(profile))
-          ) {
+          if (!profile || profile.type === "api_key" || refused.has(id)) {
             return false;
           }
           const account = {
@@ -311,37 +324,33 @@ export function resolveCronFallbackPolicy(
               )
             : isAuthModeAllowedForModel(account);
         };
-        const findSubscription = () =>
-          resolveAuthProfileOrder({
-            ...auth,
-            provider: candidate.provider,
-            forModel: candidate.model,
-            includePendingOAuthRefresh: true,
-          }).find(canServe);
-        nextSubscription = findSubscription;
-        if (canServe(saved)) {
-          return saved;
+        const selection = {
+          ...auth,
+          provider: candidate.provider,
+          includePendingOAuthRefresh: true,
+        };
+        nextSubscription = () =>
+          resolveAuthProfileOrder({ ...selection, forModel: candidate.model }).find(canServe);
+        if (saved && canServe(saved)) {
+          if (resolveAuthProfileEligibility({ ...selection, profileId: saved }).eligible) {
+            return saved;
+          }
+          recovering = true;
         }
-        substitute = findSubscription();
+        substitute = nextSubscription();
         if (substitute) {
           return substitute;
         }
         if (recovering) {
-          throw unavailable(saved);
+          throw unavailable(recorded);
         }
-        const nextId = nextCandidate?.configuredFallbackProfileId;
-        const nextAccount = nextId ? store.profiles[nextId] : undefined;
-        if (
-          (credential && credential.type !== "api_key") ||
-          (nextAccount && nextAccount.type !== "api_key") ||
-          (nextCandidate?.provider === candidate.provider && (!nextId || nextId === saved))
-        ) {
+        if (nextCandidate || (credential && credential.type !== "api_key")) {
           return null;
         }
       } else if (credential && credential.type !== "api_key") {
         return pin;
       }
-      throw refuseMissingCronPinnedAccount(unavailable(saved));
+      throw refuseMissingCronPinnedAccount(unavailable(recorded));
     },
   };
 }

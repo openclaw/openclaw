@@ -396,6 +396,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   it.each([
     ["refused", [subscriptionId, backupId], "ok"],
     ["already refused", [backupId], "ok"],
+    ["expired grant", [backupId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
     ["offline primary", [subscriptionId, backupId], "ok"],
@@ -421,7 +422,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       [subscriptionId]:
         kind === "already refused" || kind === "backup busy"
           ? failedRenewal(subscriptionId)
-          : oauth(),
+          : kind === "expired grant"
+            ? { ...oauth(), expires: 1, refreshExpiresAt: 1 }
+            : oauth(),
       [backupId]: { ...oauth(), accountId: "second" },
     });
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
@@ -456,20 +459,50 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   it.each([
     ["chat-latest", "gpt-5.5", subscriptionId],
     ["gpt-5.3-codex-spark", "chat-latest", backupId],
+    ["gpt-5.3-codex-spark", claudeModel, claudeProfile],
   ])("skips an incompatible primary %s to run %s on %s", async (primary, backup, account) => {
     const cfg = config();
-    const subscription =
-      account === backupId ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth();
-    await saveProfiles({ [platformId]: apiKey(), [account]: subscription });
-    cfg.auth!.profiles![account] = { provider: "openai", mode: "oauth" };
-    cfg.auth!.order!.openai = [platformId, account];
-    cfg.agents!.defaults!.model = { primary: `openai/${primary}`, fallbacks: [`openai/${backup}`] };
+    const provider = account === claudeProfile ? "anthropic" : "openai";
+    await saveProfiles({
+      [platformId]: apiKey(),
+      [account]:
+        account === backupId ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth(provider),
+    });
+    cfg.auth!.profiles![account] = { provider, mode: "oauth" };
+    cfg.auth!.order![provider] = provider === "openai" ? [platformId, account] : [account];
+    cfg.agents!.defaults!.model = {
+      primary: `openai/${primary}`,
+      fallbacks: [
+        ...(account === backupId ? ["openai/gpt-4o@openai:removed"] : []),
+        `${provider}/${backup}`,
+      ],
+    };
     h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: primary });
     const result = await runSubscriptionJob(cfg);
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
       [backup, account],
     ]);
+  });
+
+  it("continues after an unrelated provider fails to renew its automatic account", async () => {
+    await saveProfiles({ [subscriptionId]: oauth(), [claudeProfile]: oauth("anthropic") });
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: claudeRef, fallbacks: ["openai/gpt-4.1"] };
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "anthropic", model: claudeModel });
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("Failed renewal", {
+        reason: "auth_permanent",
+        profileId: claudeProfile,
+        rawError: "OAuth token refresh failed for anthropic: invalid_grant",
+      }),
+    );
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+      model: "gpt-4.1",
+      authProfileId: subscriptionId,
+    });
   });
 
   it("keeps a promoted account on its own model after a local outage", async () => {
