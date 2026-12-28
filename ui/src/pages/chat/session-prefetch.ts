@@ -386,7 +386,6 @@ export function createSessionPrefetch(
   let paneListeners: AbortController | undefined;
 
   // Reads the stored snapshot only; the network refresh stays with the prefetcher's own rules.
-  // Settles true when the session has stored messages a new pane can paint in its mount frame.
   function warm(sessionKey: string, agentId?: string): Promise<boolean> | boolean {
     const source = context ?? readContext();
     if (!source) {
