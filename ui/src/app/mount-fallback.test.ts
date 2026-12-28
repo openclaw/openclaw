@@ -389,7 +389,7 @@ describe("Control UI mount fallback", () => {
     const fetch = vi.fn((url: string, _init?: RequestInit) =>
       url.includes("openclaw_mount_recovery=")
         ? Promise.resolve({ ok: true } as Response)
-        : file.promise,
+        : file.promise.then((response) => response.clone()),
     );
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
     win.dispatchEvent(
@@ -419,7 +419,8 @@ describe("Control UI mount fallback", () => {
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
     const reload = win.document.getElementById("openclaw-mount-retry")!;
     const shown = () => reload.parentElement!.style.display !== "none";
-    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    win.dispatchEvent(new win.CustomEvent("openclaw-control-ui-import-failed", { detail: null }));
+    await vi.advanceTimersByTimeAsync(0);
     expect(shown()).toBe(false);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(shown()).toBe(true);
@@ -449,6 +450,35 @@ describe("Control UI mount fallback", () => {
     win.document.getElementById("openclaw-mount-retry")!.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
+  });
+
+  it.each([
+    ["is refused", () => Promise.reject(new Error("refused"))],
+    ["answers with an error", () => Promise.resolve(new Response("", { status: 503 }))],
+  ])("waits before it reloads when a startup file %s", async (_name, answer) => {
+    const fetch = vi.fn((url: string, _init?: RequestInit) =>
+      url.includes("openclaw_mount_recovery=") ? Promise.resolve(new Response("ok")) : answer(),
+    );
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    win.dispatchEvent(
+      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+    );
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs - 1000);
+    expect(navigations(win)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(navigations(win)).toHaveLength(1);
+  });
+
+  it("reloads an app that is only slow without fetching its files again", async () => {
+    const fetch = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response("ok")));
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    expect(navigations(win)).toHaveLength(1);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining("openclaw_mount_recovery=1"),
+    ]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(navigations(win)).toHaveLength(1);
   });
 
   it("keeps Reload on screen while a later check stalls", async () => {

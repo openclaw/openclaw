@@ -1757,8 +1757,8 @@
         var recoveryAttempt = 0;
         var recoveryNavigation = 0;
         var bootSettled = false;
-        var importFailed = false;
-        var failedImport = null;
+        // Set once the app import fails, with the file's address if the page doesn't name it.
+        var failedImport;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1828,34 +1828,35 @@
         // Safari remembers a failed import across reloads until the file is fetched past its cache.
         // The names carry their build, so fresh copies never mix two builds.
         function reloadFresh() {
-          var files = new Set(failedImport ? [failedImport] : []);
-          document
-            .querySelectorAll(
-              "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
-            )
-            .forEach(function (file) {
-              if (file.type !== "importmap") return files.add(file.src || file.href);
-              for (var path of Object.values(JSON.parse(file.textContent).imports)) {
-                files.add(new URL(path, document.baseURI).href);
-              }
-            });
-          var controller = new AbortController();
-          recoveryController = controller;
+          var files = new Set(failedImport);
+          // An app that is only slow keeps the connection for its own download.
+          (failedImport
+            ? document.querySelectorAll(
+                "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
+              )
+            : []
+          ).forEach(function (file) {
+            if (file.type !== "importmap") return files.add(file.src || file.href);
+            for (var path of Object.values(JSON.parse(file.textContent).imports)) {
+              files.add(new URL(path, document.baseURI).href);
+            }
+          });
+          var controller = (recoveryController = new AbortController());
           function navigate() {
             if (recoveryController !== controller || controller.signal.aborted) return;
             window.clearTimeout(recoveryTimer);
             controller.abort();
             window.location.replace(recoveryUrl());
           }
-          // A file that stalls must not keep the page from reloading.
+          // A file that stalls or fails must not keep the page from reloading, but it sets a slower pace.
           recoveryTimer = window.setTimeout(navigate, delay);
-          Promise.allSettled(
-            Array.from(files, (file) =>
+          Promise.all(
+            [...files].map((file) =>
               fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
-                response.arrayBuffer(),
+                response.ok ? response.arrayBuffer() : Promise.reject(),
               ),
             ),
-          ).then(navigate);
+          ).then(navigate, () => {});
         }
 
         function retryCurrentDocument() {
@@ -1931,7 +1932,7 @@
                 styles.removeEventListener("error", finishDocumentLoad);
               }
               documentLoaded = true;
-              if (!bootSettled && !importFailed) armFallbackTimer();
+              if (!bootSettled && !failedImport) armFallbackTimer();
             }
             if (styles && styles.media === "print") {
               styles.addEventListener("load", finishDocumentLoad, { once: true });
@@ -1978,8 +1979,7 @@
         // The app could not be imported, so waiting for the rest of the grace period can't help.
         window.addEventListener("openclaw-control-ui-import-failed", function (event) {
           if (bootSettled) return;
-          importFailed = true;
-          failedImport = event.detail;
+          failedImport = event.detail ? [event.detail] : [];
           documentLoaded = true;
           window.clearTimeout(timer);
           showFallback();
