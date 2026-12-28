@@ -278,6 +278,31 @@ function mostRestrictiveTencentToolPolicy(
   return rank[normalizedFirst] <= rank[second] ? normalizedFirst : second;
 }
 
+function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
+  let hasRules = false;
+  const groups = Object.entries(rootGroups).map(([groupId, value]) => {
+    const group = getRecord(value) ?? {};
+    const rules = Object.entries(group).filter(
+      ([key, rule]) =>
+        key === "tools" ||
+        (key === "toolsBySender" &&
+          Object.values(getRecord(rule) ?? [rule]).some((p) => mapTencentToolPolicy(p) === "none")),
+    );
+    hasRules ||= rules.length > 0 || Object.hasOwn(group, "toolsBySender");
+    const off = group.toolPolicy === "none";
+    return [groupId, off ? { tools: { deny: ["*"] } } : Object.fromEntries(rules)] as const;
+  });
+  if (hasRules) {
+    const usable = params.entry.groups == null || getRecord(params.entry.groups) !== null;
+    params.entry.groups = usable ? Object.fromEntries(groups) : params.entry.groups;
+    params.changes.push(
+      usable
+        ? `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`
+        : `${params.path}.groups isn't a list of groups, so the tool rules from channels.qqbot.groups weren't copied. To limit tools for this account, set toolPolicy for each group there.`,
+    );
+  }
+}
+
 function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   const groups = getRecord(params.entry.groups);
   if (!groups) {
@@ -524,6 +549,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       if (!qqbot) {
         return;
       }
+      const rootGroups = structuredClone(getRecord(qqbot.groups)) ?? {};
+      const singleAccount = Object.keys(getRecord(qqbot.accounts) ?? {}).length === 1;
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
@@ -531,8 +558,12 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateExecApprovals({ changes, commandsAllowFrom, ...item });
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupTools({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
+        const own = getRecord(item.entry.groups);
+        if (item.aliasSuffix && (!own || (singleAccount && Object.keys(own).length === 0))) {
+          copyRootGroupTools({ changes, ...item }, rootGroups);
+        }
+        migrateGroupTools({ changes, ...item });
       }
     },
   },

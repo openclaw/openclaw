@@ -84,11 +84,22 @@ When a session with a last prompt of at least 150,000 tokens stays idle, OpenCla
 At your next message:
 
 - **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
-- **The cache is still warm:** OpenClaw discards the summary and uses the full history.
+- **The cache is still warm:** OpenClaw keeps the summary and uses the full history. The summary is used later if the session reaches its compaction limit.
 
 If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
 
-Idle summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). Direct chats skip them while a memory plugin with its own provider, such as Knowledge, is active.
+### Summary before the limit
+
+When a reply leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
+
+- **Below the limit:** requests keep sending the full history, so the cache stays useful.
+- **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.
+- **Keep-warm requests** for that session pause while the summary is written.
+- **After the cache expires:** the session uses the summary when you return, unless it had another reply since. Then the summary waits for the limit.
+
+### When background summaries are off
+
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
 
 <a id="worker-turns" />
 

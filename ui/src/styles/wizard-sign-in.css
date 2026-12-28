@@ -104,9 +104,3 @@
   margin: 0;
   zoom: 0.69;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-sign-in__ring {
-    animation: none;
-  }
-}

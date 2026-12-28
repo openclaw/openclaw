@@ -393,6 +393,22 @@ textarea.device-allowlist__input.settings-input {
   gap: var(--space-3);
 }
 
+.ssh-machine-credentials > :not(summary) {
+  margin-top: var(--space-3);
+}
+.ssh-machine-credentials > small {
+  display: block;
+}
+.ssh-machine-credential {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+.ssh-machine-credential textarea {
+  height: auto;
+  resize: vertical;
+  font-family: var(--mono);
+}
 .ssh-machine-note {
   display: flex;
   gap: var(--space-2);

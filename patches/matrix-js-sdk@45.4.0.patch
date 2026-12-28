@@ -1,7 +1,8 @@
 diff --git a/lib/client.d.ts b/lib/client.d.ts
+index 21f5e578c42010a93564c00f2e1d7fc72794c400..b95653ae0d2a2b99742169a64a8ad6a0660d7b56 100644
 --- a/lib/client.d.ts
 +++ b/lib/client.d.ts
-@@ -712,6 +712,7 @@
+@@ -714,6 +714,7 @@ export declare enum ClientEvent {
       * events received over context, search, or pagination APIs.
       *
       * The payload is the matrix event which caused this event to fire.
@@ -9,7 +10,7 @@ diff --git a/lib/client.d.ts b/lib/client.d.ts
       * @example
       * ```
       * matrixClient.on("event", function(event){
-@@ -804,7 +805,7 @@
+@@ -806,7 +807,7 @@ type UserEvents = UserEvent.AvatarUrl | UserEvent.DisplayName | UserEvent.Presen
  export type EmittedEvents = ClientEvent | RoomEvents | RoomStateEvents | CryptoEvents | MatrixEventEvents | RoomMemberEvents | UserEvents | CallEvent | CallEventHandlerEvent.Incoming | GroupCallEventHandlerEvent.Incoming | GroupCallEventHandlerEvent.Outgoing | GroupCallEventHandlerEvent.Ended | GroupCallEventHandlerEvent.Participants | HttpApiEvent.SessionLoggedOut | HttpApiEvent.NoConsent | BeaconEvent;
  export type ClientEventHandlerMap = {
      [ClientEvent.Sync]: (state: SyncState, prevState: SyncState | null, data?: ISyncStateData) => void;
@@ -19,9 +20,10 @@ diff --git a/lib/client.d.ts b/lib/client.d.ts
      [ClientEvent.ReceivedToDeviceMessage]: (payload: ReceivedToDeviceMessage) => void;
      [ClientEvent.AccountData]: (event: MatrixEvent, lastEvent?: MatrixEvent) => void;
 diff --git a/lib/client.js b/lib/client.js
+index b99360d249babe517e361c0ca50cb189b1eb4831..de6539892f90fc11f6f469d159660025f55f70d6 100644
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -226,6 +226,7 @@
+@@ -231,6 +231,7 @@ export let ClientEvent = /*#__PURE__*/function (ClientEvent) {
     * events received over context, search, or pagination APIs.
     *
     * The payload is the matrix event which caused this event to fire.
@@ -29,7 +31,7 @@ diff --git a/lib/client.js b/lib/client.js
     * @example
     * ```
     * matrixClient.on("event", function(event){
-@@ -1111,8 +1112,11 @@
+@@ -1137,8 +1138,11 @@ export class MatrixClient extends TypedEventEmitter {
      // attach the event listeners needed by RustCrypto
      this.on(RoomMemberEvent.Membership, rustCrypto.onRoomMembership.bind(rustCrypto));
      this.on(RoomStateEvent.Events, rustCrypto.onRoomStateEvent.bind(rustCrypto));
@@ -43,26 +45,11 @@ diff --git a/lib/client.js b/lib/client.js
      });
  
      // re-emit the events emitted by the crypto impl
-diff --git a/lib/http-api/utils.js b/lib/http-api/utils.js
---- a/lib/http-api/utils.js
-+++ b/lib/http-api/utils.js
-@@ -22,9 +22,11 @@ import { ConnectionError, HTTPError, MatrixError, MatrixSafetyError, MatrixSafet
- // Ponyfill for https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout
- export function timeoutSignal(ms) {
-   const controller = new AbortController();
--  setTimeout(() => {
-+  const timer = setTimeout(() => {
-     controller.abort();
-   }, ms);
-+  // Like AbortSignal.timeout, a request deadline must not keep a finished Node process alive.
-+  timer?.unref?.();
-   return controller.signal;
- }
- export function anySignal(signals) {
 diff --git a/lib/rust-crypto/rust-crypto.js b/lib/rust-crypto/rust-crypto.js
+index 3fe72f050886e6ecb3cae09e3698ea91fadb48e9..d4993fdb08be0404c024e348cbc0bd4e93d851a9 100644
 --- a/lib/rust-crypto/rust-crypto.js
 +++ b/lib/rust-crypto/rust-crypto.js
-@@ -1743,7 +1743,13 @@ export class RustCrypto extends TypedEventEmitter {
+@@ -1772,7 +1772,13 @@ export class RustCrypto extends TypedEventEmitter {
      const processEvent = async evt => {
        // Process only verification event
        if (isVerificationEvent(event)) {
@@ -78,9 +65,10 @@ diff --git a/lib/rust-crypto/rust-crypto.js b/lib/rust-crypto/rust-crypto.js
      };
  
 diff --git a/lib/sync.js b/lib/sync.js
+index 0df3e639c1778bca140e733dfedea692aae1d224..ce75f9958ad297b6f780fd438f1396a8d10b3a9d 100644
 --- a/lib/sync.js
 +++ b/lib/sync.js
-@@ -955,7 +955,7 @@
+@@ -955,7 +955,7 @@ export class SyncApi {
            user.setPresenceEvent(presenceEvent);
            client.store.storeUser(user);
          }
@@ -89,7 +77,7 @@ diff --git a/lib/sync.js b/lib/sync.js
        });
      }
  
-@@ -1070,7 +1070,7 @@
+@@ -1070,7 +1070,7 @@ export class SyncApi {
          room.recalculate();
        }
        stateEvents.forEach(function (e) {
@@ -98,7 +86,7 @@ diff --git a/lib/sync.js b/lib/sync.js
        });
      }));
  
-@@ -1248,7 +1248,7 @@
+@@ -1248,7 +1248,7 @@ export class SyncApi {
          client.emit(ClientEvent.Room, room);
        }
        this.processEventsForNotifs(room, timelineEvents);
@@ -107,7 +95,7 @@ diff --git a/lib/sync.js b/lib/sync.js
        // this fires a couple of times for some events. (eg state events are in the timeline and the state)
        // should this get a sync section as an additional event emission param (e, syncSection))?
        stateEvents.forEach(emitEvent);
-@@ -1288,16 +1288,16 @@
+@@ -1288,16 +1288,16 @@ export class SyncApi {
        }
        this.processEventsForNotifs(room, timelineEvents);
        stateEvents?.forEach(function (e) {
@@ -128,7 +116,7 @@ diff --git a/lib/sync.js b/lib/sync.js
        });
      }));
  
-@@ -1315,7 +1315,7 @@
+@@ -1315,7 +1315,7 @@ export class SyncApi {
          room.recalculate();
        }
        stateEvents.forEach(function (e) {
@@ -138,9 +126,10 @@ diff --git a/lib/sync.js b/lib/sync.js
      }));
  
 diff --git a/src/client.ts b/src/client.ts
+index 693c2916eb75aa994f8cae85540c128ea255cda8..8895ae7e62cf7531280e40d870d2dd6fc8d59894 100644
 --- a/src/client.ts
 +++ b/src/client.ts
-@@ -1028,6 +1028,7 @@
+@@ -1038,6 +1038,7 @@ export enum ClientEvent {
       * events received over context, search, or pagination APIs.
       *
       * The payload is the matrix event which caused this event to fire.
@@ -148,7 +137,7 @@ diff --git a/src/client.ts b/src/client.ts
       * @example
       * ```
       * matrixClient.on("event", function(event){
-@@ -1169,7 +1170,7 @@
+@@ -1180,7 +1181,7 @@ export type EmittedEvents =
  
  export type ClientEventHandlerMap = {
      [ClientEvent.Sync]: (state: SyncState, prevState: SyncState | null, data?: ISyncStateData) => void;
@@ -157,7 +146,7 @@ diff --git a/src/client.ts b/src/client.ts
      [ClientEvent.ToDeviceEvent]: (event: MatrixEvent) => void;
      [ClientEvent.ReceivedToDeviceMessage]: (payload: ReceivedToDeviceMessage) => void;
      [ClientEvent.AccountData]: (event: MatrixEvent, lastEvent?: MatrixEvent) => void;
-@@ -2082,8 +2083,11 @@
+@@ -2135,8 +2136,11 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
          // attach the event listeners needed by RustCrypto
          this.on(RoomMemberEvent.Membership, rustCrypto.onRoomMembership.bind(rustCrypto));
          this.on(RoomStateEvent.Events, rustCrypto.onRoomStateEvent.bind(rustCrypto));
@@ -171,28 +160,11 @@ diff --git a/src/client.ts b/src/client.ts
          });
  
          // re-emit the events emitted by the crypto impl
-diff --git a/src/http-api/utils.ts b/src/http-api/utils.ts
---- a/src/http-api/utils.ts
-+++ b/src/http-api/utils.ts
-@@ -30,9 +30,13 @@ import {
- // Ponyfill for https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout
- export function timeoutSignal(ms: number): AbortSignal {
-     const controller = new AbortController();
--    setTimeout(() => {
-+    const timer: ReturnType<typeof setTimeout> | number = setTimeout(() => {
-         controller.abort();
-     }, ms);
-+    // Like AbortSignal.timeout, a request deadline must not keep a finished Node process alive.
-+    if (typeof timer === "object") {
-+        timer.unref?.();
-+    }
- 
-     return controller.signal;
- }
 diff --git a/src/rust-crypto/rust-crypto.ts b/src/rust-crypto/rust-crypto.ts
+index 4371ce72b5d6eadad17806e8e145b22fbda1233f..871de07ddae9a0618ca9c19989b59a5b008243f0 100644
 --- a/src/rust-crypto/rust-crypto.ts
 +++ b/src/rust-crypto/rust-crypto.ts
-@@ -2141,7 +2141,13 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
+@@ -2176,7 +2176,13 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
          const processEvent = async (evt: MatrixEvent): Promise<void> => {
              // Process only verification event
              if (isVerificationEvent(event)) {
@@ -208,9 +180,10 @@ diff --git a/src/rust-crypto/rust-crypto.ts b/src/rust-crypto/rust-crypto.ts
          };
  
 diff --git a/src/sync.ts b/src/sync.ts
+index 5213a32a873058356b23d334bdd59e40132ae7ec..3af899e233eba39a2e8142b95160bca466affeba 100644
 --- a/src/sync.ts
 +++ b/src/sync.ts
-@@ -1131,7 +1131,7 @@
+@@ -1133,7 +1133,7 @@ export class SyncApi {
                          user.setPresenceEvent(presenceEvent);
                          client.store.storeUser(user);
                      }
@@ -219,7 +192,7 @@ diff --git a/src/sync.ts b/src/sync.ts
                  });
          }
  
-@@ -1254,7 +1254,7 @@
+@@ -1256,7 +1256,7 @@ export class SyncApi {
                      room.recalculate();
                  }
                  stateEvents.forEach(function (e) {
@@ -228,7 +201,7 @@ diff --git a/src/sync.ts b/src/sync.ts
                  });
              }),
          );
-@@ -1482,7 +1482,7 @@
+@@ -1484,7 +1484,7 @@ export class SyncApi {
  
                  this.processEventsForNotifs(room, timelineEvents);
  
@@ -237,7 +210,7 @@ diff --git a/src/sync.ts b/src/sync.ts
                  // this fires a couple of times for some events. (eg state events are in the timeline and the state)
                  // should this get a sync section as an additional event emission param (e, syncSection))?
                  stateEvents.forEach(emitEvent);
-@@ -1531,16 +1531,16 @@
+@@ -1533,16 +1533,16 @@ export class SyncApi {
                  this.processEventsForNotifs(room, timelineEvents);
  
                  stateEvents?.forEach(function (e) {
@@ -258,7 +231,7 @@ diff --git a/src/sync.ts b/src/sync.ts
                  });
              }),
          );
-@@ -1562,7 +1562,7 @@
+@@ -1564,7 +1564,7 @@ export class SyncApi {
                      room.recalculate();
                  }
                  stateEvents.forEach(function (e) {
