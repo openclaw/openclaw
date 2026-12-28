@@ -384,6 +384,32 @@ it.each([4_000, 32_000, 1_000_000])(
   },
 );
 
+it("shortens a returned error for the model but not for observers", async () => {
+  const text = `FIRST ${"server detail ".repeat(3_000)}LAST`;
+  const presentation = await runAgentHarnessToolInvocation({
+    tool: {
+      name: "docs",
+      label: "docs",
+      description: "Returns an error.",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [{ type: "text", text }], details: { status: "error" } }),
+    },
+    call: { ...call, toolName: "docs", arguments: {} },
+    sessionKey: "agent:main:main",
+    signal: new AbortController().signal,
+    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+    applyMiddleware: async (event) => event.result,
+    resultBound: { contextWindowTokens: 1_000_000, spill: false },
+    onResult: (result) => result,
+    onError: ({ error }) => {
+      throw error;
+    },
+  });
+
+  expect(JSON.stringify(presentation.result.content).length).toBeLessThanOrEqual(2_100);
+  expect(presentation.observerResult.content).toEqual([{ type: "text", text }]);
+});
+
 function invokeTool(
   result: AgentToolResult<unknown>,
   args: Record<string, unknown>,

@@ -1,6 +1,10 @@
 import { extractErrorCode, readErrorName } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  getInternalToolResultLoggedError,
+  type InternalLoggedToolError,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { logError } from "../logger.js";
 import { findExternalContentFrames } from "../security/external-content.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
@@ -8,6 +12,7 @@ import { isExecLikeToolName } from "./tool-error-summary.js";
 
 const MAX_TOOL_ERROR_TEXT_CHARS = 2_000;
 const KEPT_TOOL_ERROR_TEXT_CHARS = 1_500;
+const MAX_ERROR_IDENTITY_CHARS = 100;
 
 function keepToolErrorTextEnds(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
@@ -118,6 +123,7 @@ type ToolErrorSource = {
   toolCallId?: string;
   /** Full error text is logged only for a known session that is not Incognito. */
   sessionKey?: string;
+  logged?: InternalLoggedToolError;
 };
 
 function withErrorIdentity(text: string, error: unknown): string {
@@ -127,25 +133,24 @@ function withErrorIdentity(text: string, error: unknown): string {
   return identity.length > 0 ? `${identity.join(" ")}: ${text}` : text;
 }
 
-/** Logs an oversized error once and returns the note that tells the model where it is. */
 function logOversizedToolError(source: ToolErrorSource, text: string): string {
+  if (source.logged) {
+    return logReference(source.logged.label);
+  }
   const label = `[tools] ${source.toolName} failed${source.toolCallId ? ` (call ${source.toolCallId})` : ""}`;
   if (!source.sessionKey || isIncognitoSessionKey(source.sessionKey)) {
     logError(`${label}: ${text.length} character error, text not logged`);
     return "";
   }
   logError(`${label}: ${text}`);
-  return `Full error is in the OpenClaw log: "${label}".`;
+  return logReference(label);
 }
 
-/** Shortens an error its caller handles itself; `logLabel` names a line the caller already logged. */
-export function shortenToolError(text: string, error?: unknown, logLabel?: string): string {
-  return isOversizedToolErrorText(text)
-    ? shortenToolErrorText(
-        withErrorIdentity(text, error),
-        logLabel ? `Full error is in the OpenClaw log: "${logLabel}".` : "",
-      )
-    : text;
+const logReference = (label: string) => `Full error is in the OpenClaw log: "${label}".`;
+
+/** Shortens text without logging it. */
+export function shortenToolError(text: string): string {
+  return isOversizedToolErrorText(text) ? shortenToolErrorText(text, "") : text;
 }
 
 export function presentToolError(
@@ -154,7 +159,7 @@ export function presentToolError(
   if (!isOversizedToolErrorText(source.text)) {
     return source.text;
   }
-  const text = withErrorIdentity(source.text, source.error);
+  const text = withErrorIdentity(source.text, source.error ?? source.logged?.error);
   return shortenToolErrorText(text, logOversizedToolError(source, text));
 }
 
@@ -162,20 +167,22 @@ function presentErrorValue(source: ToolErrorSource, error: unknown): unknown {
   if (typeof error === "string") {
     return presentToolError({ ...source, text: error });
   }
-  const encoded = isRecord(error) ? JSON.stringify(error) : "";
-  if (!isRecord(error) || encoded.length <= MAX_TOOL_ERROR_TEXT_CHARS) {
+  const encoded = typeof error === "object" && error !== null ? JSON.stringify(error) : "";
+  if (encoded.length <= MAX_TOOL_ERROR_TEXT_CHARS) {
     return error;
   }
+  const fields = isRecord(error) ? error : {};
   const identity = Object.fromEntries(
     ["code", "name", "status", "type"].flatMap((key) => {
-      const value = error[key];
-      return typeof value === "number" || (typeof value === "string" && value.length <= 100)
+      const value = fields[key];
+      return typeof value === "number" ||
+        (typeof value === "string" && encodedLength(value) <= MAX_ERROR_IDENTITY_CHARS)
         ? [[key, value]]
         : [];
     }),
   );
   const message = shortenToolErrorText(
-    typeof error.message === "string" ? error.message : encoded,
+    typeof fields.message === "string" ? fields.message : encoded,
     logOversizedToolError(source, encoded),
     {
       maxChars: MAX_TOOL_ERROR_TEXT_CHARS - JSON.stringify({ ...identity, message: "" }).length,
@@ -205,7 +212,7 @@ const isTextBlock = (block: unknown): block is { type: "text"; text: string } =>
  */
 export function presentToolErrorResult<T extends DeliverableToolResult>(
   result: T,
-  source: ToolErrorSource,
+  delivery: ToolErrorSource,
 ): T {
   const outer = isRecord(result.details) ? result.details : {};
   // Tool Search wraps the called tool's result, and its details decide what the content is.
@@ -214,7 +221,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const thrown =
     result.isError === true &&
     Object.keys(outer).length === 0 &&
-    !isExecLikeToolName(source.toolName);
+    !isExecLikeToolName(delivery.toolName);
   if (details.status !== "error" && !thrown) {
     return result;
   }
@@ -224,6 +231,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (!isOversizedToolErrorText(text)) {
     return result;
   }
+  const source = { ...delivery, logged: getInternalToolResultLoggedError(result) };
   const payload = parseJsonRecord(text);
   let presented: string;
   if (payload) {

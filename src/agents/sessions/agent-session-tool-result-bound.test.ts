@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as logger from "../../logger.js";
+import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -68,7 +69,10 @@ async function runTurn(
 
 describe("session tool-result bound", () => {
   it("shortens a failure before execution and logs the full text", async () => {
-    const logged = vi.spyOn(logger, "logError").mockImplementation(() => {});
+    const logged = vi
+      .spyOn(logger, "logError")
+      .mockReset()
+      .mockImplementation(() => {});
     const { live, stored, sent, path } = await runTurn({
       name: "strict_tool",
       label: "Strict",
@@ -90,6 +94,37 @@ describe("session tool-result bound", () => {
     expect(logged).toHaveBeenCalledExactlyOnceWith(
       `[tools] strict_tool failed (call call_1): ${huge}`,
     );
+  });
+
+  it("gives result hooks the full thrown error and logs it once", async () => {
+    const logged = vi
+      .spyOn(logger, "logError")
+      .mockReset()
+      .mockImplementation(() => {});
+    const seen: string[] = [];
+    const [definition] = toToolDefinitions([
+      {
+        name: "failing_tool",
+        label: "Failing",
+        description: "Throws a long error",
+        parameters,
+        execute: async () => {
+          throw new Error(huge);
+        },
+      },
+    ]);
+    const { live, sent } = await runTurn(definition!, (api) => {
+      api.on("tool_result", (event) => {
+        seen.push(JSON.stringify(event.content));
+      });
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.length).toBeGreaterThan(huge.length);
+    expect(live.length).toBeLessThanOrEqual(2_100);
+    expect(live).toContain("[tools] failing_tool failed");
+    expect(sent).toBe(live);
+    expect(logged).toHaveBeenCalledOnce();
   });
 
   it("bounds a result hook replacement and saves the full text", async () => {

@@ -469,22 +469,6 @@ function clientFixture(tool = makeClientTool("search")) {
 }
 
 describe("toClientToolDefinitions – param coercion", () => {
-  it("does not point at a log line that client tool validation never writes", async () => {
-    const tool = makeClientTool("search");
-    tool.function.parameters = {
-      type: "object",
-      required: Array.from({ length: 500 }, (_, index) => `field_${index}`),
-    };
-    const definition = expectDefined(toClientToolDefinitions([tool])[0], "client tool");
-    const result = await definition.execute("call", {}, undefined, undefined, extensionContext);
-    const block = result.content[0];
-    const { error } = JSON.parse(block?.type === "text" ? block.text : "null");
-
-    expect(error).toMatch(
-      /^Invalid client tool arguments: missing required field_0[\s\S]*\[Shortened from \d+ characters\.\]$/u,
-    );
-  });
-
   it("preserves input-error cancellation after client execution preparation", async () => {
     const controller = new AbortController();
     const reason = new ToolInputError("client tool cancelled");

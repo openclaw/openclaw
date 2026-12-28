@@ -184,6 +184,7 @@ type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
 const toolResultContentSourceByValue = new WeakMap<object, ObservedToolResultContentSource>();
+const toolResultLoggedErrorByValue = new WeakMap<object, InternalLoggedToolError>();
 
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
@@ -299,10 +300,28 @@ export function getInternalToolResultContentSource(
     : undefined;
 }
 
+export type InternalLoggedToolError = { label: string; error: unknown };
+
+/** Marks a failed result whose full error is already in the log under `label`. */
+export function attachInternalToolResultLoggedError<T extends object>(
+  value: T,
+  logged: InternalLoggedToolError,
+): T {
+  toolResultLoggedErrorByValue.set(value, logged);
+  return value;
+}
+
+export function getInternalToolResultLoggedError(
+  value: object,
+): InternalLoggedToolError | undefined {
+  return toolResultLoggedErrorByValue.get(value);
+}
+
 export function copyInternalToolResultState<T extends object>(source: object, target: T): T {
   copyInternalSlot(toolResultAcknowledgementByValue, source, target);
   copyInternalSlot(toolResultProvenanceByValue, source, target);
   copyInternalSlot(toolResultContentSourceByValue, source, target);
+  copyInternalSlot(toolResultLoggedErrorByValue, source, target);
   return target;
 }
 

@@ -182,13 +182,20 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
-it("shortens the error of a background job", async () => {
+it.each(["returned", "thrown"])("shortens the %s error of a background job", async (end) => {
   await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
     const sessionKey = "agent:main:mcp-job";
+    const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
     const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
     await followMcpTask(
       { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
-      { cancel: vi.fn(), settle: () => result.promise },
+      {
+        cancel: vi.fn(),
+        settle: (options) => {
+          options?.onStatus?.(long);
+          return result.promise;
+        },
+      },
       {
         serverName: "research",
         toolName: "report",
@@ -198,13 +205,14 @@ it("shortens the error of a background job", async () => {
       },
     );
     const job = expectDefined(listRunningSessions()[0], "background job");
-    result.resolve({
-      isError: true,
-      content: [{ type: "text", text: `FIRST ${"detail ".repeat(8_000)}LAST` }],
-    });
+    if (end === "thrown") {
+      result.reject(new Error(long));
+    } else {
+      result.resolve({ isError: true, content: [{ type: "text", text: long }] });
+    }
     await waitForExecSession(job);
 
-    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(2_100);
+    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(4_100);
     expect(getFinishedSession(job.id)?.aggregated).toMatch(/FIRST[\s\S]*LAST\n\[Shortened/u);
   });
 });

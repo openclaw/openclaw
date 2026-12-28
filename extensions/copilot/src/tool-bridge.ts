@@ -503,19 +503,22 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
-    const result = await boundAgentHarnessToolResult(
-      presentAgentHarnessToolErrorResult(rawResult, {
-        toolName: sourceTool.name,
-        toolCallId: invocation.toolCallId,
-        sessionKey: input.attemptParams.sessionKey,
-      }),
-      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
-      resolveCopilotSpill(input),
-    );
+    const bound = (candidate: typeof rawResult) =>
+      boundAgentHarnessToolResult(
+        candidate,
+        input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+        resolveCopilotSpill(input),
+      );
+    const result = await bound(rawResult);
+    const modelResult = presentAgentHarnessToolErrorResult(rawResult, {
+      toolName: sourceTool.name,
+      toolCallId: invocation.toolCallId,
+      sessionKey: input.attemptParams.sessionKey,
+    });
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
     const sdkResult = sdk.convertMcpCallToolResult({
-      content: result.content,
+      content: (modelResult === rawResult ? result : await bound(modelResult)).content,
       isError: resultIsError,
     });
     const resultError = resultIsError ? extractToolErrorMessage(sanitizedResult) : undefined;

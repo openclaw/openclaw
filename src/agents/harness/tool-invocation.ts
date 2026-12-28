@@ -141,14 +141,18 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       isError: execution.rawIsError,
       result: rawResult,
     });
-    const result = await boundToolResult(
-      presentToolErrorResult(middlewareResult, errorSource),
-      params.resultBound?.contextWindowTokens,
-      params.resultBound?.spill,
-      params.resultBound?.reservedChars?.(middlewareResult.content),
-    );
+    const bound = (candidate: AgentToolResult<unknown>) =>
+      boundToolResult(
+        candidate,
+        params.resultBound?.contextWindowTokens,
+        params.resultBound?.spill,
+        params.resultBound?.reservedChars?.(candidate.content),
+      );
+    const observed = await bound(middlewareResult);
+    const modelResult = presentToolErrorResult(middlewareResult, errorSource);
+    const result = modelResult === middlewareResult ? observed : await bound(modelResult);
     const presentation = resolveAgentHarnessToolResultPresentation({
-      result,
+      result: observed,
       executionIsError: execution.rawIsError,
       executionFailureKind: execution.rawFailureKind,
     });

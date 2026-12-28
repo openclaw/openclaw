@@ -72,7 +72,7 @@ describe("shortened error text", () => {
 describe("presentToolErrorResult", () => {
   it("keeps a structured error within the limit with its code and full details", () => {
     const error = {
-      code: "\\".repeat(100),
+      code: "E_UPSTREAM",
       name: "\\".repeat(100),
       status: 502,
       type: "\\".repeat(100),
@@ -84,6 +84,7 @@ describe("presentToolErrorResult", () => {
     const shown = JSON.parse(textOf(result));
 
     expect(textOf(raw)).toBe(JSON.stringify(payload));
+    expect(shown.error).not.toHaveProperty("name");
     expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
     expect(shown.error).toMatchObject({ code: error.code, status: 502 });
     expect(shown.error.message).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
@@ -103,6 +104,18 @@ describe("presentToolErrorResult", () => {
       code: "E_NESTED",
       message: `search is down\n[Shortened from ${JSON.stringify(error).length} characters. Full error is in the OpenClaw log: "[tools] read failed (call call-7)".]`,
     });
+  });
+
+  it("shortens a list of errors", () => {
+    const error = Array.from({ length: 500 }, (_, index) => ({ path: `field_${index}` }));
+    const shown = JSON.parse(
+      textOf(presentToolErrorResult(jsonResult({ status: "error", error }), source)),
+    );
+
+    expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
+    expect(shown.error.message).toMatch(
+      /^\[\{"path":"field_0"\}[\s\S]*field_499"\}\]\n\[Shortened/u,
+    );
   });
 
   it("shortens the error of a tool called through Tool Search", () => {

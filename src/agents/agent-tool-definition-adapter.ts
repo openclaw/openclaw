@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  attachInternalToolResultLoggedError,
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
@@ -43,13 +44,12 @@ import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isExecLikeToolName } from "./tool-error-summary.js";
-import { shortenToolError } from "./tool-error-text.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
-import { jsonResult, payloadTextResult, textResult } from "./tools/tool-results.js";
+import { jsonResult, payloadTextResult } from "./tools/tool-results.js";
 
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
@@ -74,26 +74,20 @@ function buildToolExecutionErrorResult(params: {
   toolName: string;
   message: string;
   cause?: unknown;
-  logLabel?: string;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
   const execDenied =
     isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
-  const error = readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message;
-  const payload = {
+  return jsonResult({
     status: "error",
     tool: params.toolName,
-    error,
+    error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
     ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(execDenied && isRecord(params.cause) && params.cause.timedOut === true
       ? { timedOut: true }
       : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
-  };
-  const shown = shortenToolError(error, params.cause, params.logLabel);
-  return shown === error
-    ? jsonResult(payload)
-    : textResult(JSON.stringify({ ...payload, error: shown }), payload);
+  });
 }
 
 async function executeAdaptedToolOperation(params: {
@@ -129,8 +123,8 @@ async function executeAdaptedToolOperation(params: {
       toolName: params.normalizedToolName,
       message: described.message,
       cause: err,
-      logLabel,
     });
+    attachInternalToolResultLoggedError(result, { label: logLabel, error: err });
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
       : result;
