@@ -81,8 +81,10 @@ export function findNestedMarkdownSplitSpans(source: string): NestedMarkdownSpli
   const codeBlocks: SourceSpan[] = [];
   const listItems: SourceSpan[] = [];
   const nestedFences: MarkdownSplitFence[] = [];
+  let tableCellsMayCutLinks = false;
   const pending: MarkdownNode[] = [tree];
   for (let node = pending.pop(); node; node = pending.pop()) {
+    tableCellsMayCutLinks ||= node.type === "table";
     if (isMarkdownLinkNode(node)) {
       links.push([node.position?.start.offset ?? 0, node.position?.end.offset ?? 0]);
       continue;
@@ -108,7 +110,9 @@ export function findNestedMarkdownSplitSpans(source: string): NestedMarkdownSpli
 
   const containerLines = [...lines.values()].filter((line) => line.containers.length > 0);
   return {
-    links: links.toSorted((left, right) => left[0] - right[0]),
+    links: tableCellsMayCutLinks
+      ? findMarkdownLinkSourceSpans(markdown)
+      : links.toSorted((left, right) => left[0] - right[0]),
     codeBlocks,
     fences: scanFencesAround(
       markdown,

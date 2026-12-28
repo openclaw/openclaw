@@ -39,6 +39,25 @@ describe("findMarkdownSplitSpans", () => {
     ).toEqual(["    ```sh\n    go\n    ```"]);
   });
 
+  it("keeps a link with a pipe in its label whole in a table-like row", () => {
+    const link = "[install | guide](https://example.com)";
+    const text = `| A | B |\n|---|---|\n| x ${link} | y |\n\n- Run:\n    \`\`\`sh\n    go\n    \`\`\``;
+
+    expect(
+      findMarkdownSplitSpans(text).links.map(([start, end]) => text.slice(start, end)),
+    ).toEqual([link]);
+  });
+
+  it("reads indented code right after a table as one block", () => {
+    const text = "| A | B |\n|---|---|\n    one\n\n    two\n\n- Run:\n    ```sh\n    go\n    ```";
+
+    expect(
+      findNestedMarkdownSplitSpans(text)?.codeBlocks.map(({ start, end }) =>
+        text.slice(start, end),
+      ),
+    ).toContain("    one\n\n    two");
+  });
+
   it.each([
     "- [ ] Check release notes and test results.\n",
     "- [ ] Run ```npm test``` first.\n- ```npm test``` takes a minute.\n",

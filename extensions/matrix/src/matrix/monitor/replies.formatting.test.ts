@@ -88,6 +88,18 @@ it("uses the same native output for automatic and direct sends with disabled tab
   expect(contents()[0]?.formatted_body).toContain("| Name | Status |");
 });
 
+it("keeps a link label with a pipe clickable before a list fence with disabled table parsing", async () => {
+  const cfg: CoreConfig = { channels: { matrix: { markdown: { tables: "off" } } } };
+  const row = `| ${"x".repeat(3_980)} [install | guide](https://example.com) | Ready |`;
+  const text = `| Name | Status |\n|---|---|\n${row}\n\n- Run:\n    \`\`\`sh\n    go\n    \`\`\``;
+  const { contents } = await compareDirect(text, { cfg });
+  const html = contents()
+    .map((content) => content.formatted_body)
+    .join("\n");
+  expect(html).toContain('<a href="https://example.com">install | guide</a>');
+  expect(html).toContain('<pre><code class="language-sh">go');
+});
+
 it("keeps a native table within a long automatic reply while preserving code examples", async () => {
   const text = `${"Paragraph content. ".repeat(250)}\n\n${table}\n\n\`\`\`md\n${table}\n\`\`\`\n\n    indented code`;
   const automatic = createClient();
