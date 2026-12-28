@@ -433,7 +433,6 @@ export function createQwenThinkingWrapper(
       undefined,
       extraParams,
     );
-    let defaultedOff = false;
     return streamWithPayloadPatch(
       underlying,
       model,
@@ -441,17 +440,6 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore) => {
-        if (
-          selection.format === "qwen-chat-template" &&
-          (payload.reasoning_effort === null || defaultedOff)
-        ) {
-          const template = asPayloadRecord(payload.chat_template_kwargs);
-          if (template?.enable_thinking === false && template.reasoning_effort != null) {
-            const disabled = { ...template };
-            delete disabled.reasoning_effort;
-            payload.chat_template_kwargs = disabled;
-          }
-        }
         omitBudgetedClear(payload);
         const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
@@ -480,16 +468,6 @@ export function createQwenThinkingWrapper(
           }
           delete payload.reasoningEffort;
           retainOpenAICompatibleReasoningOptions(payload);
-        },
-        onConfiguredClear(payload) {
-          if (selection.format !== "qwen-chat-template" || payload.enable_thinking !== undefined) {
-            return;
-          }
-          const template = asPayloadRecord(payload.chat_template_kwargs);
-          if (template && template.enable_thinking === undefined) {
-            setQwenChatTemplateThinking(payload, selection.enabled);
-            defaultedOff = !selection.enabled;
-          }
         },
       },
     );

@@ -456,9 +456,9 @@ it.each(["off", "high"] as const)(
 it.each([
   ["off", clearEffort, false],
   ["high", clearEffort, true],
-  ["off", templateWithClear, false],
-  ["high", templateWithClear, true],
-  ["off", partialWithEffort, false],
+  ["off", templateWithClear, undefined],
+  ["high", templateWithClear, undefined],
+  ["off", partialWithEffort, undefined],
   ["off", disabledWithEffort, false],
   ["high", disabledWithEffort, false],
   ["high", { ...templateOff, ...clearEffort }, false],
@@ -469,10 +469,12 @@ it.each([
     if (body === disabledWithEffort || body === partialWithEffort) {
       const payload = await completion.send(stream);
       expect(payload).toHaveProperty("reasoning_effort", null);
-      expect(payload).toHaveProperty("chat_template_kwargs", {
-        enable_thinking: false,
-        ...(body === partialWithEffort && { preserve_thinking: true }),
-      });
+      expect(payload).toHaveProperty(
+        "chat_template_kwargs",
+        body === partialWithEffort
+          ? partialWithEffort.chat_template_kwargs
+          : disabledWithEffort.chat_template_kwargs,
+      );
       assert(payload && typeof payload === "object");
       expect(await completion.sendCopies(stream)).toEqual({
         ...payload,
@@ -485,8 +487,10 @@ it.each([
           return input;
         });
         expect(withoutRoot).not.toHaveProperty("reasoning_effort");
-        expect(withoutRoot).toHaveProperty("chat_template_kwargs.enable_thinking", false);
-        expect(withoutRoot).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+        expect(withoutRoot).toHaveProperty(
+          "chat_template_kwargs",
+          partialWithEffort.chat_template_kwargs,
+        );
       }
       const enabled = await completion.send(stream, (input) => {
         assert(input && typeof input === "object" && "chat_template_kwargs" in input);
@@ -504,7 +508,11 @@ it.each([
       assert(input && typeof input === "object" && "chat_template_kwargs" in input);
       const template = input.chat_template_kwargs;
       assert(template && typeof template === "object");
-      expect(template).toHaveProperty("enable_thinking", expected);
+      if (expected === undefined) {
+        expect(template).not.toHaveProperty("enable_thinking");
+      } else {
+        expect(template).toHaveProperty("enable_thinking", expected);
+      }
       Reflect.deleteProperty(template, "enable_thinking");
       return input;
     });
@@ -522,10 +530,12 @@ it.each([
       expect(await completion.send(stream)).toHaveProperty("chat_template_kwargs.language", "en");
     }
     expect(extraParams.extra_body).toEqual(body);
-    expect(await completion.send(stream)).toHaveProperty(
-      "chat_template_kwargs.enable_thinking",
-      expected,
-    );
+    const direct = await completion.send(stream);
+    if ("chat_template_kwargs" in body) {
+      expect(direct).toHaveProperty("chat_template_kwargs", body.chat_template_kwargs);
+    } else {
+      expect(direct).toHaveProperty("chat_template_kwargs.enable_thinking", expected);
+    }
   },
 );
 
@@ -779,15 +789,7 @@ it.each([
     templateOff,
     null,
   ],
-  [
-    "qwen",
-    "qwen4-max",
-    "high",
-    binaryTemplate,
-    templateWithClear,
-    selectedLanguageTemplate(true),
-    null,
-  ],
+  ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
   [
     "qwen",
     "qwen4-max",
@@ -815,22 +817,14 @@ it.each([
     { chat_template_kwargs: { enable_thinking: true, preserve_thinking: false } },
     null,
   ],
-  [
-    "qwen",
-    "qwen4-max",
-    "off",
-    binaryTemplate,
-    templateWithClear,
-    selectedLanguageTemplate(false),
-    null,
-  ],
+  ["qwen", "qwen4-max", "off", binaryTemplate, templateWithClear, templateWithClear, null],
   [
     "qwen",
     "qwen3.8-flash",
     "off",
     binaryTemplate,
     { ...templateWithClear, ...budget },
-    { ...budget, chat_template_kwargs: selectedLanguageTemplate(false).chat_template_kwargs },
+    { ...budget, chat_template_kwargs: templateWithClear.chat_template_kwargs },
     undefined,
   ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
@@ -992,14 +986,12 @@ it.each([
         "chat_template_kwargs" in expected
       ) {
         assert(body && typeof body === "object");
-        if ("enable_thinking" in expected) {
-          expect(body).toHaveProperty("chat_template_kwargs", expected.chat_template_kwargs);
-        }
+        expect(body).toHaveProperty("chat_template_kwargs", expected.chat_template_kwargs);
         const normalized = {
           ...body,
           chat_template_kwargs: {
             preserve_thinking: true,
-            ...("enable_thinking" in expected && { enable_thinking: reasoning === "high" }),
+            enable_thinking: reasoning === "high",
             ...expected.chat_template_kwargs,
           },
         };
@@ -1114,6 +1106,7 @@ it.each([
     binaryTemplate,
     templateWithClear,
     undefined,
+    undefined,
     selectedLanguageTemplate(true),
   ],
   [
@@ -1123,6 +1116,7 @@ it.each([
     "extra_body",
     binaryTemplate,
     templateWithClear,
+    undefined,
     undefined,
     selectedLanguageTemplate(false),
   ],
@@ -1229,6 +1223,12 @@ it.each([
     const completion = captureCompletion(model, reasoning);
     const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
+    if (compat === binaryTemplate && body === templateWithClear) {
+      expect(payload).toHaveProperty(
+        "chat_template_kwargs",
+        templateWithClear.chat_template_kwargs,
+      );
+    }
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
       assert(payload && typeof payload === "object");
       expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });

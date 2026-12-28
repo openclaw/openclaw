@@ -149,8 +149,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    // A configured clear may require provider defaults before the hook runs.
-    // Keep its template local to this request, including on a replacement.
+    // Both passes of the configured merge must see edits to this request's
+    // template without sharing those edits with the next request.
     const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
     const template = asOptionalRecord(clearBody?.chat_template_kwargs);
     if (clearBody && template && isPlainData(template)) {
@@ -192,9 +192,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       options,
       applyConfig,
       undefined,
-      clearBody
-        ? { [observePayloadCopies]: { body: clearBody, track: trackEffortCopies } }
-        : undefined,
+      clearBody ? { [observePayloadCopies]: trackEffortCopies } : undefined,
     );
   };
   const format = asOptionalRecord(
