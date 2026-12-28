@@ -34,6 +34,8 @@ type WorkflowStep = Omit<BaseStep, "env"> & { env?: NodeJS.ProcessEnv };
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scannerPath = "scripts/detect-private-keys.mts";
+const installerPath = "scripts/ci-install-security-scanners.sh";
+const installerSource = readFileSync(installerPath, "utf8");
 const localGitEnvironment = {
   GIT_ALLOW_PROTOCOL: "file",
   GIT_CONFIG_COUNT: "0",
@@ -108,6 +110,7 @@ function createFixture() {
     ".github/zizmor.yml": "rules:\n  candidate-poison: {}\n",
     ".pre-commit-config.yaml": "repos:\n  - repo: https://example.invalid/poison.git\n",
     [scannerPath]: neuteredScanner,
+    [installerPath]: 'echo "candidate installer ran" >&2\nexit 97\n',
     "leaked.pem": "-----BEGIN RSA PRIVATE KEY-----\nfixture only\n",
   });
   commit("candidate policy");
@@ -115,6 +118,7 @@ function createFixture() {
   write({
     ".ci-harness/.github/zizmor.yml": "rules:\n  trusted-harness: {}\n",
     [`.ci-harness/${scannerPath}`]: realScanner,
+    [`.ci-harness/${installerPath}`]: installerSource,
   });
 
   writeExecutable(join(bin, "git"), [
@@ -223,6 +227,7 @@ it.each(["same revision", "different revision", "manual target", "missing HEAD",
       ".github/zizmor.yml": "rules:\n  workflow-owned: {}\n",
       [scannerPath]: fixture.realScanner,
       "scripts/ci-production-audit.mjs": "// trusted audit\n",
+      [installerPath]: installerSource,
       "scripts/ci-collect-checks.sh": "#!/bin/sh\nexit 0\n",
       "scripts/stage-openclaw-bun.sh": "#!/bin/sh\nexit 0\n",
       "scripts/lib/openclaw-bun.json": '{"tag":"synthetic-pin"}\n',
@@ -286,6 +291,11 @@ it.each(["same revision", "different revision", "manual target", "missing HEAD",
       expect(
         statSync(join(fixture.repo, ".ci-harness/scripts/ci-collect-checks.sh")).mode & 0o111,
       ).toBe(0o111);
+      const install = fixture.run("Install security scanners", { RUNNER_ARCH: "unsupported" });
+      expect(install.status, install.stderr).toBe(1);
+      expect(install.stderr).toContain(
+        "Unsupported security-fast runner architecture: unsupported",
+      );
     }
   },
 );
@@ -355,6 +365,40 @@ it.each(["pull_request", "push", "schedule", "workflow_dispatch"] as const)(
         `${eventName}: ${dispatchId}`,
       ).toBe(eventName === "workflow_dispatch" && release);
     }
+  },
+);
+
+it.each(["pull_request", "workflow_dispatch"])(
+  "runs the workflow-owned installer before candidate protocol code on %s",
+  (eventName) => {
+    const fixture = createFixture();
+    const protocol = `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(`.ci-harness/${installerPath}`)}, "echo replaced\\nexit 97\\n");
+console.log("candidate protocol coverage");\n`;
+    fixture.write({
+      "scripts/check-protocol-event-coverage.mjs": protocol,
+      "scripts/check-protocol-event-coverage.mts": protocol,
+    });
+    const installName = "Install security scanners";
+    const protocolName = "Check mobile protocol event coverage";
+    expect(securityStepIndex(installName)).toBeLessThan(
+      securityStepIndex("Setup protocol coverage compatibility dependencies"),
+    );
+    const results = securitySteps
+      .filter((step) => step.name === installName || step.name === protocolName)
+      .map((step) =>
+        fixture.run(step, {
+          RUNNER_ARCH: "unsupported",
+          GITHUB_EVENT_NAME: eventName,
+          OPENCLAW_CI_CHECKOUT_REVISION: eventName === "pull_request" ? "workflow" : "candidate",
+          OPENCLAW_CI_WORKFLOW_REVISION: "workflow",
+        }),
+      );
+    expect(results.map((result) => result.status)).toEqual([1, 0]);
+    expect(results[0].stderr).toContain(
+      "Unsupported security-fast runner architecture: unsupported",
+    );
+    expect(results[1].stdout).toBe("candidate protocol coverage\n");
   },
 );
 
@@ -443,9 +487,8 @@ it.each([
   ["ARM64", "aarch64-unknown-linux-gnu", "manylinux_2_24_aarch64"],
   ["unsupported", null, null],
 ] as const)("refuses unverified scanner downloads for %s", (arch, target, platform) => {
-  const root = tempDirs.make("openclaw-scanner-install-");
-  const bin = join(root, "bin");
-  mkdirSync(bin);
+  const fixture = createFixture();
+  const { runnerTemp: root, bin } = fixture;
   const downloads = join(root, "downloads");
   const checksums = join(root, "checksums");
   const publishedPath = join(root, "github-path");
@@ -459,10 +502,13 @@ it.each([
     "exit 1",
   ]);
   for (const command of ["tar", "unzip", "chmod"]) {
-    writeExecutable(join(bin, command), ["#!/bin/sh", 'echo "unverified extraction" >&2', "exit 97"]);
+    writeExecutable(join(bin, command), [
+      "#!/bin/sh",
+      'echo "unverified extraction" >&2',
+      "exit 97",
+    ]);
   }
-  const result = runStep(securityStep("Install security scanners"), root, {
-    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+  const result = fixture.run("Install security scanners", {
     RUNNER_ARCH: arch,
     RUNNER_TEMP: root,
     GITHUB_PATH: publishedPath,
@@ -470,6 +516,7 @@ it.each([
   expect(result.status, result.stderr).toBe(1);
   expect(existsSync(publishedPath)).toBe(false);
   expect(result.stderr).not.toContain("unverified extraction");
+  expect(result.stderr).not.toContain("candidate installer ran");
   if (target && platform) {
     expect(readFileSync(downloads, "utf8").split("\n").filter(Boolean)).toEqual([
       `https://github.com/j178/prek/releases/download/v0.6.2/prek-${target}.tar.gz`,
@@ -499,18 +546,25 @@ it("generates the exact local-only scanner contract from trusted policy", () => 
     ref: "${{ github.workflow_sha }}",
     "persist-credentials": false,
   });
-  expectIncludes(checkoutHarness.with?.["sparse-checkout"], [".github/zizmor.yml", scannerPath]);
+  expectIncludes(checkoutHarness.with?.["sparse-checkout"], [
+    ".github/zizmor.yml",
+    scannerPath,
+    installerPath,
+  ]);
   expect(securitySteps.some((step) => step.name === "Resolve Python runtime")).toBe(false);
-  expectIncludes(install.run, [
+  expect(install.run).toBe(`bash .ci-harness/${installerPath}`);
+  expectIncludes(installerSource, [
     "releases/download/v0.6.2/",
     "zizmor-1.31.1.data/scripts/zizmor",
     "sha256sum -c -",
   ]);
-  expect(`${install.run}\n${zizmor.run}`).not.toMatch(/\bpython[\d.]*\b|\bpip\b|\bpre-commit run\b/u);
+  expect(`${installerSource}\n${install.run}\n${zizmor.run}`).not.toMatch(
+    /\bpython[\d.]*\b|\bpip\b|\bpre-commit run\b/u,
+  );
   expect(prepare.run).not.toMatch(/origin\/|BASE_REF|PRE_COMMIT_CONFIG_PATH:-/u);
   expect(detect.run).toBe('node "$PRIVATE_KEY_SCANNER_PATH"');
   expect(securityStepIndex("Setup Node.js")).toBeLessThan(securityStepIndex(detect.name!));
-  expect(securityStepIndex(detect.name!)).toBeLessThan(securityStepIndex(install.name!));
+  expect(securityStepIndex(install.name!)).toBeLessThan(securityStepIndex(detect.name!));
   expect(zizmor.run).toContain(localGitCommand);
 
   const fixture = createFixture();
