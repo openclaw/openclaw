@@ -43,6 +43,9 @@ export function TranscriptSearch(props: TranscriptSearchProps) {
         <Icon name="search" />
         <input
           type="text"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
           placeholder={t("chat.thread.searchPlaceholder")}
           aria-label={t("chat.thread.search")}
           ref={(element) => {

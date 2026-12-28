@@ -208,6 +208,17 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
     expect(document.activeElement).toBe(composer);
   });
 
+  it("turns off text correction, whose macOS bubble takes the first Escape", async () => {
+    const pane = await mountPagePane();
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
+
+    const input = expectDefined(searchInput(pane), "search input");
+    expect(input.getAttribute("autocorrect")).toBe("off");
+    expect(input.getAttribute("autocapitalize")).toBe("off");
+    expect(input.getAttribute("spellcheck")).toBe("false");
+  });
+
   it("closes with Escape before search has loaded", async () => {
     const pane = await mountPagePane();
     const composer = getComposerTextarea(pane);
