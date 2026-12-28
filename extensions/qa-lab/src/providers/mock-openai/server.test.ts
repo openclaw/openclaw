@@ -1256,6 +1256,14 @@ describe("qa mock openai server", () => {
       expectNoTool(response);
       expect(outputText(response)).not.toBe(marker);
     }
+    const cold = { client_metadata: { session_id: "compacted-direct" } };
+    expect(await openAiReply(server, [receipt], cold)).not.toBe(marker);
+    const unrelated = { client_metadata: { session_id: "separate-task" } };
+    const otherTask = userInputs("A separate task.", write, receipt);
+    expect(await openAiReply(server, otherTask, unrelated)).not.toBe(marker);
+    expect(await openAiReply(server, [receipt], unrelated)).not.toBe(marker);
+    expect(await openAiReply(server, [write, receipt], cold)).toBe(marker);
+    expect(await openAiReply(server, [receipt], cold)).toBe(marker);
     const afterSummary = { client_metadata: { session_id: "after-summary" } };
     expectCheckpointHeadings(
       await openAiReply(server, checkpointInput(compactionPrompt), afterSummary),
@@ -1554,6 +1562,10 @@ describe("qa mock openai server", () => {
       const withItem = { ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` };
       expect(await openAiReply(server, [otherWait, withItem], options("resumed"))).toBe("");
       expect(await openAiReply(server, [withItem], options("resumed"))).toBe(marker);
+      const compacted = options("compacted");
+      expectNoTool(await respondOpenAi(server, [exec, pending], options("no-task-pending")));
+      expect(await openAiReply(server, [exec, result], compacted)).toBe(marker);
+      expect(await openAiReply(server, [result], compacted)).toBe(marker);
       expect(await openAiReply(server, [...running, wait, withItem], options("combined"))).toBe(
         marker,
       );

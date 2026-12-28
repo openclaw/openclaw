@@ -1925,11 +1925,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
       } else if (
-        compactionRequested &&
-        !toolOutputStructuredError &&
-        isCompactionRetryWrite(completion) &&
-        (canonicalWrite ||
-          (codeModeControlJson?.status === "waiting" && !hasReceiptError(codeModeControlJson)))
+        // A compacted turn can omit the kickoff. Only a verified completion
+        // can recover without it, and an unrelated authored task supersedes it.
+        (canonicalWrite && (compactionRequested || activeTask.prompt === undefined)) ||
+        (compactionRequested &&
+          !toolOutputStructuredError &&
+          isCompactionRetryWrite(completion) &&
+          codeModeControlJson?.status === "waiting" &&
+          !hasReceiptError(codeModeControlJson))
       ) {
         task.write = { ...echoedPlan, plannedToolArgs: QA_COMPACTION_RETRY_WRITE };
         task.compactionRetryActive = !canonicalWrite;
