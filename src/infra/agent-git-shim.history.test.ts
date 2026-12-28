@@ -809,7 +809,14 @@ it.skipIf(process.platform === "win32")(
         expect(show).toBeDefined();
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
-          probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
+          // Fetch helpers can also read config. Count the shim's partial-clone
+          // lookup without charging unrelated queries to the show command.
+          probes: commands.filter((argv) =>
+            argv.some(
+              (arg, index) =>
+                arg === "--get-regexp" && argv[index + 1]?.includes("partialclonefilter"),
+            ),
+          ).length,
         };
       };
       const bounded = {
