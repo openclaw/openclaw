@@ -395,21 +395,20 @@ function scopedVoice() {
   const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway: gateway };
   const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
   const listen = vi.spyOn(gateway, "subscribeEvents");
-  return { props, request, emit, change, listen, focus, update };
-}
-
-type Picker = Awaited<ReturnType<typeof mountPicker>>;
-async function reconnect(v: Picker, update?: ReturnType<typeof scopedVoice>["update"]) {
-  for (const connected of [false, true]) {
-    update?.({ phase: connected ? "connected" : "reconnecting" });
-    v.props.connected = update ? v.props.contextGateway?.snapshot.phase === "connected" : connected;
-    v.draw();
-    await expectEventually(() => v.props.connected, connected);
+  const methods = () => request.mock.calls.map(([method]) => method);
+  async function reconnect(v: Awaited<ReturnType<typeof mountPicker>>) {
+    for (const connected of [false, true]) {
+      update({ phase: connected ? "connected" : "reconnecting" });
+      v.props.connected = gateway.snapshot.phase === "connected";
+      v.draw();
+      await expectEventually(() => v.props.connected, connected);
+    }
   }
+  return { props, request, methods, emit, change, listen, focus, update, reconnect };
 }
 
 it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", async (sendState) => {
-  const { props, focus, request, change, update } = scopedVoice();
+  const { props, focus, request, methods, change, reconnect } = scopedVoice();
   const v = await mountPicker({ ...props, draft: "Ready to send" });
   const item = { id: "first", text: v.props.draft, createdAt: 1 };
   v.props.onSend = () => {
@@ -419,12 +418,12 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
     v.draw();
   };
   change("main");
-  await Promise.all([focus(), reconnect(v, update)]);
+  await Promise.all([focus(), reconnect(v)]);
   await focus();
   expect(request).not.toHaveBeenCalled();
   await v.open();
   await focus();
-  expect(request.mock.calls.map(([method]) => method)).toEqual(["talk.catalog", "talk.config"]);
+  expect(methods()).toEqual(["talk.catalog", "talk.config"]);
   await v.escape();
   change(sendState === "submitting" ? "main" : "other");
   button(v.root, t("chat.runControls.sendMessage")).click();
@@ -432,6 +431,21 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   await focus();
   expect(v.all(".chat-send-btn--talk-idle")).toHaveLength(0);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
+  const { props, focus, request } = scopedVoice();
+  const row = { id: "first", text: "Next", createdAt: 1, sendState: "waiting-idle" } as const;
+  const queue = [row, { ...row, id: "second" }];
+  const v = await mountPicker({ ...props, queue, pausedQueueIds: new Set([row.id]) });
+  await focus();
+  expect(request).not.toHaveBeenCalled();
+  v.props.pausedQueueIds = new Set([row.id, "second"]);
+  v.draw();
+  await focus();
+  await expectEventually(() => v.all(".chat-send-btn--talk-idle").length, 1);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(v.props.pausedQueueIds.size).toBe(2);
 });
 
 it.each(["settled", "pending", "unavailable"])("refreshes mixed metadata: %s", async (reply) => {
@@ -458,7 +472,6 @@ it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async 
   const { props, request, focus, emit } = scopedVoice();
   const start = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-  onTestFinished(() => clock.mockRestore());
   const v = await mountPicker(props);
   const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
   await expectEventually(state, [1, 2]);
@@ -495,8 +508,7 @@ it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", 
   await v.open();
   await expectEventually(waveform, Number(speech));
   if (speech) {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
-    onTestFinished(() => clock.mockRestore());
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
   }
   await focus();
   await v.expectOpen(true);
@@ -509,17 +521,14 @@ it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", 
 });
 
 it("lets the microphone menu replace invalidated speech discovery", async () => {
-  const { props, request, emit, focus } = scopedVoice();
+  const { props, request, methods, emit, focus } = scopedVoice();
   const speech = createDeferred<never>();
   request
     .mockImplementationOnce(catalogClient(false, true, true).request)
     .mockResolvedValueOnce({ config: { talk: { realtime: { mode: "stt-tts" } } } })
     .mockReturnValueOnce(speech.promise);
   const v = await mountPicker(props);
-  await expectEventually(
-    () => request.mock.calls.map(([method]) => method),
-    ["talk.catalog", "talk.config", "tts.status"],
-  );
+  await expectEventually(methods, ["talk.catalog", "talk.config", "tts.status"]);
   onTestFinished(() => speech.reject(new Error("Retired")));
   v.props.draft = "Notes";
   v.draw();
@@ -582,10 +591,9 @@ it("drops Talk on a connected profile change without rereading on first identifi
 });
 
 it.each(["split", "realtime"])("renews aged %s Talk only on idle return", async (mode) => {
-  const { props, request, focus } = scopedVoice();
+  const { props, request, methods, focus } = scopedVoice();
   const started = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(started);
-  onTestFinished(() => clock.mockRestore());
   const split = mode === "split" ? true : undefined;
   const ready = catalogClient(true, true, split).request;
   request.mockImplementation(ready);
@@ -610,12 +618,7 @@ it.each(["split", "realtime"])("renews aged %s Talk only on idle return", async 
   request.mockReturnValueOnce(pending.promise);
   await Promise.all([focus(), focus()]);
   await focus();
-  expect(request.mock.calls.map(([method]) => method)).toEqual([
-    "talk.catalog",
-    "talk.config",
-    "talk.catalog",
-    "talk.config",
-  ]);
+  expect(methods()).toEqual(["talk.catalog", "talk.config", "talk.catalog", "talk.config"]);
   const unavailable = split
     ? { transcription: { ready: false, source: "media-understanding", providers: [] } }
     : { realtime: { ready: false, activeProvider: "voice", providers: [] } };
@@ -632,8 +635,7 @@ it("does not offer expired Talk while checking another chat for the same agent",
   const v = await mountPicker(props);
   const waveform = () => v.all(".chat-send-btn--talk-idle").length;
   await expectEventually(waveform, 1);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
-  onTestFinished(() => clock.mockRestore());
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
   const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
   request.mockReturnValueOnce(pending.promise);
   v.props.sessionKey = "agent:main:second";
@@ -649,7 +651,7 @@ it("does not offer expired Talk while checking another chat for the same agent",
 it.each(["event", "reconnect", "media", "media-cli", "failed"])(
   "refreshes idle Talk on %s",
   async (via) => {
-    const { props, request, change, focus, listen, update } = scopedVoice();
+    const { props, request, change, focus, listen, reconnect } = scopedVoice();
     const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
     request.mockReturnValueOnce(pending.promise);
     const v = await mountPicker(props);
@@ -667,13 +669,11 @@ it.each(["event", "reconnect", "media", "media-cli", "failed"])(
     await check(1, 4);
     const split = via === "event" || via === "failed" ? undefined : true;
     if (via === "failed") {
-      v.props.queue = [
-        { id: "failed", text: "Retained message", createdAt: 1, sendState: "failed" },
-      ];
+      v.props.queue = [{ id: via, text: "Retained message", createdAt: 1, sendState: via }];
     }
     for (const ready of [false, true]) {
       request.mockImplementation(catalogClient(ready, ready, split).request);
-      await (via === "event" ? change("main") : reconnect(v, update));
+      await (via === "event" ? change("main") : reconnect(v));
       await Promise.all([focus(), focus()]);
       await check(Number(ready), ready ? 8 : 6);
     }

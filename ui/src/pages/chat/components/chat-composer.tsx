@@ -28,10 +28,6 @@ import { renderChatComposerView } from "./chat-composer-view.tsx";
 
 export { resetChatComposerState } from "./chat-composer-state.ts";
 
-function blocksIdleTalk(entry: ChatComposerProps["queue"][number]) {
-  return entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget;
-}
-
 export function ChatComposer(props: ChatComposerProps & { questions: ComposerQuestions }) {
   return (
     <Show when={props.paneId} keyed>
@@ -167,7 +163,11 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
         !(context().visibleDraft || currentProps.runActive || currentProps.startupStatus) &&
-        !currentProps.queue.some(blocksIdleTalk),
+        !currentProps.queue.some(
+          (entry) =>
+            !currentProps.pausedQueueIds?.has(entry.id) &&
+            (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget),
+        ),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
