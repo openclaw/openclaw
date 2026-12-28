@@ -933,6 +933,7 @@ src/config/shell-env-expected-keys.ts
 src/config/skill-library-tool-split-migration.ts
 src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
+src/config/ssh-machine-credentials.ts
 src/config/state-dir.ts
 src/config/talk.ts
 src/config/types.models.ts

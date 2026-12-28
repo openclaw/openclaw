@@ -1090,6 +1090,17 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed CA", expected: "/opt/installed.pem" },
     { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
     {
+      name: "stores a relative shell CA as an absolute path",
+      ca: "./package.json",
+      expected: path.resolve("package.json"),
+    },
+    {
+      name: "keeps a relative CA loaded from .env as written",
+      ca: "./package.json",
+      fromDotEnv: true,
+      expected: "./package.json",
+    },
+    {
       name: "drops the CA when the shell clears it",
       ca: "",
       expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
@@ -1110,7 +1121,7 @@ describe("runNodeDaemonInstall", () => {
       source: "file" as const,
       expected: "/opt/installed.pem",
     },
-  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+  ])("on reinstall $name", async ({ ca, ready, source, fromDotEnv, expected }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
@@ -1120,7 +1131,7 @@ describe("runNodeDaemonInstall", () => {
 
     await withEnvAsync(
       { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
-      () => runNodeDaemonInstall({ force: true }),
+      () => runNodeDaemonInstall({ force: true, shellExtraCaCerts: fromDotEnv ? undefined : ca }),
     );
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);

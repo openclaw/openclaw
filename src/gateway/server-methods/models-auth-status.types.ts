@@ -13,6 +13,7 @@ export type ModelAuthStatusProfile = Pick<
   AuthProviderHealth["profiles"][number],
   "profileId" | "type" | "status" | "reasonCode"
 > & {
+  provider?: string;
   expiry?: ModelAuthExpiry;
   refreshExpiresAt?: number;
   logoutSupported?: boolean;

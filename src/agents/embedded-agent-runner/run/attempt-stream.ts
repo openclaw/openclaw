@@ -379,6 +379,9 @@ export function installEmbeddedAttemptStreamGuards(
     model: attempt.modelId,
     api: attempt.model.api,
     transport: effectiveAgentTransport,
+    headersTimeoutMs:
+      input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings()
+        .timeoutMs,
     requestTimeoutMs:
       idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
     ...(attempt.contextWindowInfo?.tokens

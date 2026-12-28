@@ -167,7 +167,7 @@ it.each([false, true])(
           "Doctor stopped because a state migration refused",
         );
         expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
+          `Discord retired model preferences and thread bindings: these files are from before July 2026 and are no longer used: ${retiredPath}. Nothing was changed. Move them out of the state folder, then run openclaw doctor --fix again.`,
         );
         await expectFile(retiredPath, "{}");
       } else {
@@ -180,6 +180,43 @@ it.each([false, true])(
         await expectMissing(sourcePath);
       }
     }),
+);
+
+it.each([
+  ["discord", "discord/thread-bindings.json"],
+  ["device-pair", "device-pair-notify.json"],
+  ["imessage", "imessage/reply-cache.jsonl"],
+])("starts the Gateway with retired %s files while Doctor still refuses", (pluginId, file) =>
+  withOpenClawTestState({ label: "retired-start" }, async ({ stateDir, env }) => {
+    const source = path.join(stateDir, file);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "{}");
+    const receipts = async (invocationPurpose: "startup" | "doctor") =>
+      (
+        await runPluginMigrations(pluginId, {
+          invocationPurpose,
+          config: {},
+          env,
+          stateDir,
+          oauthDir: path.join(stateDir, "credentials"),
+          context: createPluginDoctorStateMigrationContext({ pluginId, env, config: {} }),
+        })
+      ).map(({ id, result }) => migrationReceipt(id, result));
+
+    const startup = await receipts("startup");
+    expect(startup).toContainEqual(
+      expect.objectContaining({
+        outcome: "warning",
+        warnings: [expect.stringContaining(source)],
+      }),
+    );
+    expect(() => throwIfDoctorStateMigrationRefused(startup)).not.toThrow();
+    const doctor = await receipts("doctor");
+    expect(() => throwIfDoctorStateMigrationRefused(doctor)).toThrow(
+      "Doctor stopped because a state migration refused",
+    );
+    await expectFile(source, "{}");
+  }),
 );
 
 it("keeps a shared source blocked when another cleanup owner does not opt in", () =>

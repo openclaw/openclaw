@@ -494,6 +494,7 @@ async function submitChat(
       const waitsForPicker = key === "redirect";
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
+      const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -511,6 +512,9 @@ async function submitChat(
         ) {
           return;
         }
+        if (opensChatWithMessage && rejectOversizedAttachments()) {
+          return;
+        }
         const recoveryScope = submittedStoredScope;
         recordHistory();
         const recoveryComposer = exportsSession
@@ -524,7 +528,7 @@ async function submitChat(
           host,
           key,
           parsed.args,
-          isRunCommand ? deliveredAttachments : undefined,
+          isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
         if (
@@ -601,7 +605,7 @@ async function submitChat(
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
-    if (host.chatLoading && connectionBound) {
+    if (host.chatLoading && connectionBound && (host.connected || !inlineEdit)) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
       }

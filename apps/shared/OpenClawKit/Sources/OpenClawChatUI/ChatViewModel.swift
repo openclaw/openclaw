@@ -391,6 +391,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var swarmEnabled = false
     @ObservationIgnored
+    var knownSwarmSupport: (agentID: String, enabled: Bool)?
+    @ObservationIgnored
     var swarmRefreshTask: Task<Void, Never>?
 
     public internal(set) var contextUsageFraction: Double?
@@ -1206,6 +1208,7 @@ extension OpenClawChatViewModel {
         }
         let sessionKey = requestedSessionKey ?? self.sessionKey
         guard !self.isTransportDetached, sessionKey == self.sessionKey else { return }
+        if requestedSessionKey == nil { self.knownSwarmSupport = nil }
         if self.swarmSessionKey != sessionKey {
             self.swarmEnabled = false
             self.resetSwarmProgress()
@@ -1283,7 +1286,7 @@ extension OpenClawChatViewModel {
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
-        Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
+        Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session, reusesAnswer: true) }
 
         let history = await self.refreshHistoryOnOpen(
             request: request,
