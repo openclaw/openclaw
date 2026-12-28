@@ -12,12 +12,12 @@ From this directory in an OpenClaw checkout:
 ./install.sh
 ```
 
-The installer builds the panel worker with the C++ compiler, `pkg-config`, and
-Qt 6 Core and D-Bus development files. Omarchy added the Arch packages
+The installer builds the panel worker with the C++ compiler, `make`, and Qt 6's
+`qmake6`, Core and D-Bus development files. Omarchy added the Arch packages
 `base-devel` and `qt6-base` to its base install in 4.5. On 4.0.x or a
-customized install, check for both packages first. The installer builds and validates the candidate
-before replacing your active plugin. It copies
-this plugin to `${XDG_CONFIG_HOME:-~/.config}/omarchy/plugins/openclaw.desktop`
+customized install, check for both packages first. The installer builds and
+validates the candidate before updating the managed files in
+`${XDG_CONFIG_HOME:-~/.config}/omarchy/plugins/openclaw.desktop`
 and enables it through Omarchy. It installs no dependencies and does not start,
 restart, or reconfigure a Gateway. Run it again to update the installed files;
 existing placement is preserved. Before replacing plugin files or enabling the
@@ -60,7 +60,7 @@ Prompts remain bound to the route shown when they were submitted.
 
 ## Connection and lifecycle
 
-`Service.qml` owns one Python worker shared across monitors. Bar instances
+`Service.qml` owns one native Qt worker shared across monitors. Bar instances
 register with that service through Omarchy’s `bar.shell.serviceFor` API. The
 worker remains alive while any instance is registered, including while yielding
 to an older desktop app. Removing the final instance closes its input so the

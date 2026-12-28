@@ -4,18 +4,21 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 scratch=$(mktemp -d)
-trap 'rm -r -- "$scratch"' EXIT
+config_home=$(mktemp -d /dev/shm/openclaw-panel-config.XXXXXXXX)
+trap 'rm -r -- "$scratch" "$config_home"' EXIT
 fixture_home="$scratch/panel user"
 commands="$scratch/commands"
-config_dir="$fixture_home/.config/omarchy"
+config_dir="$config_home/omarchy"
 plugin_dir="$config_dir/plugins/openclaw.desktop"
-mkdir -p -- "$commands" "$config_dir"
+mkdir -p -- "$commands" "$config_dir" "$fixture_home" "$scratch/registry"
+ln -s -- "$scratch/registry" "$config_dir/plugins"
 cat > "$commands/omarchy" <<'SH'
 #!/bin/sh
 case "$1 $2" in
   'plugin validate')
     test -f "$3/manifest.json" && test -f "$3/Panel.qml" || exit 3
     if test -x "$3/openclaw-panel" && test -e "$HOME/reject-candidate"; then exit 4; fi
+    if test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")" && test -e "$HOME/reject-live"; then exit 5; fi
     if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi ;;
   'plugin enable') test "$3" = openclaw.desktop && test ! -e "$HOME/reject-enable" ;;
   *) exit 6 ;;
@@ -27,49 +30,79 @@ printf '%s\n' '{"operatorPlacement":"left"}' > "$config_dir/shell.json"
 cp -- "$config_dir/shell.json" "$scratch/layout"
 
 run_install() {
-  env -i HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" \
+  env -i HOME="$fixture_home" XDG_CONFIG_HOME="$config_home" \
     OMARCHY_TEST_VALIDATOR="${OMARCHY_TEST_VALIDATOR:-}" PATH="$commands:/usr/bin:/bin" "$source_dir/install.sh"
 }
 expect_failure() {
   if run_install; then echo "Expected installer failure: $1" >&2; exit 1; fi
-  test "$(stat -c %d:%i "$plugin_dir")" = "$old_inode"
+  test "$(stat -Lc %d:%i "$plugin_dir")" = "$old_inode"
+  test "$(stat -c %d:%i "$plugin_dir")" = "$link_inode"
   cmp "$plugin_dir/Service.qml" "$scratch/old-service"
   cmp "$plugin_dir/bridge.py" "$scratch/old-worker"
+  test ! -e "$plugin_dir/openclaw-panel"
   cmp "$config_dir/shell.json" "$scratch/layout"
-  test -z "$(find "$config_dir" -maxdepth 1 -name '.openclaw-panel.*' -print -quit)"
+  test -z "$(find -H "$plugin_dir" -maxdepth 1 -name '.openclaw-panel.*' -print -quit)"
 }
 
 run_install
 test -x "$plugin_dir/openclaw-panel"
 if grep -iq python "$plugin_dir/Service.qml"; then exit 1; fi
-cp -- "$plugin_dir/openclaw-panel" "$scratch/first-worker"
+cp -- "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
+# The first install used the real compiler. Reuse that native payload while
+# exercising the publication, validation and rollback decisions below.
+cat > "$commands/make" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ ! -e $HOME/reject-build ]] || exit 2
+if [[ -e $HOME/change-during-build ]]; then
+  live="$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop"
+  printf '%s\n' updated > "$live/local-note"
+  printf '%s\n' created > "$live/new-note"
+fi
+install -m 755 -- "$HOME/first-worker" openclaw-panel
+SH
+chmod 755 "$commands/make"
 first_inode=$(stat -c %d:%i "$plugin_dir/openclaw-panel")
 run_install
 test "$(stat -c %d:%i "$plugin_dir/openclaw-panel")" = "$first_inode"
 
 printf '%s\n' 'previous service' > "$scratch/old-service"
 printf '%s\n' 'previous installed worker' > "$scratch/old-worker"
+mv -- "$plugin_dir" "$scratch/operator plugin"
+ln -s -- "$scratch/operator plugin" "$plugin_dir"
+link_inode=$(stat -c %d:%i "$plugin_dir")
 cp -- "$scratch/old-service" "$plugin_dir/Service.qml"
 cp -- "$scratch/old-worker" "$plugin_dir/bridge.py"
 printf '%s\n' retain > "$plugin_dir/local-note"
 chmod 700 "$plugin_dir"
-old_inode=$(stat -c %d:%i "$plugin_dir")
-printf '%s\n' '#!/bin/sh' 'exit 2' > "$commands/c++"
-chmod 755 "$commands/c++"
+old_inode=$(stat -Lc %d:%i "$plugin_dir")
+rm -- "$plugin_dir/openclaw-panel"
+touch "$fixture_home/reject-build"
 expect_failure compile
-rm -- "$commands/c++"
+rm -- "$fixture_home/reject-build"
 touch "$fixture_home/reject-candidate"
 expect_failure validation
 rm -- "$fixture_home/reject-candidate"
+touch "$fixture_home/reject-live"
+expect_failure live-validation
+rm -- "$fixture_home/reject-live"
 touch "$fixture_home/reject-enable"
 expect_failure enable
 rm -- "$fixture_home/reject-enable"
 
+# The operator can edit the live directory while the compiler runs. Its
+# unrelated files and open handles must refer to the same entries afterwards.
+local_inode=$(stat -c %d:%i "$plugin_dir/local-note")
+touch "$fixture_home/change-during-build"
 run_install
-cmp "$plugin_dir/openclaw-panel" "$scratch/first-worker"
+cmp "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
 test ! -e "$plugin_dir/bridge.py"
-test "$(stat -c %a "$plugin_dir")" = 700
-test "$(cat "$plugin_dir/local-note")" = retain
+test "$(stat -Lc %a "$plugin_dir")" = 700
+test "$(stat -Lc %d:%i "$plugin_dir")" = "$old_inode"
+test "$(stat -c %d:%i "$plugin_dir")" = "$link_inode"
+test "$(stat -c %d:%i "$plugin_dir/local-note")" = "$local_inode"
+test "$(cat "$plugin_dir/local-note")" = updated
+test "$(cat "$plugin_dir/new-note")" = created
 cmp "$config_dir/shell.json" "$scratch/layout"
 found=false
 for old in "$config_dir"/backups/*/plugin/bridge.py; do

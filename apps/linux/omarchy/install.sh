@@ -4,77 +4,120 @@ set -euo pipefail
 plugin_id=openclaw.desktop
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 config_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/omarchy
-plugin_dir=$config_dir/plugins/$plugin_id
+registry=$config_dir/plugins
+registered=$registry/$plugin_id
 for command in omarchy omarchy-shell; do
   command -v "$command" >/dev/null || { echo "Missing $command. Install Omarchy 4 first." >&2; exit 1; }
 done
 omarchy plugin validate "$source_dir"
-mkdir -p -- "$config_dir/plugins"
-# Concurrent installs share the directory lock without adding a marker to the
-# plugin registry. Staging lives outside the registry on the same filesystem.
-exec {lock}<"$config_dir"
-flock --exclusive "$lock"
-if [[ -L $plugin_dir || ( -e $plugin_dir && ! -d $plugin_dir ) ]]; then
-  echo "The OpenClaw plugin destination must be a regular directory." >&2
+mkdir -p -- "$registry"
+exec {registry_lock}<"$registry"
+flock --exclusive "$registry_lock"
+created=false
+if [[ ! -e $registered && ! -L $registered ]]; then
+  mkdir -- "$registered"
+  created=true
+fi
+if [[ ! -d $registered || $registered -ef $registry ]]; then
+  echo "Expected an Omarchy plugin directory at $registered." >&2
   exit 1
 fi
-stage=$(mktemp -d -- "$config_dir/.openclaw-panel.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
-candidate=$stage/plugin
-files=(manifest.json Panel.qml Service.qml CritterIcon.qml README.md)
-if [[ -d $plugin_dir ]]; then
-  # The directory's mode and ACL protect any accompanying user files. Clone
-  # those attributes along with the files, then replace only the managed entries.
-  cp -a -- "$plugin_dir" "$candidate"
-  chmod u+rwx "$candidate"
-  for file in "${files[@]}" openclaw-panel bridge.py; do
-    if [[ -e $candidate/$file || -L $candidate/$file ]]; then rm -- "$candidate/$file"; fi
-  done
-else
-  mkdir -- "$candidate"
+# Omarchy follows user plugin directory links. Keep that link and the target
+# directory intact, even when the registry or the plugin is a separate mount.
+plugin_dir=$(cd -P -- "$registered" && pwd)
+exec {plugin_lock}<"$plugin_dir"
+flock --exclusive "$plugin_lock"
+files=(openclaw-panel CritterIcon.qml Panel.qml README.md Service.qml manifest.json)
+for file in "${files[@]}" bridge.py; do
+  if [[ -L $plugin_dir/$file || ( -e $plugin_dir/$file && ! -f $plugin_dir/$file ) ]]; then
+    echo "Expected a regular managed file at $plugin_dir/$file." >&2
+    exit 1
+  fi
+done
+if [[ -e $plugin_dir/manifest.json ]]; then
+  jq -e --arg id "$plugin_id" '.id == $id' "$plugin_dir/manifest.json" >/dev/null || {
+    echo "A different or unreadable plugin manifest already occupies $registered." >&2
+    exit 1
+  }
+elif ! $created && [[ -n $(find "$plugin_dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+  echo "The nonempty directory at $registered has no OpenClaw plugin manifest." >&2
+  exit 1
 fi
-for file in "${files[@]}"; do
+
+backup_dir=""
+stage=""
+installed=()
+finish() {
+  local status=$? restored=true i file
+  trap - EXIT
+  set +e
+  if (( status != 0 && ${#installed[@]} )); then
+    for ((i=${#installed[@]}-1; i>=0; i--)); do
+      file=${installed[i]}
+      if [[ -e $stage/prior/$file ]]; then
+        mv -T -- "$stage/prior/$file" "$plugin_dir/$file" || restored=false
+      else
+        [[ ! -e $plugin_dir/$file ]] || rm -- "$plugin_dir/$file" || restored=false
+      fi
+    done
+    omarchy-shell shell rescanPlugins >/dev/null || true
+  fi
+  if $restored; then
+    [[ -z $stage ]] || rm -r -- "$stage"
+    if $created && (( status != 0 )); then rmdir -- "$plugin_dir" 2>/dev/null; fi
+  else
+    echo "Could not restore every managed file. Recovery copies: $stage/prior and $backup_dir" >&2
+  fi
+  exit "$status"
+}
+trap finish EXIT
+# A hidden directory below the destination keeps every managed-file rename on
+# its filesystem. The shell scans only manifests directly below registry entries.
+stage=$(mktemp -d -- "$plugin_dir/.openclaw-panel.XXXXXXXX")
+candidate=$stage/candidate
+mkdir -- "$candidate" "$stage/prior"
+for file in "${files[@]:1}"; do
   install -m 644 -- "$source_dir/$file" "$candidate/$file"
 done
 "$source_dir/build-worker.sh" "$candidate/openclaw-panel"
 chmod 755 "$candidate/openclaw-panel"
-[[ ! -d $plugin_dir ]] || chmod --reference="$plugin_dir" "$candidate"
 omarchy plugin validate "$candidate"
+[[ $registered -ef /proc/$$/fd/$plugin_lock ]] || { echo "The registered plugin directory changed during installation." >&2; exit 1; }
 
-changed=false
-for file in "${files[@]}" openclaw-panel; do
-  if ! cmp -s -- "$candidate/$file" "$plugin_dir/$file"; then changed=true; break; fi
+changed=()
+for file in "${files[@]}"; do
+  if ! cmp -s -- "$candidate/$file" "$plugin_dir/$file" || [[ $file == openclaw-panel && ! -x $plugin_dir/$file ]]; then
+    changed+=("$file")
+  fi
 done
-[[ -x $plugin_dir/openclaw-panel && ! -e $plugin_dir/bridge.py ]] || changed=true
-backup_dir=""
-backup() {
-  if [[ -z $backup_dir ]]; then
-    mkdir -p -- "$config_dir/backups"
-    backup_dir=$(mktemp -d -- "$config_dir/backups/openclaw-desktop.XXXXXXXX")
-    echo "Previous files: $backup_dir"
-  fi
-  cp -a -- "$1" "$backup_dir/$2"
-}
-mode=create
-if $changed; then
-  cc -std=c11 -O2 -Wall -Wextra "$source_dir/publish-plugin.c" -o "$stage/publish"
-  if [[ -d $plugin_dir ]]; then
-    backup "$plugin_dir" plugin
-    mode=exchange
-  fi
+legacy=false
+[[ ! -f $plugin_dir/bridge.py ]] || legacy=true
+backup_plugin=false
+if ! $created && { (( ${#changed[@]} )) || $legacy; }; then backup_plugin=true; fi
+if $backup_plugin || [[ -f $config_dir/shell.json ]]; then
+  mkdir -p -- "$config_dir/backups"
+  backup_dir=$(mktemp -d -- "$config_dir/backups/openclaw-desktop.XXXXXXXX")
+  echo "Previous files: $backup_dir"
+  [[ ! -f $config_dir/shell.json ]] || cp -a -- "$config_dir/shell.json" "$backup_dir/shell.json"
 fi
-[[ ! -f $config_dir/shell.json ]] || backup "$config_dir/shell.json" shell.json
-if $changed; then "$stage/publish" "$mode" "$candidate" "$plugin_dir"; fi
-if ! omarchy-shell shell rescanPlugins >/dev/null || ! omarchy plugin enable "$plugin_id"; then
-  if $changed; then
-    if [[ $mode == exchange ]]; then
-      "$stage/publish" exchange "$candidate" "$plugin_dir"
-    else
-      "$stage/publish" create "$plugin_dir" "$candidate"
-    fi
-    omarchy-shell shell rescanPlugins >/dev/null || true
-  fi
-  echo "Omarchy could not enable the plugin. Check the shell and its saved layout." >&2
-  exit 1
+if $backup_plugin; then
+  mkdir -- "$backup_dir/plugin"
+  for file in "${files[@]}" bridge.py; do
+    [[ ! -f $plugin_dir/$file ]] || cp -a -- "$plugin_dir/$file" "$backup_dir/plugin/$file"
+  done
+fi
+# The worker precedes its QML consumer; a fresh manifest is published last.
+# Unmanaged files never leave the live directory, including concurrent writes.
+for file in "${changed[@]}"; do
+  [[ ! -f $plugin_dir/$file ]] || cp -a -- "$plugin_dir/$file" "$stage/prior/$file"
+  installed+=("$file")
+  mv -T -- "$candidate/$file" "$plugin_dir/$file"
+done
+omarchy plugin validate "$plugin_dir"
+omarchy-shell shell rescanPlugins >/dev/null
+omarchy plugin enable "$plugin_id"
+if $legacy; then
+  mv -T -- "$plugin_dir/bridge.py" "$stage/prior/bridge.py"
+  installed+=(bridge.py)
 fi
 echo "Enabled OpenClaw. Open its monochrome icon in the Omarchy bar."
