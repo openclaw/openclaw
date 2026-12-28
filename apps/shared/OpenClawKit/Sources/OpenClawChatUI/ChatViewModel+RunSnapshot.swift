@@ -36,7 +36,7 @@ extension OpenClawChatViewModel {
         defer { self.isApplyingRunSnapshot = false }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         let text = snapshot.text.isEmpty ? self.unsavedStreamingText(for: runId) : snapshot.text
-        self.adoptRun(runId: runId, bufferedText: text)
+        self.adoptRun(runId: runId, bufferedText: text, savedPrefix: snapshot.savedPrefix(in: payload.messages))
         // Reconstruct this snapshot separately, then merge once against newer live telemetry.
         // Buffered text has no agent sequence and must not erase a live retry on reconnect.
         var startup: ChatRunStartup? = text.isEmpty
@@ -170,7 +170,7 @@ extension OpenClawChatViewModel {
         if self.pendingRuns.isEmpty { self.adoptRun(runId: runID, bufferedText: "") }
     }
 
-    func adoptRun(runId: String, bufferedText: String) {
+    func adoptRun(runId: String, bufferedText: String, savedPrefix: String? = nil) {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.
         guard self.liveRunStateByRunID[runId]?.terminal != true else { return }
@@ -190,6 +190,9 @@ extension OpenClawChatViewModel {
         }
         // Chat snapshots concatenate model turns; agent text owns the current item once observed.
         if self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true {
+            if let savedPrefix {
+                self.cliAssistantStream = (runId, savedPrefix + bufferedText, savedPrefix)
+            }
             self.updateStreamingAssistantText(bufferedText.isEmpty ? nil : bufferedText, runID: runId)
         }
     }

@@ -1345,12 +1345,26 @@ public struct OpenClawChatInFlightRun: Codable, Sendable {
     public let runId: String
     public let text: String
     public let events: [OpenClawAgentEventPayload]?
+    private let textFromMessage: AnyCodable?
 
     // periphery:ignore - package tests construct history fixtures; app consumers decode this payload.
     public init(runId: String, text: String, events: [OpenClawAgentEventPayload]? = nil) {
         self.runId = runId
         self.text = text
         self.events = events
+        self.textFromMessage = nil
+    }
+
+    func savedPrefix(in messages: [AnyCodable]?) -> String? {
+        guard let textFromMessage, let messages else { return nil }
+        var parts: [String] = []
+        for reference in textFromMessage.arrayValue ?? [textFromMessage] {
+            guard let index = reference.intValue, messages.indices.contains(index),
+                  let text = OpenClawChatEventText.assistantText(fromMessage: messages[index])
+            else { return nil }
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 }
 
