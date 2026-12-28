@@ -439,8 +439,19 @@ export function createQwenThinkingWrapper(
       context,
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
-      (payload, restore) => {
+      (payload, restore, source) => {
         omitBudgetedClear(payload);
+        if (source === "copy") {
+          delete payload.reasoningEffort;
+          retainOpenAICompatibleReasoningOptions(payload);
+          if (selection.format === "qwen-chat-template") {
+            const enabled = asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking;
+            const selected =
+              enabled === null || typeof enabled === "boolean" ? enabled : selection.enabled;
+            setThinkingEnabled(payload, selection, selection.disabled ? false : selected, source);
+            return;
+          }
+        }
         const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
           selection.disabled === true ||
@@ -454,22 +465,7 @@ export function createQwenThinkingWrapper(
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
-      {
-        preserveCopiedClear: true,
-        onCopiedClear(payload) {
-          if (selection.format === "qwen-chat-template") {
-            const enabled = asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking;
-            setThinkingEnabled(
-              payload,
-              selection,
-              enabled === null || typeof enabled === "boolean" ? enabled : selection.enabled,
-              "copy",
-            );
-          }
-          delete payload.reasoningEffort;
-          retainOpenAICompatibleReasoningOptions(payload);
-        },
-      },
+      { preserveCopiedClear: true },
     );
   };
 }

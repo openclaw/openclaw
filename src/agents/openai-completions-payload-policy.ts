@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { TransportStream } from "@openclaw/ai/transports";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   observePayloadCopies,
@@ -66,20 +67,30 @@ function reasoningInput(payload: Record<string, unknown>) {
   ) {
     return undefined;
   }
-  return [
-    payload.messages,
-    payload.thinking,
-    payload.reasoning,
-    payload.reasoningEffort,
-    payload.thinking_budget,
-    payload.enable_thinking,
-    payload.chat_template_kwargs,
-  ];
+  try {
+    return JSON.stringify({
+      messages: payload.messages,
+      thinking: payload.thinking,
+      reasoning: payload.reasoning,
+      reasoningEffort: payload.reasoningEffort,
+      thinking_budget: payload.thinking_budget,
+      enable_thinking: payload.enable_thinking,
+      chat_template_kwargs: payload.chat_template_kwargs,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
-// Plain template data can include symbol annotations that JSON omits and
-// structuredClone rejects. Copy nested settings once per identity so edits
-// stay local even when two template fields share the same settings.
+function matchesReasoningInput(original: string, payload: Record<string, unknown>) {
+  const current = reasoningInput(payload);
+  return (
+    current === original ||
+    (current !== undefined &&
+      isDeepStrictEqual(safeParseJsonRecord(original), safeParseJsonRecord(current)))
+  );
+}
+
 function copyTemplate(template: Record<string, unknown>) {
   const copy = { ...template };
   const copies = new Map<object, object>([[template, copy]]);
@@ -99,19 +110,15 @@ function copyTemplate(template: Record<string, unknown>) {
 
 function trackEffortCopies() {
   const copies = new WeakMap<object, object>();
-  const snapshots = new WeakMap<object, unknown[]>();
+  const snapshots = new WeakMap<object, string>();
   return {
     copies,
     issued(input: Record<string, unknown>) {
       copies.delete(input);
       const controls = reasoningInput(input);
-      if (!controls) {
-        snapshots.delete(input);
-        return;
-      }
-      try {
-        snapshots.set(input, structuredClone(controls));
-      } catch {
+      if (controls) {
+        snapshots.set(input, controls);
+      } else {
         snapshots.delete(input);
       }
     },
@@ -119,8 +126,8 @@ function trackEffortCopies() {
       const original = snapshots.get(input);
       if (
         original &&
-        isDeepStrictEqual(original, reasoningInput(input), { skipPrototype: true }) &&
-        isDeepStrictEqual(original, reasoningInput(replacement), { skipPrototype: true })
+        matchesReasoningInput(original, input) &&
+        matchesReasoningInput(original, replacement)
       ) {
         copies.set(input, replacement);
       }
@@ -149,8 +156,6 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    // Both passes of the configured merge must see edits to this request's
-    // template without sharing those edits with the next request.
     const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
     const template = asOptionalRecord(clearBody?.chat_template_kwargs);
     if (clearBody && template && isPlainData(template)) {

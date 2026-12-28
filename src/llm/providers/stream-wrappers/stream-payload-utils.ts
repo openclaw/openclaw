@@ -47,7 +47,7 @@ export function streamWithPayloadPatch(
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
-  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void, source?: "copy") => void,
   copyPolicy?: CopyPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
@@ -74,7 +74,7 @@ export function streamWithPayloadPatch(
               incoming?.get(edited) === replacement
             ) {
               copyPolicy.onCopiedClear?.(replacement);
-              reconcileEdit?.(replacement, () => patchPayload(replacement));
+              reconcileEdit?.(replacement, () => patchPayload(replacement), "copy");
             } else {
               patchPayload(replacement);
             }

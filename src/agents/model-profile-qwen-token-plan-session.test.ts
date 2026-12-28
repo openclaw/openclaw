@@ -326,14 +326,18 @@ function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown
   return captureConfiguredTemplate(level, structuredClone(body));
 }
 
-function captureConfiguredTemplate(level: "off" | "high", body: Record<string, unknown>) {
+function captureConfiguredTemplate(
+  level: "off" | "high",
+  body: Record<string, unknown>,
+  compat = binaryTemplate,
+) {
   const model = makeProviderModelFixture<"openai-completions">({
     id: "qwen4-max",
     provider: "qwen",
     api: "openai-completions",
     reasoning: true,
     baseUrl: "https://example.invalid/v1",
-    compat: binaryTemplate,
+    compat,
   });
   const extraParams = { extra_body: body };
   const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
@@ -395,6 +399,28 @@ it("isolates annotated Qwen template settings across requests", async () => {
   expect(direct).toHaveProperty("chat_template_kwargs.settings.language", "en");
   expect(direct).not.toHaveProperty("chat_template_kwargs.note");
 });
+
+it.each([false, null, undefined])(
+  "keeps a copied nested clear when High maps to Off with switch=%s",
+  async (enabled) => {
+    const body = {
+      ...clearEffort,
+      chat_template_kwargs: {
+        ...clearEffort,
+        ...(enabled !== undefined && { enable_thinking: enabled }),
+        preserve_thinking: false,
+      },
+    };
+    const { completion, stream } = captureConfiguredTemplate("high", body, clearTemplateEffort);
+    const copy = await completion.sendCopies(stream);
+    expect(copy).toHaveProperty("reasoning_effort", null);
+    expect(copy).toHaveProperty("chat_template_kwargs", {
+      enable_thinking: false,
+      preserve_thinking: false,
+      reasoning_effort: null,
+    });
+  },
+);
 
 it.each([undefined, true, false, null])(
   "applies the replay default independently of a cleared template switch with replay=%s",
@@ -1247,6 +1273,32 @@ it.each([
           return copy;
         });
         expect(plain).toEqual(payload);
+        for (const edit of [false, true]) {
+          const annotated = await completion.send(stream, (input) => {
+            const copy = structuredClone(input);
+            assert(
+              copy &&
+                typeof copy === "object" &&
+                "messages" in copy &&
+                Array.isArray(copy.messages),
+            );
+            const first: unknown = copy.messages[0];
+            assert(first && typeof first === "object");
+            Object.assign(first, { [Symbol("annotation")]: true, note: Symbol("note") });
+            if (edit) {
+              Object.assign(first, { content: "edited" });
+            }
+            return copy;
+          });
+          if (edit) {
+            expect(annotated).toMatchObject({
+              messages: [{ content: "edited" }],
+              reasoning_effort: "high",
+            });
+          } else {
+            expect(annotated).toEqual(payload);
+          }
+        }
         for (const effort of ["low", undefined]) {
           const edited = await completion.send(stream, (input) => {
             assert(input && typeof input === "object");
