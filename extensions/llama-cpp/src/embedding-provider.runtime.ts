@@ -21,7 +21,7 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { assertManagedMediaSettings } from "./embedding-media-admission.js";
+import { assertManagedMediaSettings, embeddingServiceEnv } from "./embedding-media-admission.js";
 import { embeddingMedia, hasInlineMedia } from "./embedding-media.runtime.js";
 import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
 import {
@@ -73,7 +73,7 @@ async function prepareEmbeddingServer(
     : undefined;
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   let executable: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>> | undefined;
-  let launchSettings: string | undefined;
+  let launch: Awaited<ReturnType<typeof assertManagedMediaSettings>> | undefined;
   if (media) {
     const service = provider.localService;
     if (!service || !path.isAbsolute(service.command)) {
@@ -84,7 +84,7 @@ async function prepareEmbeddingServer(
         "Local media embeddings require the managed loopback EmbeddingGemma 2 preset.",
       );
     }
-    ({ launchSettings } = await assertManagedMediaSettings(service, preset, cacheDir));
+    launch = await assertManagedMediaSettings(service, preset, cacheDir);
     executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,
@@ -94,7 +94,7 @@ async function prepareEmbeddingServer(
       undefined,
       {
         cwd: service.cwd,
-        env: { ...process.env, ...service.env },
+        env: embeddingServiceEnv(service),
         killSignal: "SIGKILL",
       },
     );
@@ -110,6 +110,7 @@ async function prepareEmbeddingServer(
       );
     }
   }
+  const launchSettings = launch?.launchSettings;
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
@@ -146,6 +147,7 @@ async function prepareEmbeddingServer(
     embeddingModelPath,
     embeddingSha256: sha256,
     embeddingLaunchSha256: launchSettings,
+    embeddingListener: launch?.listener,
     embeddingMediaLifetime: lifetime,
     embeddingProjectorPath,
     port: resolveProviderPort(provider),

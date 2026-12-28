@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
+import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, LLAMA_CPP_EMBEDDING_MEDIA_ID } from "./defaults.js";
@@ -45,18 +47,62 @@ async function readConfig(config: string) {
   });
 }
 
-export async function resolveEmbeddingListener(
-  service: NonNullable<ModelProviderConfig["localService"]>,
-) {
-  const env = { ...process.env, ...service.env };
+type ManagedService = NonNullable<ModelProviderConfig["localService"]>;
+
+export function embeddingServiceEnv(service: ManagedService) {
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  for (const source of [process.env, service.env ?? {}]) {
+    const keys = Object.keys(source);
+    for (const key of process.platform === "win32" ? keys.toSorted().toReversed() : keys) {
+      env[process.platform === "win32" ? key.toUpperCase() : key] = source[key];
+    }
+  }
+  return env;
+}
+
+function restartAddress(entry: string) {
+  const host = entry.trim().toLowerCase();
+  if (host === "0.0.0.0") {
+    return "127.0.0.1";
+  }
+  if (host === "localhost" || (net.isIPv4(host) && host.startsWith("127."))) {
+    return host;
+  }
+  const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (net.isIPv6(literal) && !literal.includes("%")) {
+    const normalized = new URL(`http://[${literal}]`).hostname;
+    if (normalized === "[::]" || normalized === "[::1]") {
+      return "::1";
+    }
+  }
+  throw Object.assign(
+    new Error(
+      "Cannot verify the llama.cpp backend listener for local media embeddings. Set --host 127.0.0.1 on the managed router and restart it before enabling media.",
+    ),
+    { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+  );
+}
+
+export async function resolveEmbeddingLaunch(service: ManagedService) {
+  const env = embeddingServiceEnv(service);
   const listener: { host?: string; port?: string } = {};
-  for (const file of nativeLlamaConfigPaths(env, service.cwd)) {
-    const contents = await readConfig(file);
+  const args = service.args ?? [];
+  const settings = createHash("sha256").update(JSON.stringify(args));
+  for (const key of Object.keys(env).toSorted()) {
+    const value = env[key];
+    if (key.startsWith("LLAMA_ARG_") && value !== undefined) {
+      assertMediaSource(key, value, "the environment or localService.env");
+      settings.update(JSON.stringify([key, value]));
+    }
+  }
+  for (const config of nativeLlamaConfigPaths(env, service.cwd)) {
+    const contents = await readConfig(config);
     if (contents) {
+      assertMediaSourceSettings(contents, true);
+      settings.update(JSON.stringify([config, embeddingPresetDigest(contents, true)]));
       Object.assign(listener, readNativeListener(contents));
     }
   }
-  const args = service.args ?? [];
   const lastOption = (name: string) => {
     const index = args.findLastIndex((arg) => arg === name || arg.startsWith(name + "="));
     return index < 0
@@ -65,14 +111,24 @@ export async function resolveEmbeddingListener(
         ? args[index + 1]
         : args[index]?.slice(name.length + 1);
   };
+  const host = lastOption("--host") ?? env.LLAMA_ARG_HOST ?? listener.host ?? "127.0.0.1";
+  const port = lastOption("--port") ?? env.LLAMA_ARG_PORT ?? listener.port ?? "9931";
+  if (parseTcpPort(port) === null) {
+    throw Object.assign(
+      new Error(
+        "Local media embeddings require a fixed llama.cpp backend port. Set --port to a TCP port from 1 to 65535 and restart the router.",
+      ),
+      { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+    );
+  }
   return {
-    hostname: lastOption("--host") ?? env.LLAMA_ARG_HOST ?? listener.host ?? "127.0.0.1",
-    port: lastOption("--port") ?? env.LLAMA_ARG_PORT ?? listener.port ?? "9931",
+    launchSettings: settings.digest("hex"),
+    listener: { hostname: host.split(",").map(restartAddress).join(","), port },
   };
 }
 
 export async function assertManagedMediaSettings(
-  service: NonNullable<ModelProviderConfig["localService"]>,
+  service: ManagedService,
   preset: string,
   cacheDir: string,
 ) {
@@ -113,36 +169,10 @@ export async function assertManagedMediaSettings(
       );
     }
   }
-  const env: NodeJS.ProcessEnv = Object.create(null);
-  for (const source of [process.env, service.env ?? {}]) {
-    const keys = Object.keys(source);
-    for (const key of process.platform === "win32" ? keys.toSorted().toReversed() : keys) {
-      env[process.platform === "win32" ? key.toUpperCase() : key] = source[key];
-    }
+  const launch = await resolveEmbeddingLaunch(service);
+  const contents = await readConfig(path.resolve(service.cwd ?? "", preset));
+  if (contents) {
+    assertMediaSourceSettings(contents, false);
   }
-  const settings = createHash("sha256").update(JSON.stringify(args));
-  for (const key of Object.keys(env).toSorted()) {
-    const value = env[key];
-    if (key.startsWith("LLAMA_ARG_") && value !== undefined) {
-      assertMediaSource(key, value, "the environment or localService.env");
-      settings.update(JSON.stringify([key, value]));
-    }
-  }
-  async function checkFile(config: string, native: boolean) {
-    const contents = await readConfig(config);
-    if (contents) {
-      assertMediaSourceSettings(contents, native);
-      const digest = embeddingPresetDigest(contents, native);
-      if (native) {
-        settings.update(JSON.stringify([config, digest]));
-      }
-      return digest;
-    }
-    return undefined;
-  }
-  for (const config of nativeLlamaConfigPaths(env, service.cwd)) {
-    await checkFile(config, true);
-  }
-  const presetSha256 = await checkFile(path.resolve(service.cwd ?? "", preset), false);
-  return { launchSettings: settings.digest("hex"), presetSha256 };
+  return { ...launch, presetSha256: contents ? embeddingPresetDigest(contents) : undefined };
 }

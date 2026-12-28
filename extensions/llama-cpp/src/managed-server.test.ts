@@ -22,6 +22,7 @@ vi.mock("./llama-server-assets.js", async (importOriginal) => ({
 }));
 
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import {
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
@@ -660,6 +661,92 @@ it.each(["native", "repeated", "env"] as const)(
     expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
   },
 );
+
+it.each(["windows", "wildcard", "dual", "aliases", "reset"] as const)(
+  "uses the launched listener rather than the live proxy (%s)",
+  async (mode) => {
+    const { tempRoot, presetPath } = await createPresetFixture("listener-sources");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const other = String(proxy.port);
+    const dir = path.join(tempRoot, "llama.cpp");
+    await fs.mkdir(dir);
+    const env: Record<string, string> = { XDG_CONFIG_HOME: tempRoot, APPDATA: tempRoot };
+    const args = ["--models-preset", presetPath];
+    if (mode === "windows") {
+      vi.stubEnv("LLAMA_ARG_PORT", other);
+      vi.stubEnv("LLAMA_ARG_HOST", "::1");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      Object.assign(env, { llama_arg_port: port, Llama_Arg_Host: "127.0.0.1" });
+    } else if (mode === "wildcard" || mode === "dual") {
+      args.push("--host", mode === "dual" ? "::,0.0.0.0" : "0.0.0.0", "--port", port);
+    } else {
+      const lines =
+        mode === "aliases"
+          ? [
+              "[default]",
+              "host = 127.0.0.1",
+              "LLAMA_ARG_HOST = ::1",
+              "LLAMA_ARG_PORT = " + other,
+              "port = " + port,
+            ]
+          : [
+              "port = " + other,
+              "[*]",
+              "port = " + port,
+              "[default]",
+              "port = " + other,
+              "[default]",
+              "host = 127.0.0.1",
+            ];
+      await fs.writeFile(path.join(dir, "config.ini"), lines.join("\n") + "\n");
+    }
+    const prepare = (embeddingLaunchSha256: string) =>
+      withMockedPlatform(mode === "windows" ? "win32" : process.platform, () =>
+        prepareManagedLlamaServer({
+          chatModel: { mode: "preserve" },
+          embeddingModelPath: "/models/embedding.gguf",
+          embeddingProjectorPath: "/models/projector.gguf",
+          port: proxy.port,
+          reconcileBaseUrl: proxy.baseUrl,
+          embeddingLaunchSha256,
+          localService: { command: process.execPath, args, env },
+        }),
+      );
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
+it.each([
+  ["--host", "not-a-loopback.invalid"],
+  ["--port", "0"],
+])("rejects an untrackable %s before touching the media preset", async (flag, value) => {
+  const { presetPath } = await createPresetFixture("untrackable-listener");
+  await expect(
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      embeddingLaunchSha256: "mean",
+      localService: {
+        command: process.execPath,
+        args: ["--models-preset", presetPath, flag, value],
+      },
+    }),
+  ).rejects.toThrow(new RegExp(flag));
+  await expect(fs.stat(presetPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");

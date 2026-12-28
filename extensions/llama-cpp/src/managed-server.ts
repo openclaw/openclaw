@@ -40,7 +40,11 @@ import {
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
 import { lookupDirectIoDefault } from "./direct-io-default.js";
-import { embeddingPresetDigest, resolveEmbeddingListener } from "./embedding-media-admission.js";
+import {
+  embeddingPresetDigest,
+  resolveEmbeddingLaunch,
+  embeddingServiceEnv,
+} from "./embedding-media-admission.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -919,6 +923,7 @@ export async function prepareManagedLlamaServer(
     embeddingProjectorPath?: string;
     embeddingSha256?: string;
     embeddingLaunchSha256?: string;
+    embeddingListener?: { hostname: string; port: string };
     embeddingMediaLifetime?: AbortSignal;
     defaultEmbeddingModelPath?: string;
     port?: number;
@@ -1033,9 +1038,10 @@ export async function prepareManagedLlamaServer(
       embeddingSha256: params.embeddingSha256,
       embeddingLaunchSha256: params.embeddingLaunchSha256,
       embeddingListener:
-        params.embeddingLaunchSha256 && params.localService
-          ? await resolveEmbeddingListener(params.localService)
-          : undefined,
+        params.embeddingListener ??
+        (params.embeddingLaunchSha256 && params.localService
+          ? (await resolveEmbeddingLaunch(params.localService)).listener
+          : undefined),
       embeddingMediaLifetime: params.embeddingMediaLifetime,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
@@ -1045,7 +1051,10 @@ export async function prepareManagedLlamaServer(
           ? { env: process.env }
           : {
               args: params.localService?.args,
-              env: { ...process.env, ...params.localService?.env },
+              env:
+                params.embeddingLaunchSha256 && params.localService
+                  ? embeddingServiceEnv(params.localService)
+                  : { ...process.env, ...params.localService?.env },
             },
       initialContents,
     });
