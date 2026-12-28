@@ -5,6 +5,7 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -43,7 +44,6 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
-import { UnconfirmedQueuedStopError } from "../conversation-errors.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -527,18 +527,7 @@ export function prepareChatSessionAbort(
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }
-      if (failures.size > 0) {
-        const errors = [...failures];
-        if (errors.length === 1) {
-          throw errors[0];
-        }
-        const queued = errors.find((error) => error instanceof UnconfirmedQueuedStopError);
-        throw new AggregateError(
-          queued ? [queued, ...errors.filter((error) => error !== queued)] : errors,
-          "Chat cancellation persistence failed",
-          { cause: queued },
-        );
-      }
+      throwCollectedErrors([...failures], "Chat cancellation persistence failed");
     },
   };
 }

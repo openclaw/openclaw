@@ -476,7 +476,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
   });
 });
 
-it.each(["late", "competing", "timed-out"] as const)(
+it.each(["late", "competing", "timed-out", "unclassified"] as const)(
   "joins a queued cancellation during session Stop with a %s source",
   async (mode) => {
     await withAbortSession(async ({ context, controllerTarget }) => {
@@ -505,7 +505,12 @@ it.each(["late", "competing", "timed-out"] as const)(
           undefined,
         );
       const early = mode === "late" ? prepare() : undefined;
-      if (mode !== "late") {
+      if (mode === "unclassified") {
+        const first = register("first");
+        first.input.abortSignal.addEventListener("abort", () => {
+          cancelUnclaimedChatInput(first, () => Promise.reject(new Error("ownership changed")));
+        });
+      } else if (mode !== "late") {
         const active = register("active");
         const release = await claimRpcSourceForTest(active);
         resources.defer(release);
