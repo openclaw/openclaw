@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
-import { resolvePreviewPython } from "../../scripts/lib/docs-preview-python.mjs";
+import { expect, it } from "vitest";
+import { createDocsPreviewServer } from "../../scripts/lib/docs-preview-server.mjs";
 import { files } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
@@ -51,32 +52,38 @@ it("explains missing site dependencies and rejects invalid ports before building
   expect(invalid.status).not.toBe(0);
   expect(invalid.stderr).toContain("--port must be an integer");
 });
-it.each<[NodeJS.Platform, string[], string | null]>([
-  ["win32", ["3"], "py"],
-  ["win32", ["missing", "3"], "python"],
-  ["win32", ["missing", "2", "3"], "python3"],
-  ["darwin", ["3\n"], "python3"],
-  ["win32", ["2\n", "2\n", "2\n"], null],
-])("requires Python 3 on %s with probes %j", (platform, versions, command) => {
-  const remainingVersions = [...versions];
-  const probe = vi.fn((_command: string, _args: string[]) => {
-    const version = remainingVersions.shift();
-    const status = version === "missing" ? 1 : 0;
-    return { status, stdout: version ?? "", stderr: "", pid: 1, signal: null, output: [] };
-  });
-  if (command) {
-    expect(resolvePreviewPython(platform, probe)).toEqual({
-      command,
-      args: command === "py" ? ["-3"] : [],
+
+it("serves the publisher's routes and assets over loopback", async () => {
+  const site = createTempDir("openclaw-docs-output-");
+  const { write } = files(site);
+  write("index.html", "<p>Home</p>");
+  write("a page/index.html", "<p>Published page</p>");
+  write("assets/site.mjs", "export default 1;");
+  const server = await createDocsPreviewServer(site);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("expected TCP listener");
+    const base = `http://127.0.0.1:${address.port}`;
+    expect(await (await fetch(`${base}/`)).text()).toBe("<p>Home</p>");
+    const route = await fetch(`${base}/a%20page?view=local`, { redirect: "manual" });
+    expect(route.status).toBe(301);
+    expect(route.headers.get("Location")).toBe("/a%20page/?view=local");
+    const rendered = await fetch(`${base}/a%20page/`);
+    expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(await rendered.text()).toBe("<p>Published page</p>");
+    const asset = await fetch(`${base}/assets/site.mjs`, { method: "HEAD" });
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toMatch(/javascript/);
+    expect(Number(asset.headers.get("content-length"))).toBe("export default 1;".length);
+    expect(await asset.text()).toBe("");
+    expect((await fetch(`${base}/missing`)).status).toBe(404);
+    expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+      server.closeAllConnections();
     });
-  } else {
-    expect(() => resolvePreviewPython(platform, probe)).toThrow("Python 3 is required");
-    expect(probe).toHaveBeenCalledTimes(3);
   }
-  expect(probe.mock.calls.map((call) => call[0])).toEqual(
-    (platform === "win32" ? ["py", "python", "python3"] : ["python3"]).slice(
-      0,
-      probe.mock.calls.length,
-    ),
-  );
 });
