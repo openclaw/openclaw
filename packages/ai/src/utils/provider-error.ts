@@ -265,7 +265,7 @@ export function projectProviderError(
       error,
       Date.now(),
       withoutRejectedInput,
-      [localSnapshot, projectionSource(localSnapshot).bodyValue],
+      projectionSource(localSnapshot).bodyValue ?? localSnapshot,
     );
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,

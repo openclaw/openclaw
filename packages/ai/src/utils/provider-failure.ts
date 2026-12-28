@@ -63,8 +63,6 @@ function cleanDiagnostic(json: string, depth: number, rejected?: string[]): stri
   }
 }
 
-// Timing reads uncut diagnostics. Keep one fragment at a time even when
-// the provider sends many JSON objects before the actual retry hint.
 function nextDiagnosticFragment(text: string, offset: number) {
   const fragment = extractBalancedJsonPrefix(text.slice(offset), { skipQuotedOpeners: true });
   if (fragment) {

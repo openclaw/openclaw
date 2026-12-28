@@ -1330,6 +1330,30 @@ describe("formatAssistantErrorText", () => {
     expect(shadowed.retryAfterMs).toBe(2000);
   });
 
+  it("counts captured RetryInfo beyond the raw SDK scan without borrowing a shadowed body", () => {
+    const headers = { "retry-after": "2" };
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const nested = { error: { details: [info] } };
+    const padding = "x".repeat(800);
+    for (const entry of [info, nested]) {
+      const body = { details: [...Array.from({ length: 16 }, () => ({})), entry], padding };
+      const error = { status: 429, message: "Too many requests", headers, body };
+      const projected = projectProviderError(error);
+      expect(projected.errorBody).toContain("75s");
+      expect(projected.errorBody).toContain("[truncated]");
+      expect(projected.retryAfterMs).toBe(75000);
+      const active = projectProviderError({ ...error, errorBody: { message: error.message } });
+      expect(active.retryAfterMs).toBe(2000);
+      for (const message of [projected, active]) {
+        const copy = makeAssistantMessageFixture(structuredClone(message));
+        expect(buildAssistantFailoverSignal(copy).retryAfterMs).toBe(message.retryAfterMs);
+      }
+    }
+    const errorBody = { message: "Too many requests" };
+    const shadow = { status: 429, headers, errorBody, body: { details: [nested] } };
+    expect(projectProviderError(shadow).retryAfterMs).toBe(2000);
+  });
+
   it("projects a nested RetryInfo before clipping the body preview", () => {
     const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
     const projected = projectProviderError({

@@ -291,6 +291,15 @@ function googleRetryDelayTextSeconds(text: string): number | undefined {
   return floor;
 }
 
+function retryInfoSeconds(detail: unknown): number | undefined {
+  if (ownDataValue(detail, "@type") !== GOOGLE_RETRY_INFO_TYPE) {
+    return undefined;
+  }
+  const delay = ownDataValue(detail, "retryDelay");
+  const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
+  return match?.[1] ? Number(match[1]) : undefined;
+}
+
 function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   if (typeof status === "string") {
     return googleRetryDelayTextSeconds(status);
@@ -301,53 +310,43 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   }
   let floor: number | undefined;
   for (let index = 0; index < Math.min(details.length, MAX_GOOGLE_ERROR_DETAILS); index += 1) {
-    const detail = ownDataValue(details, String(index));
-    if (ownDataValue(detail, "@type") !== GOOGLE_RETRY_INFO_TYPE) {
-      continue;
-    }
-    const delay = ownDataValue(detail, "retryDelay");
-    const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
-    floor = maxDefined(floor, match?.[1] ? Number(match[1]) : undefined);
+    floor = maxDefined(floor, retryInfoSeconds(ownDataValue(details, String(index))));
   }
   return floor;
 }
 
-// Only traverse the bounded SDK snapshot. Revisiting the raw provider
-// object here would spend its descriptor budget twice. Match the snapshot's
-// 64-node limit so a list of details cannot crowd out its nested diagnostic.
-function nestedRetryInfoSeconds(snapshots: readonly unknown[]): number | undefined {
+function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
   const seen = new Set<object>();
   let floor: number | undefined;
   function visit(value: unknown) {
-    if (
-      !value ||
-      typeof value !== "object" ||
-      Array.isArray(value) ||
-      seen.has(value) ||
-      seen.size >= 64
-    ) {
+    if (!value || typeof value !== "object" || seen.has(value) || seen.size >= 64) {
       return;
     }
     seen.add(value);
-    floor = maxDefined(floor, googleStatusRetryDelaySeconds(value));
+    if (Array.isArray(value)) {
+      for (const key of Object.keys(value)) {
+        if (/^(?:0|[1-9]\d*)$/u.test(key)) {
+          const entry = ownDataValue(value, key);
+          floor = maxDefined(floor, retryInfoSeconds(entry));
+          visit(entry);
+        }
+      }
+      return;
+    }
     const attempts = ownDataValue(value, "attempts");
     if (Array.isArray(attempts) && attempts.length) {
       visit(ownDataValue(attempts, String(attempts.length - 1)));
+      return;
     }
-    for (const key of ["error", "body", "errorBody", "detail", "details"]) {
-      const child = ownDataValue(value, key);
-      if (key === "details" && Array.isArray(child)) {
-        for (let i = 0; i < Math.min(child.length, MAX_GOOGLE_ERROR_DETAILS); i++) {
-          visit(ownDataValue(child, String(i)));
-        }
-      } else {
-        visit(child);
-      }
-    }
+    visit(
+      ownDataValue(value, "errorBody") ??
+        ownDataValue(value, "body") ??
+        ownDataValue(value, "error"),
+    );
+    visit(ownDataValue(value, "detail"));
+    visit(ownDataValue(value, "details"));
   }
-  for (const snapshot of snapshots) {
-    visit(snapshot);
-  }
+  visit(snapshot);
   return floor;
 }
 
@@ -392,14 +391,14 @@ export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
   filterText?: FilterRetryText,
-  diagnosticSnapshots: readonly unknown[] = [],
+  diagnosticSnapshot?: unknown,
 ): number | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
       parseGoogleRetryDelaySeconds(error, filterText),
-      nestedRetryInfoSeconds(diagnosticSnapshots),
+      nestedRetryInfoSeconds(diagnosticSnapshot),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
       return explicitSeconds;
