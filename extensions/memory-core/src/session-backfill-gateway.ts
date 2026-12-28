@@ -15,7 +15,6 @@ import {
 import { resolveMemoryRemDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { SessionBackfillResult } from "./session-backfill-contract.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
 
@@ -71,10 +70,10 @@ function readGatewayParams(value: unknown, rollback: boolean, defaultAgentId: ()
       ...(rollback ? ["agentId"] : ["agentId", "from", "to", "limitDays"]),
     ]),
   );
-  const agentId = normalizeAgentId(
+  const requestedAgentId =
     readStringParam(params, "agentId", { required: !cliResult || params.agentId !== undefined }) ??
-      defaultAgentId(),
-  );
+    defaultAgentId();
+  const agentId = requestedAgentId.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   if (rollback) {
     return { agentId, ownerId, cliResult };
   }
@@ -93,7 +92,7 @@ function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   const config = api.runtime.config.current() as OpenClawConfig;
   const configuredAgentIds = listAgentIds(config);
   if (!configuredAgentIds.includes(agentId)) {
-    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${agentId}".`);
+    throw new InvalidSessionBackfillRequestError("Agent not found. Use a configured agent ID");
   }
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
@@ -140,7 +139,11 @@ function gatewayResult(
 
 function respondInvalid(respond: GatewayRequestHandlerOptions["respond"], error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+  respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, message, { details: { mutationAccepted: false } }),
+  );
 }
 
 export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): void {
