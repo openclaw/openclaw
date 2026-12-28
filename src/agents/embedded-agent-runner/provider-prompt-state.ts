@@ -376,8 +376,18 @@ async function recordProviderPrompt(params: {
     params.signal?.throwIfAborted();
     payload = prepareProviderPrompt(task);
   } else {
+    let submission = 0;
     payload = await runSessionReadWithCapacityWait(
       () => {
+        const attempt = submission++;
+        if (attempt === 0) {
+          // Ordinary admission keeps the caller's deadline: promptly admitted
+          // work must stay off-thread for as long as the turn allows.
+          return promptHashPool.run(() => task, {
+            inputBytes,
+            signal: params.signal,
+          });
+        }
         const timeoutMs = preparationBudgetMs();
         if (!(timeoutMs > 0)) {
           return Promise.reject(
@@ -390,9 +400,8 @@ async function recordProviderPrompt(params: {
         return promptHashPool.run(() => task, {
           inputBytes,
           signal: params.signal,
-          // A worker admitted before compute is free must still reach the
-          // inline fallback before the first-event watchdog consumes the
-          // provider dispatch window.
+          // Bound recoverable-refusal retries admitted before compute is free
+          // so they reach the inline fallback before the dispatch window.
           timeoutMs,
         });
       },
@@ -791,7 +800,7 @@ export async function preparePromptCacheHistory(
     if (!(waitBudget > 0)) {
       // The preparation budget is spent; keep the remaining batches inline
       // instead of admitting a worker task with no usable timeout budget.
-      log.warn("[prompt-cache] history preparation worker capacity saturated; preparing locally");
+      log.warn("[prompt-cache] history preparation budget expired; preparing locally");
       fingerprints = batch.map((message) => fingerprintMessage(message));
     } else {
       try {
@@ -803,8 +812,16 @@ export async function preparePromptCacheHistory(
         const inputBytes =
           promptHistoryInputBytes(batch) +
           (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
+        let submission = 0;
         const result = await runSessionReadWithCapacityWait(
           () => {
+            const attempt = submission++;
+            if (attempt === 0) {
+              return promptHashPool.run(input, {
+                signal,
+                inputBytes,
+              });
+            }
             const timeoutMs = capacityWaitDeadline - performance.now();
             if (!(timeoutMs > 0)) {
               return Promise.reject(
@@ -817,9 +834,8 @@ export async function preparePromptCacheHistory(
             return promptHashPool.run(input, {
               signal,
               inputBytes,
-              // Carry the remaining preparation budget into every submission,
-              // including recovered retries that pass admission while compute
-              // permits are still occupied.
+              // Carry the remaining preparation budget into recovered retries
+              // that pass admission while compute permits are still occupied.
               timeoutMs,
             });
           },
@@ -846,9 +862,7 @@ export async function preparePromptCacheHistory(
           isWorkerTaskError(error, "overloaded")
             ? !error.capacityAvailable
               ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
-              : waitBudget > 0
-                ? "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
-                : "[prompt-cache] history preparation worker capacity saturated; preparing locally"
+              : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
             : isWorkerTaskError(error, "timeout")
               ? "[prompt-cache] history preparation worker timed out; preparing locally"
               : "[prompt-cache] history preparation worker unavailable; preparing locally",

@@ -409,8 +409,8 @@ describe("provider prompt state", () => {
       expect(worker).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
         inputBytes: 2_153_412,
         signal: undefined,
-        timeoutMs: 2_000,
       });
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
       expect(state.lastAttempt?.digest).toBe(prepared.digest);
       expect(entries).not.toHaveBeenCalled();
     } finally {
@@ -977,7 +977,7 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(worker).toHaveBeenCalledTimes(1);
-      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBe(750);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
 
       await vi.advanceTimersByTimeAsync(749);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
@@ -991,6 +991,54 @@ describe("provider prompt worker capacity handling", () => {
       await settled;
     } finally {
       capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps promptly admitted provider work on the worker beyond the capacity wait window", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "promptly admitted provider work", model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const timeoutMsCalls: Array<number | undefined> = [];
+    const worker = vi.spyOn(promptPool(), "run").mockImplementation(async (_input, options) => {
+      timeoutMsCalls.push(options.timeoutMs);
+      if (options.timeoutMs !== undefined) {
+        return await new Promise<PromptPreparationResult>((_resolve, reject) => {
+          setTimeout(
+            () => reject(new WorkerTaskError("worker task timed out", "timeout")),
+            options.timeoutMs,
+          );
+        });
+      }
+      return await new Promise<PromptPreparationResult>((resolve) => {
+        setTimeout(() => resolve({ kind: "provider", prompt: expected }), 2_100);
+      });
+    });
+
+    try {
+      const startedAt = performance.now();
+      let done = false;
+      const pending = submitProviderPrompt(payload, { firstEventTimeoutMs: 30_000 }).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(2_099);
+
+      expect(timeoutMsCalls).toEqual([undefined]);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(2_100);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(state.lastAttempt?.digest).toBe(expected.digest);
+      await settled;
+    } finally {
       worker.mockRestore();
       vi.useRealTimers();
     }
@@ -1055,6 +1103,7 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(submitted).toBe(2);
+      expect(timeoutMsCalls[0]).toBe(-1);
       expect(timeoutMsCalls[1]).toBe(2_000);
       await vi.advanceTimersByTimeAsync(1_999);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
@@ -1286,6 +1335,7 @@ describe("history prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(submitted).toBe(2);
+      expect(timeoutMsCalls[0]).toBe(-1);
       expect(timeoutMsCalls[1]).toBeCloseTo(1_900, -2);
       expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
       expect(done).toBe(false);
@@ -1365,6 +1415,59 @@ describe("history prompt worker capacity handling", () => {
     }
   });
 
+  it("keeps promptly admitted history preparation on the worker beyond the capacity wait window", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const expected = historyMessages(3, "promptly admitted history").map((message) =>
+      fingerprintMessage(message),
+    );
+    const messages = historyMessages(3, "promptly admitted history");
+    vi.mocked(fingerprintMessage).mockClear();
+    const timeoutMsCalls: Array<number | undefined> = [];
+    const worker = vi.spyOn(promptPool(), "run").mockImplementation(async (_input, options) => {
+      timeoutMsCalls.push(options.timeoutMs);
+      if (options.timeoutMs !== undefined) {
+        return await new Promise<PromptPreparationResult>((_resolve, reject) => {
+          setTimeout(
+            () => reject(new WorkerTaskError("worker task timed out", "timeout")),
+            options.timeoutMs,
+          );
+        });
+      }
+      return await new Promise<PromptPreparationResult>((resolve) => {
+        setTimeout(() => resolve({ kind: "history", fingerprints: expected }), 2_100);
+      });
+    });
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    try {
+      const startedAt = performance.now();
+      let done = false;
+      const pending = preparePromptCacheHistory(messages).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(2_099);
+
+      expect(timeoutMsCalls).toEqual([undefined]);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+
+      expect(done).toBe(true);
+      expect(performance.now() - startedAt).toBe(2_100);
+      expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
+      expect(messageFingerprints.get(messages[0]!)?.packed).toBe(expected[0]?.packed);
+      expect(warn).not.toHaveBeenCalled();
+      await settled;
+    } finally {
+      worker.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("shares one 2000ms capacity deadline across all history batches", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const expectedPacked = historyMessages(257, "shared deadline").map(
@@ -1408,7 +1511,8 @@ describe("history prompt worker capacity handling", () => {
       expect(String(warn.mock.calls[0]?.[0])).toMatch(/still saturated after wait/);
       // Later batches have no remaining wait budget and never waited.
       for (const call of warn.mock.calls.slice(1)) {
-        expect(String(call[0])).toMatch(/capacity saturated; preparing locally/);
+        expect(String(call[0])).toMatch(/budget expired; preparing locally/);
+        expect(String(call[0])).not.toMatch(/capacity saturated/);
         expect(String(call[0])).not.toMatch(/after wait/);
         expect(String(call[0])).not.toMatch(/unavailable/i);
       }
@@ -1444,7 +1548,7 @@ describe("history prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(worker).toHaveBeenCalledTimes(1);
-      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBe(750);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
 
       await vi.advanceTimersByTimeAsync(749);
       expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();
@@ -1487,7 +1591,8 @@ describe("history prompt worker capacity handling", () => {
       expect(worker).not.toHaveBeenCalled();
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0]?.[0])).toMatch(/capacity saturated; preparing locally/);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/budget expired; preparing locally/);
+      expect(String(warn.mock.calls[0]?.[0])).not.toMatch(/capacity saturated/);
     } finally {
       capacity.resolve();
       worker.mockRestore();
