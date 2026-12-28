@@ -30,6 +30,8 @@ import { formatCliFailureLines, isExpectedCliError } from "../failure-output.js"
 import { registerBackupCommand } from "./register.backup.js";
 import { registerStorageCommand } from "./register.storage.js";
 
+const unscopedCli = { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined };
+
 afterEach(() => vi.restoreAllMocks());
 
 async function scratchDirectories(root: string) {
@@ -344,9 +346,7 @@ describe("offsite backup CLI", () => {
   });
 
   it("refuses uninitialized storage, then uploads, lists, verifies and stages an encrypted archive", async () => {
-    vi.stubEnv("OPENCLAW_PROFILE", undefined);
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-    await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    await withOpenClawTestState({ layout: "state-only", env: unscopedCli }, async (state) => {
       const destination = state.path("offsite");
       const scratchRoot = state.path("scratch");
       await fs.mkdir(scratchRoot);
