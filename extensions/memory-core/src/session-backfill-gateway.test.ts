@@ -150,6 +150,8 @@ describe("session backfill gateway methods", () => {
     ["preview", { archiveFiles: [] }, "unexpected parameter: archiveFiles"],
     ["rollback.markdown", { from: "2026-07-01" }, "unexpected parameter: from"],
     ["preview", { agentId: "missing" }, 'Unknown agent id "missing".'],
+    ["rollback.markdown", { agentId: "客服" }, 'Unknown agent id "客服".'],
+    ["apply.markdown", { agentId: "main 客服" }, 'Unknown agent id "main 客服".'],
   ] as const)("rejects %s params %j before executing", async (operation, params, message) => {
     const { methods } = createHarness();
     const respond = await invoke(methods, operation, { agentId: "main", ...params });
@@ -161,7 +163,7 @@ describe("session backfill gateway methods", () => {
     const { methods } = createHarness({ agents: { entries: { main: {}, tester: {} } } });
     mockBatch([], { agentId: "tester", workspaceDir: "/tmp/tester-workspace" });
 
-    const respond = await invoke(methods, "preview", { agentId: "tester" });
+    const respond = await invoke(methods, "preview", { agentId: " TESTER " });
 
     expect(executeBatchMock).toHaveBeenCalledWith({
       agentId: "tester",

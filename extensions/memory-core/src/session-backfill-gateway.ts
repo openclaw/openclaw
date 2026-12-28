@@ -9,11 +9,11 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   listAgentIds,
+  normalizeAgentIdSelectorStrict,
   resolveDefaultAgentId,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { sessionBackfillCliJson, type SessionBackfillResult } from "./session-backfill-contract.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
 
@@ -76,10 +76,9 @@ function readGatewayParams(
       ...(rollback ? ["agentId"] : ["agentId", "from", "to", "limitDays"]),
     ]),
   );
-  const agentId = normalizeAgentId(
+  const agentId =
     readStringParam(params, "agentId", { required: !cliResult || params.agentId !== undefined }) ??
-      defaultAgentId(),
-  );
+    defaultAgentId();
   if (rollback) {
     return { agentId, ownerId, cliResult, drain };
   }
@@ -94,15 +93,17 @@ function readGatewayParams(
   return { agentId, ...selection, ownerId, cliResult, drain };
 }
 
-function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
+function resolveExecutionContext(api: OpenClawPluginApi, requestedAgentId: string) {
   const config = api.runtime.config.current() as OpenClawConfig;
-  const configuredAgentIds = listAgentIds(config);
-  if (!configuredAgentIds.includes(agentId)) {
-    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${agentId}".`);
+  const selector = normalizeAgentIdSelectorStrict(requestedAgentId);
+  if (!selector.ok || !listAgentIds(config).includes(selector.value)) {
+    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${requestedAgentId}".`);
   }
+  const agentId = selector.value;
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
   return {
+    agentId,
     workspaceDir,
     ...(config.agents?.defaults?.userTimezone
       ? { timezone: config.agents.defaults.userTimezone }
@@ -183,11 +184,11 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
             return;
           }
           try {
-            const { ownerId, cliResult, drain, ...selection } = request;
+            const { agentId, ownerId, cliResult, drain, ...selection } = request;
             let assertOwnerCurrent: (() => void) | undefined;
             const run = async (assertCurrent?: () => void) => {
               assertOwnerCurrent = assertCurrent;
-              const context = resolveExecutionContext(api, request.agentId);
+              const context = resolveExecutionContext(api, agentId);
               const runtime = await loadSessionBackfillGatewayRuntime();
               assertCurrent?.();
               const options = {
