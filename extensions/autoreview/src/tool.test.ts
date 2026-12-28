@@ -346,11 +346,15 @@ it.each(["installation", "authority"])("requires protected %s", (requirement) =>
   expect(createAutoReviewTool(context)).toBeNull();
 });
 it.each([
-  [null, undefined],
-  [900.25, undefined],
-  [null, "host"],
-  [900.25, "host"],
-] as const)("forwards per-pass timeout %s with owner %s", async (seconds, owner) => {
+  [null, undefined, undefined],
+  [900.25, undefined, 900_250],
+  [null, "host", undefined],
+  [undefined, "host", undefined],
+  [900.25, "host", 900_250],
+  [1e10, "host", 2_147_000_000],
+  [Number.MAX_VALUE, "host", 2_147_000_000],
+  [1e-12, "host", 1],
+] as const)("forwards per-pass timeout %s with owner %s", async (seconds, owner, timeoutMs) => {
   const model = "fixture/new-default";
   Object.assign(request, {
     model,
@@ -369,11 +373,51 @@ it.each([
     expect(argv).toContain("--thinking=extra high");
     const timeoutArgs = argv.filter((arg, i) => arg === "--timeout" || argv[i - 1] === "--timeout");
     expect(timeoutArgs).toEqual(
-      seconds === null ? [] : ["--timeout", owner === "host" ? "0" : "901"],
+      seconds == null ? [] : ["--timeout", owner === "host" ? "0" : "901"],
     );
-    expect(options).toMatchObject({ timeoutMs: seconds === null ? undefined : 900_250 });
+    expect(options).toMatchObject({ timeoutMs });
   }
   expect(response).toMatchObject({ pass: 2, status: "done" });
+});
+it.each([
+  [undefined, undefined],
+  [1.25, 1_250],
+  [1e10, 2_147_000_000],
+  [Number.MAX_VALUE, 2_147_000_000],
+] as const)("keeps the whole-call budget %s timer-safe and cancellable", async (seconds, delay) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  const authority = new AbortController();
+  const started = Promise.withResolvers<CommandOptions>();
+  let settled = false;
+  command.mockImplementation(async (_argv, options) => {
+    assert(typeof options !== "number");
+    started.resolve(options);
+    return rejectOnAbort(options.signal);
+  });
+  const pending = execute({ ...params, timeoutSeconds: seconds }, authority.signal).finally(() => {
+    settled = true;
+  });
+  const rejected = expect(pending).rejects.toBe(abortError);
+  try {
+    const options = await started.promise;
+    if (delay === undefined) {
+      expect(timer).not.toHaveBeenCalled();
+    } else {
+      expect(timer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), delay);
+    }
+    await vi.advanceTimersByTimeAsync((delay ?? 2_147_000_000) - 1);
+    expect(settled).toBe(false);
+    authority.abort(abortError);
+    await rejected;
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(fs.stat(path.dirname(options.cwd!))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    authority.abort(abortError);
+    await pending.catch(() => {});
+    timer.mockRestore();
+    vi.useRealTimers();
+  }
 });
 it("binds an explicit reviewer model to its flag", async () => {
   request.model = "fixture/explicit";
@@ -434,18 +478,4 @@ it("ends a stalled final delivery at the timeoutSeconds budget with the phase", 
   const failure = await execute({ ...params, timeoutSeconds: 1 }).catch((error: unknown) => error);
   assert(failure instanceof Error, "Expected budget error");
   expect(failure.message).toContain("waiting for the helper to deliver the final report");
-});
-it("stays pending past its own pace without timeoutSeconds until the caller cancels", async () => {
-  captureStall = true;
-  const authority = new AbortController();
-  let settled = false;
-  const pending = execute(params, authority.signal).finally(() => {
-    settled = true;
-  });
-  await new Promise((resolve) => {
-    setTimeout(resolve, 100);
-  });
-  expect(settled).toBe(false);
-  authority.abort(abortError);
-  await expect(pending).rejects.toBe(abortError);
 });

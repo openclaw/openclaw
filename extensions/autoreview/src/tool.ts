@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
@@ -32,7 +33,7 @@ const autoReviewParameters = Type.Object(
       Type.Number({
         minimum: 1,
         description:
-          "Whole-call budget in seconds: helper capture, pass admission, every reviewer pass, and delivery. The call fails with the stalled phase when it is exceeded.",
+          "Whole-call budget in seconds: helper capture, pass admission, every reviewer pass, and delivery. Capped at 2,147,000 seconds (about 24.9 days) by the host timer limit. The call fails with the stalled phase when it is exceeded.",
       }),
     ),
     prompt: Type.Optional(Type.String()),
@@ -277,7 +278,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 );
                 reject(error);
                 budget.abort(error);
-              }, budgetSeconds * 1000);
+              }, finiteSecondsToTimerSafeMilliseconds(budgetSeconds));
               budgetTimer.unref?.();
             });
       const work = async () => {
@@ -506,7 +507,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     cwd,
                     input: request.prompt,
                     signal: AbortSignal.any([scope.signal, helperSettled.signal]),
-                    timeoutMs: timeoutSeconds === null ? undefined : timeoutSeconds * 1000,
+                    timeoutMs:
+                      timeoutSeconds === null
+                        ? undefined
+                        : (finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 1),
                     env: { OPENCLAW_NO_RESPAWN: "1" },
                     outputCapture: "head",
                     maxOutputBytes: { stdout: MAX_RESULT_BYTES, stderr: 64_000 },
