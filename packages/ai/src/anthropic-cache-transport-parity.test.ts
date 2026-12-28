@@ -147,25 +147,20 @@ describe("Anthropic cache checkpoint transport parity", () => {
   it.each(["provider", "transport"] as const)(
     "%s marks a series' previous checkpoint again after requests of another series",
     async (implementation) => {
-      const messagePaths = (payload: unknown) =>
-        markerPaths(payload).filter((path) => path.startsWith("messages"));
-      for (const chat of [context.messages, appendToolTurn(context.messages, 1)]) {
-        const written = messagePaths(await capture(implementation, { messages: chat })).at(-1);
-        const messages = chat.map((message, index) =>
-          index === chat.length - 1
-            ? Object.assign({}, message, { cacheCheckpoint: true })
-            : message,
+      const paths = async (messages: Context["messages"]) =>
+        markerPaths(await capture(implementation, { messages })).filter((path) =>
+          path.startsWith("messages"),
         );
+      for (const chat of [context.messages, appendToolTurn(context.messages, 1)]) {
+        const messages: Context["messages"] = chat.slice(0, -1);
+        messages.push(Object.assign({}, chat.at(-1), { cacheCheckpoint: true }));
         for (let alert = 0; alert <= 12; alert++) {
-          messages.push(
-            assistantMessage(anthropicModel, [textBlock("ok")], { timestamp: 10 + alert * 2 }),
-            { role: "user", content: `Alert ${alert}`, timestamp: 11 + alert * 2 },
-          );
+          messages.push(assistantMessage(anthropicModel, [textBlock("ok")], { timestamp: 10 }));
+          messages.push({ role: "user", content: `Alert ${alert}`, timestamp: 11 });
         }
-        const next = await capture(implementation, { messages });
-        const last = (next.messages as unknown[]).length - 1;
-        expect(new Set(messagePaths(next))).toEqual(
-          new Set([written, `messages[${last}].content[0]`]),
+        const written = (await paths(chat)).at(-1);
+        expect(new Set(await paths(messages))).toEqual(
+          new Set([written, `messages[${messages.length - 1}].content[0]`]),
         );
       }
     },

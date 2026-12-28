@@ -68,7 +68,7 @@ export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
 
 type EmbeddedSessionPromptState = {
   activeAttempts: number;
-  detached?: { replyId: string | undefined };
+  detached?: { replyId?: string };
   usageRanking?: {
     routeKey: string;
     historyId: string | null;

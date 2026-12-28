@@ -108,7 +108,7 @@ export async function settleEmbeddedAttemptStream(input: {
   activeSession: AgentSession;
   sessionManager: SessionManager;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
-  promptDetour?: { replyId: string | undefined };
+  promptDetour?: { replyId?: string };
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
   subscription: EmbeddedAttemptSubscription;
   state: {

@@ -20,16 +20,15 @@ function findSeriesEnd(entries: readonly SessionEntry[]): SessionEntry | undefin
   );
 }
 
-function readDetourReplyId(entry: SessionEntry | undefined): string | undefined {
-  return entry?.type === "custom" && isRecord(entry.data) && typeof entry.data.replyId === "string"
-    ? entry.data.replyId
-    : undefined;
-}
-
 /** The chat's last reply before a run that sends its own prompt series. */
 export function findPromptDetourReplyId(entries: readonly SessionEntry[]): string | undefined {
   const end = findSeriesEnd(entries);
   return end?.type === "message" ? end.id : readDetourReplyId(end);
+}
+
+function readDetourReplyId(entry: SessionEntry | undefined): string | undefined {
+  const data = entry?.type === "custom" && isRecord(entry.data) ? entry.data : undefined;
+  return typeof data?.replyId === "string" ? data.replyId : undefined;
 }
 
 /**
@@ -41,16 +40,14 @@ export function markPromptDetourCheckpoint(
   entries: readonly SessionEntry[],
 ): AgentMessage[] {
   const replyId = readDetourReplyId(findSeriesEnd(entries));
-  const reply = replyId && entries.findLast((entry) => entry.id === replyId);
-  if (!reply || reply.type !== "message") {
-    return messages;
-  }
-  const { timestamp } = reply.message;
-  const replyIndex = messages.findLastIndex(
-    (message) => message.role === "assistant" && message.timestamp === timestamp,
-  );
+  const replyAt = entries.findLastIndex((entry) => entry.id === replyId);
+  // Found by the input, because a silent reply is not replayed.
+  const input = entries
+    .slice(0, Math.max(replyAt, 0))
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []))
+    .findLast(({ role }) => role === "user" || role === "toolResult");
   const index = messages.findLastIndex(
-    ({ role }, at) => at < replyIndex && (role === "user" || role === "toolResult"),
+    ({ role, timestamp }) => role === input?.role && timestamp === input.timestamp,
   );
   const message = messages[index];
   return message?.role === "user" || message?.role === "toolResult"

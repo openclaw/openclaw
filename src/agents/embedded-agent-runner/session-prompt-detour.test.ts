@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AgentMessage } from "../runtime/index.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   findPromptDetourReplyId,
   markPromptDetourCheckpoint,
@@ -10,20 +10,18 @@ import {
 
 it("marks the chat's last input until the chat answers again or its history is replaced", async () => {
   const manager = SessionManager.inMemory();
+  const silent = new Set<string | undefined>();
   let timestamp = 0;
   const say = (content: string) =>
     manager.appendMessageAsync({ role: "user", content, timestamp: ++timestamp });
   const reply = (text: string, stopReason: "stop" | "error" = "stop") =>
-    manager.appendMessageAsync({
-      role: "assistant",
-      content: [{ type: "text", text }],
-      api: "anthropic-messages",
-      provider: "anthropic",
-      model: "claude-sonnet-4-6",
-      usage: createZeroUsageFixture(),
-      stopReason,
-      timestamp: ++timestamp,
-    });
+    manager.appendMessageAsync(
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text }],
+        stopReason,
+        timestamp: ++timestamp,
+      }),
+    );
   const alert = async (text: string, stopReason?: "error") => {
     const replyId = findPromptDetourReplyId(manager.getBranch());
     await say(text);
@@ -33,15 +31,13 @@ it("marks the chat's last input until the chat answers again or its history is r
   const marked = () => {
     const entries = manager.getBranch();
     const messages = entries.flatMap((entry): AgentMessage[] =>
-      entry.type === "message" ? [entry.message] : [],
+      entry.type === "message" && !silent.has(entry.id) ? [entry.message] : [],
     );
     return markPromptDetourCheckpoint(messages, entries).flatMap((message) =>
       "cacheCheckpoint" in message && message.cacheCheckpoint ? [message.content] : [],
     );
   };
 
-  await say("chat 1");
-  await reply("one");
   await say("chat 2");
   const chatReply = await reply("two");
   await alert("alert 1");
@@ -54,10 +50,11 @@ it("marks the chat's last input until the chat answers again or its history is r
   await reply("three");
   await say("chat 4");
   expect(marked()).toEqual([]);
-  await reply("four");
+  // Replay leaves a silent reply out.
+  silent.add(await reply("NO_REPLY"));
   await alert("alert 4");
   await say("chat 5");
   expect(marked()).toEqual(["chat 4"]);
-  await manager.appendCompactionAsync("summary", chatReply, 1);
+  await manager.appendCompactionAsync("summary", chatReply ?? "", 1);
   expect(marked()).toEqual([]);
 });

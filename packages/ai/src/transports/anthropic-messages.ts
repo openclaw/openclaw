@@ -630,11 +630,8 @@ export async function buildAnthropicRequest(
         searchTurnStart ??= messages.length;
       }
       appendMessage(output);
-      if (
-        transformed
-          .slice(i, end)
-          .some((source) => source.role !== "assistant" && source.cacheCheckpoint === true)
-      ) {
+      const newest = transformed[end - 1];
+      if (newest && newest.role !== "assistant" && newest.cacheCheckpoint) {
         previousCheckpoint = output;
       }
       if (msg.role === "user") {

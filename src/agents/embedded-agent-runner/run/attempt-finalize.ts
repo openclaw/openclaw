@@ -220,15 +220,11 @@ export async function completeEmbeddedAttemptAfterTurn(
     let terminalEntryId: string | null | undefined;
     if (attempt.onContextEngineTurnCandidate) {
       terminalEntryId = null;
+      const cacheEntryTypes = new Set(["openclaw.cache-ttl", PROMPT_DETOUR_CUSTOM_TYPE]);
       let entryId = sessionManager.getLeafId();
       while (entryId) {
         const entry = sessionManager.getEntry(entryId);
-        if (
-          !entry ||
-          entry.type !== "custom" ||
-          (entry.customType !== "openclaw.cache-ttl" &&
-            entry.customType !== PROMPT_DETOUR_CUSTOM_TYPE)
-        ) {
+        if (!entry || entry.type !== "custom" || !cacheEntryTypes.has(entry.customType)) {
           terminalEntryId = entry ? entryId : null;
           break;
         }
