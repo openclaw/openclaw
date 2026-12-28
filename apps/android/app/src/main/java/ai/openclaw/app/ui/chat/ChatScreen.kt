@@ -2945,6 +2945,7 @@ private fun ToolActivityDisclosure(
       }
     }
     if (expanded) {
+      val details = toolActivityDetails(item.tools)
       val guideColor = ClawTheme.colors.border
       Column(
         modifier =
@@ -2960,7 +2961,9 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+        val count = if (showAll) details.size else minOf(details.size, COMPLETED_TOOL_DETAIL_LIMIT)
+        for (index in 0 until count) {
+          val entry = details[index]
           val tool = entry.activity
           val toolKey = entry.identity
           val rowKey = tool.toolCallId?.takeIf { id -> item.tools.count { it.activity.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
@@ -2975,7 +2978,7 @@ private fun ToolActivityDisclosure(
             )
           }
         }
-        if (!showAll && item.tools.size > COMPLETED_TOOL_DETAIL_LIMIT) {
+        if (!showAll && details.size > COMPLETED_TOOL_DETAIL_LIMIT) {
           Surface(
             onClick = { showAll = true },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
@@ -2989,7 +2992,7 @@ private fun ToolActivityDisclosure(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = nativeString("Show all \${count} tools", item.tools.size),
+                text = nativeString("Show all \${count} tools", details.size),
                 modifier = Modifier.weight(1f, fill = false),
                 style = ClawTheme.type.caption,
               )

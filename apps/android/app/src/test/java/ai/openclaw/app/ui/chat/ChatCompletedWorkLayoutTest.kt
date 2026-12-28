@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -1279,6 +1280,27 @@ class ChatCompletedWorkLayoutTest {
     capture("$id-offline")
     assertions.checkSucceeds { typedGroup.assert(hasText("Commands").not()) }
     inspectOutput("Shell Command", "Typed output retained.", "$id-output")
+    resetLiveTools()
+    val clears =
+      (0 until 20).flatMap { index ->
+        val id = "detail-clear-$index"
+        listOf(toolCall(id, "progress_card", "{}"), toolResult("$id-result", "progress_card", "Progress card cleared", false, toolCallId = id))
+      }
+    showToolResults(clears + listOf(toolCall("after-clears", "exec", """{"command":"printf visible-after-clears"}"""), toolResult("after-clears-result", "exec", "visible-after-clears", false, toolCallId = "after-clears")))
+    val detailsGroup = toolGroup().assertIsDisplayed()
+    detailsGroup.performClick()
+    capture("expanded-clears-limit")
+    assertions.checkSucceeds { composeRule.onAllNodes(hasText(nativeString("Progress cleared")), useUnmergedTree = true).assertCountEquals(0) }
+    assertions.checkSucceeds { composeRule.onNode(hasText("Show all", substring = true)).assertDoesNotExist() }
+    val commandRow = composeRule.onNode(hasText("printf visible-after-clears") and hasClickAction())
+    assertions.checkSucceeds { commandRow.assertIsDisplayed() }
+    if (composeRule.onAllNodes(hasText("printf visible-after-clears") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()) {
+      commandRow.performClick()
+      composeRule.onNodeWithText("visible-after-clears").assertIsDisplayed()
+      capture("expanded-clears-output")
+      commandRow.performClick()
+    }
+    detailsGroup.performClick()
   }
 
   private fun resetLiveTools() {

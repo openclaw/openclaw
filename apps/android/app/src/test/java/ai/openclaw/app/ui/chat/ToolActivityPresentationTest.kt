@@ -159,6 +159,21 @@ class ToolActivityPresentationTest {
   fun `progress note uses web receipt wording`() {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
+    val clear = note.copy(arguments = JsonObject(emptyMap()), result = "Progress card cleared")
+    val kept =
+      listOf(
+        note,
+        clear.copy(arguments = null),
+        clear.copy(isError = true),
+        clear.copy(activity = ChatAgentActivity("blocked", "tool", "end", "Progress Card", status = "blocked")),
+        clear.copy(activity = ChatAgentActivity("skipped", "tool", "end", "Progress Card", status = "skipped")),
+        clear.copy(activity = ChatAgentActivity("unknown", "tool", "end", "Progress Card", summary = "Outcome unknown")),
+        tool("exec", result = "Exact command output"),
+        tool("process", result = "Quiet but useful output").copy(activityPrepared = true),
+      ).mapIndexed { index, call -> ChatTimelineTool("detail-$index", call) }
+    org.junit.Assert.assertSame(kept, toolActivityDetails(kept))
+    assertEquals(kept, toolActivityDetails(listOf(ChatTimelineTool("clear", clear), ChatTimelineTool("prepared-clear", clear.copy(isError = true, activity = ChatAgentActivity("clear", "tool", "end", "Progress Card", status = "completed"), activityPrepared = true))) + kept))
+
     val command = tool("exec")
     val lookup = tool("ToolSearch").copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", status = "completed"), activityPrepared = true)
     assertEquals("", summary(listOf(note)))

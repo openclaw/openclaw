@@ -121,12 +121,30 @@ internal fun hasToolActivityPresentation(
       val rawActive = tool.activity == null && !tool.activityPrepared && kind != CompletedToolKind.Progress && item.liveTools[entry.identity]?.isRunning(tool, waitingForApproval) == true
       rawActive ||
         if (kind == CompletedToolKind.Progress) {
-          hasProgressReceipt(tool) ||
-            (tool.arguments == null && completedToolResultPresentation(tool).expandable)
+          hasProgressContent(tool)
         } else {
           completedToolResultPresentation(tool).expandable
         }
     } || (summary ?: toolActivitySummary(item, waitingForApproval)).isNotEmpty()
+
+private fun hasProgressContent(tool: ChatToolActivity): Boolean = hasProgressReceipt(tool) || (tool.arguments == null && completedToolResultPresentation(tool).expandable)
+
+internal fun toolActivityDetails(tools: List<ChatTimelineTool>): List<ChatTimelineTool> {
+  var details: MutableList<ChatTimelineTool>? = null
+  tools.forEachIndexed { index, entry ->
+    val tool = entry.activity
+    val exceptional = tool.activity?.let { it.status != "completed" && it.status != "running" && !it.unpairedCall } == true
+    if (summaryToolKind(tool) != CompletedToolKind.Progress || exceptional || hasProgressContent(tool)) {
+      details?.add(entry)
+    } else if (details == null) {
+      details =
+        ArrayList<ChatTimelineTool>(index + 1).apply {
+          for (keptIndex in 0 until index) add(tools[keptIndex])
+        }
+    }
+  }
+  return details ?: tools
+}
 
 internal fun completedToolGroupSummary(
   tools: Collection<ChatTimelineTool>,
