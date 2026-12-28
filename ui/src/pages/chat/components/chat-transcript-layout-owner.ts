@@ -40,7 +40,7 @@ export class TranscriptLayoutOwner {
   readonly rowHeights = new WeakMap<Element, number>();
   ready = false;
   private initialSubmission = false;
-  private restoring = false;
+  restoring = false;
   rowShift = 0;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;

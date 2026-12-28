@@ -42,7 +42,7 @@ type RetentionBindings = {
   narrow: () => boolean;
   selectReplacement: (paneId: string, sourceSessionKey: string, sessionKey: string) => void;
   adoptNavigation: (paneId: string, sessionKey: string, agentId?: string) => void;
-  warmSnapshot: (sessionKey: string, agentId?: string) => Promise<boolean> | boolean;
+  warmSnapshot: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
 };
 
 export class ChatPageRetainedSessions {
@@ -426,14 +426,8 @@ export class ChatPageRetainedSessions {
     const held = this.switchHold?.source;
     const source =
       held?.paneId === activePane.id ? held : this.findPane(activePane.id, activePane.sessionKey);
-    // A new pane paints its stored snapshot in its mount frame only if the read finished first.
-    const stored =
-      intent.face === "chat" &&
-      !retainedKey &&
-      this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
     if (
       intent.face === "chat" &&
-      stored !== true &&
       !((retainedPane?.routeFace ?? "chat") === "chat" && retainedPane?.transcriptSettled) &&
       source &&
       (source.routeFace ?? "chat") === "chat" &&
@@ -444,25 +438,27 @@ export class ChatPageRetainedSessions {
       this.releaseSwitch();
     }
     if (!retainedKey || (retainedPane?.routeFace ?? "chat") !== intent.face) {
-      if (typeof stored === "object") {
+      // A new pane paints its stored snapshot in its mount frame only if the read finished first.
+      const warming =
+        intent.face === "chat" &&
+        !retainedKey &&
+        this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
+      if (warming) {
         event.preventDefault();
         const href = window.location.href;
-        const release = (paintsStored = false) => {
+        const release = () => {
           if (this.snapshotHold !== hold) {
             return;
           }
           window.clearTimeout(hold);
           this.snapshotHold = undefined;
           if (this.host.isConnected && window.location.href === href) {
-            if (paintsStored) {
-              this.releaseSwitch();
-            }
             intent.commit();
           }
         };
         const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
         this.snapshotHold = hold;
-        void stored.then(release, () => release());
+        void warming.finally(release);
       }
       return;
     }
@@ -563,13 +559,17 @@ export class ChatPageRetainedSessions {
     }
     source.toggleAttribute("data-outgoing", true);
     const until = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
+    const incoming = () => {
+      const pane = findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
+      const target =
+        pane && pane.sessionKey !== from ? this.findPane(pane.id, pane.sessionKey) : undefined;
+      return { pane, target };
+    };
     const check = (input?: Event) => {
       if (this.switchHold !== hold) {
         return;
       }
-      const pane = findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
-      const target =
-        pane && pane.sessionKey !== from ? this.findPane(pane.id, pane.sessionKey) : undefined;
+      const { pane, target } = incoming();
       if (
         !pane ||
         (target?.presented && (input || target.transcriptSettled)) ||
@@ -597,11 +597,23 @@ export class ChatPageRetainedSessions {
       true,
     );
     const stopClicks = listen(source.parentElement ?? source, "click", check, true);
+    const placement = new MutationObserver(() => {
+      const { target } = incoming();
+      if (this.switchHold === hold && target?.presented && target.transcriptSettled) {
+        this.releaseSwitch();
+      }
+    });
+    placement.observe(source.parentElement ?? source, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
     const hold = {
       source,
       stop: () => {
         stopKeys();
         stopClicks();
+        placement.disconnect();
       },
     };
     this.switchHold = hold;

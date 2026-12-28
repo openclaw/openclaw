@@ -849,7 +849,7 @@ describe("staged chat attachment pane handoff", () => {
       narrow: () => false,
       selectReplacement: () => {},
       adoptNavigation: () => {},
-      warmSnapshot: () => false,
+      warmSnapshot: () => undefined,
     });
   }
 
