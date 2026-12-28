@@ -365,15 +365,13 @@ it("publishes the saved anchor after a shared save lost its receipt", async () =
   const params = { ...(await createParams()), ...target, sessionTarget: target };
   const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
   const enqueue = (id: string) =>
-    checkpoint.enqueue({
-      read: () => attachCodexAssistantItemIds(assistant(id, 1, `turn-1:${id}`), [id]),
-    });
+    checkpoint.enqueue({ read: () => assistant(id, 1, `turn-1:${id}`) });
   transcriptRace.afterGroup.mockRejectedValueOnce(new Error("lost receipt"));
   enqueue("first");
   await checkpoint.flush();
   expect(transcriptRace.publish).not.toHaveBeenCalled();
   await checkpoint.flush();
-  expectPublished({ assistantItemIds: ["first"], anchor: { displaySeq: 1 } });
+  expectPublished({ anchor: { displaySeq: 1 } });
   enqueue("second");
   await checkpoint.flush(true);
   expect(transcriptRace.beforeGroup).toHaveBeenCalledTimes(2);

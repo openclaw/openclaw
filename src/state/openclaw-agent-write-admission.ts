@@ -42,7 +42,6 @@ import {
 } from "./openclaw-agent-write-admission-state.js";
 
 type ReservationTiming = AgentDatabaseWriteTiming & {
-  groupMember?: unknown;
   blockingOperation?: string;
   blockingCaller?: string;
   blockingWorker?: SqliteWorkerReservationObservation;
@@ -240,18 +239,21 @@ export function runOpenClawAgentWriteAdmission<T>(
   );
 }
 
-function* readFollowingGroupMembers<Member>(canonicalPath: string): Generator<Member> {
+type AgentGroupMember = NonNullable<AgentDatabaseWriteTiming["groupMember"]>;
+
+function* readFollowingGroupMembers<Member extends AgentGroupMember>(
+  canonicalPath: string,
+): Generator<Member> {
   for (const { timing } of admission.queues.get(canonicalPath)?.pending ?? []) {
-    const queued: ReservationTiming | undefined = timing;
-    if (!queued?.groupMember) {
+    if (!timing?.groupMember) {
       return;
     }
     // SAFETY: Only grouped writes set a member, and one database groups one member type.
-    yield queued.groupMember as Member;
+    yield timing.groupMember as Member;
   }
 }
 
-export function runOpenClawAgentGroupedWrite<Member, T>(
+export function runOpenClawAgentGroupedWrite<Member extends AgentGroupMember, T>(
   options: OpenClawAgentDatabaseOptions,
   member: Member,
   run: (following: Iterable<Member>) => Promise<T>,

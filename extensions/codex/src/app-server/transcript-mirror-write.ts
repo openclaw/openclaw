@@ -545,7 +545,7 @@ async function mirrorBatch(
           if (persistedMessage && isMirroredAgentMessage(persistedMessage)) {
             nextMessagesPresent.push(persistedMessage);
             if (
-              assistantItemIds &&
+              (assistantItemIds || params.checkpoint?.state.ungrouped) &&
               persistedAnchor &&
               readCodexMirrorSourceFingerprint(persistedMessage) === sourceFingerprint
             ) {
@@ -553,7 +553,7 @@ async function mirrorBatch(
                 messageId: persistedAnchor.entryId,
                 anchor: persistedAnchor,
                 message: persistedMessage,
-                assistantItemIds,
+                ...(assistantItemIds ? { assistantItemIds } : {}),
               });
             }
             if (persistedMessage.role === "user" && persistedAnchor) {

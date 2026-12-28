@@ -1,8 +1,13 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { commitSessionTurnInGroup } from "./session-turn-group.js";
 
@@ -13,8 +18,16 @@ const operation = vi.mocked(runSessionEntryWorkerOperation);
 type Request = Parameters<typeof commitSessionTurnInGroup<string>>[1];
 let alone: string[];
 let groups: string[][];
+let state: OpenClawTestState;
 
-beforeEach(() => {
+afterEach(() => state.cleanup());
+
+beforeEach(async () => {
+  state = await createOpenClawTestState({ scenario: "minimal" });
+  database = {
+    agentId: "main",
+    path: openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path,
+  };
   alone = [];
   groups = [];
   operation.mockReset();
@@ -35,7 +48,7 @@ function failGroups(error: Error) {
   );
 }
 
-const database = { agentId: "main", path: "/agent.sqlite" };
+let database: { agentId: string; path: string };
 
 const queued = (count: number) =>
   vi.waitFor(() =>
