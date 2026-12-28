@@ -8,10 +8,8 @@ import { isMissingPathError } from "../../src/infra/errno.js";
 import { isPathInside } from "../../src/infra/path-guards.js";
 import type { PluginCache } from "../../src/plugins/plugin-cache.types.js";
 import { observeNativeCaptureOwnerForTest } from "../../src/plugins/plugin-capture-native-resource.client.js";
-import {
-  observeAdmissionBindingsForTest,
-  type AdmissionState,
-} from "../../src/plugins/plugin-native-admission-state.js";
+import { observeAdmissionBindingsForTest } from "../../src/plugins/plugin-native-admission-state.js";
+import type { AdmissionState } from "../../src/plugins/plugin-native-admission-state.types.js";
 import { inspectLocalPluginCaptureForTest } from "../../src/plugins/plugin-source-capture-directory.js";
 import { subscribePluginNativeLoads } from "../../src/plugins/plugin-source-capture-native-loads.js";
 import { resolvePluginSourceCapturesDirectory } from "../../src/plugins/plugin-source-capture-path.js";

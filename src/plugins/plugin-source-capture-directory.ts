@@ -23,7 +23,7 @@ import {
   isPluginSourceAcquisitionError,
   markPluginSourceAcquisitionError,
 } from "./plugin-instance-error.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import {
   pluginSourceCaptureMaintenance,
   pluginSourceCaptureOwnedRoots,

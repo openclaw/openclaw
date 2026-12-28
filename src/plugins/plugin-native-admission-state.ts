@@ -6,28 +6,20 @@ import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
-import type {
-  InstalledPluginIndex,
-  InstalledPluginIndexRecord,
-} from "./installed-plugin-index-types.js";
+import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { safeRealpathSync } from "./path-safety.js";
-import type {
-  InspectionNativeEsmPolicy,
-  InspectionNativeEsmRetention,
-} from "./plugin-cache-artifacts.js";
+import type { InspectionNativeEsmPolicy } from "./plugin-cache-artifacts.js";
 import {
   assertPluginCacheCurrent,
   getPluginCache,
   getPluginCacheRetirementSignal,
 } from "./plugin-cache.js";
 import type { PluginCache } from "./plugin-cache.types.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
+import type { AdmissionState } from "./plugin-native-admission-state.types.js";
 import type { PluginNativeCaptureRoot as NativeSnapshot } from "./plugin-native-root.types.js";
 import type {
-  PluginNativeArtifactFact,
-  PluginNativeNamespaceFact,
   PluginSourceAdmissionPublication,
   PluginSourceAdmissionReceipt,
 } from "./plugin-source-admission.types.js";
@@ -37,33 +29,6 @@ import {
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
 
-export type AdmissionState = {
-  readonly viewKey: string;
-  readonly captureStorage: PluginSourceCaptureStorage;
-  readonly publicationStateDir: string;
-  readonly artifactPreservingReadOnly: boolean;
-  createRoot(): NativeSnapshot;
-  preparedIndexes: WeakSet<InstalledPluginIndex>;
-  owners: Map<
-    string,
-    Pick<
-      InstalledPluginIndexRecord,
-      "pluginId" | "rootDir" | "installRecordHash" | "source" | "setupSource"
-    >
-  >;
-  managedRoots: Map<string, "retained-npm" | "installed">;
-  receipts: Map<string, PluginSourceAdmissionReceipt>;
-  receiptInventoryComplete: boolean;
-  files: Map<string, PluginNativeArtifactFact>;
-  namespaces: Map<string, PluginNativeNamespaceFact>;
-  pins: Map<string, () => void>;
-  roots: Set<NativeSnapshot>;
-  pending: Set<Promise<void>>;
-  publications: Map<string, { data: PluginSourceAdmissionPublication; run(): Promise<void> }>;
-  publishing: Set<string>;
-  borrowers: Set<object>;
-  inspectionNativeEsm?: InspectionNativeEsmRetention;
-};
 type AdmissionBinding = (
   cache: PluginCache,
   state: AdmissionState,
