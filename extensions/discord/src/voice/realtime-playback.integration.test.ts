@@ -414,7 +414,7 @@ it("keeps an answer's save result when another lane speaks it again", async () =
     first.recordFinal("On it.", save);
     first.close(true);
     first.transferPendingSpeechTo(next);
-    next.recordFinal("On it.", save);
+    next.recordFinal("On it", save);
     next.handleResponseDone({ status: "completed" });
     next.recordFinal("On it.", save);
     expect(save.mock.calls).toEqual([[undefined], [saved], [undefined]]);

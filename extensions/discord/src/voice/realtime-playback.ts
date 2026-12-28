@@ -522,10 +522,17 @@ export class DiscordRealtimePlayback<TState> {
     return true;
   }
 
+  /** Providers may return a requested sentence without its punctuation. */
+  private isSameSentence(left: string, right: string): boolean {
+    const words = (text: string) =>
+      normalizeControlSpeechText(text.replace(/[^\p{L}\p{N}]+/gu, " "));
+    return left === right || (words(left) !== "" && words(left) === words(right));
+  }
+
   /** Keeps the save outcome with the exact answer being spoken, in case it is spoken again. */
   recordFinal(text: string, save: (replayOf?: Promise<boolean>) => Promise<boolean> | undefined) {
     const active = this.exactSpeechState.status === "active" ? this.exactSpeechState.message : null;
-    if (active && normalizeControlSpeechText(active.text) === normalizeControlSpeechText(text)) {
+    if (active && this.isSameSentence(active.text, text)) {
       active.saved = save(active.saved) ?? active.saved;
     } else {
       void save();

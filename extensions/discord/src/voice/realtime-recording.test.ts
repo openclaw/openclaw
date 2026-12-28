@@ -202,6 +202,17 @@ it("drops a waiting reply when another recording replaces its own", async () => 
   expect(saved).toEqual([]);
 });
 
+it("drops a waiting reply when leaving after another recording replaced its own", async () => {
+  const { saved, replace, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording, false);
+  recording.reply("Thursday at two.");
+  replace();
+  recording.finish();
+  await stop();
+  expect(saved).toEqual([]);
+});
+
 it("does not let a reply being saved push out waiting questions", async () => {
   const { saved, session, speak, stop, storage } = meeting();
   const recording = session();

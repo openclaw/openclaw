@@ -304,6 +304,9 @@ export class DiscordRealtimeRecording {
   };
 
   finish(): void {
+    if (!this.draining) {
+      this.keep((row) => !row.reply || row.capture.isCurrent());
+    }
     void this.drain();
   }
 
