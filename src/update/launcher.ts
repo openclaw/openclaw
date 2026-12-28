@@ -30,12 +30,13 @@ const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
 const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
-const args = process.argv.slice(2);
+const unreset = (list) => list.filter((arg, i) => arg !== "--reset" || valueFlags.has(list[i - 1]) || list.slice(0, i).includes("--"));
+let args = exitedAgo === undefined ? process.argv.slice(2) : unreset(process.argv.slice(2));
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
 const containerTarget = process.env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" &&
   (process.env.OPENCLAW_CONTAINER?.trim() || (containerOption && containerOption !== "--"));
-const childArgs = [];
+let childArgs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--task-supervisor") continue;
   if (args[i] === "--task-supervisor-child") { i++; continue; }
@@ -240,6 +241,7 @@ if (!gatewayRun) {
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
+    [args, childArgs] = [unreset(args), unreset(childArgs)];
     let attempt;
     if (trial?.phase === "trial") {
       try {
