@@ -255,7 +255,7 @@ export async function runSupervisedAgentExec(
       }
     };
     stopping = retire();
-    void stopping.catch((error) => retirementFailure.reject(error));
+    void stopping.catch((error: unknown) => retirementFailure.reject(error));
   };
   const token = randomUUID();
   let startSent = false;
