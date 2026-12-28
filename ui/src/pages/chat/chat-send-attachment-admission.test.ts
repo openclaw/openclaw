@@ -1021,6 +1021,151 @@ function stopFileFixture(caption: string, activeRun = true, mode: "queue" | "ste
   return { host, attachments, dataUrls, wire, send };
 }
 
+it.each([
+  ["Ctrl+Enter", "queue", true],
+  ["Cmd+Enter", "queue", true],
+  ["Enter", "steer", true],
+  ["Enter", "queue", false],
+  ["Ctrl+Enter", "steer", false],
+  ["Enter", "inherited", false],
+  ["initial turn", "queue", false],
+  ["earlier Steer", "queue", false],
+  ["widget", "steer", false],
+  ["Ask", "queue", true],
+] as const)(
+  "orders %s with %s preference against a saving PDF",
+  async (action, preference, priority) => {
+    const { host, attachments, dataUrls, wire } = stopFileFixture("First PDF");
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    host.settings.chatFollowUpMode = preference === "inherited" ? undefined : preference;
+    host.chatFollowUpMode = host.settings.chatFollowUpMode ?? "steer";
+    host.chatAttachments = [attachments[1]!];
+    const gate = holdPayloadWrite();
+    const first = handleSendChat(host, undefined, {
+      followUpMode: action === "earlier Steer" ? "steer" : "queue",
+    });
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await Promise.all([first, second]);
+    });
+    await enteredBeforeSettling(gate.entered.promise, first);
+    const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
+    host.chatAttachments = [];
+    const text = "Use the shorter version";
+    handleChatDraftChange(host, text);
+    if (action === "Ask") {
+      second = handleSendChat(host, text, { followUpMode: "steer", asyncQuestionItemId: "ask" });
+    } else if (action === "widget") {
+      second = handleSendChat(host, text, { widgetPrompt: true });
+    } else if (action === "initial turn" || action === "earlier Steer") {
+      host.hasPendingInitialTurn = () => action === "initial turn";
+      second = handleSendChat(host, undefined, { followUpMode: "steer" });
+    } else {
+      const { container } = renderComposerFixture({
+        canAbort: true,
+        onAbort: vi.fn(),
+        sendShortcut: "enter",
+        followUpMode: host.chatFollowUpMode,
+        draft: text,
+        getDraft: () => host.chatMessage,
+        onDraftChange: (value: string) => handleChatDraftChange(host, value),
+        onSend: (followUpMode, event) => {
+          second = handleSendChat(host, undefined, { followUpMode }, event);
+          return second;
+        },
+      });
+      document.body.append(container);
+      onTestFinished(() => container.remove());
+      const input = expectDefined(container.querySelector("textarea"), "composer");
+      const enter = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        metaKey: action === "Cmd+Enter",
+        ctrlKey: action === "Ctrl+Enter",
+      });
+      expect(input.dispatchEvent(enter)).toBe(false);
+      expect(input.value).toBe("");
+    }
+    const submitted = expectDefined(second, "submitted follow-up");
+    handleChatDraftChange(host, "Newer draft");
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(stored().map((row) => row.text)).toEqual(priority ? [text] : []);
+    if (priority) {
+      const row = expectDefined(stored()[0], "admitted Steer");
+      expect(await submitted).toBe(true);
+      expect(wire()).toMatchObject([
+        { message: text, queueMode: "steer", idempotencyKey: row.sendRunId },
+      ]);
+      expect(wire()[0]?.attachments).toBeUndefined();
+    } else {
+      const waiting = [...owner.admissions.waitingRows()];
+      expect(waiting.map((item) => item.text)).toEqual(["First PDF", text]);
+      expect(waiting[1]?.queueMode).toBe(
+        action === "earlier Steer" || action === "widget" ? "steer" : undefined,
+      );
+      expect(wire()).toEqual([]);
+    }
+    host.hasPendingInitialTurn = () => false;
+    host.chatRunId = null;
+    gate.release.resolve();
+    expect(await Promise.all([first, submitted])).toEqual([true, true]);
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    const file = {
+      message: "First PDF",
+      idempotencyKey: pdf.sendRunId,
+      attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+    };
+    const correction = { message: text };
+    expect(wire()).toMatchObject(priority ? [correction, file] : [file, correction]);
+    if (!priority && action !== "earlier Steer" && action !== "widget") {
+      expect(wire()[1]?.queueMode).toBeUndefined();
+    }
+    expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(2);
+    expect(stored()).toEqual([]);
+    expect(host.chatMessage).toBe("Newer draft");
+  },
+);
+
+it("keeps a Steer recoverable when its own save is unconfirmed ahead of a PDF", async () => {
+  const { host, attachments, wire } = stopFileFixture("First PDF");
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  host.chatAttachments = [attachments[1]!];
+  const gate = holdPayloadWrite();
+  const first = handleSendChat(host);
+  onTestFinished(async () => {
+    gate.release.resolve();
+    await first;
+  });
+  await enteredBeforeSettling(gate.entered.promise, first);
+  host.chatAttachments = [];
+  const text = "Correct the total";
+  handleChatDraftChange(host, text);
+  const recover = interruptQueueReadback(host, text, true);
+  const steer = handleSendChat(host, undefined, { followUpMode: "steer" });
+  expect(host.chatError).toContain("Keep this tab open");
+  expect(await steer).toBe(false);
+  const item = expectDefined(
+    [...owner.admissions.waitingRows()].find((row) => row.text === text),
+    "unverified Steer",
+  );
+  expect(removeQueuedMessage(host, item.id, { discard: true })).toBe("rejected");
+  handleChatDraftChange(host, "Newer draft");
+  recover();
+  owner.syncHost(host);
+  expect(owner.failedDraft(item.id)?.draftText).toBe(text);
+  expect(wire()).toEqual([]);
+  expect(removeQueuedMessage(host, item.id, { discard: true })).toBe("removed");
+  host.chatRunId = null;
+  gate.release.resolve();
+  await first;
+  expect(wire()).toMatchObject([{ message: "First PDF" }]);
+  expect(host.chatMessage).toBe("Newer draft");
+});
+
 it.for(["Steer", "Resume only", "unverified Steer"] as const)(
   "prioritizes only a verified explicit Steer over a resumed PDF: %s",
   async (action, { signal }) => {

@@ -170,9 +170,14 @@ export class ChatOutboxAdmissions {
     };
     this.reservations.add(entry);
     return Object.assign(entry, {
-      earlier: earlier.length
-        ? Promise.all(earlier.map((prior) => prior.settled.promise))
-        : undefined,
+      waitForPredecessors(steer: boolean) {
+        const waiting = steer
+          ? earlier.filter((prior) => prior.verify || prior.row?.queueMode === "steer")
+          : earlier;
+        return waiting.length
+          ? Promise.all(waiting.map((prior) => prior.settled.promise))
+          : undefined;
+      },
       release: () => {
         if (this.reservations.delete(entry)) {
           entry.settled.resolve(entry.runId);

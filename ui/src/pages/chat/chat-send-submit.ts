@@ -752,7 +752,12 @@ async function submitChat(
     const foreground = () =>
       submissionOwnerIsCurrent() &&
       (!reservation?.ordered || (accountIsCurrent() && isLiveSubmitPane(host)));
-    const earlier = reservation?.earlier;
+    const earlier = reservation?.waitForPredecessors(
+      directRun &&
+        activeRunQueueMode === "steer" &&
+        (fromComposer || opts.followUpMode === "steer") &&
+        reconnectSafeQueuedSendState(host) === "waiting-idle",
+    );
     const isParked = () =>
       readParkedChatQueueRows(owner.ownerGatewayKey, admission.scope)?.has(queued.id);
     const releaseAdmittedInput = () => {
