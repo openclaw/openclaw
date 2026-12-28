@@ -218,7 +218,7 @@ export const VERIFY_REMOTE_SKILLS = [
   "masked = umask if os.geteuid() else 0",
   "def matches(name, wanted, found):",
   "    kind, mode, links, data = found",
-  "    return wanted[0] == kind and wanted[2:] == [links, data] and mode == wanted[1] & ~masked",
+  "    return wanted[0] == kind and wanted[2:] == [links, data] and mode & 0o777 == wanted[1] & ~masked",
   "def verified():",
   "    live_root = open_live()",
   "    names = set(os.listdir(live_root))",

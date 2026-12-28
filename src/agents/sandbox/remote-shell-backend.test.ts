@@ -644,6 +644,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       const fixture = await createSkillsFixture();
       const skills = path.join(fixture.live, "skills");
       await fs.chmod(fixture.skillFile, 0o666);
+      await fs.chmod(path.dirname(fixture.skillFile), 0o2755);
       await fs.symlink("SKILL.md", path.join(path.dirname(fixture.skillFile), "alias.md"));
       await fs.link(fixture.skillFile, path.join(path.dirname(fixture.skillFile), "linked.md"));
       await run(fixture.backend);
@@ -769,6 +770,15 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       const published = await runPython(`${limited}\n${PUBLISH_REMOTE_SKILLS}`, ...args);
       expect(published.exitCode).toBe(0);
       expect((await fs.stat(path.join(fixture.live, "skills"))).ino).toBe(before.ino);
+    });
+
+    it("stops hashing a large skill file when cancelled", async () => {
+      const fixture = await createSkillsFixture();
+      await fs.truncate(fixture.skillFile, 2 ** 40);
+      const controller = new AbortController();
+      const described = describeSkillsWorkspace(fixture.skillsWorkspaceDir, controller.signal);
+      setTimeout(() => controller.abort(), 50);
+      await expect(described).rejects.toThrow("aborted");
     });
 
     it("leaves copies behind a replaced runtime root alone", async () => {
