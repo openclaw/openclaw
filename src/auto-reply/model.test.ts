@@ -8,6 +8,12 @@ it.each([
   ['@"google:account+work"', true, true],
   ["@google:work summarize this", true, false],
   ["google/gemini-4-neon", false, true],
+  ["google/gemini-4-argon@google:work", true, true],
+  ['google/gemini-4-neon@"google:team/work"', true, true],
+  ["google/gemini-4-neon@", true, true],
+  ["sample/model@20260101", false, true],
+  ["sample/model@q4_K_M", false, true],
+  ["sample/model@20260101@sample:work", true, true],
   ["google/gemini-4-neon -s", true, true],
   ["google/gemini-4-neon explain this", true, false],
 ] as const)("routes /model %s without consuming inline tasks", (args, forward, independent) => {
@@ -16,6 +22,31 @@ it.each([
 });
 
 describe("extractModelDirective", () => {
+  it("allows whitespace before an explicit account selection", () => {
+    expect(extractModelDirective(" \n\t/model @google:work")).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:work",
+    });
+  });
+
+  it.each([
+    "Explain ` /model @google:work `",
+    "Explain this example\n```text\n/model @google:work\n```",
+    "Explain ` /current `",
+    "Explain ` /model --runtime codex `",
+  ])("skips code before the first model selection in %s", (example) => {
+    const options = { aliases: ["current"] };
+    expect(extractModelDirective(example, options)).toMatchObject({
+      hasDirective: false,
+      cleaned: example,
+    });
+    expect(extractModelDirective(`${example}\n/model @google:key`, options)).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:key",
+      cleaned: `${example}\n`,
+    });
+  });
+
   it.each([
     ["-s opus", undefined, undefined, "opus"],
     ['"openrouter/free"', "openrouter/free", undefined, ""],

@@ -21,13 +21,12 @@ const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime|runtime=|harness=)\
 const MODEL_TRAILING_OPTIONS_PATTERN = String.raw`(?:(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(\s+${MODEL_SCOPE_OPTION_PATTERN})(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))?)?`;
 const MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN = new RegExp(
   String.raw`(?<!\S)\/model(?=$|\s|:)\s*:?\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
-  "i",
+  "gi",
 );
 const MODEL_DIRECTIVE_PATTERN = new RegExp(
   String.raw`(?<!\S)\/model(?=$|\s|:)(?:\s*:)?(?:\s*((?!${MODEL_OPTION_PATTERN})${MODEL_REF_PATTERN}))?${MODEL_TRAILING_OPTIONS_PATTERN}`,
-  "i",
+  "gi",
 );
-const ALL_MODEL_DIRECTIVES = new RegExp(MODEL_DIRECTIVE_PATTERN, "gi");
 
 const MODEL_SCOPE_OPTIONS = new Map<string, ModelSelectionScope>([
   ["-s", "session"],
@@ -64,23 +63,27 @@ function profileSelectionKind(reference?: string) {
     : undefined;
 }
 
-function containsDirective(text: string, pattern: RegExp, accountsOnly = false): boolean {
+function findDirective(text: string, pattern: RegExp, accept?: (reference?: string) => boolean) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
+  const commandStart = text.search(/\S/u);
   for (const match of text.matchAll(pattern)) {
-    if (accountsOnly && !profileSelectionKind(match[1])) {
+    if (accept && !accept(match[1])) {
       continue;
     }
-    if (!isInsideCode(match.index, (code ??= findCodeRegions(text)))) {
-      return true;
+    if (
+      match.index === commandStart ||
+      !isInsideCode(match.index, (code ??= findCodeRegions(text)))
+    ) {
+      return match;
     }
   }
-  return false;
+  return undefined;
 }
 
 export function scanModelDirective(body: string) {
-  const directive = MODEL_DIRECTIVE_PATTERN.exec(body);
+  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN);
   const options =
-    directive && !directive[1] ? MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN.exec(body) : null;
+    directive && !directive[1] ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN) : null;
   const modelOptionsOnlyMatch = options?.index === directive?.index ? options : null;
   const match = modelOptionsOnlyMatch ?? directive;
   return {
@@ -143,11 +146,12 @@ export function extractModelDirective(
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection && /^\S/.test(tail));
   const competingSelection = profileSelection
-    ? containsDirective(tail, ALL_MODEL_DIRECTIVES) ||
+    ? findDirective(tail, MODEL_DIRECTIVE_PATTERN) ||
       (aliasPattern &&
-        (containsDirective(tail, aliasPattern) ||
-          containsDirective(body.slice(0, modelMatch?.index), aliasPattern)))
-    : tail.includes("@") && containsDirective(tail, ALL_MODEL_DIRECTIVES, true);
+        (findDirective(tail, aliasPattern) ||
+          findDirective(body.slice(0, modelMatch?.index), aliasPattern)))
+    : tail.includes("@") &&
+      findDirective(tail, MODEL_DIRECTIVE_PATTERN, (ref) => Boolean(profileSelectionKind(ref)));
   if (invalidReference || competingSelection) {
     return {
       cleaned: body,
@@ -158,7 +162,7 @@ export function extractModelDirective(
       scopeConflict: false,
     };
   }
-  const match = modelMatch ?? aliasPattern?.exec(body);
+  const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }

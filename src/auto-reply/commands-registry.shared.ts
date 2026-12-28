@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { formatFastModeAutoLabel, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type {
@@ -28,7 +29,12 @@ export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
   return (
-    args.startsWith("@") || ["default", "list", "status"].includes(normalized) || /\s/u.test(args)
+    ["default", "list", "status"].includes(normalized) ||
+    /\s/u.test(args) ||
+    args.startsWith("@") ||
+    args.endsWith("@") ||
+    args.includes('@"') ||
+    Boolean(splitTrailingAuthProfile(args).profile)
   );
 }
 

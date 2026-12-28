@@ -163,7 +163,11 @@ it("applies a saved account with or without an inline task", async () => {
         authProfileOverride: "google:work+team",
         authProfileOverrideSource: "user",
       });
-      const task = "Explain these examples: ` /model status ` and ` /current `.";
+      const example = "Explain this example\n```text\n/model @google:work\n```";
+      const literal = await resolveTextSlashDirective(`/think high ${example}`, options);
+      expect(literal.result).toMatchObject({ kind: "continue", result: { cleanedBody: example } });
+      expect(literal.read()?.authProfileOverride).toBeUndefined();
+      const task = "Explain ` /model status ` and ` /current `.";
       const { result, read } = await resolveTextSlashDirective(
         `/model @google:work ${task}`,
         options,
@@ -224,6 +228,7 @@ it("applies a saved account with or without an inline task", async () => {
       }
       for (const selector of [
         "@google:work summarize this",
+        "google/gemini-4-argon@google:work",
         "google/gemini-4-argon@google:work -s summarize this",
         "google/gemini-4-argon@google:work -s",
       ]) {
