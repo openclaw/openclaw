@@ -342,6 +342,14 @@ function intersectToolPolicies(
   };
 }
 
+/** Compares the opt-ins too: an implied `*` differs from a written one only in a hidden mark. */
+function isSameToolPolicy(left?: SandboxToolPolicy, right?: SandboxToolPolicy): boolean {
+  return (
+    isDeepStrictEqual(left, right) &&
+    isDeepStrictEqual(collectExplicitAllowlist([left]), collectExplicitAllowlist([right]))
+  );
+}
+
 /** Keeps an entry that every list names, or that the others cover by allowing every plugin tool. */
 function intersectToolOptIns(lists: string[][]): string[] {
   const covers = (list: string[], entry: string) =>
@@ -408,7 +416,7 @@ function narrowByNamesAtStart(
       if (!names && currentChannels.has(groupChannel)) {
         optIns.push(collectExplicitAllowlist([policy]));
       }
-      if (!policies.some((known) => isDeepStrictEqual(known, policy))) {
+      if (!policies.some((known) => isSameToolPolicy(known, policy))) {
         policies.push(policy);
       }
     }

@@ -608,6 +608,30 @@ describe("requester conversation policy admission", () => {
     },
   );
 
+  it("offers no optional tools when one possible channel allows everything only by default", () => {
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolvePossibleChannelNames: () => [undefined, "ops"] as const,
+        resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) =>
+          groupChannel ? { alsoAllow: ["read"] } : { allow: ["*", "read"] },
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    const { policy } = resolveProfile({
+      config: {},
+      requesterOrigin: {
+        sessionKey: "agent:main:discord:channel:room",
+        messageProvider: "discord",
+        chatType: "channel",
+        conversationId: "room",
+        senderId: "carol",
+        senderNamesAtStart: {},
+      },
+    });
+    expect(policy.explicitToolAllowlist).toEqual(["read", DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY]);
+  });
+
   it.each([
     ["a deny", { deny: ["exec"] }, ["exec"]],
     ["an added tool", { alsoAllow: ["workboard"] }, undefined],
