@@ -15,6 +15,7 @@ const UNIT_PROPERTIES = [
   "RestartPreventExitStatus",
   "RestartSteps",
   "RestartMode",
+  "KillMode",
   "KillSignal",
   "RestartKillSignal",
   "SendSIGHUP",
@@ -26,6 +27,7 @@ const UNIT_PROPERTIES = [
   "ConsistsOf",
   "RequiredBy",
   "RequisiteOf",
+  "PropagatesStopTo",
   "StartLimitBurst",
   "StartLimitIntervalUSec",
   "JobTimeoutUSec",
@@ -66,6 +68,8 @@ function restartOwnSystemdUserUnit(): void {
     unit.restartpreventexitstatus?.split(/\s+/u).includes("0") ||
     (unit.restartsteps ?? "0") !== "0" ||
     (unit.restartmode ?? "normal") !== "normal" ||
+    // control-group would signal a child that is still cleaning up a second time.
+    unit.killmode !== "mixed" ||
     unit.killsignal !== SIGTERM_NUMBER ||
     unit.restartkillsignal !== SIGTERM_NUMBER ||
     unit.sendsighup !== "no" ||
@@ -75,6 +79,7 @@ function restartOwnSystemdUserUnit(): void {
     Boolean(unit.execstoppost) ||
     // An explicit restart also restarts dependent units, the automatic one does not.
     Boolean(unit.boundby || unit.consistsof || unit.requiredby || unit.requisiteof) ||
+    Boolean(unit.propagatesstopto) ||
     // A queued restart job can expire while cgroup cleanup is still stopping the unit.
     unit.jobtimeoutusec !== "infinity" ||
     unit.jobrunningtimeoutusec !== "infinity" ||
