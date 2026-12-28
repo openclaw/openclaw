@@ -286,7 +286,7 @@ class TelegramRecorder {
   #client;
   #updates = [];
   #changed;
-  #closed = false;
+  #closed;
   #signal;
   #fd;
   #known = new Map();
@@ -318,7 +318,11 @@ class TelegramRecorder {
   }
 
   #capture = (update) => {
-    if (this.#signal?.aborted || (update.message?.chat_id ?? update.chat_id) !== this.#chatId)
+    if (
+      this.#closed ||
+      this.#signal?.aborted ||
+      (update.message?.chat_id ?? update.chat_id) !== this.#chatId
+    )
       return;
     // Capture the arrival time while the driver is awaiting a confirmation.
     // A timeout must still drain all chat updates received within the window.
@@ -327,9 +331,18 @@ class TelegramRecorder {
   };
 
   #finish = () => {
-    this.#closed = true;
+    // Receipt settlement can finish after the observation deadline. The close
+    // event's arrival decides whether the recording actually lost any time.
+    this.#closed ??= {
+      at: this.#clock(),
+      error: new Error("TDLib closed before the recording window ended"),
+    };
     this.#changed?.resolve();
   };
+
+  closureBefore(deadline) {
+    return this.#closed?.at < deadline ? this.#closed.error : undefined;
+  }
 
   #drainReceived(deadline) {
     for (const { at, update } of this.#updates) {
@@ -363,8 +376,7 @@ class TelegramRecorder {
         continue;
       }
       const remaining = deadline - this.#clock();
-      if (remaining <= 0 || next) return;
-      if (this.#closed) throw new Error("TDLib closed before the recording window ended");
+      if (remaining <= 0 || next || this.#closed) return;
       this.#changed = Promise.withResolvers();
       const timer = new AbortController();
       try {
@@ -511,7 +523,7 @@ class TelegramRecorder {
         index,
         barrierDir,
         { actionType: "send", sendOutcome: "unknown" },
-        error,
+        this.closureBefore(deadline) ?? error,
       );
     }
     signal?.throwIfAborted();
@@ -557,7 +569,8 @@ class TelegramRecorder {
         index,
         barrierDir,
         { actionType: "awaitReply", sentMessageId: first.id },
-        new Error("No matching visible reply before the recording deadline"),
+        this.closureBefore(deadline) ??
+          new Error("No matching visible reply before the recording deadline"),
       );
     }
     const receipt = this.#append(
@@ -682,6 +695,8 @@ export async function recordSelectedChat({
         Object.assign(data, { chatType: "private", peerUserId: chat.type.user_id });
       }
       signal?.throwIfAborted();
+      const closed = recorder.closureBefore(Infinity);
+      if (closed) throw closed;
       publishState(readyPath, data);
     }
     admitted = true;
@@ -691,6 +706,16 @@ export async function recordSelectedChat({
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
       signal?.throwIfAborted();
+      const closed = recorder.closureBefore(deadline);
+      if (closed) {
+        actionError = recorder.actionFailure(
+          index,
+          barrierDir,
+          { actionType: "send", sendOutcome: "not-sent" },
+          closed,
+        ).message;
+        break;
+      }
       if (due === deadline || clock() >= deadline) {
         if (actions.some((a) => a.awaitReply)) {
           actionError = recorder.actionFailure(
@@ -728,9 +753,11 @@ export async function recordSelectedChat({
   } finally {
     recorder.close(admitted && signal?.aborted ? deadline : undefined);
   }
+  const incomplete = recorder.closureBefore(deadline);
   const summary = {
     ...recorder.summary(),
-    recordingComplete: true,
+    recordingComplete: !incomplete,
+    ...(incomplete ? { recordingError: incomplete.message } : {}),
     chatId: String(chatId),
     sentMessageId: sentIds[0] ?? null,
     sentMessageIds: sentIds,

@@ -19,7 +19,7 @@ function fixture(t) {
   const client = new EventEmitter();
   client.isClosed = () => false;
   client.iterUpdates = () => {
-    const updates = on(client, "update");
+    const updates = on(client, "update", { close: ["close"] });
     return {
       async next() {
         const { done, value } = await updates.next();
@@ -75,6 +75,92 @@ const success = (oldId, finalId) => ({
   _: "updateMessageSendSucceeded",
   old_message_id: oldId,
   message: message(finalId, ""),
+});
+
+test("TDLib closure settles the active action and saves an incomplete observation", async (t) => {
+  for (const phase of [
+    "submission",
+    "confirmation",
+    "reply",
+    "scheduled",
+    "observation",
+    "complete",
+  ]) {
+    const options = fixture(t);
+    const dispatched = Promise.withResolvers();
+    const getChat = options.client.invoke;
+    const sends = [];
+    let now = startedAt;
+    options.client.invoke = async (request) => {
+      if (request._ === "getChat") return getChat(request);
+      sends.push(request.input_message_content.text.text);
+      dispatched.resolve();
+      if (phase === "submission") {
+        return new Promise((_, reject) =>
+          options.client.once("close", () => reject(new Error("Client was closed"))),
+        );
+      }
+      return phase === "confirmation" ? pending(15) : message(baseId, "");
+    };
+    const first = { type: "send", text: "first", atMs: 0 };
+    if (phase === "reply") first.awaitReply = { text: "answer" };
+    const later = { type: "send", text: "later", atMs: phase === "scheduled" ? 5_000 : 0 };
+    const observing = phase === "observation" || phase === "complete";
+    const run = recordSelectedChat({
+      ...options,
+      seconds: 30,
+      clock: () => now,
+      actions: observing ? [first] : [first, later],
+    });
+    await dispatched.promise;
+    await setImmediate();
+    options.client.emit("update", {
+      _: "updateNewMessage",
+      message: message(baseId + 1, "before close"),
+    });
+    if (phase === "complete") now += 30_000;
+    // tdl emits close before broadcasting the terminal authorization update.
+    options.client.emit("close");
+    options.client.emit("update", {
+      _: "updateAuthorizationState",
+      authorization_state: { _: "authorizationStateClosed" },
+    });
+    const result = await run;
+    const reason = "TDLib closed before the recording window ended";
+    assert.deepEqual(sends, ["first"]);
+    const pendingSend = phase === "submission" || phase === "confirmation";
+    assert.deepEqual(result.sentMessageIds, pendingSend ? [] : [baseId]);
+    assert.deepEqual(result.sutRevisionTexts, ["before close"]);
+    assert.equal(result.recordingComplete, phase === "complete");
+    assert.equal(result.recordingError, phase === "complete" ? undefined : reason);
+    assert.deepEqual(json(options.outputPath), result);
+    const failurePath = join(options.root, "action-failure.json");
+    if (observing) {
+      assert.equal(existsSync(failurePath), false);
+      assert.equal(result.actionError, undefined);
+    } else {
+      const failure = json(failurePath);
+      assert.equal(failure.actionIndex, phase === "scheduled" ? 1 : 0);
+      assert.equal(failure.status, "failed");
+      assert.equal(failure.error, reason);
+      assert.equal(result.actionError, reason);
+      if (pendingSend || phase === "scheduled") {
+        assert.equal(failure.actionType, "send");
+        assert.equal(failure.sendOutcome, phase === "scheduled" ? "not-sent" : "unknown");
+      } else {
+        assert.equal(failure.actionType, "awaitReply");
+        assert.equal(failure.sentMessageId, baseId);
+      }
+      assert.equal(existsSync(join(options.root, "0")), false);
+      const rows = readFileSync(options.recordPath, "utf8").trim().split("\n").map(JSON.parse);
+      assert.deepEqual(
+        rows.filter((e) => e.status === "failed"),
+        [{ ...failure, raw: null }],
+      );
+    }
+    assert.equal(options.client.listenerCount("close"), 0);
+    assert.equal(options.client.listenerCount("update"), 0);
+  }
 });
 
 test("dispatches a templated text action once and records the exact submitted text", async (t) => {
