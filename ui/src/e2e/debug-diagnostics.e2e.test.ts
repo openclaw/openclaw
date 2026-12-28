@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { deviceSystemInfo } from "../test-helpers/devices-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalogModel } from "./model-catalog-fixtures.test-support.ts";
@@ -413,6 +414,46 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it.each([
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
+  ])("keeps Debug stable when snapshots arrive at $width px", async (viewport) => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const agents = Array.from({ length: 12 }, (_, i) => ({ agentId: `worker-${i}` }));
+      const gateway = await installMockGateway(page, {
+        methodDelays: { status: "forever" },
+        methodResponses: {
+          status: { heartbeat: { agents } },
+          health: { ok: true, agents },
+          "last-heartbeat": { status: "ok" },
+          "diagnostics.lanes": { lanes: [], dynamic: null },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "debug");
+      await waitForControlUiRoute(page, { routeId: "debug" });
+      await gateway.waitForRequest("status");
+      const main = page.locator("main#control-ui-main");
+      const health = main.getByRole("group", { name: "Health", exact: true });
+      await health.waitFor();
+      expect(await health.textContent()).toBe("{}");
+      await finishAnimations(main);
+      const shifts = await observeLayoutShifts(page);
+      await gateway.setMethodDelay("status", null);
+      await contains(health, "worker-11");
+      await finishAnimations(main);
+      const result = await shifts.evaluate((observer) => observer.read());
+      await shifts.evaluate((observer) => observer.stop());
+      expect(result.value, JSON.stringify(result.entries)).toBe(0);
+      expect(
+        await main.evaluate((node) =>
+          [node, document.documentElement].every(
+            (element) => element.scrollWidth <= element.clientWidth,
+          ),
+        ),
+      ).toBe(true);
+    });
+  });
+
   it("restores Debug and its Models pane after the returning diagnostics are accepted", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const models = Array.from({ length: 26 }, (_, i) =>

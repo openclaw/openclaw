@@ -47,14 +47,19 @@ import "../../styles/debug-data.css";
 
 const formatJson = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
-function CodeBlock(props: { title: string; value: unknown; format?: (value: unknown) => string }) {
+function CodeBlock(props: {
+  title: string;
+  value: unknown;
+  format?: (value: unknown) => string;
+  snapshot?: boolean;
+}) {
   const value = createMemo(() => props.value);
   const format = createMemo(() => props.format ?? formatJson);
   const content = createMemo(() => highlightJsonHtml(format()(value())));
   return (
     <SanitizedHtml
       tag="pre"
-      class="code-block"
+      class={["code-block", { "debug-snapshot": props.snapshot }]}
       role="group"
       aria-label={props.title}
       tabindex={0}
@@ -365,7 +370,11 @@ export function DebugPage() {
                   stacked
                   control={
                     <>
-                      <CodeBlock title={title()} value={read("data")[key]} />
+                      <CodeBlock
+                        title={title()}
+                        value={read("data")[key]}
+                        snapshot={key !== "heartbeat"}
+                      />
                     </>
                   }
                 />

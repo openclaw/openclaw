@@ -3,6 +3,10 @@ openclaw-debug-page .code-block {
   margin-block: 0;
 }
 
+.debug-snapshot {
+  block-size: 360px;
+}
+
 .debug-refresh {
   display: inline-grid;
   grid-template-areas: "label";
