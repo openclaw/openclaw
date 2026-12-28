@@ -509,6 +509,10 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect.poll(() => state.chatFollowLocked).toBe(true);
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "output-adjacent reader pane renders").toBe(0);
+  // Scrolling can recycle a virtual row. Only the output update below must
+  // keep the mounted preview, even when it is in the overscan row.
+  await expect.poll(() => scrolling).toBe(false);
+  await settleViewport();
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("Adjacent reader stdout.");
@@ -516,10 +520,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     pane.querySelector(".chat-command-trail__preview pre"),
     "reader command output",
   );
-  await expect.poll(() => scrolling).toBe(false);
-  await settleViewport();
   const readerTop = thread.scrollTop;
-  expect(pane.querySelector(".chat-command-trail__preview pre")).toBe(readerPreview);
   const outputHeight = readerPreview.getBoundingClientRect().height;
   expect(outputHeight).toBeGreaterThan(0);
   output("Later stdout line.");
