@@ -222,6 +222,37 @@ it.each([
   },
 );
 
+it("keeps Automatic available while reopening a failed account preview", async () => {
+  const f = retainedAccountDraft();
+  const { completion } = await f.chooseAccount();
+  const failed = expect(completion).rejects.toThrow("Catalog unavailable");
+  f.preview.reject(new Error("Catalog unavailable"));
+  await failed;
+  expect(f.find("account-option", "automatic")).not.toBeNull();
+  const retry = deferred<ModelCatalogResult>();
+  f.request.mockImplementation((method: string, params: { authProfileId?: string }) => {
+    if (method === "users.listModelAccounts") {
+      return Promise.resolve({ profileId: "person-a", accounts: [f.account], links: [] });
+    }
+    return params.authProfileId ? retry.promise : Promise.resolve({ models: [] });
+  });
+  const trigger = f.find("model-select", "true")!;
+  trigger.click();
+  flush();
+  trigger.click();
+  await vi.waitFor(() => expect(f.control.metadataRead).not.toBe(completion));
+  const replacement = f.control.metadataRead;
+  expect(f.ready()).toBe(false);
+  const automatic = f.find("account-option", "automatic");
+  expect(automatic).not.toBeNull();
+  automatic!.click();
+  expect(f.model()).toBe("");
+  retry.resolve(f.connected);
+  await replacement;
+  expect(f.model()).toBe("");
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
+
 it("offers Automatic when the previewed model needs authentication", async () => {
   const f = retainedAccountDraft();
   const { completion } = await f.chooseAccount();

@@ -512,13 +512,14 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   accountSelectionReady(): boolean {
-    if (!this.draftAccount) {
-      return true;
-    }
+    return !this.draftAccount || (!this.metadataReader.pending && this.hasUsableDraftAccount());
+  }
+
+  private hasUsableDraftAccount(): boolean {
     const selection = this.metadataState.accountSelection;
     if (
+      !this.draftAccount ||
       !this.ownsMetadata() ||
-      this.metadataReader.pending ||
       this.metadataState.status !== "ready" ||
       selection?.kind !== "personal" ||
       selection.authProfileId !== this.draftAccount.authProfileId
@@ -722,10 +723,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.load(options.context, options.agentId, true, { agent: options.agent });
       return true;
     };
-    const needsRecovery = () =>
-      this.metadataState.retired || (!this.metadataReader.pending && !this.accountSelectionReady());
     const recoverAccount =
-      canReset() && needsRecovery() ? () => needsRecovery() && onAutomatic() : undefined;
+      canReset() && !this.hasUsableDraftAccount()
+        ? () => !this.hasUsableDraftAccount() && onAutomatic()
+        : undefined;
     return {
       ...modelControls,
       accountRecovery: draft ? { recover: recoverAccount } : undefined,
