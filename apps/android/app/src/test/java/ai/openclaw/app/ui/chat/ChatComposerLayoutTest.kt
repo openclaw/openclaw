@@ -204,6 +204,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowInfoTrackerDecorator
@@ -289,6 +290,7 @@ class ChatComposerLayoutTest {
   private var renderedSheetColor = Color.Unspecified
   private var renderedPopoverColor = Color.Unspecified
   private lateinit var chatActivity: Activity
+  private var chatRootView: AbstractComposeView? = null
   private lateinit var insetView: View
   private var observedBottomInsets: Pair<Int, Int>? = null
   private lateinit var renderedDensity: Density
@@ -326,13 +328,22 @@ class ChatComposerLayoutTest {
   @After
   @SuppressLint("RestrictedApi")
   fun tearDown() {
-    viewModelStore.clear()
-    setApplicationRuntime(originalRuntime)
-    closeNodeRuntimeTestFixture(runtime)
-    AndroidScreenshotFixture.configure(AndroidScreenshotScene.Home)
-    Settings.Global.putString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalAnimatorScale)
-    NativeStringResources.install(app)
-    WindowInfoTracker.reset()
+    try {
+      onReaderCleanupThread {
+        chatRootView?.let { root ->
+          (root.parent as? ViewGroup)?.removeView(root)
+          root.disposeComposition()
+        }
+      }
+      viewModelStore.clear()
+      closeNodeRuntimeTestFixture(runtime)
+    } finally {
+      setApplicationRuntime(originalRuntime)
+      AndroidScreenshotFixture.configure(AndroidScreenshotScene.Home)
+      Settings.Global.putString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalAnimatorScale)
+      NativeStringResources.install(app)
+      WindowInfoTracker.reset()
+    }
   }
 
   @Test
@@ -1039,6 +1050,9 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply(firstSavedDraw = true)
 
   @Test
+  fun unrestorableSavedReplyDoesNotBlockWindowDrawingWithAnEmptyTranscript() = checkFinishedReply(truncated = true, singleParagraph = true, emptyViewport = true)
+
+  @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
 
   @Test
@@ -1087,6 +1101,7 @@ class ChatComposerLayoutTest {
     newerParagraphs: Int = 0,
     send: LocalSend? = null,
     firstSavedDraw: Boolean = false,
+    emptyViewport: Boolean = false,
   ) {
     selectReaderGateway()
     val rekey = send == LocalSend.Acknowledge
@@ -1096,8 +1111,10 @@ class ChatComposerLayoutTest {
     val liveId = if (rekey) "local-reader" else run
     val secondRun = "second-local"
     val acknowledgement = CompletableDeferred<String>()
+    val viewportHeight = mutableStateOf(640.dp)
     val count =
       when {
+        emptyViewport -> 600
         repeated -> 134
         singleParagraph -> 80
         else -> 40
@@ -1139,6 +1156,7 @@ class ChatComposerLayoutTest {
     }
     withReaderHistory(
       assistantCount = 12,
+      viewportHeight = { viewportHeight.value },
       inFlightRunId = run.takeUnless { rekey },
       sendReply = acknowledgement,
       historyReply = { history ->
@@ -1184,7 +1202,10 @@ class ChatComposerLayoutTest {
 
       val reading = passage()
       val liveMarker = if (firstSavedDraw) composeRule.onNodeWithText(marker, useUnmergedTree = true).fetchSemanticsNode() else null
-      val originalAutoAdvance = composeRule.mainClock.autoAdvance
+      val readerClock = composeRule.mainClock
+      val originalAutoAdvance = readerClock.autoAdvance
+      val retainedTranscript = if (emptyViewport) readerTranscript().fetchSemanticsNode() else null
+      val windowRoot = retainedTranscript?.let { checkNotNull(it.root) as ViewRootForTest }
 
       fun streamOtherReply() {
         composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
@@ -1199,6 +1220,20 @@ class ChatComposerLayoutTest {
 
       val viewport = readerTranscript().getUnclippedBoundsInRoot()
       assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
+      if (emptyViewport) {
+        val paragraphNode = composeRule.onNodeWithText(marker, substring = true, useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        paragraphNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val cutoffBottom =
+          layouts
+            .single()
+            .getBoundingBox(7_999)
+            .translate(paragraphNode.fetchSemanticsNode().positionInRoot)
+            .bottom
+        val viewportTop = readerTranscript().fetchSemanticsNode().boundsInRoot.top
+        assertTrue("The saved cutoff must be above every visible reading glyph", cutoffBottom < viewportTop)
+        println("READER_CUTOFF bottomPx=$cutoffBottom viewportTopPx=$viewportTop")
+      }
       assertReaderHeaderControl("Jump to latest")
       try {
         if (otherRun != null) {
@@ -1248,7 +1283,39 @@ class ChatComposerLayoutTest {
         if (send == LocalSend.JumpAfterFinish) return@withReaderHistory jumpToOtherReply()
         composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, passage())
-        if (firstSavedDraw) composeRule.mainClock.autoAdvance = false
+        if (firstSavedDraw || emptyViewport) composeRule.mainClock.autoAdvance = false
+        if (emptyViewport) {
+          assertFalse("The saved preview must omit the selected live passage", preview.contains(marker))
+          composeRule.runOnUiThread {
+            viewportHeight.value = 152.dp
+            Snapshot.sendApplyNotifications()
+          }
+          composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+          composeRule.mainClock.advanceTimeByFrame()
+          val compactComposerHeight =
+            composeRule.runOnUiThread {
+              val root = checkNotNull(windowRoot)
+              root.measureAndLayoutForTest()
+              root.semanticsOwner
+                .getAllSemanticsNodes(mergingEnabled = false)
+                .single { it.config.getOrNull(SemanticsProperties.TestTag) == "chat-composer-surface" }
+                .size.height
+            }
+          assertTrue("The compact composer must have positive measured height", compactComposerHeight > 0)
+          composeRule.runOnUiThread {
+            viewportHeight.value = with(renderedDensity) { compactComposerHeight.toDp() }
+            Snapshot.sendApplyNotifications()
+          }
+          composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+          composeRule.mainClock.advanceTimeByFrame()
+          val emptyHeight =
+            composeRule.runOnUiThread {
+              val root = checkNotNull(windowRoot)
+              root.measureAndLayoutForTest()
+              readerWindowGeometry(root, checkNotNull(retainedTranscript))
+            }
+          assertEquals("The transcript must really have zero height before history completes", 0, emptyHeight)
+        }
       } finally {
         releaseHistory.complete(Unit)
       }
@@ -1261,12 +1328,48 @@ class ChatComposerLayoutTest {
           val drawn = firstSavedReaderDraw(liveMarker, marker)
           assertEquals("The first saved-content draw must preserve the reading glyph", reading.top.value, drawn.top.value, 1f / composeRule.density.density)
         }
+        if (windowRoot != null) {
+          for (height in 0..1) {
+            if (height == 1) {
+              val currentHostHeight =
+                composeRule.runOnUiThread {
+                  windowRoot.semanticsOwner
+                    .getAllSemanticsNodes(mergingEnabled = false)
+                    .single { it.config.getOrNull(SemanticsProperties.TestTag) == "chat-viewport" }
+                    .size.height
+                }
+              composeRule.runOnUiThread {
+                viewportHeight.value = with(renderedDensity) { (currentHostHeight + 1).toDp() }
+                Snapshot.sendApplyNotifications()
+              }
+              composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+              composeRule.mainClock.advanceTimeByFrame()
+              val measuredHeight =
+                composeRule.runOnUiThread {
+                  windowRoot.measureAndLayoutForTest()
+                  readerWindowGeometry(windowRoot, checkNotNull(retainedTranscript))
+                }
+              assertEquals("The restored sliver must be exactly one physical pixel", 1, measuredHeight)
+            }
+            val painted = drawUnreadableReaderWindow(windowRoot, checkNotNull(retainedTranscript), height)
+            assertTrue("An unrestorable bookmark must not block window drawing at ${height}px transcript height", painted)
+          }
+        }
       } finally {
-        composeRule.mainClock.autoAdvance = originalAutoAdvance
+        try {
+          onReaderCleanupThread {
+            if (emptyViewport) viewportHeight.value = 640.dp
+            Snapshot.sendApplyNotifications()
+          }
+        } finally {
+          readerClock.autoAdvance = originalAutoAdvance
+        }
       }
       composeRule.waitForIdle()
-      assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
-      readerHeaderControl("Jump to latest").performClick()
+      if (!emptyViewport) assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
+      if (!emptyViewport || composeRule.onAllNodesWithContentDescription(nativeString("Jump to latest")).fetchSemanticsNodes().isNotEmpty()) {
+        readerHeaderControl("Jump to latest").performClick()
+      }
       val end =
         when {
           streaming -> "Another reply."
@@ -1275,6 +1378,31 @@ class ChatComposerLayoutTest {
         }
       composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
       readerHeaderControl("Jump to latest").assertDoesNotExist()
+      if (emptyViewport) {
+        val editor = composerEditor().assertIsDisplayed().assertIsEnabled()
+        editor.performTextInput("Still editable")
+        editor.assertTextEquals("Still editable")
+        val recoveryOwner = model.captureChatShareOwner()
+        assertTrue("The recovery send targets the selected chat", controller.isCurrentComposerOwner(recoveryOwner))
+        acknowledgement.complete("""{"runId":"restored-reader-run","status":"started"}""")
+        composeRule
+          .onNodeWithContentDescription(nativeString("Send"))
+          .assertIsDisplayed()
+          .assertIsEnabled()
+          .performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule.runOnIdle {
+            controller.isCurrentComposerOwner(recoveryOwner) && model.chatSelectedActiveRunPresentation.value.runId == "restored-reader-run"
+          }
+        }
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent("chat", chatDeltaPayload(session, "restored-reader-run", 1, "Reply after restoring the window.", "Reply after restoring the window."))
+        }
+        composeRule.onNodeWithText("Reply after restoring the window.", useUnmergedTree = true).assertIsDisplayed()
+        val afterReply = composerEditor().assertIsDisplayed().assertIsEnabled()
+        afterReply.performTextInput("Still editable after reply")
+        afterReply.assertTextEquals("Still editable after reply")
+      }
     }
   }
 
@@ -7267,43 +7395,123 @@ class ChatComposerLayoutTest {
       assertTrue(geometryFailures.joinToString("\n"), geometryFailures.isEmpty())
     }
 
-  private fun firstSavedReaderDraw(live: SemanticsNode, marker: String): DpRect {
+  private fun onReaderCleanupThread(action: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) action() else InstrumentationRegistry.getInstrumentation().runOnMainSync { action() }
+  }
+
+  private fun drawReaderFrame(
+    root: ViewRootForTest,
+    bitmap: Bitmap,
+    onDraw: (List<SemanticsNode>) -> Unit,
+  ): Boolean {
+    var cancelled = true
+    val traversal =
+      composeRule.runOnUiThread {
+        CoroutineScope(StandardTestDispatcher(composeRule.mainClock.scheduler)).launch(start = CoroutineStart.UNDISPATCHED) {
+          delay(16)
+          root.measureAndLayoutForTest()
+          cancelled = root.view.viewTreeObserver.dispatchOnPreDraw()
+          if (!cancelled) {
+            root.view.draw(Canvas(bitmap))
+            onDraw(root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false))
+          }
+        }
+      }
+    composeRule.mainClock.advanceTimeByFrame()
+    assertTrue("The native reader traversal must execute", traversal.isCompleted)
+    return cancelled
+  }
+
+  private fun firstSavedReaderDraw(
+    live: SemanticsNode,
+    marker: String,
+  ): DpRect {
     val root = checkNotNull(live.root) as ViewRootForTest
     val bitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
+    var replacementDrawn = false
     var drawn: DpRect? = null
     try {
       composeRule.runOnUiThread { Snapshot.sendApplyNotifications() }
       composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
       for (frame in 0 until 3) {
-        val traversal =
-          composeRule.runOnUiThread {
-            CoroutineScope(StandardTestDispatcher(composeRule.mainClock.scheduler)).launch(start = CoroutineStart.UNDISPATCHED) {
-              delay(16)
-              root.measureAndLayoutForTest()
-              val cancelled = root.view.viewTreeObserver.dispatchOnPreDraw()
-              if (!cancelled) {
-                root.view.draw(Canvas(bitmap))
-                val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-                val saved = nodes.any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "The final paragraph." } == true }
-                val target = nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == marker } == true }
-                if (saved && target != null && target.id != live.id) {
-                  val layouts = mutableListOf<TextLayoutResult>()
-                  check(checkNotNull(target.config[SemanticsActions.GetTextLayoutResult].action)(layouts))
-                  drawn = readerMarkerBounds(marker, layouts.single(), target.positionInRoot, substring = false)
-                }
+        val cancelled =
+          drawReaderFrame(root, bitmap) { nodes ->
+            val saved = nodes.any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "The final paragraph." } == true }
+            if (saved && nodes.none { it.id == live.id }) {
+              replacementDrawn = true
+              val target = nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == marker } == true }
+              if (target != null) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                check(checkNotNull(target.config[SemanticsActions.GetTextLayoutResult].action)(layouts))
+                drawn = readerMarkerBounds(marker, layouts.single(), target.positionInRoot, substring = false)
               }
-              println("READER_SAVED_DRAW frame=$frame cancelled=$cancelled passage=$drawn")
             }
           }
-        composeRule.mainClock.advanceTimeByFrame()
-        assertTrue("The saved-reply traversal must execute", traversal.isCompleted)
-        if (drawn != null) break
+        println("READER_SAVED_DRAW frame=$frame cancelled=$cancelled replacement=$replacementDrawn passage=$drawn")
+        if (replacementDrawn) {
+          assertTrue("The first saved replacement draw must contain the reading marker", drawn != null)
+          break
+        }
       }
-      assertTrue("Saved content must reach an actual non-vetoed native draw", drawn != null)
+      assertTrue("Saved content must reach an actual non-vetoed native draw", replacementDrawn)
       return checkNotNull(drawn)
     } finally {
       bitmap.recycle()
     }
+  }
+
+  private fun drawUnreadableReaderWindow(
+    root: ViewRootForTest,
+    retainedTranscript: SemanticsNode,
+    expectedHeight: Int,
+  ): Boolean {
+    val bitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
+    var painted = false
+    try {
+      composeRule.runOnUiThread { Snapshot.sendApplyNotifications() }
+      composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+      for (frame in 0 until 3) {
+        val cancelled =
+          drawReaderFrame(root, bitmap) { nodes ->
+            val chrome =
+              listOfNotNull(
+                nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(nativeString("Show Sidebar")) == true },
+                nodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == "chat-composer-surface" },
+              )
+            painted =
+              chrome.all { node ->
+                val bounds = node.boundsInRoot
+                (maxOf(0, bounds.top.toInt()) until minOf(bitmap.height, ceil(bounds.bottom).toInt())).any { y ->
+                  (maxOf(0, bounds.left.toInt()) until minOf(bitmap.width, ceil(bounds.right).toInt())).any { x ->
+                    val pixel = bitmap.getPixel(x, y)
+                    pixel != 0 && pixel != renderedCanvasColor.toArgb()
+                  }
+                }
+              }
+          }
+        val transcriptHeight = composeRule.runOnUiThread { readerWindowGeometry(root, retainedTranscript) }
+        assertEquals("The transcript must retain the requested physical-pixel height", expectedHeight, transcriptHeight)
+        println("READER_WINDOW_DRAW targetHeight=$expectedHeight frame=$frame cancelled=$cancelled transcriptHeight=$transcriptHeight chromePainted=$painted")
+        if (painted) break
+      }
+      return painted
+    } finally {
+      bitmap.recycle()
+    }
+  }
+
+  private fun readerWindowGeometry(
+    root: ViewRootForTest,
+    retainedTranscript: SemanticsNode,
+  ): Int {
+    val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+    val viewport = nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "chat-viewport" }
+    val composer = nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "chat-composer-surface" }
+    val attached = retainedTranscript.layoutInfo.isAttached
+    assertTrue("The native window must retain positive area", root.view.width > 0 && root.view.height > 0)
+    assertTrue("The root and composer must retain positive area", listOf(viewport, composer).all { it != null && it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f })
+    assertTrue("The retained transcript must still be attached for its measured size", attached)
+    return retainedTranscript.size.height
   }
 
   private fun readerMarkerBounds(
@@ -7638,7 +7846,11 @@ class ChatComposerLayoutTest {
     setContent {
       if (!chatVisible()) return@setContent
       val currentActivity = requireNotNull(LocalActivity.current)
-      SideEffect { chatActivity = currentActivity }
+      val ownedView = LocalView.current
+      SideEffect {
+        chatActivity = currentActivity
+        chatRootView = generateSequence(ownedView) { it.parent as? View }.filterIsInstance<AbstractComposeView>().single()
+      }
       if (scene == AndroidScreenshotScene.Branches) {
         val rootContext = rememberCompositionContext()
         val rootView = LocalView.current

@@ -98,23 +98,25 @@ class ChatReaderScrollOwnershipLayoutTest {
     }
 
   @get:Rule(order = 0)
-  val drawTraversals = TestRule { base, description ->
-    object : Statement() {
-      override fun evaluate() {
-        val enabled =
-          description.methodName in setOf(
-            "pausedStreamingGrowthPreservesVisibleGlyphsAndJumpResumesFollowing",
-            "explicitPauseAtTheSamePositionStillAnchorsTheNextGrowth",
-          )
-        if (enabled) ShadowView.setUseRealDrawTraversals(true)
-        try {
-          base.evaluate()
-        } finally {
-          if (enabled) ShadowView.setUseRealDrawTraversals(false)
+  val drawTraversals =
+    TestRule { base, description ->
+      object : Statement() {
+        override fun evaluate() {
+          val enabled =
+            description.methodName in
+              setOf(
+                "pausedStreamingGrowthPreservesVisibleGlyphsAndJumpResumesFollowing",
+                "explicitPauseAtTheSamePositionStillAnchorsTheNextGrowth",
+              )
+          if (enabled) ShadowView.setUseRealDrawTraversals(true)
+          try {
+            base.evaluate()
+          } finally {
+            if (enabled) ShadowView.setUseRealDrawTraversals(false)
+          }
         }
       }
     }
-  }
 
   @get:Rule(order = 1)
   val composeRule = createComposeRule(effectContext = animationScale)
@@ -398,7 +400,14 @@ class ChatReaderScrollOwnershipLayoutTest {
         drawnGlyphs += layout.layoutInput.text.text to markerBounds(before.first to layout, marker)
       }
     }
-    val append = checkNotNull(composeRule.onNodeWithText("Append stream").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    val append =
+      checkNotNull(
+        composeRule
+          .onNodeWithText("Append stream")
+          .fetchSemanticsNode()
+          .config[SemanticsActions.OnClick]
+          .action,
+      )
     val root = checkNotNull(before.first.root) as ViewRootForTest
     val canvasBitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
     val originalAutoAdvance = composeRule.mainClock.autoAdvance
@@ -416,7 +425,13 @@ class ChatReaderScrollOwnershipLayoutTest {
             root.measureAndLayoutForTest()
             val measured = mutableListOf<TextLayoutResult>()
             check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(measured))
-            assertEquals("The same-turn traversal must measure the grown text", streamText(48), measured.single().layoutInput.text.text)
+            assertEquals(
+              "The same-turn traversal must measure the grown text",
+              streamText(48),
+              measured
+                .single()
+                .layoutInput.text.text,
+            )
             val cancelled = root.view.viewTreeObserver.dispatchOnPreDraw()
             println("READER_TRAVERSAL cancelled=$cancelled")
             if (!cancelled) root.view.draw(Canvas(canvasBitmap))

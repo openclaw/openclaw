@@ -335,12 +335,19 @@ internal class ChatReaderAnchors(
     if (reading == null && pendingReply == null) return false
     val handle = remeasurement ?: return false
     handle.forceRemeasure()
-    return true
+    return viewport?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } == true
   }
 
   fun settledForDraw(): Boolean {
-    val (point, y) = current() ?: return reading == null && pendingReply == null
-    return (point.targetY - y).roundToInt() == 0
+    val position = current()
+    if (position != null) {
+      val (point, y) = position
+      return (point.targetY - y).roundToInt() == 0
+    }
+    if (reading != null) return false
+    val reply = pendingReply ?: return true
+    val row = rows[reply.rowKey] ?: return false
+    return row.points.all { it.measurement === layoutInfo } && reply.findPoint(row) == null
   }
 
   fun correct(
