@@ -124,7 +124,7 @@ it("keeps routine memory tools direct and adds Scribe tools only for Scribes", a
       .registeredTools()
       .filter((tool) => tool.catalogMode === "direct-only")
       .map((tool) => tool.name)
-      .sort();
+      .toSorted();
   const routine = [
     "knowledge_grep",
     "knowledge_lookup",

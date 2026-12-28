@@ -15,6 +15,11 @@ Every tool acts on the calling agent's store and partition; no tool takes a stor
 agent, or scope argument. The built-in `coding` and `full` tool profiles include
 these tools. Explicit tool denies and narrower policies still apply.
 
+With [Tool Search](/tools/tool-search), the model gets the full definitions for
+`knowledge_grep`, `knowledge_lookup`, `knowledge_record`, `knowledge_remember`,
+and `knowledge_status` up front when allowed. Call these tools directly, not
+through `dispatch_action`. Tool Search selectors still control other optional tools.
+
 ## Agent response shapes
 
 Agent tools return compact responses. Empty and default fields are left out.
