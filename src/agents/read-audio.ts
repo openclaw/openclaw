@@ -144,6 +144,7 @@ export function projectReadAudio(
   budget: { remaining: number },
   inputTransforms?: Parameters<typeof applyPluginTextReplacements>[1],
   preserveHistory?: boolean,
+  firstResult = 0,
 ) {
   const attempt = attempts.get(owner);
   if (!attempt || owner.aborted) {
@@ -157,7 +158,7 @@ export function projectReadAudio(
   let insertions: Map<number, ProviderMessage> | undefined;
   let content: (TextContent | AudioContent)[] = [];
   for (const [index, message] of context.messages.entries()) {
-    if (message.role !== "toolResult") {
+    if (index < firstResult || message.role !== "toolResult") {
       continue;
     }
     if (Array.isArray(message.content)) {

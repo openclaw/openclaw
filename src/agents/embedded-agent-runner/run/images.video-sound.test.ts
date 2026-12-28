@@ -213,8 +213,37 @@ it.each([true, false])(
     const fresh = await request([...next.messages, message]);
     expect(JSON.stringify(fresh.messages)).not.toContain(sound.bytes.toString("base64"));
     const ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(fresh.messages.at(-1)))?.[1];
-    await tool.execute("call_b", { source_ref: ref });
+    const original = sound.bytes;
+    sound.bytes = Buffer.from("SECOND-CUE");
+    onTestFinished(() => {
+      sound.bytes = original;
+    });
+    const second = await tool.execute("call_b", { source_ref: ref });
     expect(sound.decode).toEqual([enabled, enabled]);
+    const mixed = await request([
+      ...next.messages,
+      message,
+      createAssistant(
+        model as never,
+        [{ type: "toolCall", id: "call_b", name: "video_view", arguments: {} }],
+        "toolUse",
+      ),
+      {
+        role: "toolResult",
+        toolCallId: "call_b",
+        toolName: "video_view",
+        isError: false,
+        timestamp: 3,
+        content: second.content,
+      },
+    ]);
+    const wire = JSON.stringify(
+      convertProviderResponsesMessages(model as never, mixed, new Set([model.provider]), {
+        providerInput: ["text", "image", "audio"],
+      }),
+    );
+    expect(wire).not.toContain(original.toString("base64"));
+    expect(wire.includes(sound.bytes.toString("base64"))).toBe(enabled);
   },
 );
 

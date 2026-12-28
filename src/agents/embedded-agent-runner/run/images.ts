@@ -938,12 +938,8 @@ export async function materializeProviderContext(
     message.synthetic &&
     "readAudio" in message &&
     message.readAudio === true;
-  const input = params.context.messages.some(isRecording)
-    ? {
-        ...params.context,
-        messages: params.context.messages.filter((message) => !isRecording(message)),
-      }
-    : params.context;
+  const input = params.context;
+  const lastRecording = input.messages.findLastIndex(isRecording);
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   const videoView =
     params.videoViewOwner &&
@@ -960,7 +956,7 @@ export async function materializeProviderContext(
       model: { input: ["text", "image"] },
       provider: true,
     },
-    owner && input === params.context
+    owner
       ? (budget) => {
           insertions = projectReadAudio(
             input,
@@ -968,6 +964,7 @@ export async function materializeProviderContext(
             budget,
             params.inputTransforms,
             params.preserveAudioHistory,
+            lastRecording + 1,
           );
         }
       : undefined,
@@ -975,13 +972,16 @@ export async function materializeProviderContext(
   params.signal?.throwIfAborted();
   const context: ProviderContext =
     messages === input.messages ? input : ({ ...input, messages } as ProviderContext);
-  if (!insertions) {
+  if (!insertions && lastRecording < 0) {
     return context;
   }
   const projected: ProviderContext["messages"] = [];
   for (const [index, message] of context.messages.entries()) {
+    if (lastRecording >= 0 && isRecording(input.messages[index]!)) {
+      continue;
+    }
     projected.push(message);
-    const recording = insertions.get(index);
+    const recording = insertions?.get(index);
     if (recording) {
       projected.push(recording);
     }
