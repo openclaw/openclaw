@@ -58,7 +58,7 @@ it.each(["path", "archive"])("updates only the requested managed %s copy", async
     source === "path"
       ? f.dir
       : await packToArchive({ pkgDir: f.dir, outDir: f.root, outName: "sample.tgz" });
-  expect((await f.update(sourcePath, false, false)).outcomes[0].status).toBe("skipped");
+  expect((await f.update(sourcePath, false, false)).outcomes[0]?.status).toBe("skipped");
   expect((await f.update(sourcePath, true)).outcomes[0]).toMatchObject({ nextVersion: "2.0.0" });
   expect(f.installed()).toContain("1.0.0");
   const result = await f.update(sourcePath);
@@ -84,17 +84,17 @@ it("keeps the installed files when the update expands capabilities", async () =>
 it("keeps the installed files on an identity change or reinstall", async () => {
   const f = fixture();
   f.write(f.dir, "2.0.0", [], "other");
-  expect((await f.update(f.dir)).outcomes[0].message).toMatch(/mismatch/);
+  expect((await f.update(f.dir)).outcomes[0]?.message).toMatch(/mismatch/);
   f.write(f.dir, "1.0.0");
-  expect((await f.update(f.dir, true)).outcomes[0].message).toMatch(/newer version/);
-  expect((await f.update(f.installPath)).outcomes[0].status).toBe("skipped");
+  expect((await f.update(f.dir, true)).outcomes[0]?.message).toMatch(/newer version/);
+  expect((await f.update(f.installPath)).outcomes[0]?.status).toBe("skipped");
   expect(f.installed()).toContain("1.0.0");
 });
 
 it("refuses a missing target instead of installing a new plugin", async () => {
   const f = fixture(true);
   renameSync(f.installPath, join(f.root, "old"));
-  expect((await f.update(f.dir)).outcomes[0].message).toMatch(
+  expect((await f.update(f.dir)).outcomes[0]?.message).toMatch(
     /Cannot verify|existing managed copy/,
   );
   expect(existsSync(f.installPath)).toBe(false);
