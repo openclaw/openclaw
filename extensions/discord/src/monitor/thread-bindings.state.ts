@@ -21,8 +21,13 @@ import type {
   ThreadBindingTargetKind,
 } from "./thread-bindings.types.js";
 
+export type ThreadBindingDefaults = { idleTimeoutMs: number; maxAgeMs: number };
+
 export type ThreadBindingOwner = ThreadBindingManager & {
-  acquireLease: (provider: boolean) => ThreadBindingManager;
+  acquireLease: (provider?: {
+    defaults: ThreadBindingDefaults;
+    abortSignal?: AbortSignal;
+  }) => ThreadBindingManager;
 };
 
 type ThreadBindingsGlobalState = {

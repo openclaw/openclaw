@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { ChannelType } from "discord-api-types/v10";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -135,6 +136,61 @@ it.each(["channel-lookup", "webhook-create", "child-create"] as const)(
     }
   },
 );
+
+it("publishes an acknowledged child across provider replacement without a retired intro", async () => {
+  const options = {
+    cfg: EMPTY_DISCORD_TEST_CONFIG,
+    token: "synthetic-token",
+    persist: false,
+    enableSweeper: false,
+  };
+  const provider = await createThreadBindingManager(options, {});
+  assert(provider);
+  const entered = createDeferred<void>();
+  const created = createDeferred<void>();
+  fixture.get.mockResolvedValueOnce({ id: PARENT, type: ChannelType.GuildText });
+  fixture.post.mockImplementationOnce(async () => {
+    entered.resolve();
+    await created.promise;
+    return { id: CHILD };
+  });
+  const service = getSessionBindingService();
+  const binding = service.bind({
+    targetSessionKey: sessionKey,
+    targetKind: "session",
+    conversation: {
+      channel: "discord",
+      accountId: "default",
+      conversationId: `channel:${PARENT}`,
+      parentConversationId: `channel:${PARENT}`,
+    },
+    placement: "child",
+    metadata: { introText: "Binding ready" },
+  });
+  try {
+    await Promise.race([entered.promise, binding]);
+    expect(fixture.post.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}/threads`);
+    await provider.stop();
+    const replacement = await createThreadBindingManager(options, {});
+    assert(replacement);
+    created.resolve();
+    await expect(binding).resolves.toMatchObject({ targetSessionKey: sessionKey });
+    expect(replacement.getByThreadId(CHILD)).toMatchObject({ targetSessionKey: sessionKey });
+    await expect(
+      service.resolveByConversationAsync({
+        channel: "discord",
+        accountId: "default",
+        conversationId: CHILD,
+      }),
+    ).resolves.toMatchObject({ targetSessionKey: sessionKey });
+    expect(fixture.post).toHaveBeenCalledOnce();
+    expect([fixture.bot.mock.calls, fixture.webhook.mock.calls]).toEqual([[], []]);
+    await replacement.stop();
+  } finally {
+    created.resolve();
+    await Promise.allSettled([binding]);
+  }
+});
 
 it("drains native create without blocking another account's mutations or shutdown", async () => {
   const independent = await createManager({ accountId: "independent", token: undefined });

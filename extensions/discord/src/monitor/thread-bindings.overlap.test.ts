@@ -110,6 +110,72 @@ it("rejects a bind paused before the provider was disabled and re-enabled", asyn
   expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
 });
 
+it.each(["release", "disabled", "abort"] as const)(
+  "retires the provider's paused bind but keeps auxiliary access after %s",
+  async (boundary) => {
+    const abort = new AbortController();
+    const provider = await createThreadBindingManager(
+      { cfg: EMPTY_DISCORD_TEST_CONFIG, persist: false, enableSweeper: false },
+      { abortSignal: abort.signal },
+    );
+    assert(provider);
+    const auxiliary = await createTestThreadBindingManager();
+    const classification = createDeferred<"session">();
+    hoisted.resolveThreadBindingTargetKind.mockReturnValueOnce(classification.promise);
+    const pending = bind();
+    expect(hoisted.resolveThreadBindingTargetKind).toHaveBeenCalledOnce();
+    const disabled =
+      boundary === "disabled" ? createNoopThreadBindingManager(scope.accountId) : undefined;
+    if (boundary === "abort") {
+      abort.abort();
+    } else {
+      await provider.stop();
+    }
+    if (disabled) {
+      expect(service.getCapabilities(scope).bindSupported).toBe(false);
+      await disabled.stop();
+    }
+    classification.resolve("session");
+    await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
+    expect(auxiliary.getByThreadId("user:123")).toBeUndefined();
+    await provider.stop();
+    await expectLiveAdapter();
+    await auxiliary.stop();
+    expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
+  },
+);
+
+it("uses replacement timeouts only for new bindings across an auxiliary lease", async () => {
+  const old = { idleTimeoutMs: 60_000, maxAgeMs: 120_000 };
+  const next = { idleTimeoutMs: 0, maxAgeMs: 240_000 };
+  const options = { cfg: EMPTY_DISCORD_TEST_CONFIG, persist: false, enableSweeper: false };
+  const provider = await createThreadBindingManager({ ...options, ...old }, {});
+  assert(provider);
+  const auxiliary = await createTestThreadBindingManager();
+  await bind();
+  await provider.stop();
+  const replacement = await createThreadBindingManager({ ...options, ...next }, {});
+  assert(replacement);
+  const extra = await createTestThreadBindingManager();
+  expect(replacement.getIdleTimeoutMs()).toBe(0);
+  expect(replacement.getMaxAgeMs()).toBe(next.maxAgeMs);
+  await bind();
+  expect(replacement.getByThreadId("user:123")).toMatchObject(old);
+  const created = await service.bind({
+    conversation: { ...scope, conversationId: "user:456" },
+    targetSessionKey: "agent:main:subagent:next",
+    targetKind: "session",
+    placement: "current",
+  });
+  const record = auxiliary.getByThreadId("user:456");
+  assert(record);
+  expect(record).toMatchObject(next);
+  expect(created.expiresAt).toBe(record.boundAt + next.maxAgeMs);
+  await extra.stop();
+  await replacement.stop();
+  await auxiliary.stop();
+});
+
 it("starts a fresh manager once every overlapping lifetime has stopped", async () => {
   const first = await createTestThreadBindingManager();
   const second = await createTestThreadBindingManager();
