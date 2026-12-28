@@ -130,18 +130,15 @@ export function createAgentDatabaseNativeGeneration(
     }
   };
   const pendingStorePreparation = (): Promise<void> | undefined => {
-    const pending = [...writers.values()]
-      .map((writer) => writer.getPendingPreparation())
-      .filter((opening) => opening !== undefined);
-    if (!pending.length) {
-      return undefined;
-    }
     for (const writer of writers.values()) {
       if (!retiring.has(writer) && !writer.failure() && writer.isPrepared()) {
         return undefined;
       }
     }
-    return Promise.race(pending).then(pendingStorePreparation);
+    const pending = [...writers.values()]
+      .map((writer) => writer.getPendingPreparation())
+      .filter((opening) => opening !== undefined);
+    return pending.length ? Promise.race(pending).then(pendingStorePreparation) : undefined;
   };
   return {
     ownsRetiringWriter: (writer) => retiring.has(writer) && [...writers.values()].includes(writer),

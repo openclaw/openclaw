@@ -31,10 +31,12 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import * as cpu from "../../infra/worker-cpu.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { withWorkerAdmission } from "../../state/openclaw-agent-db-worker-admission.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import * as native from "../../state/openclaw-agent-execution-native.js";
 import { prepareOpenClawAgentDatabaseIdentity as prepareIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-agent-write-admission-state.js";
 import * as admission from "../../state/openclaw-agent-write-admission.js";
@@ -46,6 +48,10 @@ import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
+import {
+  createSessionMutationContext,
+  startSessionMutationRequest,
+} from "./sessions-mutations.native-consent.test-support.js";
 const { connection, client } = usePostgresTestHarness("chat_writers");
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
@@ -201,6 +207,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   it("does not retire an admitted writer when a peer fails to open", async () => {
     const cfg = await captureRuntimeConfigAsyncReader()();
     const [a, b] = pair("peer", "peer");
+    using create = vi.spyOn(native, "createAgentDatabaseNativeGeneration");
     await using owner = await claimFor(a.scope);
     using _ = await reserve(a);
     using open = vi.spyOn(SqliteWorkerBroker.prototype, "open");
@@ -209,6 +216,11 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const peer = expect(admit(b.scope)).rejects.toThrow("peer refused");
     try {
       await poll(() => open.mock.calls.length).toBe(1);
+      const generation = create.mock.results.at(-1);
+      assert(generation?.type === "return");
+      const opening = generation.value.existingWriter?.(open.mock.calls[0]![3]?.postgresWriter);
+      assert(opening);
+      using wait = vi.spyOn(opening, "getPendingPreparation");
       const read = async () => {
         const facts = await prepareSessionMutationFacts({ ...a.scope, cfg });
         try {
@@ -218,6 +230,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         }
       };
       expect(await inTime(read())).toBe(a.scope.sessionId);
+      expect(wait).not.toHaveBeenCalled();
     } finally {
       peerGate.reject(new Error("peer refused"));
       await peer;
@@ -267,6 +280,28 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const id = await inTime(send(b, "progress"));
       expect([id, await ids(b)]).toEqual([expect.not.stringMatching(/^blocked$/), [seed, id]]);
     }
+  });
+  it("publishes the committed rename once without invalidating the row again", async () => {
+    const a = chat();
+    const { sessionKey: key, sessionId: label } = a.scope;
+    const scopes: unknown[] = [];
+    onTestFinished(
+      sessionChanges.subscribe((change) => {
+        if ("sessionKey" in change && change.sessionKey === key) {
+          scopes.push(change.scope);
+        }
+      }),
+    );
+    const context = createSessionMutationContext(await captureRuntimeConfigAsyncReader()());
+    const request = startSessionMutationRequest(
+      "sessions.patch",
+      { key, label },
+      { context, client: null },
+    );
+    await request.running;
+    expect(request.responses[0]?.[0]).toBe(true);
+    expect((await exact(a))?.label).toBe(label);
+    expect(scopes).toEqual(["session-entry"]);
   });
   it("opens only the selected writer for a cold agent", async () => {
     const { scope } = chat(undefined, "cold");

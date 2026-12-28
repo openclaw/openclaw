@@ -11,6 +11,7 @@ import {
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { parseSessionLabel } from "../../sessions/session-label.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
@@ -84,6 +85,13 @@ export function prepareSessionPatchReplacement(params: {
   };
 }
 
+const RENAME_KEYS = new Set([
+  "key",
+  "agentId",
+  "expectedSessionId",
+  "expectedLifecycleRevision",
+  "label",
+]);
 const FIELD_PATCH_KEYS = new Set([
   "key",
   "agentId",
@@ -182,6 +190,26 @@ export function createSessionPatchGroupWriter(params: {
     ) => {
       for (const replacement of projected?.replacements ?? []) {
         const entry = entries.get(replacement.sessionKey);
+        // A durable rename already publishes its exact row. A second, bare invalidation
+        // discards those facts and sends session lists back through the reader.
+        if (
+          entry &&
+          params.targets.length === 1 &&
+          requestedLabel.ok &&
+          entry.label === requestedLabel.label &&
+          first.initialEntry &&
+          first.initialEntry.label !== entry.label &&
+          isSameSessionOccurrence(first.initialEntry, entry) &&
+          first.canonicalKey === replacement.sessionKey &&
+          !replacement.previousSessionKeys.length &&
+          !isIncognitoSessionKey(first.canonicalKey) &&
+          Object.entries(patch).every(
+            ([key, value]) => value === undefined || RENAME_KEYS.has(key),
+          ) &&
+          getDatabaseEngineInput("agent")
+        ) {
+          first.rowAlreadyPublished = true;
+        }
         const receipt = projected?.archiveReceipts?.get(replacement.sessionKey);
         if (
           receipt &&
