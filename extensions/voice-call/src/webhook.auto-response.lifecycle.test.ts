@@ -421,13 +421,14 @@ describe("automatic phone reply ownership", () => {
   );
 
   it.each([
-    { generationPending: false, speechStart: false, partial: true },
-    { generationPending: true, speechStart: false, partial: true },
-    { generationPending: false, speechStart: true, partial: true },
-    { generationPending: false, speechStart: true, partial: false },
+    { generationPending: false, speechStart: false, partial: true, blankFinal: false },
+    { generationPending: true, speechStart: false, partial: true, blankFinal: false },
+    { generationPending: false, speechStart: true, partial: true, blankFinal: false },
+    { generationPending: false, speechStart: true, partial: false, blankFinal: false },
+    { generationPending: false, speechStart: false, partial: true, blankFinal: true },
   ])(
-    "recovers the same answer after quiet input (generation pending=$generationPending, speech-start=$speechStart, partial=$partial)",
-    async ({ generationPending, speechStart, partial }) => {
+    "recovers the same answer after quiet input (generation pending=$generationPending, speech-start=$speechStart, partial=$partial, blank-final=$blankFinal)",
+    async ({ generationPending, speechStart, partial, blankFinal }) => {
       const call = await startCall(true);
       const { callbacks, audio } = await call.openStream("stream-quiet-recovery");
       callbacks.onTranscript?.("first question");
@@ -449,6 +450,9 @@ describe("automatic phone reply ownership", () => {
       interrupt();
       await audio(0xff, 99);
       call.expectPlayback();
+      if (blankFinal) {
+        callbacks.onTranscript?.(" \t\n");
+      }
       await audio(0xff, 1);
       await (completion ?? first.finish("Here is your answer."));
       call.expectPlayback("Here is your answer.");

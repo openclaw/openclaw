@@ -315,6 +315,9 @@ export class MediaStreamHandler {
     }
 
     const onTranscript = (text: string, isFinal: boolean) => {
+      if (isFinal && !text.trim()) {
+        return;
+      }
       const session = this.sessions.get(streamSid);
       if (session) {
         session.unconfirmedSpeechQuietBytes = isFinal ? undefined : 0;
