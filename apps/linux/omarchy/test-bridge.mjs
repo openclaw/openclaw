@@ -262,8 +262,6 @@ class Bridge {
     if (!existsSync(marker)) return;
     const pid = Number(readFileSync(marker, "utf8"));
     assert(Number.isSafeInteger(pid) && pid > 0);
-    // The fixture can outlive its launcher on a failing EOF test. Removing its
-    // private marker releases it without signaling a numeric PID after exit.
     rmSync(marker);
     await until(() => !existsSync("/proc/" + pid), 3000, "the released fixture CLI to exit");
   }
@@ -433,22 +431,21 @@ test("stdin EOF stops a worker with a CLI snapshot in flight", async (t) => {
 test("teardown releases a slow fixture CLI after the launcher has exited", async (t) => {
   const b = new Bridge(t);
   b.env.FIXTURE_SLOW = "1";
-  b.spawn("/bin/sh", [
-    "-c",
-    '"$@" </dev/null >/dev/null 2>&1 &',
-    "fixture-launcher",
+  const slow = spawn(
     b.path("openclaw"),
-    "gateway",
-    "call",
-    "agents.list",
-    "--expect-url",
-    "ws://127.0.0.1:18789",
-    "--params",
-    "{}",
-  ]);
-  await b.close(2000);
+    ["gateway", "call", "agents.list", "--expect-url", "ws://127.0.0.1:18789", "--params", "{}"],
+    { cwd: b.workspace, env: b.env, stdio: "ignore" },
+  );
+  const exited = new Promise((resolve) => {
+    slow.once("error", (error) => resolve(error));
+    slow.once("exit", (code) => resolve(code));
+  });
+  t.after(async () => assert.equal(await bounded(exited, 7000, "the slow CLI to exit"), 0));
   await until(() => existsSync(b.path("snapshot-entered")), 3000, "the fixture CLI to enter");
   const pid = Number(readFileSync(b.path("snapshot-entered"), "utf8"));
+  assert.equal(pid, slow.pid);
+  b.spawn("/bin/true", []);
+  await b.close(2000);
   assert(existsSync("/proc/" + pid), "the private fixture CLI outlived the launcher");
   await b.stop();
   assert.equal(existsSync("/proc/" + pid), false);

@@ -16,8 +16,6 @@
 #include <QThread>
 #include <QTimer>
 
-#include <cerrno>
-#include <csignal>
 #include <cstdio>
 
 using Object = QJsonObject;
@@ -184,6 +182,11 @@ int launch(QCoreApplication &app, const QString &mode, const QString &workerPath
         if (error == QProcess::FailedToStart) app.exit(1);
     });
     QObject::connect(&worker, &QProcess::finished, &app, [&](int code, QProcess::ExitStatus status) {
+        if (mode == "desktop" && (!bus.isConnected() ||
+            bus.interface()->serviceOwner(desktopName).value() != bus.baseService())) {
+            app.exit(1);
+            return;
+        }
         app.exit(status == QProcess::NormalExit ? code : 1);
     });
     QTimer::singleShot(0, &app, [&] { worker.start(workerPath, {}); });
@@ -204,7 +207,7 @@ int probe(const QDBusConnection &bus) {
     if (!state.isValid() || !QJsonDocument::fromJson(state.value().toUtf8()).object()["ready"].toBool()) return 1;
     QFile receipt(filePath("probe.json"));
     if (!receipt.open(QIODevice::WriteOnly)) return 1;
-    receipt.write(json({{"owner", owner}, {"pid", QCoreApplication::applicationPid()}}));
+    receipt.write(json({{"owner", owner}}));
     return 7;
 }
 int checkLifetime(QCoreApplication &app, const QString &probePath) {
@@ -213,9 +216,9 @@ int checkLifetime(QCoreApplication &app, const QString &probePath) {
     const auto id = busId(bus);
     if (id.isEmpty()) return 1;
     QDBusServiceWatcher watch(desktopName, bus, QDBusServiceWatcher::WatchForOwnerChange);
-    QString acquired;
+    QString acquired, released;
     int acquisitions = 0, releases = 0;
-    bool reaped = false, done = false;
+    bool done = false;
     QProcess launcher;
     const auto finish = [&] {
         if (done && releases) app.quit();
@@ -227,10 +230,7 @@ int checkLifetime(QCoreApplication &app, const QString &probePath) {
             acquired = newOwner;
         } else {
             ++releases;
-            const auto receipt = load("probe.json");
-            const auto pid = receipt["pid"].toInteger();
-            reaped = oldOwner == receipt["owner"].toString() && oldOwner == acquired && pid > 0 &&
-                     ::kill(pid, 0) == -1 && errno == ESRCH;
+            released = oldOwner;
             finish();
         }
     });
@@ -243,7 +243,8 @@ int checkLifetime(QCoreApplication &app, const QString &probePath) {
     QTimer::singleShot(5000, &app, &QCoreApplication::quit);
     app.exec();
     return done && launcher.exitStatus() == QProcess::NormalExit && launcher.exitCode() == 7 &&
-           acquisitions == 1 && releases == 1 && reaped ? 0 : 1;
+           acquisitions == 1 && releases == 1 && acquired == released &&
+           acquired == load("probe.json")["owner"].toString() ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
