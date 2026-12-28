@@ -371,10 +371,11 @@ run_fixture() {
     imports.gi.versions.Gtk = "3.0";
     const { GLib, Gtk } = imports.gi;
     Gtk.init(null);
-    // GJS reads ARGV as UTF-8. Read the shell bytes in the session encoding
-    // so legacy X11 locales keep their text and the C locale still accepts UTF-8.
-    const locale = GLib.getenv("LC_ALL") || GLib.getenv("LC_CTYPE") || GLib.getenv("LANG") || "C";
-    const charset = locale === "C" || locale === "POSIX" ? "UTF-8" : GLib.get_charset()[1];
+    // GJS reads ARGV as UTF-8. Decode the shell bytes in the effective GTK locale.
+    // An unavailable locale also falls back to ASCII, where the old fixture accepted UTF-8.
+    const [, localeCharset] = GLib.get_charset();
+    const charset = ["ASCII", "US-ASCII", "ANSI_X3.4-1968"].includes(localeCharset.toUpperCase())
+      ? "UTF-8" : localeCharset;
     const [, fields] = GLib.file_get_contents("/dev/stdin");
     const sep = fields.indexOf(0);
     const title = imports.byteArray.toString(fields.subarray(0, sep), charset);
