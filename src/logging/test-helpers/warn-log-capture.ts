@@ -10,13 +10,18 @@ export function createWarnLogCapture(prefix: string) {
     consoleLevel: "silent",
     file: path.join(resolvePreferredOpenClawTmpDir(), `${prefix}-${process.pid}-${Date.now()}.log`),
   });
+  const matching = async (needle: string) => {
+    await capture.flush();
+    return capture.records
+      .flatMap((record) => [record.message, ...Object.values(record.attributes ?? {})])
+      .filter((value): value is string => typeof value === "string" && value.includes(needle));
+  };
   return {
     async findText(needle: string): Promise<string | undefined> {
-      await capture.flush();
-      return capture.records
-        .flatMap((record) => [record.message, ...Object.values(record.attributes ?? {})])
-        .filter((value): value is string => typeof value === "string")
-        .find((value) => value.includes(needle));
+      return (await matching(needle))[0];
+    },
+    async countText(needle: string): Promise<number> {
+      return (await matching(needle)).length;
     },
     cleanup() {
       capture.cleanup();

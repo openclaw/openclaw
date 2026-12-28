@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { AgentToolsConfig } from "../config/types.tools.js";
 import type { WhatsAppConfig } from "../config/types.whatsapp.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import {
@@ -328,6 +329,28 @@ describe("resolveEffectiveToolPolicy", () => {
       tools: { profile: "messaging", exec: { host: "sandbox" }, fs: { workspaceOnly: false } },
     };
     expect(resolveEffectiveToolPolicy({ config }).profileAlsoAllow).toBeUndefined();
+  });
+
+  it("warns once per distinct missing-grant advice across repeated resolutions", async () => {
+    const logs = createWarnLogCapture("openclaw-agent-tools-policy-test");
+    const readOnly: AgentToolsConfig = {
+      profile: "minimal",
+      alsoAllow: ["read"],
+      fs: { workspaceOnly: true },
+    };
+    const config: OpenClawConfig = {
+      agents: { entries: { reader: { tools: readOnly }, sibling: { tools: readOnly } } },
+    };
+    try {
+      for (let index = 0; index < 3; index += 1) {
+        resolveEffectiveToolPolicy({ config, agentId: "reader" });
+      }
+      expect(await logs.countText('profile "minimal" (agent "reader")')).toBe(1);
+      resolveEffectiveToolPolicy({ config, agentId: "sibling" });
+      expect(await logs.countText('profile "minimal" (agent "sibling")')).toBe(1);
+    } finally {
+      logs.cleanup();
+    }
   });
 
   it("does not warn about a provider wildcard deny", async () => {
