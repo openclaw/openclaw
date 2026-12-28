@@ -10,6 +10,23 @@ mkdir -p "$inputs" "$evidence"
 test "$(git -C "$driver" rev-parse HEAD)" = "$CAPTURE_SOURCE"
 test "$(git rev-parse HEAD)" = "$BEFORE_BASE"
 
+stage_driver() {
+  local checkout="$inputs/checkout" file
+  git -C "$driver" ls-tree -rz --name-only "$CAPTURE_SOURCE" -- \
+    scripts/android-screenshots.sh apps/android/scripts/capture-session-snooze.mjs \
+    apps/android/scripts/vendor/snooze-xml > "$inputs/capture-files"
+  # git archive can request unrelated blobs from a sparse promisor clone.
+  # Verify each materialized file against the tree before the APK build starts.
+  while IFS= read -r -d '' file; do
+    test -f "$driver/$file" && test ! -L "$driver/$file"
+    mkdir -p "$checkout/$(dirname "$file")"
+    cp "$driver/$file" "$checkout/$file"
+    test "$(git hash-object --no-filters "$checkout/$file")" = "$(git -C "$driver" rev-parse "$CAPTURE_SOURCE:$file")"
+  done < "$inputs/capture-files"
+  bash -n "$checkout/scripts/android-screenshots.sh"
+  node "$checkout/apps/android/scripts/capture-session-snooze.mjs" --check
+}
+
 after_apk() {
   local api="repos/$GITHUB_REPOSITORY"
   local artifact run_id producer recipe digest app_tree apk_path apk_hash manifest prefix output
@@ -85,9 +102,7 @@ before_apk() {
 capture() {
   local capture_root="$inputs/checkout" user_home="$inputs/home" tools="$inputs/bin"
   local avd=OpenClaw_Snooze_API36
-  mkdir -p "$capture_root" "$tools" "$user_home/.android/avd"
-  git -C "$driver" archive HEAD scripts/android-screenshots.sh apps/android/scripts/capture-session-snooze.mjs \
-    apps/android/scripts/vendor/snooze-xml | tar -x -C "$capture_root"
+  mkdir -p "$tools" "$user_home/.android/avd"
   for tool in awk bash cat dirname find grep mkdir node ps rm sed sh sleep sort tail tr uname wc; do
     ln -s "$(type -P "$tool")" "$tools/$tool"
   done
@@ -102,14 +117,17 @@ capture() {
     cat "$RUNNER_TEMP/android-emulator-kvm-check.txt"
     df -Pk "$RUNNER_TEMP"
   } > "$evidence/capture.txt"
-  local phase name source target
+  local phase name source target failed=0
   mkdir -p "$capture_root/$apk_dir"
   for phase in before after; do
     cp "$inputs/$phase.apk" "$capture_root/$apk_dir/fixture-play-debug.apk"
     cmp "$inputs/$phase.apk" "$capture_root/$apk_dir/fixture-play-debug.apk"
     # Only loopback is available to this ADB server and the emulator it starts.
     # Drop privileges before running the ordinary capture against the retained AVD.
-    sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /bin/bash -c '
+    source="$capture_root/.artifacts/android-snooze-proof/$phase"
+    target="$evidence/$phase"
+    mkdir -p "$target"
+    if sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /bin/bash -c '
       set -euo pipefail
       ip link set lo up
       test -z "$(ip route show default)"
@@ -126,10 +144,19 @@ capture() {
         trap "adb kill-server >/dev/null 2>&1 || true" EXIT
         bash "$1" --skip-build --snooze-proof "$2"
         test -z "$(adb devices | awk "NR > 1 && NF {print}")"
-      ' sh "$capture_root/scripts/android-screenshots.sh" "$phase"
-    source="$capture_root/.artifacts/android-snooze-proof/$phase"
-    target="$evidence/$phase"
-    mkdir -p "$target"
+      ' sh "$capture_root/scripts/android-screenshots.sh" "$phase" 2>&1 | tee "$evidence/$phase.log"; then
+      :
+    else
+      failed=$?
+      printf '%s: capture failed (exit %s)\n' "$phase" "$failed" >> "$evidence/capture.txt"
+      # If setup failed before any UI dump, the other phase shares the same missing prerequisite.
+      [[ -f "$source/last-ui-dump.txt" ]] || return "$failed"
+      local partial
+      for partial in "$source"/*.xml "$source"/*.png "$source/last-ui-dump.txt"; do
+        [[ ! -f "$partial" ]] || cp "$partial" "$target/"
+      done
+      continue
+    fi
     local menu=threads-snoozed
     [[ "$phase" == after ]] || menu=threads-no-snoozed-pill
     for name in threads-recent "$menu" active-row-menu snoozed-row-menu; do
@@ -142,11 +169,13 @@ capture() {
     (cd "$target" && sha256sum -- *.png *.xml last-ui-dump.txt) > "$evidence/$phase.sha256"
     printf '%s: four PNGs and XMLs, raw UI dump, ADB device list empty\n' "$phase" >> "$evidence/capture.txt"
   done
+  return "$failed"
 }
 
 case "${1:-}" in
+  stage-driver) stage_driver ;;
   after-apk) after_apk ;;
   before-apk) before_apk ;;
   capture) capture ;;
-  *) echo 'Expected after-apk, before-apk, or capture' >&2; exit 2 ;;
+  *) echo 'Expected stage-driver, after-apk, before-apk, or capture' >&2; exit 2 ;;
 esac

@@ -778,6 +778,10 @@ jobs:
           install-bun: "false"
           install-deps: "false"
 
+      - name: Stage and verify the offline capture sources
+        shell: bash
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh stage-driver
+
       - name: Set up trusted screenshot SDK and KVM
         uses: ./snooze-driver/.github/actions/setup-android-toolchain
         with:

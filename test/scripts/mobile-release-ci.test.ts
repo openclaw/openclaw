@@ -1155,9 +1155,16 @@ describe("mobile release CI tools", () => {
     });
     expect(source).not.toMatch(/\$\{\{\s*secrets\./u);
     expect(source).not.toContain("environment:");
-    expect(source.replace(/^ +gradle-java-version: "21"$/mu, "")).not.toMatch(
-      /\b(?:pnpm|gradle|fastlane)\b/iu,
-    );
+    expect(setup.with?.["gradle-java-version"]).toBe("21");
+    expect(
+      snooze.steps.find((step) => step.name === "Set up trusted screenshot SDK and KVM"),
+    ).toMatchObject({
+      uses: "./snooze-driver/.github/actions/setup-android-toolchain",
+      with: { "gradle-java-version": "21" },
+    });
+    const toolchainPins = /^ +gradle-java-version: "21"$/gmu;
+    expect(source.match(toolchainPins)).toHaveLength(2);
+    expect(source.replace(toolchainPins, "")).not.toMatch(/\b(?:pnpm|gradle|fastlane)\b/iu);
     expect(source).not.toMatch(/apps-signing|MATCH_PASSWORD|GOOGLE_PLAY|upload-and-record/iu);
   });
 
