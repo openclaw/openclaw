@@ -73,6 +73,30 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
   </Step>
 </Steps>
 
+### Bundled JavaScript helpers in existing sandboxes
+
+When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
+sandboxes first use their existing Node or Bun. For the implicit default image, OpenClaw can
+also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
+The selected skill instructions show that executable's path. This does not change the
+container's PATH, install packages, enable network access, or restart an active session.
+
+A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
+sandboxed turn can qualify an update. Reading a prompt alone never starts the container.
+If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
+advertising a helper it cannot execute. Resume a sandboxed turn to qualify it.
+
+Custom image settings remain operator-owned. Supply Node or Bun in that image. If the packaged
+runtime cannot run in an older default sandbox, preserve data you need, build the current default
+image, stop the Gateway, and [recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
+Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery
+or change their instructions.
+
+The runtime occupies about 123–127 MB per physical skills directory and guest architecture.
+Scopes sharing that directory share the executable. It remains available for stopped sandboxes
+and retained skill selections; removing a container does not remove its skills backing directory.
+Reclaim that storage only when the backing directory and its consumers are no longer needed.
+
 ### Packages, network, and certificates
 
 Sandboxes have **no network** by default. Change this with

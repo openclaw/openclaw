@@ -266,6 +266,11 @@ metadata:
 | `primaryEnv`       | string                                          | Env var name associated with `skills.entries.<name>.apiKey`.                                                             |
 | `skillKey`         | string                                          | Key to use under `skills.entries` instead of the skill name.                                                             |
 | `install`          | object[]                                        | Installer specs for the macOS Skills UI (brew / node / go / uv / download).                                              |
+| `sandboxRuntime`   | `"node"`                                        | Packaged bundled helper requirement; the sandbox verifies the installed bundle and runtime before selection.             |
+
+`sandboxRuntime` does not install a runtime for arbitrary skills or change their normal host
+invocation. Only verified installed bundled helpers can use the protected runtime described in
+[existing sandbox upgrades](/gateway/sandboxing/images-and-setup#bundled-javascript-helpers-in-existing-sandboxes).
 
 If a skill is installed but missing for an agent, run
 [`openclaw skills check`](/cli/skills#commands).

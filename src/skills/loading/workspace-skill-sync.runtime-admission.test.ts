@@ -1,0 +1,259 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
+import * as packageRoots from "../../infra/openclaw-root.js";
+import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
+import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
+import * as refresh from "../runtime/refresh.js";
+import { collectBundledSandboxSkills, SANDBOX_SKILL_MANIFEST } from "./bundled-sandbox-runtime.js";
+import { useLoadingFixture } from "./loading.test-support.js";
+import {
+  retireWorkspaceSkillGenerations,
+  syncWorkspaceSkills,
+} from "./workspace-skill-sync.runtime.js";
+
+const fixture = useLoadingFixture("sandbox-skill-runtime-", "state");
+afterEach(() => vi.restoreAllMocks());
+
+async function createFixture() {
+  const packageRoot = await fixture.createDir("package");
+  const workspace = await fixture.createDir("workspace");
+  const target = await fixture.createDir("target");
+  const skill = path.join(packageRoot, "skills", "demo");
+  await fs.mkdir(skill, { recursive: true });
+  await fs.writeFile(
+    path.join(skill, "SKILL.md"),
+    '---\nname: demo\ndescription: Packaged helper\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n',
+  );
+  await fs.writeFile(path.join(skill, "helper.mjs"), 'console.log("original");\n');
+  const publish = async () => {
+    await fs.mkdir(path.join(packageRoot, SANDBOX_NODE_ASSETS), { recursive: true });
+    const manifest = await collectBundledSandboxSkills(packageRoot);
+    await fs.writeFile(
+      path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+      JSON.stringify(manifest),
+    );
+    bumpSkillsSnapshotVersion({ workspaceDir: workspace });
+    return manifest.skills["skills/demo"]!.revision;
+  };
+  const revision = await publish();
+  vi.spyOn(packageRoots, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
+  const admission = vi
+    .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
+    .mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  const pending = vi.fn();
+  const selection = { contextKey: "a".repeat(64) };
+  const sync = (skillFilter?: string[]) =>
+    syncWorkspaceSkills({
+      sourceWorkspaceDir: workspace,
+      targetWorkspaceDir: target,
+      bundledSkillsDir: path.join(packageRoot, "skills"),
+      managedSkillsDir: path.join(workspace, ".managed"),
+      config: { plugins: { enabled: false }, skills: { load: { watch: false } } },
+      skillFilter,
+      readOnlyTarget: true,
+      sandboxRuntime: {
+        implicitDefault: true,
+        guestSkillsDir: "/workspace/skills",
+        contextKey: selection.contextKey,
+        onPending: pending,
+        onSelection: vi.fn(),
+      },
+    });
+  return {
+    packageRoot,
+    workspace,
+    target,
+    skill,
+    revision,
+    publish,
+    admission,
+    pending,
+    selection,
+    sync,
+  };
+}
+
+it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
+  const f = await createFixture();
+  const legacy = path.join(f.target, "skills", "demo");
+  await fs.mkdir(legacy, { recursive: true });
+  await fs.writeFile(path.join(legacy, "helper.py"), 'print("working legacy")\n');
+  await fs.writeFile(
+    path.join(f.target, "skills", ".openclaw-sync.json"),
+    JSON.stringify({
+      destinations: { '["demo","demo"]': "demo" },
+      skillRootsFingerprint: "old",
+      skillsVersion: 0,
+      sourceVersion: 0,
+    }),
+  );
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.");
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  f.admission.mockResolvedValue({
+    kind: "bundled",
+    image: "image",
+    container: "container",
+    arch: "arm64",
+    version: "24.24.0",
+    executable: "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+  });
+  const [usage] = await f.sync();
+  expect(usage).toMatchObject({
+    skillName: "demo",
+    sourceRevision: f.revision,
+    sourceArtifact: "skills/demo",
+  });
+  expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
+    "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+  );
+  expect(
+    await fs.readFile(path.join(path.dirname(usage!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+  await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("projects the winning Bun invocation instead of an incapable Node example", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "bun",
+    executable: "/opt/custom runtime/bin/bun",
+  });
+  const [usage] = await f.sync();
+  expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
+    "run JavaScript helpers with `'/opt/custom runtime/bin/bun' --no-install`",
+  );
+  expect(usage!.sourceRevision).toBe(f.revision);
+});
+
+it("retains the committed generation across interrupted publication and prunes it on revocation", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("updated");\n');
+  const updatedRevision = await f.publish();
+  expect(updatedRevision).not.toBe(f.revision);
+  const dispatch = refresh.syncSkillsFilesystem;
+  const stop = new Error("Interrupted before new skill publication.");
+  const interruption = vi
+    .spyOn(refresh, "syncSkillsFilesystem")
+    .mockImplementation((request, ...args) => {
+      if (request.operation === "generation") {
+        return Promise.reject(stop);
+      }
+      return dispatch(request, ...args);
+    });
+  await expect(f.sync()).rejects.toBe(stop);
+  interruption.mockRestore();
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  const [retained] = await f.sync();
+  expect(retained).toEqual(original);
+  expect(retained!.sourceRevision).toBe(f.revision);
+  expect(
+    await fs.readFile(path.join(path.dirname(retained!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await f.sync([])).toEqual([]);
+  await expect(fs.access(original!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("accepts packaged hardlinks but never grants runtime authority to a copied override", async () => {
+  const f = await createFixture();
+  const helper = path.join(f.skill, "helper.mjs");
+  const storeFile = path.join(f.packageRoot, "store-file");
+  await fs.rename(helper, storeFile);
+  await fs.link(storeFile, helper);
+  await f.publish();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  expect(await f.sync()).toHaveLength(1);
+  const override = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(path.dirname(override), { recursive: true });
+  await fs.cp(f.skill, override, { recursive: true });
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockClear();
+  const [usage] = await f.sync();
+  expect(usage!.sourceRevision).toBeUndefined();
+  expect(usage!.skillFile).toBe(path.join(override, "SKILL.md"));
+  expect(f.admission).not.toHaveBeenCalled();
+});
+
+it("keeps the last committed selection of each stopped context through idle retirement", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [contextA] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B");\n');
+  await f.publish();
+  f.selection.contextKey = "b".repeat(64);
+  const [contextB] = await f.sync();
+  await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
+  await f.publish();
+  const [latestB] = await f.sync();
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await expect(fs.access(contextB!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(latestB!.readPath, "utf8")).toContain("Packaged helper");
+  f.selection.contextKey = "a".repeat(64);
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  expect(await f.sync()).toEqual([contextA]);
+  expect(
+    await fs.readFile(path.join(path.dirname(contextA!.readPath), "helper.mjs"), "utf8"),
+  ).toContain('"original"');
+});
+
+it.each(["remove", "manifest"] as const)(
+  "preserves committed bindings when interrupted during %s",
+  async (operation) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [original] = await f.sync();
+    await fs.mkdir(path.join(f.target, "skills", "stale"));
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("updated");\n');
+    await f.publish();
+    const dispatch = refresh.syncSkillsFilesystem;
+    const stop = new Error("Publication interrupted");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) => {
+        if (request.operation === operation) {
+          return Promise.reject(stop);
+        }
+        return dispatch(request, ...args);
+      });
+    await expect(f.sync()).rejects.toBe(stop);
+    interruption.mockRestore();
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    expect(await f.sync()).toEqual([original]);
+  },
+);

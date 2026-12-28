@@ -82,6 +82,26 @@ function remoteEligibility(platform: string, note: string, hasAnyBin = (_bins: s
 }
 
 describe("resolveSandboxSkillRuntimeInputs", () => {
+  it("serves only the bound immutable generation with its original description", async () => {
+    const workspace = temps.make("sandbox-bound-skills-");
+    const copies = ["demo-old", "demo-current"];
+    for (const name of copies) {
+      const directory = path.join(workspace, "skills", name);
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: demo\ndescription: ${name}\n---\n${name}\n`);
+    }
+    const retainedPath = path.join(workspace, "skills", "demo-old", "SKILL.md");
+    const sandbox = { ...materializedSandbox, skillsWorkspaceDir: workspace, skillsSelectionBound: true,
+      skillUsagePaths: [{ readPath: retainedPath, skillFile: retainedPath, skillName: "demo", skillSource: "bundled" as const, sourceRevision: "a".repeat(64), sourceArtifact: "skills/demo" }] };
+    const inputs = resolveRuntime(sandbox, snapshot);
+    expect(inputs.skillUsagePaths?.[0]?.sourceReadPath).toBeUndefined();
+    const result = await promptFor(sandbox, snapshot);
+    expect(result.skillEntries.map((entry) => entry.skill.filePath)).toEqual([retainedPath]);
+    expect(result.prompt).toContain("demo-old");
+    expect(result.prompt).not.toContain("demo-current");
+    expect((await promptFor({ ...sandbox, skillUsagePaths: [] }, snapshot)).prompt).toBe("");
+  });
+
   it.each([false, true])(
     "uses the anchor without materialized skills (sandbox: %s)",
     (sandboxed) => {

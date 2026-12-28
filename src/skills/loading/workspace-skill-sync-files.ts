@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -7,14 +8,27 @@ import {
 } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { root, type Root } from "@openclaw/fs-safe/root";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { retryAsync } from "../../infra/retry.js";
+import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import {
+  decodeSkillLibraryFile,
+  prepareSkillBundle,
+  readSkillBundleTree,
+} from "../library/bundle.js";
+import { stageSandboxNode } from "./sandbox-node-files.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
+import {
+  currentSkillGenerations,
+  parseSyncedSkillRuntime,
+} from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
@@ -34,7 +48,14 @@ type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
+  | { operation: "retire-generations"; target: SkillsSyncTarget }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
+  | {
+      operation: "stage-node";
+      target: SkillsSyncTarget;
+      packageRoot: string;
+      arch: LinuxNodeRuntimeArch;
+    }
   | {
       operation: "copy";
       target: SkillsSyncTarget;
@@ -53,10 +74,18 @@ export type SkillsSyncFilesystemOperation =
       destination: string;
       files: SkillLibraryFile[];
     }
-  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
+  | {
+      operation: "generation";
+      target: SkillsSyncTarget;
+      destination: string;
+      files: SkillLibraryFile[];
+      revision: string;
+    }
+  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown; durable?: boolean };
 type SkillsSyncFilesystemPreparedTarget = { target: SkillsSyncTarget; manifest: unknown };
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
+  | { executable: string }
   | { failed: SkillsSyncCopyBatchFailure[] };
 
 export async function runSkillsSyncFilesystem(
@@ -101,9 +130,43 @@ export async function runSkillsSyncFilesystem(
   const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
+    case "stage-node":
+      return {
+        executable: await stageSandboxNode(
+          target,
+          request.packageRoot,
+          request.arch,
+          assertCurrent,
+        ),
+      };
     case "remove-manifest":
       await target.remove(MANIFEST, { force: true });
       break;
+    case "retire-generations": {
+      const manifest = await tryReadJson<unknown>(path.join(request.target.directory, MANIFEST));
+      assertCurrent();
+      if (!isRecord(manifest)) {
+        break;
+      }
+      const runtime = parseSyncedSkillRuntime(manifest.runtime);
+      if (!runtime) {
+        break;
+      }
+      const generations = currentSkillGenerations(runtime.generations);
+      const kept = new Set(generations.map((generation) => generation.destination));
+      for (const generation of runtime.generations) {
+        if (!kept.has(generation.destination)) {
+          await removeSyncedSkillPath(target, generation.destination, assertCurrent);
+        }
+      }
+      assertCurrent();
+      await target.writeJson(
+        MANIFEST,
+        { ...manifest, runtime: { generations } },
+        { trailingNewline: true, durable: true },
+      );
+      break;
+    }
     case "remove":
       await removeSyncedSkillPath(target, request.relativePath, assertCurrent);
       break;
@@ -163,8 +226,36 @@ export async function runSkillsSyncFilesystem(
         );
       }
       break;
+    case "generation": {
+      const staging = `.skill-stage-${randomUUID()}`;
+      await target.mkdir(staging);
+      await settleWithCleanup(
+        (async () => {
+          for (const file of request.files) {
+            assertCurrent();
+            await target.mkdir(path.posix.dirname(`${staging}/${file.path}`));
+            await target.create(`${staging}/${file.path}`, decodeSkillLibraryFile(file), {
+              mode: file.executable ? 0o555 : 0o444,
+            });
+          }
+          const copied = await readSkillBundleTree(path.join(request.target.directory, staging));
+          assertCurrent();
+          if (prepareSkillBundle(copied).revision !== request.revision) {
+            throw new Error("Staged sandbox skill does not match its admitted generation.");
+          }
+          await target.move(staging, path.basename(request.destination));
+          assertCurrent();
+        })(),
+        () => target.remove(staging, { recursive: true, force: true }),
+        "Sandbox skill publication and retirement both failed.",
+      );
+      break;
+    }
     case "manifest":
-      await target.writeJson(MANIFEST, request.manifest, { trailingNewline: true, durable: false });
+      await target.writeJson(MANIFEST, request.manifest, {
+        trailingNewline: true,
+        durable: request.durable ?? false,
+      });
       break;
   }
   return undefined;

@@ -23,6 +23,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
   eligibility?: SkillEligibilityContext;
   skillsSnapshot?: SkillSnapshot;
   workspaceOnly?: boolean;
+  selectedSkillPaths?: string[];
   assertCurrent?: () => void;
 }): Promise<{
   shouldLoadSkillEntries: boolean;
@@ -51,6 +52,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         },
   );
   let cachedSkillEntries: SkillEntry[] | undefined;
+  const selectedPaths = params.selectedSkillPaths && new Set(params.selectedSkillPaths);
   const loadSkillEntries = async (): Promise<SkillEntry[]> => {
     if (cachedSkillEntries) {
       return cachedSkillEntries;
@@ -73,6 +75,11 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         ? { skillOverrides: params.skillsSnapshot.skillOverrides }
         : {}),
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
+      ...(selectedPaths
+        ? {
+            matchesSnapshotSkill: (skill: SkillEntry["skill"]) => selectedPaths.has(skill.filePath),
+          }
+        : {}),
     };
     preparation.assertCurrent();
     const workspaceEntries = await prepareWorkspaceSkills(

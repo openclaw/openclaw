@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
+import { admitSandboxSkillRuntime } from "../../agents/sandbox/skill-runtime.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -12,12 +13,18 @@ import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { SANDBOX_NODE_DIRECTORY } from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
+import { prepareSkillBundle } from "../library/bundle.js";
 import {
   prepareSkillLibrarySelection,
   readSelectedSkillLibraryFiles,
 } from "../library/selection.js";
-import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
+import {
+  bumpSkillsSnapshotVersion,
+  getSkillsSnapshotVersion,
+  getSkillsResourceVersion,
+} from "../runtime/refresh-state.js";
 import { syncSkillsFilesystem } from "../runtime/refresh.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
@@ -28,14 +35,26 @@ import type {
   SkillSnapshot,
   SkillUsagePath,
 } from "../types.js";
+import {
+  prepareBundledSandboxSkillSources,
+  type BundledSandboxSkillSource,
+} from "./bundled-sandbox-runtime.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
+import {
+  parseSyncedSkillRuntime,
+  projectSandboxSkillFiles,
+  readSyncedSkillGeneration,
+  type SyncedSkillGeneration,
+  type SyncedSkillRuntime,
+} from "./workspace-skill-runtime-generation.js";
 import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
 const skillsSyncQueue = new KeyedAsyncQueue();
 
 type SyncedSkillsManifest = {
+  runtime?: SyncedSkillRuntime;
   destinations: Record<string, unknown>;
   skillRootsFingerprint: string;
   skillsVersion: number;
@@ -48,11 +67,50 @@ const syncedSkillsUsageCache = new Map<
     manifest: SyncedSkillsManifest;
     manifestKey: string;
     skillUsagePaths: SkillUsagePath[];
+    runtimeRequired: boolean;
   }
 >();
 
 function resolveSyncedSkillIdentity(skillKey: string, skillName: string): string {
   return JSON.stringify([skillKey, skillName]);
+}
+
+export async function retireWorkspaceSkillGenerations(params: {
+  targetWorkspaceDir: string;
+  stateOwnerPath?: SandboxStateOwnerPath;
+  assertCurrent: () => void;
+  retire: (run: (assertCurrent: () => void) => Promise<void>) => Promise<void>;
+}): Promise<void> {
+  using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.skills_retirement");
+  const phase = (name: string) => phases.mark(name);
+  const directory = path.join(resolveUserPath(params.targetWorkspaceDir), "skills");
+  await skillsSyncQueue.enqueue(
+    `syncSkills:${resolveUserPath(params.targetWorkspaceDir)}`,
+    async () => {
+      params.assertCurrent();
+      const prepared = await syncSkillsFilesystem(
+        { operation: "prepare", directory },
+        params.assertCurrent,
+        phase,
+        params.stateOwnerPath,
+      );
+      params.assertCurrent();
+      if (!prepared || !("target" in prepared)) {
+        throw new Error("Sandbox generation retirement has no current directory.");
+      }
+      await params.retire(async (assertCurrent) => {
+        assertCurrent();
+        await syncSkillsFilesystem(
+          { operation: "retire-generations", target: prepared.target },
+          assertCurrent,
+          phase,
+          params.stateOwnerPath,
+        );
+        assertCurrent();
+        syncedSkillsUsageCache.delete(directory);
+      });
+    },
+  );
 }
 
 function parseSyncedSkillsManifest(value: unknown): SyncedSkillsManifest | null {
@@ -68,6 +126,7 @@ function parseSyncedSkillsManifest(value: unknown): SyncedSkillsManifest | null 
     return null;
   }
   return {
+    runtime: parseSyncedSkillRuntime(value.runtime),
     destinations: value.destinations,
     skillRootsFingerprint: value.skillRootsFingerprint,
     skillsVersion: value.skillsVersion,
@@ -101,6 +160,14 @@ export async function syncWorkspaceSkills(params: {
   readOnlyTarget?: boolean;
   assertCurrent?: () => void;
   stateOwnerPath?: SandboxStateOwnerPath;
+  sandboxRuntime?: Omit<
+    Parameters<typeof admitSandboxSkillRuntime>[0],
+    "stage" | "rootIdentity"
+  > & {
+    contextKey: string;
+    onPending: (reason: string) => void;
+    onSelection: () => void;
+  };
 }): Promise<SkillUsagePath[]> {
   const assertCurrent = params.assertCurrent
     ? retainMutationAuthority(params.assertCurrent)
@@ -171,6 +238,7 @@ export async function syncWorkspaceSkills(params: {
       ? resolveSyncedSkillsManifestKey(manifest, Object.keys(manifest.destinations).toSorted())
       : undefined;
     if (
+      (!params.sandboxRuntime || cachedUsage?.runtimeRequired === false) &&
       expectedManifestKey &&
       manifestKey === expectedManifestKey &&
       cachedUsage?.manifestKey === manifestKey
@@ -211,7 +279,7 @@ export async function syncWorkspaceSkills(params: {
     }
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
-    const usedDirNames = new Set<string>();
+    const usedDirNames = new Set<string>([SANDBOX_NODE_DIRECTORY]);
     const plans: Array<{
       destinationPath?: string;
       entry: SkillEntry;
@@ -251,9 +319,150 @@ export async function syncWorkspaceSkills(params: {
       plans.push({ destinationPath, entry, identity, pin });
     }
 
+    if (entries.some((entry) => entry.metadata?.sandboxRuntime === "node")) {
+      params.sandboxRuntime?.onSelection();
+    }
+    const runtimeSources = params.sandboxRuntime
+      ? await prepareBundledSandboxSkillSources(entries)
+      : new Map<SkillEntry, BundledSandboxSkillSource>();
+    const retainedRuntime = params.sandboxRuntime ? manifest?.runtime : undefined;
+    const generations =
+      retainedRuntime?.generations.filter((generation) =>
+        plans.some(
+          (plan) =>
+            plan.identity === generation.identity &&
+            runtimeSources.get(plan.entry)?.relativePath === generation.origin,
+        ),
+      ) ?? [];
+    const preservedRuntime = new Set(generations.map((generation) => generation.destination));
+    const committedGenerations = [...generations];
+    const selectedRuntime = new Map<string, SyncedSkillGeneration>();
+    const retainedUsage = new Map<string, SkillUsagePath>();
+    const pendingRuntimePlans = new Set<string>();
+    let runtimePending: string | undefined;
+    const runtimeFiles = new Map<
+      string,
+      NonNullable<Extract<BundledSandboxSkillSource, { kind: "ready" }>>["files"]
+    >();
+    if (runtimeSources.size || manifest?.runtime) {
+      params.sandboxRuntime?.onSelection();
+    }
+    if (params.sandboxRuntime && runtimeSources.size > 0) {
+      const packagedSource = runtimeSources.values().next().value!;
+      const admission = await admitSandboxSkillRuntime({
+        ...params.sandboxRuntime,
+        rootIdentity: sha256Hex(
+          JSON.stringify([
+            target.directory,
+            target.identity.realPath,
+            target.identity.dev.toString(),
+            target.identity.ino.toString(),
+          ]),
+        ),
+        stage: async (arch) => {
+          const staged = await filesystem({
+            operation: "stage-node",
+            target,
+            packageRoot: packagedSource.packageRoot,
+            arch,
+          });
+          if (!staged || !("executable" in staged)) {
+            throw new Error("Sandbox runtime staging returned no executable.");
+          }
+          return staged.executable;
+        },
+      }).catch((error: unknown) => {
+        assertCurrent?.();
+        params.sandboxRuntime?.signal?.throwIfAborted();
+        if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+          throw error;
+        }
+        skillsLogger.warn("Sandbox skill runtime admission failed", { error });
+        return {
+          kind: "pending" as const,
+          reason:
+            "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
+        };
+      });
+      assertCurrent?.();
+      for (const plan of plans) {
+        const source = runtimeSources.get(plan.entry);
+        if (!source || !plan.destinationPath) {
+          continue;
+        }
+        if (admission.kind === "pending" || source.kind === "pending") {
+          pendingRuntimePlans.add(plan.identity);
+          const previous = generations.findLast(
+            (generation) =>
+              generation.identity === plan.identity &&
+              generation.contextKey === params.sandboxRuntime!.contextKey,
+          );
+          const usage = previous && (await readSyncedSkillGeneration(targetSkillsDir, previous));
+          assertCurrent?.();
+          if (
+            previous &&
+            usage &&
+            (!params.sandboxRuntime.backend || admission.kind !== "pending")
+          ) {
+            plan.destinationPath = path.join(targetSkillsDir, previous.destination);
+            retainedUsage.set(plan.identity, usage);
+            selectedRuntime.set(plan.identity, previous);
+          } else {
+            const previousDestination = manifest?.destinations[plan.identity];
+            if (
+              typeof previousDestination === "string" &&
+              /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(previousDestination)
+            ) {
+              preservedRuntime.add(previousDestination);
+              plan.destinationPath = path.join(targetSkillsDir, previousDestination);
+            }
+            runtimePending =
+              source.kind === "pending"
+                ? source.reason
+                : admission.kind === "pending"
+                  ? admission.reason
+                  : "Sandbox skill runtime is unavailable.";
+          }
+          continue;
+        }
+        const files = projectSandboxSkillFiles(
+          source.files,
+          admission.kind === "bundled"
+            ? { executable: admission.executable, family: "node" }
+            : admission.family === "bun"
+              ? admission
+              : undefined,
+        );
+        const revision = prepareSkillBundle(files).revision;
+        runtimeFiles.set(plan.identity, files);
+        const destination = `${path.basename(plan.destinationPath)}-${revision}`;
+        plan.destinationPath = path.join(targetSkillsDir, destination);
+        const generation = {
+          contextKey: params.sandboxRuntime.contextKey,
+          identity: plan.identity,
+          destination,
+          origin: source.relativePath,
+          revision,
+          sourceRevision: source.revision,
+          skillName: plan.entry.skill.name,
+        };
+        selectedRuntime.set(plan.identity, generation);
+        const previousIndex = generations.findIndex(
+          (previous) =>
+            previous.destination === destination && previous.contextKey === generation.contextKey,
+        );
+        if (previousIndex >= 0) {
+          generations.splice(previousIndex, 1);
+        }
+        generations.push(generation);
+      }
+    }
+
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_remove");
-    await filesystem({ operation: "remove-manifest", target });
+    if (!params.sandboxRuntime) {
+      await filesystem({ operation: "remove-manifest", target });
+    }
     assertCurrent?.();
     const previousManifest =
       cachedUsage && cachedUsage.manifestKey === manifestKey
@@ -284,14 +493,41 @@ export async function syncWorkspaceSkills(params: {
       }),
     );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.remove_stale");
+    let runtimeSelectionChanged = false;
     for (const child of children) {
       if (
         child !== ".gitignore" &&
+        child !== ".openclaw-sync.json" &&
+        child !== SANDBOX_NODE_DIRECTORY &&
+        !preservedRuntime.has(child) &&
         !preservedDestinations.has(child) &&
         !incrementalDestinations.has(child)
       ) {
         await filesystem({ operation: "remove", target, relativePath: child });
+        runtimeSelectionChanged = true;
       }
+    }
+
+    if (params.sandboxRuntime) {
+      await filesystem({
+        operation: "manifest",
+        target,
+        durable: true,
+        manifest: {
+          runtime: {
+            generations: committedGenerations,
+          },
+          destinations: Object.fromEntries(
+            plans
+              .filter((plan) => pendingRuntimePlans.has(plan.identity))
+              .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
+          ),
+          skillRootsFingerprint,
+          skillsVersion: -1,
+          sourceVersion: -1,
+        },
+      });
+      assertCurrent?.();
     }
 
     let copyFailed = false;
@@ -353,6 +589,7 @@ export async function syncWorkspaceSkills(params: {
           preservedDestinations.has(path.basename(destinationPath)) ||
           (foldedDestinationCounts.get(path.basename(destinationPath).toLowerCase()) ?? 0) > 1 ||
           pin ||
+          runtimeSources.has(entry) ||
           entry.skill.source === "openclaw-library"
         ) {
           continue;
@@ -426,6 +663,37 @@ export async function syncWorkspaceSkills(params: {
       if (!destinationPath) {
         continue;
       }
+      if (pendingRuntimePlans.has(plan.identity)) {
+        continue;
+      }
+      const runtimeSource = runtimeSources.get(entry);
+      if (runtimeSource?.kind === "ready") {
+        const generation = selectedRuntime.get(plan.identity)!;
+        const existing = await readSyncedSkillGeneration(targetSkillsDir, generation);
+        assertCurrent?.();
+        if (!existing) {
+          if (children.has(path.basename(destinationPath))) {
+            throw new Error(
+              "An immutable sandbox skill generation changed; preserve its data and recreate the sandbox.",
+            );
+          }
+          await filesystem({
+            operation: "generation",
+            target,
+            destination: destinationPath,
+            files: runtimeFiles.get(plan.identity)!,
+            revision: generation.revision,
+          });
+          runtimeSelectionChanged = true;
+          assertCurrent?.();
+        }
+        const copied = await readSyncedSkillGeneration(targetSkillsDir, generation);
+        if (!copied) {
+          throw new Error("Sandbox skill generation did not match its packaged source.");
+        }
+        retainedUsage.set(plan.identity, copied);
+        continue;
+      }
       if (batchedPlanIndices.has(planIndex)) {
         if (!failedPlanIndices.has(planIndex)) {
           survivingPlans.push({ destinationPath, entry });
@@ -493,8 +761,13 @@ export async function syncWorkspaceSkills(params: {
         skillSource: resolveSkillTelemetrySource(entry.skill),
       }),
     );
+    skillUsagePaths.push(...retainedUsage.values());
+    if (params.sandboxRuntime && runtimeSelectionChanged) {
+      bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+    }
     if (!copyFailed) {
       const nextManifest: SyncedSkillsManifest = {
+        ...(params.sandboxRuntime && generations.length > 0 ? { runtime: { generations } } : {}),
         destinations: Object.fromEntries(
           plans.map((plan) => [
             plan.identity,
@@ -507,7 +780,12 @@ export async function syncWorkspaceSkills(params: {
       };
       assertCurrent?.();
       phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_write");
-      await filesystem({ operation: "manifest", target, manifest: nextManifest });
+      await filesystem({
+        operation: "manifest",
+        target,
+        manifest: nextManifest,
+        durable: Boolean(params.sandboxRuntime),
+      });
       assertCurrent?.();
       syncedSkillsUsageCache.set(targetSkillsDir, {
         manifest: nextManifest,
@@ -516,8 +794,12 @@ export async function syncWorkspaceSkills(params: {
           plans.map((plan) => plan.identity).toSorted(),
         ),
         skillUsagePaths,
+        runtimeRequired: runtimeSources.size > 0 || Boolean(retainedRuntime),
       });
       pruneMapToMaxSize(syncedSkillsUsageCache, 100);
+    }
+    if (runtimePending) {
+      params.sandboxRuntime?.onPending(runtimePending);
     }
     return skillUsagePaths;
   });
