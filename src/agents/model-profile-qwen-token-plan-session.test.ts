@@ -307,6 +307,10 @@ const scalarOff = { reasoning_effort: "none" };
 const clearEffort = { reasoning_effort: null };
 const budget = { thinking_budget: 512 };
 const budgetWithClear = { ...budget, ...clearEffort };
+const selectedLanguageTemplate = (enabled: boolean) => ({
+  chat_template_kwargs: { language: "en", enable_thinking: enabled, preserve_thinking: true },
+  ...clearEffort,
+});
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
@@ -564,7 +568,33 @@ it.each([
     templateOff,
     null,
   ],
-  ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    templateWithClear,
+    selectedLanguageTemplate(true),
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    binaryTemplate,
+    templateWithClear,
+    selectedLanguageTemplate(false),
+    null,
+  ],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "off",
+    binaryTemplate,
+    { ...templateWithClear, ...budget },
+    { ...budget, ...templateOff },
+    undefined,
+  ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
@@ -816,7 +846,26 @@ it.each([
     { enable_thinking: true },
   ],
   ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
-  ["qwen-token-plan", "qwen4-max", "high", "extra_body", binaryTemplate, templateWithClear],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extra_body",
+    binaryTemplate,
+    templateWithClear,
+    undefined,
+    selectedLanguageTemplate(true),
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    templateWithClear,
+    undefined,
+    selectedLanguageTemplate(false),
+  ],
   [
     "qwen-token-plan",
     "qwen4-max",
