@@ -343,7 +343,10 @@ export async function retireSubagentObligationsInContext(
           return;
         }
         clearRequesterSettleWait(context, scope);
-        dropParkedGoal(published.requesterSessionKey);
+        dropParkedGoal(published.requesterSessionKey, {
+          storePath: published.requesterStorePath,
+          agentId: published.requesterAgentId,
+        });
         finalizeRequesterFinalAttachment({
           requesterAgentId: resolveSubagentRequesterAgentId(
             context.options.getRuntimeConfig(),

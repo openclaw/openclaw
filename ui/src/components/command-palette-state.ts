@@ -153,6 +153,7 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
+  private sessionTitleRead: { promise: Promise<void> } | undefined;
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
@@ -433,6 +434,7 @@ export class CommandPaletteState {
     this.pendingSearchTiming = null;
     this.activeSearchTiming?.handle.cancel();
     this.activeSearchTiming = null;
+    this.sessionTitleRead = undefined;
     this.sessionSearchId += 1;
     this.changed();
   }
@@ -617,6 +619,17 @@ export class CommandPaletteState {
     }
   }
 
+  private finishVisibleSearch() {
+    if (
+      this.activeSearchTiming &&
+      this.sessionItems.some((item) => matchesFilter(item, this.filter))
+    ) {
+      const { handle } = this.activeSearchTiming;
+      this.activeSearchTiming = null;
+      handle.finish("ok");
+    }
+  }
+
   private async searchSessions(
     search: string,
     searchTiming: ControlUiInteractionHandle | null = null,
@@ -667,11 +680,13 @@ export class CommandPaletteState {
       }
     };
     let transcriptPending = true;
-    const messages = (query: string) =>
+    const messages = (query: string, archived = false) =>
       searchVisibleSessionTranscripts({
         client,
         query,
-        listOptions: SESSION_SEARCH_SCOPE,
+        listOptions: archived
+          ? { ...SESSION_SEARCH_SCOPE, archivedFilter: "archived" }
+          : SESSION_SEARCH_SCOPE,
         isCurrent,
       }).catch(() => null);
     const transcriptSearch = messages(search).finally(() => {
@@ -679,7 +694,13 @@ export class CommandPaletteState {
     });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
-      const result = await reads.live;
+      const result = await reads.live.catch((error: unknown) => {
+        if (isCurrent()) {
+          this.sessionSearchFailed = true;
+          searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
+        }
+        return { sessions: [] };
+      });
       if (!isCurrent() || !result) {
         return;
       }
@@ -694,60 +715,82 @@ export class CommandPaletteState {
         const earlyItems = titles.length === listed.length ? listed : titles;
         this.sessionItems = earlyItems;
         this.changed();
-        if (earlyItems.some((item) => matchesFilter(item, this.filter))) {
-          if (this.activeSearchTiming?.requestId === requestId) {
-            this.activeSearchTiming = null;
-          }
-          activeSearchTiming?.finish("ok");
-          activeSearchTiming = null;
-        }
+        this.finishVisibleSearch();
       }
-      let transcriptResult = await transcriptSearch;
+      let transcriptResult: Awaited<typeof transcriptSearch> | undefined;
       let archivedRows: typeof visibleRows | undefined;
-      const buildItems = () =>
-        buildCommandPaletteSessionItems({
+      let archivedMessages: typeof transcriptResult;
+      const previous = this.sessionItems.filter(
+        (item) => item.messageHit && item.session?.archived,
+      );
+      const publish = () => {
+        const items = buildCommandPaletteSessionItems({
           ...live,
-          transcriptResult,
+          transcriptResult: transcriptResult ?? null,
           activeId: this.activeId,
           archivedRows,
+          archivedMessages,
         });
-      void reads.archived.then((archived) => {
+        this.sessionItems =
+          previous.length && archivedMessages === undefined
+            ? [...items, ...previous.filter((old) => !items.some((item) => item.id === old.id))]
+            : items;
+        this.changed();
+        this.finishVisibleSearch();
+      };
+      const archivedTitles = reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
           archivedRows = archived.sessions;
-          this.sessionItems = buildItems();
-          this.changed();
+          if (transcriptResult !== undefined) {
+            publish();
+          }
         }
       });
+      transcriptResult = await transcriptSearch;
+      if (!isCurrent()) {
+        return;
+      }
+      publish();
+      const archiveSearch = messages(search, true).then((page) => {
+        if (isCurrent() && (previous.length || page?.results.length)) {
+          archivedMessages = page;
+          publish();
+        }
+        return page;
+      });
       if (
-        isCurrent() &&
+        !this.sessionSearchFailed &&
         !visibleRows.length &&
         transcriptResult &&
         !transcriptResult.results.length &&
         !transcriptResult.indexing &&
         !transcriptResult.truncated
       ) {
-        const words = await searchPaletteWords(search, reads.titles, messages);
-        if (words) {
+        const words = await searchPaletteWords(search, reads.titles, (query) => messages(query));
+        if (isCurrent() && words) {
           live.visibleRows = words.visibleRows;
           live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
           transcriptResult = words.transcriptResult;
+          publish();
         }
       }
       if (!isCurrent()) {
         return;
       }
-      this.sessionSearchPartial = transcriptResult === null;
-      this.sessionSearchIndexing = transcriptResult?.indexing === true;
-      this.sessionSearchTruncation =
-        transcriptResult?.truncated !== true
-          ? null
-          : transcriptResult.results.length > 0
-            ? "more"
-            : "none-recent";
-      this.sessionItems =
-        listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
-          ? listed
-          : buildItems();
+      this.sessionTitleRead = { promise: archivedTitles };
+      this.changed();
+      const pages = [transcriptResult, await archiveSearch];
+      if (!isCurrent()) {
+        return;
+      }
+      const hasHits = pages.some((page) => page?.results.length);
+      this.sessionSearchPartial = pages.includes(null);
+      this.sessionSearchIndexing = pages.some((page) => page?.indexing);
+      this.sessionSearchTruncation = pages.some((page) => page?.truncated)
+        ? hasHits
+          ? "more"
+          : "none-recent"
+        : null;
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
@@ -807,6 +850,7 @@ export class CommandPaletteState {
   }
 
   readProps() {
+    const titlesOnly = this.filter === "sessions";
     const models = this.settledModels;
     const agentsList = this.context?.agents.state.agentsList;
     const gateway = this.context?.gateway.snapshot;
@@ -858,14 +902,7 @@ export class CommandPaletteState {
       onFilterChange: (filter: PaletteFilter) => {
         this.filter = filter;
         this.activeId = null;
-        if (
-          this.activeSearchTiming &&
-          this.sessionItems.some((item) => matchesFilter(item, filter))
-        ) {
-          const { handle } = this.activeSearchTiming;
-          this.activeSearchTiming = null;
-          handle.finish("ok");
-        }
+        this.finishVisibleSearch();
         this.changed();
       },
       agents: agentsList?.agents ?? [],
@@ -883,16 +920,17 @@ export class CommandPaletteState {
       nativeDeviceSettings: this.context?.nativeDeviceSettings ?? null,
       catalogItems: this.catalogItems,
       modelItems: this.modelItems,
-      sessionSearchRead: this.sessionSearchRead,
+      sessionSearchRead:
+        titlesOnly && this.sessionTitleRead ? this.sessionTitleRead : this.sessionSearchRead,
       catalogSearchRead: this.catalogLoad?.read,
       modelSearchRead: this.modelSearchRead,
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
       sessionSearchFailed: this.sessionSearchFailed,
-      sessionSearchPartial: this.sessionSearchPartial,
-      sessionSearchIndexing: this.sessionSearchIndexing,
-      sessionSearchTruncation: this.sessionSearchTruncation,
+      sessionSearchPartial: !titlesOnly && this.sessionSearchPartial,
+      sessionSearchIndexing: !titlesOnly && this.sessionSearchIndexing,
+      sessionSearchTruncation: titlesOnly ? null : this.sessionSearchTruncation,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

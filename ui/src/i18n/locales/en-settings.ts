@@ -51,6 +51,11 @@ const enSettings = {
       showSessionSection: "Show",
     },
     modelControls: {
+      decisionLabel: "Decision model",
+      decisionDisabled: "Disabled",
+      decisionInherit: "Use global default · {model}",
+      decisionUnavailable:
+        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       decisionHelp:
         "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
       decisionAgentHelp:
@@ -794,6 +799,12 @@ const enSettings = {
   agentTools: {
     sshMachines: "SSH machines",
     sshAccess: "Machine access",
+    sshDefault: "Use default",
+    sshDefaultAll: "The default allows every saved machine, including ones you save later.",
+    sshDefaultSelected:
+      "The default allows the machines turned on below. Changing one gives this agent its own list.",
+    sshDefaultNone:
+      "The default allows no machines. Turn on a machine below to give this agent access.",
     sshAll: "All saved machines",
     sshSelected: "Selected only",
     sshAllHint: "Includes machines you save later. Command rules still apply.",

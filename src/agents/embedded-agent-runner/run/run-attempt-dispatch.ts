@@ -108,7 +108,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -578,6 +577,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     images: promptMedia.images,
     imageOrder: promptMedia.imageOrder,
     media: promptMedia.media,
+    clientConversation:
+      runtime.pluginHarnessOwnsTransport || fallbackActive ? undefined : params.clientConversation,
     clientTools: params.clientTools,
     disableTools: params.disableTools,
     provider,
