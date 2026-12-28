@@ -52,6 +52,8 @@ Links to the earlier single-page version land here.
 - [OpenAI provider](/providers/openai)
 - [OpenAI Audio API reference](https://platform.openai.com/docs/api-reference/audio)
 - [OpenAI text-to-speech guide](https://platform.openai.com/docs/guides/text-to-speech)
+- [Plivo provider](/providers/plivo)
+- [Plivo Text-to-Speech API](https://plivo.com/docs/models/text-to-speech/api/stream)
 - [speech-core](https://github.com/soniqo/speech-core)
 - [Speech Swift](https://github.com/soniqo/speech-swift)
 - [Volcengine TTS HTTP API](/providers/volcengine#text-to-speech)

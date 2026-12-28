@@ -490,6 +490,29 @@
       }
     },
     {
+      "name": "@openclaw/plivo-tts",
+      "description": "OpenClaw Plivo (Koyal) text-to-speech plugin.",
+      "source": "official",
+      "kind": "plugin",
+      "openclaw": {
+        "plugin": {
+          "id": "plivo-tts",
+          "label": "Plivo"
+        },
+        "contracts": {
+          "speechProviders": [
+            "plivo"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/plivo-tts",
+          "npmSpec": "@openclaw/plivo-tts",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.12.17"
+        }
+      }
+    },
+    {
       "name": "@openclaw/inworld-speech",
       "description": "OpenClaw Inworld speech plugin.",
       "source": "official",
