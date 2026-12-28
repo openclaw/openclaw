@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 import { cardReadingPosition } from "./view-card-reading.ts";
 
-it("keeps saving the reading position after a reconnect retires the recovery handle", () => {
+it("resumes saving the reading position after an offline change and clears it after a reconnect", () => {
   let connectionGeneration = 1;
   const saved = new Map<string, string>();
   const handle = (): NonNullable<ControlUiHost["recoveryStorage"]> => {
@@ -30,8 +30,10 @@ it("keeps saving the reading position after a reconnect retires the recovery han
       },
     };
   };
+  let connected = true;
+  const getStorage = () => (connected ? handle() : null);
   const state = { detailTab: "overview" } as WorkboardUiState;
-  const reading = cardReadingPosition(handle, "card-1", state);
+  const reading = cardReadingPosition(getStorage, "card-1", state);
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
@@ -40,8 +42,17 @@ it("keeps saving the reading position after a reconnect retires the recovery han
   reading.update(body, undefined, "overview", "todo");
   expect(savedTab()).toBe("overview");
 
+  connected = false;
   connectionGeneration += 1;
   reading.update(body, undefined, "activity", "todo");
+  expect(savedTab()).toBe("overview");
+
+  connected = true;
+  reading.update(body, undefined, "activity", "todo");
   expect(savedTab()).toBe("activity");
+
+  connectionGeneration += 1;
+  reading.clear();
+  expect(saved.has("card-reading-position")).toBe(false);
   body.remove();
 });

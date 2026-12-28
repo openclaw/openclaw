@@ -33,9 +33,18 @@ export function cardReadingPosition(
   let top = typeof saved?.top === "number" ? saved.top : undefined;
   let clamped: number | undefined;
   let writeFailed = false;
+  const currentStorage = () => {
+    try {
+      storage?.assertCurrent();
+    } catch {
+      storage = undefined;
+    }
+    storage ??= getStorage?.() ?? undefined;
+    return storage;
+  };
   return {
     update(body: HTMLElement, row: HTMLElement | undefined, tab: ReadingTab, status: string) {
-      if (!storage || !body.isConnected || !body.clientHeight) {
+      if (!body.isConnected || !body.clientHeight) {
         return;
       }
       const column = row?.closest<HTMLElement>(".workboard-column__cards");
@@ -67,24 +76,19 @@ export function cardReadingPosition(
         column: column?.scrollTop,
         left: board?.scrollLeft,
       });
-      if (!writeFailed && next !== previous) {
+      const target = !writeFailed && next !== previous ? currentStorage() : undefined;
+      if (target) {
         try {
-          storage.setItem(slot, next);
+          target.setItem(slot, next);
           previous = next;
         } catch {
-          try {
-            storage = getStorage?.();
-            storage?.setItem(slot, next);
-            previous = next;
-          } catch {
-            writeFailed = true;
-          }
+          writeFailed = true;
         }
       }
     },
     clear() {
       try {
-        storage?.removeItem(slot);
+        currentStorage()?.removeItem(slot);
       } catch {}
       storage = undefined;
     },
