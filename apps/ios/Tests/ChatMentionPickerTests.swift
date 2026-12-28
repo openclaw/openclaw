@@ -145,6 +145,78 @@ struct ChatMentionPickerTests {
         ])
     }
 
+    @Test @MainActor func `picking before the cursor keeps the text and people after it`() {
+        let model = self.modelWithPeople()
+        defer { model.detachTransport() }
+        let later = ChatMentionPick(profileID: "one", name: "Ana", start: 14)
+        model.input = "🌱 ask @Sa or @Ana today"
+        model.sessionPresence.mentionPicks = [later]
+        model.sessionPresence.composerSelection = NSRange(location: 10, length: 0)
+        #expect(model.composerMentionQuery == "Sa")
+        model.pickMention(.init(profileId: "two", displayName: "Samuel"))
+        #expect(model.input == "🌱 ask @Samuel  or @Ana today")
+        #expect(model.sessionPresence.composerSelection == NSRange(location: 15, length: 0))
+        #expect(model.composerMentionPicks == [
+            ChatMentionPick(profileID: "two", name: "Samuel", start: 7),
+            ChatMentionPick(profileID: "one", name: "Ana", start: 19),
+        ])
+        #expect(ChatMentionPick.mentions(in: model.input, picks: model.composerMentionPicks).count == 2)
+    }
+
+    @Test @MainActor func `picking right before a word keeps the word`() {
+        let model = self.modelWithPeople()
+        defer { model.detachTransport() }
+        model.input = "ask @Satoday"
+        model.sessionPresence.composerSelection = NSRange(location: 7, length: 0)
+        model.pickMention(.init(profileId: "two", displayName: "Sam"))
+        #expect(model.input == "ask @Sam today")
+        #expect(model.sessionPresence.composerSelection == NSRange(location: 9, length: 0))
+        #expect(model.composerMentionPicks == [ChatMentionPick(profileID: "two", name: "Sam", start: 4)])
+    }
+
+    @Test @MainActor func `only a query before the cursor opens the list`() {
+        let model = self.modelWithPeople()
+        defer { model.detachTransport() }
+        model.input = "ask @Sa"
+        #expect(model.composerMentionQuery == "Sa")
+        model.sessionPresence.composerSelection = NSRange(location: 3, length: 0)
+        #expect(model.composerMentionQuery == nil)
+        model.sessionPresence.composerSelection = NSRange(location: 4, length: 3)
+        #expect(model.composerMentionQuery == nil)
+        model.sessionPresence.composerSelection = NSRange(location: 7, length: 0)
+        model.pickMention(.init(profileId: "two", displayName: "Sam"))
+        model.sessionPresence.composerSelection = NSRange(location: 8, length: 0)
+        #expect(model.composerMentionQuery == nil)
+    }
+
+    @Test @MainActor func `typing a name before other text keeps the people shown so far`() {
+        let model = self.modelWithPeople()
+        defer { model.detachTransport() }
+        let sam = OpenClawChatMentionCandidate(profileId: "two", displayName: "Sam")
+        model.input = "ask @S or wait"
+        model.sessionPresence.composerSelection = NSRange(location: 6, length: 0)
+        model.sessionPresence.mentionCandidates = [sam]
+        model.input = "ask @Sa or wait"
+        model.sessionPresence.composerSelection = NSRange(location: 7, length: 0)
+        #expect(model.composerMentionQuery == "Sa")
+        #expect(model.sessionPresence.mentionCandidates == [sam])
+    }
+
+    @Test @MainActor func `the cursor counts a chip as its whole name`() {
+        let field = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        field.applyDraftText("🌱 @Sam and @Ana ok", picks: [
+            ChatMentionPick(profileID: "one", name: "Sam", start: 3),
+            ChatMentionPick(profileID: "two", name: "Ana", start: 12),
+        ])
+        for (shown, draft) in [(3, 3), (4, 7), (9, 12), (10, 16), (13, 19)] {
+            field.selectedRange = NSRange(location: shown, length: 0)
+            #expect(field.draftSelection == NSRange(location: draft, length: 0))
+            field.selectedRange = NSRange(location: 0, length: 0)
+            field.selectDraft(NSRange(location: draft, length: 0))
+            #expect(field.selectedRange == NSRange(location: shown, length: 0))
+        }
+    }
+
     private struct RejectingTransport: OpenClawChatTransport {
         func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
             throw OpenClawChatTransportSendError.notDispatched
@@ -167,6 +239,14 @@ struct ChatMentionPickerTests {
         func events() -> AsyncStream<OpenClawChatTransportEvent> {
             AsyncStream { $0.finish() }
         }
+    }
+
+    @MainActor private func modelWithPeople() -> OpenClawChatViewModel {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:notes", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.hasMultiplePeople = true
+        return model
     }
 
     @MainActor private func pickSam(in model: OpenClawChatViewModel) {

@@ -411,7 +411,6 @@ extension OpenClawChatViewModel {
 
     func noteComposerInputChanged() {
         self.noteTypingInput()
-        self.loadMentionCandidates()
         guard !self.isApplyingRecalledInput else { return }
         self.recordComposerEdit()
     }

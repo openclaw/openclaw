@@ -27,6 +27,8 @@ final class ChatSessionPresence {
     var mentionCandidates: [OpenClawChatMentionCandidate] = []
     @ObservationIgnored var mentionTask: Task<Void, Never>?
     var mentionPicks: [ChatMentionPick] = []
+    /// The selection in the composer's draft, in UTF-16 units; nil puts the cursor at the end.
+    var composerSelection: NSRange?
     /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
     var members: ChatSessionMembers?
     @ObservationIgnored var membersTask: Task<Void, Never>?

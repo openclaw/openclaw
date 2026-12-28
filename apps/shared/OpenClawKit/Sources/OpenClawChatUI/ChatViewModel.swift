@@ -46,6 +46,7 @@ public final class OpenClawChatViewModel {
             if !self.sessionPresence.mentionPicks.isEmpty, !self.input.utf8.starts(with: oldValue.utf8) {
                 self.sessionPresence.mentionPicks = []
             }
+            if self.sessionPresence.composerSelection != nil { self.sessionPresence.composerSelection = nil }
             self.noteComposerInputChanged()
         }
     }

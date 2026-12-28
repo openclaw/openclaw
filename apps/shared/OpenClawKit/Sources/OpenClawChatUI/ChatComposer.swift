@@ -919,6 +919,11 @@ struct OpenClawChatComposer: View {
                     model.input = text
                     if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
                 },
+                selection: self.inputModel?.sessionPresence.composerSelection,
+                onSelectionChange: { selection in
+                    guard let presence = self.inputModel?.sessionPresence else { return }
+                    if presence.composerSelection != selection { presence.composerSelection = selection }
+                },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
                 isEnabled: self.isComposerEnabled,
