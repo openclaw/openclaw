@@ -244,14 +244,14 @@ internal val ChatToolActivity.hasFailedOutcome: Boolean
 internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
-  val hasDetail =
-    if (completedToolKind(tool.name) == CompletedToolKind.Command) {
-      completedCommandText(tool, singleLine = false)?.isNotBlank() == true
-    } else {
-      tool.detail?.isNotBlank() == true
-    }
   return CompletedToolResultPresentation(
-    expandable = result != null || hasDetail || isError,
+    expandable =
+      result != null || isError ||
+        if (completedToolKind(tool.name) == CompletedToolKind.Command) {
+          completedCommandText(tool, singleLine = false)?.isNotBlank() == true
+        } else {
+          tool.detail?.isNotBlank() == true
+        },
     output = result ?: if (isError) nativeString("No output — tool failed.") else null,
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =

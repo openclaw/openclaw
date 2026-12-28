@@ -703,7 +703,16 @@ class ChatCompletedWorkLayoutTest {
       Triple("clear", "{}", false),
       Triple("note", """{"markdown":"Completed note retained."}""", false),
       Triple("error", "{}", true),
+      Triple("unknown", "{}", false),
+      Triple("live-note", """{"markdown":"Retained live note."}""", false),
+      Triple("live-clear", "{}", false),
     )) {
+      if (kind.startsWith("live-")) {
+        for (session in listOf(OTHER_SESSION, SESSION)) {
+          composeRule.runOnIdle { model.switchChatSession(session, "main") }
+          composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
+        }
+      }
       val id = "finished-$kind"
       val prompt = Json.parseToJsonElement("""{"role":"user","content":"Check the completed task.","timestamp":1783555001000,"__openclaw":{"id":"$id-user","runId":"$id"}}""").jsonObject
       val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start","runId":"$id"}}""").jsonObject
@@ -713,7 +722,7 @@ class ChatCompletedWorkLayoutTest {
           "progress_card",
           if (failed) {
             "Finished validation failed."
-          } else if (kind == "clear") {
+          } else if (kind == "clear" || kind == "live-clear") {
             "Progress card cleared"
           } else {
             "Progress card updated"
@@ -724,12 +733,62 @@ class ChatCompletedWorkLayoutTest {
         )
       val answer = Json.parseToJsonElement("""{"role":"assistant","content":"Final answer retained.","phase":"final_answer","timestamp":1783555003000,"__openclaw":{"id":"$id-final","runId":"$id"}}""").jsonObject
       val items = if (failed) """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"failed","commandBearing":false}]""" else "[]"
-      showToolResults(listOf(prompt, call, result, answer), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
+      val resultOnly = kind == "unknown" || kind.startsWith("live-")
+      showToolResults(if (resultOnly) listOf(prompt, result, answer) else listOf(prompt, call, result, answer), activity = if (resultOnly) Json.parseToJsonElement("""[{"messageId":"$id-result","items":[]}]""").jsonArray else Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
+      if (resultOnly) {
+        composeRule.runOnIdle {
+          assertEquals(
+            null,
+            model.chatMessages.value[1]
+              .content
+              .single()
+              .toolActivity!!
+              .arguments,
+          )
+        }
+      }
+      if (kind.startsWith("live-")) {
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"progress_card","toolCallId":"$id","args":$args}}""")
+          controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed","commandBearing":false,"hideFromChannelProgress":true}}""")
+          controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"progress_card","toolCallId":"$id","isError":false}}""")
+        }
+        composeRule.waitUntil {
+          composeRule.runOnIdle {
+            model.chatToolActivities.value
+              .singleOrNull()
+              ?.let { it.toolCallId == id && it.isComplete } == true
+          }
+        }
+        composeRule.runOnIdle {
+          assertEquals(
+            Json.parseToJsonElement(args).jsonObject,
+            model.chatToolActivities.value
+              .single()
+              .args,
+          )
+          assertEquals(
+            null,
+            model.chatMessages.value[1]
+              .content
+              .single()
+              .toolActivity!!
+              .arguments,
+          )
+          assertTrue(model.chatPendingToolCalls.value.isEmpty())
+        }
+        if (kind == "live-clear") {
+          val retained = composeRule.runOnIdle { model.chatMessages.value.toList() }
+          composeRule.runOnIdle { controller.onDisconnected("Disconnected") }
+          composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.isEmpty() } }
+          composeRule.runOnIdle { assertEquals(retained, model.chatMessages.value) }
+        }
+      }
       val workedMatcher = hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()
       val worked = composeRule.onNode(workedMatcher)
       capture("$id-collapsed")
       composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
-      if (kind == "clear") {
+      if (kind == "clear" || kind == "live-clear") {
         if (composeRule.onAllNodes(workedMatcher).fetchSemanticsNodes().isNotEmpty()) {
           worked.performClick()
           composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
@@ -745,7 +804,7 @@ class ChatCompletedWorkLayoutTest {
           composeRule.onNode(hasText(nativeString("Failed")) and hasClickAction()).performClick()
           composeRule.onNodeWithText("Finished validation failed.").assertIsDisplayed()
         } else {
-          composeRule.onNodeWithText(nativeString("Progress note updated")).assertIsDisplayed().assert(hasClickAction().not())
+          composeRule.onNodeWithText(nativeString(if (kind == "unknown") "Progress update" else "Progress note updated")).assertIsDisplayed().assert(hasClickAction().not())
         }
         capture("$id-content")
         composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
@@ -1569,6 +1628,44 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
     composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
     capture("command-bearing-offline-output")
+    for ((kind, value, commandBearing) in listOf(
+      Triple("number", "42", false),
+      Triple("boolean", "false", false),
+      Triple("string", "\"42\"", true),
+    )) {
+      val id = "typed-$kind"
+      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"shell_command","arguments":{"command":$value}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      val meta = if (kind == "boolean") "" else ""","meta":"42""""
+      val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed"$meta,"commandBearing":$commandBearing}]"""
+      showToolResults(listOf(call, toolResult("$id-result", "shell_command", "Typed output retained.", false, toolCallId = id)), activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":$items},{"messageId":"$id-result","items":$items}]""").jsonArray)
+      val prepared =
+        composeRule.runOnIdle {
+          model.chatMessages.value
+            .first()
+            .activity!!
+            .single()
+        }
+      assertEquals(commandBearing, prepared.commandBearing)
+      reloadCachedHistory()
+      val restored =
+        composeRule.runOnIdle {
+          model.chatMessages.value
+            .first()
+            .content
+            .single()
+            .toolActivity!!
+        }
+      assertEquals(null, restored.activity)
+      assertTrue(!restored.activityPrepared)
+      assertions.checkSucceeds { assertEquals(if (commandBearing) JsonPrimitive("42") else null, restored.arguments?.get("command")) }
+      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      capture("$id-offline")
+      assertions.checkSucceeds { group.assert(if (commandBearing) hasText("Commands") else hasText("Commands").not()) }
+      group.performClick()
+      composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
+      composeRule.onNodeWithText("Typed output retained.").assertIsDisplayed()
+      capture("$id-output")
+    }
   }
 
   private fun reloadCachedHistory() {

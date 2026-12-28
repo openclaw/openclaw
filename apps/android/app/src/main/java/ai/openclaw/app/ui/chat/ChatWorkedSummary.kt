@@ -262,6 +262,12 @@ internal fun prepareCompletedWorkSpans(
         identity: ChatMessage = answer.message,
       ) {
         if (work.isNotEmpty()) {
+          val presentable =
+            work.any { rows[it] !is ChatTimelineItem.ToolActivity } ||
+              hasCompletedToolWork(
+                work.map { rows[it] as ChatTimelineItem.ToolActivity },
+                (turnOffset + spanStart..turnOffset + spanEnd).mapNotNull { rows[it] as? ChatTimelineItem.ToolActivity },
+              )
           val reply = answer.message
           val startTime = turnStartTime?.takeIf { spanStart == start } ?: source(rows[work.first()])?.timestampMs
           val endTime = (work.mapNotNull { source(rows[it])?.timestampMs } + listOfNotNull(reply.timestampMs)).maxOrNull()
@@ -270,7 +276,7 @@ internal fun prepareCompletedWorkSpans(
             PreparedChatWorkSpan(
               start = turnOffset + spanStart,
               endExclusive = turnOffset + spanEnd + 1,
-              workRowIndexes = work.toList(),
+              workRowIndexes = if (presentable) work.toList() else emptyList(),
               preservedRowIndexes = answers.toList(),
               key = identity.entryId ?: identity.idempotencyKey ?: identity.id,
               completedRunId = replyRunId(answer)?.takeIf { hasAnsweredTools && identity === reply && completedReplyPositions[it] == sourcePositions.getValue(reply.id) },

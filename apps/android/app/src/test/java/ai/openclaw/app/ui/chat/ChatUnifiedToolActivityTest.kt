@@ -262,6 +262,51 @@ class ChatUnifiedToolActivityTest {
     val rows = timeline(listOf(user, result("read"), answer), listOf(first.copy(isComplete = true)), runs = 0).items
     assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
     assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    val receipt = result("read").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "progress_card", null, "Progress card cleared", false))), activity = emptyList())
+    val prepared = prepareChatHistory(listOf(user.copy(runId = "run"), receipt, answer), "main", "main")
+    val bridge = LiveToolActivityBridge()
+    val clear = first.copy(name = "progress_card", args = JsonObject(emptyMap()), isComplete = true, activity = ChatAgentActivity("tool:read", "tool", "end", "Progress Card", toolCallId = "read", name = "progress_card", status = "completed", hideFromChannelProgress = true))
+    bridge.update(prepared.toolScope, listOf(clear))
+    val retained = bridge.update(prepared.toolScope, emptyList())
+    for (expanded in listOf(emptySet(), setOf("answer"))) {
+      val frame = prepared.buildTimeline(0, retained, null, expandedWorkKeys = expanded)
+      assertTrue(frame.items.none { it is ChatTimelineItem.WorkedSummary })
+      assertTrue(frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().none { hasToolActivityPresentation(it) })
+    }
+    assertEquals(
+      null,
+      prepared.rows
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity.arguments,
+    )
+    assertEquals(
+      1,
+      prepared
+        .buildTimeline(0, emptyList(), null)
+        .items
+        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+        .size,
+    )
+    val note = clear.copy(args = Json.parseToJsonElement("""{"markdown":"Retained note"}""").jsonObject)
+    val restored = prepared.buildTimeline(0, listOf(note), null, expandedWorkKeys = setOf("answer"))
+    assertTrue(
+      restored.items
+        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+        .single()
+        .expanded,
+    )
+    assertEquals(
+      note.args,
+      restored.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity.arguments,
+    )
   }
 
   @Test fun acknowledgementRekeyDoesNotRetainTheProvisionalRow() {
@@ -382,6 +427,28 @@ class ChatUnifiedToolActivityTest {
         .single()
         .activity.result,
     )
+    val unknownReceipt = quiet.copy(activity = null, content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "progress_card", null, "Retained receipt", false))))
+    val owned = prepareChatHistory(listOf(user.copy(runId = "run"), unknownReceipt, answer), "main", "main")
+    val candidateOnly = first.copy(name = "progress_card", args = JsonObject(emptyMap()), isComplete = true, presentationId = "candidate-only", activity = ChatAgentActivity("tool:read", "tool", "end", "Progress Card", toolCallId = "read", name = "progress_card", status = "completed", hideFromChannelProgress = true))
+    val alertArgs = Json.parseToJsonElement("""{"markdown":"Retained alert context"}""").jsonObject
+    val alert = candidateOnly.copy(args = alertArgs, presentationId = "promoted-alert", startedAtMs = 2, activity = blocked)
+    val alerts = owned.buildTimeline(0, listOf(candidateOnly, alert), null).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    assertEquals(
+      alertArgs,
+      alerts
+        .single()
+        .tools
+        .single()
+        .activity.arguments,
+    )
+    assertEquals(
+      "Retained receipt",
+      alerts
+        .single()
+        .tools
+        .single()
+        .activity.result,
+    )
   }
 
   @Test fun distinctCallIdentitiesKeepTheirRowsWhenDisplayKeysMatch() {
@@ -464,5 +531,29 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
     assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
     assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
+    val completed = ChatAgentActivity("tool:read", "tool", "end", "Read", toolCallId = "read", name = "read", status = "completed")
+    val firstRow = call("prepared-first").copy(activity = listOf(completed))
+    val secondRow = call("prepared-second").copy(activity = emptyList())
+    val answer = ChatMessage("prepared-answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run", phase = "final_answer")
+    val prepared = prepareChatHistory(listOf(user, firstRow, commentary, secondRow, answer), "main", "main")
+    val frame = prepared.buildTimeline(0, listOf(first.copy(args = JsonObject(emptyMap()), activity = completed, isComplete = true)), null, expandedWorkKeys = setOf("prepared-answer"))
+    val coalesced = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(listOf(JsonObject(emptyMap()), null), coalesced.tools.map { it.activity.arguments })
+    assertEquals(listOf(completed, null), coalesced.tools.map { it.activity.activity })
+    assertFalse(hasToolActivityPresentation(coalesced))
+    assertEquals(1, frame.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+    assertTrue(frame.items.any { it is ChatTimelineItem.Message && it.message == commentary })
+
+    val preservedAnswer = commentary.copy(phase = "final_answer")
+    val quiet = prepareChatHistory(listOf(user, firstRow, preservedAnswer, secondRow, answer), "main", "main")
+    assertEquals(prepared.liveDisclosureKeys, quiet.liveDisclosureKeys)
+    for (expanded in listOf(emptySet(), setOf("prepared-answer"))) {
+      val withoutLive = quiet.buildTimeline(0, emptyList(), null, expandedWorkKeys = expanded)
+      assertTrue(withoutLive.items.none { it is ChatTimelineItem.WorkedSummary })
+      val withLive = quiet.buildTimeline(0, listOf(first.copy(args = JsonObject(emptyMap()), activity = completed, isComplete = true)), null, expandedWorkKeys = expanded)
+      assertTrue(withLive.items.none { it is ChatTimelineItem.WorkedSummary })
+      assertTrue(withLive.items.filterIsInstance<ChatTimelineItem.ToolActivity>().none { hasToolActivityPresentation(it) })
+      assertTrue(withLive.items.any { it is ChatTimelineItem.Message && it.message == preservedAnswer })
+    }
   }
 }

@@ -9708,7 +9708,8 @@ private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   val projected =
     buildJsonObject {
       listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
-        boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
+        val value = if (key == "command") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
+        boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
       }
       (args["plan"] as? JsonArray)?.let { plan ->
         put(
