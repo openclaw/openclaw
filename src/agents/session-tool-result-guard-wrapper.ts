@@ -17,10 +17,12 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   type UserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import { resolveLiveToolResultMaxChars } from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
@@ -402,7 +404,11 @@ export function guardSessionManager(
       presentToolErrorResult(
         result,
         { toolName: result.toolName ?? "tool", toolCallId: result.toolCallId },
-        await boundToolResult(result, contextWindowTokens, spill),
+        await boundToolResult(
+          result,
+          contextWindowTokens,
+          isIncognitoSessionKey(sessionKey) && !getToolResultSpillDetails(result) ? false : spill,
+        ),
       ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
