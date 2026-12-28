@@ -1274,6 +1274,80 @@ describe("qa mock openai server", () => {
     );
   });
 
+  it.each(["guest", "native"])(
+    "restores an echoed %s write or wait after restart",
+    async (surface) => {
+      const server = await startMockServer();
+      const native = surface === "native";
+      const options = (session_id: string) => ({
+        tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const exec = outputItem(await respondOpenAi(server, compactionPrompt, options("original")));
+      const call_id = callIdOf(exec, "exec");
+      const pending = native
+        ? {
+            type: "custom_tool_call_output",
+            call_id,
+            output: [textBlock("Script running with cell ID write-1\nLive output:\n")],
+          }
+        : toolResult(call_id, JSON.stringify({ status: "waiting", runId: "write-1" }));
+      const result = native
+        ? {
+            type: "custom_tool_call_output",
+            call_id,
+            output: [
+              textBlock("Script completed\nOutput:\n"),
+              textBlock(
+                JSON.stringify("Successfully wrote 35 bytes to compaction-retry-summary.txt"),
+              ),
+            ],
+          }
+        : toolResult(call_id, JSON.stringify(compactionWriteResult.value));
+      const marker = "Protocol note: replay unsafe after write.";
+      const full = userInputs(compactionPrompt, exec, result);
+      expect(await openAiReply(server, full, options("direct"))).toBe(marker);
+      expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
+
+      const running = userInputs(compactionPrompt, exec, pending);
+      const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
+      const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
+      expect(await openAiReply(server, [...running, wait, resumed], options("resumed"))).toBe(
+        marker,
+      );
+      expect(await openAiReply(server, [resumed], options("resumed"))).toBe(marker);
+      for (const [index, input] of [
+        userInputs(compactionPrompt, pending, exec, wait, resumed),
+        userInputs(compactionPrompt, exec, wait, pending, resumed),
+        userInputs(exec, compactionPrompt, pending, wait, resumed),
+        userInputs(compactionPrompt, exec, { ...pending, isError: true }, wait, resumed),
+      ].entries()) {
+        expect(await openAiReply(server, input, options("invalid-" + index))).not.toBe(marker);
+      }
+    },
+  );
+
+  it("retains a pending write across an older task's echoed read", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    await respondOpenAi(
+      server,
+      userInputs(
+        "Read the file.",
+        functionCall("read", { path: "before.txt" }, "before"),
+        toolResult("before", "old"),
+      ),
+    );
+    const receipt = toolResult(
+      callIdOf(write, "write"),
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    expect(await openAiReply(server, userInputs(compactionPrompt, write, receipt))).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
+  });
+
   it("checks both rendered and wrapped write results from a linked guest exec", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "guest-write" } };
@@ -2976,7 +3050,16 @@ describe("qa mock openai server", () => {
     await send(1);
     const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "rotated" }));
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
-    for (let start = 3; start < limit; start += 32) {
+    const yieldOptions = {
+      tools: [SESSIONS_YIELD_TOOL],
+      client_metadata: { session_id: "rotated-yield" },
+    };
+    const prompt = "Subagent self yield QA worker.";
+    const kickoff = async () =>
+      findToolCall(await respond(server, prompt, yieldOptions), "sessions_yield");
+    const previous = await kickoff();
+    const current = await kickoff();
+    for (let start = 5; start < limit; start += 32) {
       const batch = await Promise.allSettled(
         Array.from({ length: Math.min(32, limit - start) }, (_, offset) => send(start + offset)),
       );
@@ -3027,6 +3110,15 @@ describe("qa mock openai server", () => {
     await send(limit + 2);
     const receipt = JSON.stringify(compactionWriteResult);
     const result = toolResult(id, receipt);
+    // Evict both yields. Replaying the old call cannot settle the fresh task.
+    await send(limit + 3);
+    await send(limit + 4);
+    const done = (call: Record<string, unknown>) =>
+      toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
+    const stale = userInputs(prompt, previous, done(previous));
+    findToolCall(await respond(server, stale, yieldOptions), "sessions_yield");
+    expectNoTool(await respond(server, userInputs(prompt, done(current)), yieldOptions));
+
     const resumed = toolResult(callIdOf(wait, "wait"), receipt);
     for (const input of [[resumed], [result], userInputs(compactionPrompt, exec, result)]) {
       expect(await openAiReply(server, input, options)).toBe(

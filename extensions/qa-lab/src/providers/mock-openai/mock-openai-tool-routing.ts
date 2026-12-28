@@ -3,6 +3,7 @@ import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type MockOpenAiCodeModeExecSurface,
   type FindMockToolPlan,
+  type MockToolPlan,
   type ResponsesInputItem,
   type StreamEvent,
   QA_MISSING_READ_PATH,
@@ -199,8 +200,12 @@ function findGeneratedCodeModeWaitTarget(
   if (!waitId) {
     return undefined;
   }
-  for (const item of input) {
+  // A pending result can authorize only a later wait. An unrelated
+  // exec later in the transcript cannot supply the missing root.
+  for (let i = input.lastIndexOf(toolCall) - 1; i >= 0; i--) {
+    const item = input[i];
     if (
+      !item ||
       !isResponsesToolCallOutput(item) ||
       typeof item.call_id !== "string" ||
       hasReceiptError(item)
@@ -215,7 +220,7 @@ function findGeneratedCodeModeWaitTarget(
       (("cellId" in parsed && parsed.cellId === waitId) ||
         ("runId" in parsed && parsed.runId === waitId))
     ) {
-      const target = findToolCallByCallId(input, item.call_id);
+      const target = findToolCallByCallId(input.slice(0, i), item.call_id);
       if (isGeneratedCodeModeExecCall(target)) {
         return target;
       }
@@ -401,17 +406,31 @@ export function readScenarioToolCompletion(
     extractToolOutputStructuredError(input) !== true &&
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
+  // After a restart only a complete, ordered call in this turn can restore
+  // a plan. Store its identity, never the echoed transcript or arguments.
+  const echoedPlan: MockToolPlan | undefined =
+    rootCall &&
+    completedToolCall &&
+    rootCallId &&
+    (completedToolName === "write" || completedToolName === "sessions_yield") &&
+    (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call") &&
+    isCallInCurrentToolTurn(input, rootCall) &&
+    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall))
+      ? {
+          plannedToolCallId: rootCallId,
+          ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
+          plannedToolName: completedToolName,
+          ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
+          ...(waitTarget ? { wait: { plannedToolCallId: toolOutputCallId } } : {}),
+        }
+      : undefined;
   return {
     rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
     completedToolName,
-    yieldPlan: completedToolName === "sessions_yield" ? plan : undefined,
-    hasCurrentWriteCall:
-      completedToolCall?.type === "function_call" &&
-      completedToolCall.name === "write" &&
-      isCallInCurrentToolTurn(input, completedToolCall),
+    echoedPlan,
     completedToolCallId: plan?.plannedToolCallId ?? (rootCall ? rootCallId : undefined),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,

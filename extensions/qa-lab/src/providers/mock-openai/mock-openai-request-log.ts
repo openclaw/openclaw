@@ -8,6 +8,7 @@ import {
   type MockOpenAiRequestSnapshot,
   type MockOpenAiRequestSnapshotInput,
   type MockToolPlan,
+  type MockScenarioState,
 } from "./mock-openai-contracts.js";
 
 function matchesCall(plan: MockToolPlan | undefined, id: string) {
@@ -56,11 +57,17 @@ export function createMockOpenAiRequestLog() {
       }
       return recorded;
     },
-    findToolPlan(sessionId: string | undefined, callId: string, retained?: MockToolPlan) {
-      // A result can arrive after the diagnostic log drops the originating call
-      // or an earlier wait in the chain. The session keeps only the current pair.
-      if (matchesCall(retained, callId) || matchesCall(retained?.wait, callId)) {
-        return retained;
+    findToolPlan(sessionId: string | undefined, callId: string, task?: MockScenarioState["task"]) {
+      // An active task can outlive the diagnostic log. Match a compact call
+      // identity or its latest wait before following older links in the log.
+      const matches = (plan: MockToolPlan) =>
+        matchesCall(plan, callId) || matchesCall(plan.wait, callId);
+      if (task?.write && matches(task.write)) {
+        return task.write;
+      }
+      const pendingYield = task?.yields.findLast(matches);
+      if (pendingYield) {
+        return pendingYield;
       }
       let pendingCallId = callId;
       const plans = plansBySession.get(sessionId) ?? [];

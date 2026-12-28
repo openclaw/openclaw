@@ -110,6 +110,7 @@ import {
   QA_RESTART_RESUME_PROMPT_RE,
   QA_MCP_CODE_MODE_API_FILE_PROMPT_RE,
   type MockScenarioState,
+  MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
   readBody,
@@ -376,6 +377,7 @@ async function buildResponsesPayload(
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
     completion: ReturnType<typeof readScenarioToolCompletion>;
     completedCompactionWrite: boolean;
+    hasCompletedYield: boolean;
     allowCodeModeWait: boolean;
   },
 ) {
@@ -506,10 +508,10 @@ async function buildResponsesPayload(
     return pendingWait;
   }
   if (options.completedCompactionWrite) {
-    scenarioState.compactionRetryActive = false;
+    scenarioState.task.compactionRetryActive = false;
     return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
   }
-  if (scenarioState.compactionRetryActive) {
+  if (scenarioState.task.compactionRetryActive) {
     return hasCompletedToolOutput
       ? buildAssistantEvents("")
       : buildToolCallEventsWithArgs("write", QA_COMPACTION_RETRY_WRITE);
@@ -558,10 +560,7 @@ async function buildResponsesPayload(
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
   // A child can finish before the requester yields. A matching result, including
   // nothing_pending, must not start another wait for the same work.
-  const { yieldPlan } = options.completion;
-  const hasCompletedYield =
-    completedToolName === "sessions_yield" &&
-    (!yieldPlan || scenarioState.subagentYields.has(yieldPlan));
+  const { hasCompletedYield } = options;
   const canCallSessionsYield =
     !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
@@ -1852,7 +1851,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const sessionId = sessionIdentity.resolve(request, normalized);
     const previousState = scenarioStates.get(sessionId ?? "");
     const findPlan = (callId: string) =>
-      requestLog.findToolPlan(sessionId, callId, previousState?.compactionRetryWrite);
+      requestLog.findToolPlan(sessionId, callId, previousState?.task);
     const activeTask = resolveActiveScenarioTask(input, findPlan);
     const taskPrompt = activeTask.prompt ?? "";
     const failedRead =
@@ -1869,37 +1868,40 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
-      compactionRetryActive: false,
-      compactionRetryWrite: undefined,
+      task: { compactionRetryActive: false, yields: [] },
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
-      subagentYields: new WeakSet(),
       repeatedRequestRecoveryAttempts: 0,
       stalledTurnRecoveryAttempts: 0,
       toolLoopReadAttempts: 0,
       rateLimitInjected: false,
     };
-    // A new request can start work without a spawn, and a spawn can fail.
-    // Keep all yields for this task without extending the request log's lifetime.
+    // Only an authored kickoff replaces the task. A late receipt can echo an
+    // older prompt, and neither a failed spawn nor a summary starts new work.
+    const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     if (
-      previousState &&
       requestKind === "agent-initial" &&
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
-      !isContinuationUserText(currentPrompt)
+      (!previousState || !isContinuationUserText(currentPrompt))
     ) {
-      scenarioState.subagentYields = new WeakSet();
+      scenarioState.task = {
+        compactionRetryActive:
+          compactionRequested ||
+          taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
+          taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER),
+        yields: [],
+      };
     }
-    const subagentYields = scenarioState.subagentYields;
+    const { task } = scenarioState;
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
       allInputText,
       requestKind,
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
-    const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     const completion = readScenarioToolCompletion(
       toolDeclarationBody,
       input,
@@ -1910,36 +1912,31 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
     const toolOutputCallId = extractToolOutputCallId(input);
-    if (requestKind !== "compaction-summary" && activeTask.prompt !== undefined) {
-      const retryTask =
-        compactionRequested ||
-        taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
-        taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
-      // A replay can include the original prompt. Only a new task may reopen
-      // the write. Keep its settled ID so a duplicate receipt remains idempotent.
-      if (!retryTask || !toolOutputCallId) {
-        scenarioState.compactionRetryActive = retryTask;
-        scenarioState.compactionRetryWrite = undefined;
+    const { completedToolCallId, echoedPlan, codeModeControlJson } = completion;
+    const canonicalWrite =
+      !toolOutputStructuredError &&
+      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
+    // A cold mock can recover a full call and receipt. A missing ID in a warm
+    // session can mean the task was superseded, even for the same prompt.
+    if (!previousState && echoedPlan && !toolOutputStructuredError) {
+      if (echoedPlan.plannedToolName === "sessions_yield") {
+        task.yields.push(echoedPlan);
+      } else if (
+        compactionRequested &&
+        isCompactionRetryWrite(completion) &&
+        (canonicalWrite ||
+          (codeModeControlJson?.status === "waiting" && !hasReceiptError(codeModeControlJson)))
+      ) {
+        task.write = { ...echoedPlan, plannedToolArgs: QA_COMPACTION_RETRY_WRITE };
+        task.compactionRetryActive = !canonicalWrite;
       }
     }
-    // After a mock restart the first request can replay the full legacy write.
-    // A missing plan on an existing session can instead mean the task was replaced.
-    const replayedWrite = !previousState && compactionRequested && completion.hasCurrentWriteCall;
     const currentCompactionWrite =
-      completion.completedToolCallId !== undefined &&
-      (replayedWrite ||
-        completion.completedToolCallId === scenarioState.compactionRetryWrite?.plannedToolCallId);
-    const completedCompactionWrite =
-      !toolOutputStructuredError &&
-      currentCompactionWrite &&
-      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
-    if (completedCompactionWrite && replayedWrite) {
-      scenarioState.compactionRetryWrite = {
-        plannedToolName: "write",
-        plannedToolCallId: completion.completedToolCallId,
-        plannedToolArgs: QA_COMPACTION_RETRY_WRITE,
-      };
-    }
+      completedToolCallId !== undefined && completedToolCallId === task.write?.plannedToolCallId;
+    const currentYield =
+      completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
+        ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
+        : undefined;
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES
@@ -2027,11 +2024,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           requestKind,
           compactionSummaryFaultMode,
           completion,
-          completedCompactionWrite,
+          completedCompactionWrite: currentCompactionWrite && canonicalWrite,
+          hasCompletedYield: Boolean(currentYield),
           allowCodeModeWait:
             !toolOutputStructuredError &&
             (!isCompactionRetryWrite(completion) ||
-              (currentCompactionWrite && scenarioState.compactionRetryActive)),
+              (currentCompactionWrite && task.compactionRetryActive)) &&
+            (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }
     } finally {
@@ -2094,18 +2093,25 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           : toolOutputCallId) || undefined,
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
-    if (plan.plannedToolName === "sessions_yield" && recorded.outcome === "success") {
-      subagentYields.add(recorded);
-    }
-    if (scenarioState.compactionRetryActive && recorded.outcome === "success") {
-      if (plan.plannedToolName === "write") {
-        scenarioState.compactionRetryWrite = plan;
-      } else if (
-        plan.plannedToolName === "wait" &&
-        currentCompactionWrite &&
-        scenarioState.compactionRetryWrite
-      ) {
-        scenarioState.compactionRetryWrite.wait = call;
+    if (recorded.outcome === "success") {
+      if (plan.plannedToolName === "sessions_yield") {
+        // Other sessions can rotate the diagnostic log before a result arrives.
+        // Keep just this task's bounded identities, including duplicate yields.
+        if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
+          task.yields.shift();
+        }
+        task.yields.push({
+          ...call,
+          plannedToolName: "sessions_yield",
+          plannedWireToolName: plan.plannedWireToolName,
+        });
+      } else if (plan.plannedToolName === "write" && task.compactionRetryActive) {
+        task.write = plan;
+      } else if (plan.plannedToolName === "wait") {
+        const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
+        if (root) {
+          root.wait = call;
+        }
       }
     }
     const repeatedRequestRecovery =

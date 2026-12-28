@@ -392,12 +392,14 @@ export const QA_MCP_CODE_MODE_API_FILE_PROMPT_RE = /mcp code mode api file qa ch
 export type MockScenarioState = {
   anthropicThinkingErrorScenarioKeys: Set<string>;
   compactionOverflowInjected: boolean;
-  compactionRetryActive: boolean;
-  compactionRetryWrite: MockToolPlan | undefined;
+  task: {
+    compactionRetryActive: boolean;
+    write?: MockToolPlan;
+    yields: MockToolPlan[];
+  };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;
   subagentHandoffSpawned: boolean;
-  subagentYields: WeakSet<MockToolPlan>;
   repeatedRequestRecoveryAttempts: number;
   stalledTurnRecoveryAttempts: number;
   toolLoopReadAttempts: number;
