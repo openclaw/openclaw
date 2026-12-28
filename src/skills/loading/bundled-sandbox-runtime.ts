@@ -136,6 +136,7 @@ export async function prepareBundledSandboxSkillSources(
     bundledRoot?: string;
     custodianAllowed: boolean;
     claimedNames: readonly string[];
+    onUnavailable?: (generation: SyncedSkillGeneration) => void;
   },
 ) {
   const declared = entries.filter(
@@ -171,6 +172,7 @@ export async function prepareBundledSandboxSkillSources(
     retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
   if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
     const claimed = new Set(retained.claimedNames);
+    const unavailable = new Map<string, SyncedSkillGeneration>();
     // Prefer the producer-matched revision. A different retained revision can
     // explain a requested slot's unavailability, never authorize its old bytes.
     const candidates = retained.generations
@@ -203,6 +205,11 @@ export async function prepareBundledSandboxSkillSources(
           (!(await isAbsentEntry(directory)) && (await fs.realpath(directory)) !== directory)
         ) {
           continue;
+        }
+        // A current producer-matched slot can explain failed recovery without
+        // trusting damaged metadata or making its retained path selectable.
+        if (record.revision === bundle.sourceRevision) {
+          unavailable.set(bundle.skillName, bundle);
         }
         const files = await readSkillBundleTree(path.join(retained.directory, bundle.destination));
         if (prepareSkillBundle(files).revision !== bundle.revision) {
@@ -251,6 +258,11 @@ export async function prepareBundledSandboxSkillSources(
         claimed.add(bundle.skillName);
       } catch {
         // Retained bytes are inert unless both their whole tree and current slot qualify.
+      }
+    }
+    for (const [name, bundle] of unavailable) {
+      if (!claimed.has(name)) {
+        retained.onUnavailable?.(bundle);
       }
     }
   }

@@ -18,6 +18,7 @@ import {
   type SandboxSkillRuntimeInvocation,
 } from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
+import { isSessionSkillEnabled } from "../discovery/agent-filter.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import {
   prepareSkillLibrarySelection,
@@ -83,6 +84,23 @@ const syncedSkillsUsageCache = new Map<
 
 function resolveSyncedSkillIdentity(skillKey: string, skillName: string): string {
   return JSON.stringify([skillKey, skillName]);
+}
+
+function readSyncedSkillKey(selection: {
+  identity: string;
+  skillName: string;
+}): string | undefined {
+  try {
+    const identity: unknown = JSON.parse(selection.identity);
+    return Array.isArray(identity) &&
+      identity.length === 2 &&
+      typeof identity[0] === "string" &&
+      identity[1] === selection.skillName
+      ? identity[0]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function retireWorkspaceSkillGenerations(params: {
@@ -277,19 +295,9 @@ export async function syncWorkspaceSkills(params: {
     // Only explicit global policy revokes these previously committed bundled slots.
     const allowlist = resolveBundledAllowlist(params.config);
     const globallyAllowed = (selection: { identity: string; skillName: string }) => {
-      let identity: unknown;
-      try {
-        identity = JSON.parse(selection.identity);
-      } catch {
-        return false;
-      }
-      if (!Array.isArray(identity) || identity.length !== 2) {
-        return false;
-      }
-      const [skillKey, name] = identity;
+      const skillKey = readSyncedSkillKey(selection);
       return (
-        typeof skillKey === "string" &&
-        name === selection.skillName &&
+        skillKey !== undefined &&
         resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
         (!allowlist || allowlist.has(skillKey) || allowlist.has(selection.skillName))
       );
@@ -342,17 +350,18 @@ export async function syncWorkspaceSkills(params: {
     const discovery = params.sandboxRuntime
       ? await prepareWorkspaceSkillEntries(sourceWorkspace, discoveryOptions, assertCurrent)
       : undefined;
-    const entries = discovery
-      ? (
-          await filterPreparedWorkspaceSkills(
-            sourceWorkspace,
-            discovery,
-            discoveryOptions,
-            assertCurrent,
-            "prompt",
-          )
-        ).entries
-      : await prepareWorkspaceSkills(sourceWorkspace, discoveryOptions, assertCurrent);
+    const promptSelection = discovery
+      ? await filterPreparedWorkspaceSkills(
+          sourceWorkspace,
+          discovery,
+          discoveryOptions,
+          assertCurrent,
+          "prompt",
+        )
+      : undefined;
+    const entries =
+      promptSelection?.entries ??
+      (await prepareWorkspaceSkills(sourceWorkspace, discoveryOptions, assertCurrent));
     const libraryEntries: SkillEntry[] = [];
     if (skillsSnapshot?.librarySelections?.length) {
       const selectedNames = new Set(skillsSnapshot.skills.map((skill) => skill.name));
@@ -395,6 +404,23 @@ export async function syncWorkspaceSkills(params: {
           generations: generations.filter(
             (generation) => generation.contextKey === params.sandboxRuntime!.contextKey,
           ),
+          onUnavailable: (generation) => {
+            const key = readSyncedSkillKey(generation);
+            if (
+              key !== undefined &&
+              isSessionSkillEnabled(
+                generation.skillName,
+                promptSelection?.skillFilter,
+                loadOptions.skillOverrides,
+                key,
+              )
+            ) {
+              params.sandboxRuntime?.onPending(
+                "Packaged and retained skill files are unavailable. Repair this OpenClaw installation and recreate the sandbox before using this skill.",
+                generation.skillName,
+              );
+            }
+          },
         })
       : new Map<SkillEntry, BundledSandboxSkillSource>();
     const recovered = [...preparedSources.keys()].filter(
@@ -430,7 +456,13 @@ export async function syncWorkspaceSkills(params: {
     entries.push(...libraryEntries);
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
-    const usedDirNames = new Set<string>([SANDBOX_NODE_DIRECTORY]);
+    // Retention owns the destination through cutover. Ordinary reconciliation
+    // must not take it and erase files still used by an admitted older command.
+    const usedDirNames = new Set<string>([
+      SANDBOX_NODE_DIRECTORY,
+      ...knownRuntimeDestinations,
+      ...preservedLegacyDestinations.values(),
+    ]);
     const plans: Array<{
       destinationPath?: string;
       entry: SkillEntry;
@@ -878,15 +910,29 @@ export async function syncWorkspaceSkills(params: {
             failedPlanIndices.add(planIndex);
             continue;
           }
-          await filesystem({
+          const publication = await filesystem({
             operation: "generation",
             target,
             destination: destinationPath,
             files: runtimeFiles.get(plan.identity)!,
             revision: generation.revision,
           });
-          runtimeSelectionChanged = true;
           assertCurrent?.();
+          if (!publication || !("generation" in publication)) {
+            throw new Error("Sandbox skill publication returned no result.");
+          }
+          if (!publication.generation.ok) {
+            runtimePending.set(
+              entry.skill.name,
+              publication.generation.error === "write-failed"
+                ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
+                : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
+            );
+            selectedRuntime.delete(plan.identity);
+            failedPlanIndices.add(planIndex);
+            continue;
+          }
+          runtimeSelectionChanged = true;
         }
         const copied = await readSyncedSkillGeneration(
           targetSkillsDir,
