@@ -162,7 +162,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
     isConfiguredAsync: (ctx) =>
       isProviderApiKeyConfiguredAsync({ provider: PIXVERSE_PROVIDER_ID, ...ctx }),
     resolveModelCapabilities: ({ providerOptions }) =>
-      readPixVerseTemplateId(providerOptions) === undefined
+      !readPixVerseTemplateId(providerOptions)
         ? undefined
         : {
             generate: { supportsAudio: false },
@@ -327,7 +327,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       if (seed !== undefined) {
         body.seed = seed;
       }
-      if (req.audio !== undefined && templateId === undefined) {
+      if (req.audio !== undefined && !templateId) {
         body.generate_audio_switch = req.audio;
       }
 

@@ -93,6 +93,7 @@ describe("pixverse video generation provider", () => {
     };
     expect(await resolve({ templateId: 302325299692608 })).toEqual(templateCapabilities);
     expect(await resolve({ template_id: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ templateId: 0 })).toBeUndefined();
     expect(await resolve({ seed: 7 })).toBeUndefined();
     expect(await resolve()).toBeUndefined();
   });
