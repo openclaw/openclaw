@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -20,6 +21,7 @@ import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
+import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
@@ -631,6 +633,30 @@ export async function handleChatSendWithStorage(
         respond,
       });
       return;
+    }
+    let pendingStop = queuedInputAdmission?.pendingStop?.();
+    while (pendingStop) {
+      const settled = await pendingStop;
+      if (settleInterruptedPreparation()) {
+        releaseBeforeDispatch?.();
+        return;
+      }
+      if (!settled) {
+        setupFailure = new GatewayDispatchUnavailableError("chat.send", true);
+        releaseBeforeDispatch?.();
+        clearAgentRunContext(clientRunId, lifecycleGeneration);
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "Waiting for the earlier message cancellation to settle.",
+            { retryable: true },
+          ),
+        );
+        return;
+      }
+      pendingStop = queuedInputAdmission?.pendingStop?.();
     }
     context.addChatRun(clientRunId, {
       chatSend: true,

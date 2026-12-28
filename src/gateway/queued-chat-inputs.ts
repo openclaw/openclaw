@@ -380,12 +380,23 @@ export async function continueSessionQueuedInputs(
       throw error;
     }
   };
-  const settleCancellations = async () => {
+  const settleCancellations = async (preparing?: string) => {
     for (const [id, settlement] of cancellations) {
+      if (id === preparing) {
+        break;
+      }
       cancellations.delete(id);
-      await settleStop(id, settlement);
+      try {
+        await settleStop(id, settlement);
+      } catch (error) {
+        if (!preparing) {
+          throw error;
+        }
+        return false;
+      }
       assertCurrent();
     }
+    return true;
   };
   const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
     const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
@@ -530,6 +541,10 @@ export async function continueSessionQueuedInputs(
               cancellations.set(row.input_id, settlement);
               return settlement;
             },
+            pendingStop: () =>
+              cancellations.size > 0 && !cancellations.has(row.input_id)
+                ? settleCancellations(row.input_id)
+                : undefined,
             onCancellation: (settlement) => {
               cancellations.set(row.input_id, settlement);
             },

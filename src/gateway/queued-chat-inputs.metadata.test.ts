@@ -5,6 +5,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import { createQueueSettings, createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
+import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -45,6 +48,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { bindSessionControllerSource } from "../sessions/session-controller.mailbox.js";
 import { isRpcSourceWaitingForTurn } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
@@ -1199,13 +1203,17 @@ it.for([
 );
 
 it.for([
-  { outcome: "queued", started: false },
-  { outcome: "committed", started: false },
-  { outcome: "queued", started: true },
-  { outcome: "committed", started: true },
+  { outcome: "queued", stage: "first" },
+  { outcome: "committed", stage: "first" },
+  { outcome: "queued", stage: "restore" },
+  { outcome: "committed", stage: "restore" },
+  { outcome: "queued", stage: "prepared" },
+  { outcome: "committed", stage: "prepared" },
 ] as const)(
-  "checks a $outcome receipt after an uncertain Stop before letting later work through (started: $started)",
-  async ({ outcome, started }, { signal }) => {
+  "checks a $outcome receipt after an uncertain Stop before letting later work through ($stage)",
+  async ({ outcome, stage }, { signal }) => {
+    const started = stage !== "first";
+    const preparingLater = stage === "prepared";
     const created = await createFixture();
     await using fixture = created.fixture;
     const runId = fixture.params.idempotencyKey;
@@ -1248,25 +1256,61 @@ it.for([
     };
     const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
-    using prep = started
-      ? vi
-          .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
-          .mockImplementationOnce(recover)
-          .mockImplementationOnce(async (params) => {
-            await hold();
-            return recover(params);
-          })
-      : vi
-          .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
-          .mockImplementationOnce(async (params) => {
-            await hold();
-            return after(params);
-          });
+    using prep =
+      stage === "restore"
+        ? vi
+            .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+            .mockImplementationOnce(recover)
+            .mockImplementationOnce(async (params) => {
+              await hold();
+              return recover(params);
+            })
+        : vi
+            .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+            .mockImplementation(async (params) => {
+              if (
+                params.admission.sourceRef.input ===
+                rpcSourceTesting.get(preparingLater ? later : runId)?.input
+              ) {
+                await hold();
+              }
+              return after(params);
+            });
     using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
+    const queued = createTestCheckpoint();
+    const delivered: string[] = [];
     dispatchInboundMessageMock.mockImplementation(async (input) => {
-      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      const options = input.replyOptions;
+      if (preparingLater && options?.runId === runId) {
+        const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
+        const run = createQueueTestRun(
+          { prompt: fixture.params.message },
+          { sessionId: scope.sessionId, agentId: scope.agentId, sessionKey: scope.sessionKey },
+        );
+        run.abortSignal = source.input.abortSignal;
+        run.turnAdoptionLifecycle = options.turnAdoptionLifecycle;
+        bindSessionControllerSource(source.input, run);
+        expect(
+          enqueueFollowupRun(
+            scope.sessionKey,
+            run,
+            createQueueSettings({ mode: "followup" }),
+            "none",
+            async () => {},
+            false,
+          ),
+        ).toBe(true);
+        queued.resolve();
+        return {
+          deferredToActiveRun: "followup",
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+        };
+      }
+      delivered.push(expectDefined(options?.runId, "Missing dispatched input"));
+      await options?.userTurnTranscriptRecorder?.persistApproved();
       return {};
     });
     let finishes = 0;
@@ -1306,6 +1350,9 @@ it.for([
     const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
     try {
       await entered.waitBefore(replay, "Never reached recovery", signal);
+      if (preparingLater) {
+        await queued.waitBefore(replay, "Earlier input never enqueued", signal);
+      }
       expect(prep).toHaveBeenCalledTimes(started ? 2 : 1);
       if (started) {
         const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
@@ -1320,7 +1367,9 @@ it.for([
       const blocked = expectDefined(await replay, "Expected a deferred cancellation");
       active?.complete();
       await fixture.finishDispatch();
-      expect(sent()).toEqual([runId]);
+      expect(delivered).toEqual([]);
+      const attempted = preparingLater ? [runId, later] : [runId];
+      expect(sent()).toEqual(attempted);
       const first = (await listSessionPendingInputs(fixture.scope)).items.find(
         (row) => row.runId === runId,
       );
@@ -1338,12 +1387,16 @@ it.for([
       const result = await Promise.allSettled([blocked.resume()]);
       await fixture.finishDispatch();
       expect(finishes).toBe(1);
-      expect(sent()).toEqual(outcome === "committed" ? [runId, later] : [runId]);
+      expect(sent()).toEqual(outcome === "committed" ? [...attempted, later] : attempted);
+      expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
     } finally {
       release.resolve();
       active?.complete();
+      if (preparingLater) {
+        clearFollowupQueue(scope.sessionKey, "reset");
+      }
       restore?.();
       hook.mockRestore();
       await Promise.allSettled([replay]);
