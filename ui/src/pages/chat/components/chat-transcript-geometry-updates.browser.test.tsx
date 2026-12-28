@@ -690,11 +690,17 @@ it("reconciles the streaming end only when native row geometry changes", async (
   await expect.poll(() => virtualizer.isScrolling).toBe(false);
   await settleLayout();
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
-  const keys = () =>
-    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")].map(
-      (row) => row.dataset.virtualRowKey,
-    );
-  const initialKeys = keys();
+  const visibleRows = () => {
+    const bounds = viewport.getBoundingClientRect();
+    return [
+      ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+    ].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > bounds.top && rect.top < bounds.bottom;
+    });
+  };
+  const initialRows = visibleRows();
+  expect(initialRows.at(-1)).toBe(tail);
   const reconcile = vi.spyOn(TranscriptEndAnchor.prototype, "scheduleReconcile");
   for (const text of ["First delta", "Second delta", "Third delta"]) {
     host.fixtureStream = text;
@@ -708,7 +714,9 @@ it("reconciles the streaming end only when native row geometry changes", async (
   await settleLayout();
   expect(viewport.scrollHeight).toBe(before + 12);
   expect(reconcile).toHaveBeenCalled();
-  expect(keys()).toEqual(initialKeys);
+  const resizedRows = visibleRows();
+  expect(resizedRows).toHaveLength(initialRows.length);
+  resizedRows.forEach((row, index) => expect(row).toBe(initialRows[index]));
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
 });
 
