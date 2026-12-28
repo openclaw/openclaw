@@ -1221,7 +1221,7 @@ internal fun ChatScreen(
         field.sessionReferenceQuery()?.let { query ->
           SessionReferenceList(viewModel, sessions, sessionKey, query) { title, key ->
             if (viewModel.isCurrentChatComposerOwner(composerOwner)) {
-              composerField.value = field.withSessionReference(query, sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty()))
+              composerField.value = field.withSessionReference(query, sessionReferenceLink(title, key, viewModel.sessionLinkBasePath()))
               inputDrafts[composerOwner] = composerField.value.text
               detailsExpanded = false
             }

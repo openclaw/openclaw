@@ -19,14 +19,15 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|\z))[^\n#\]]){0,63})?\z""")
+private val closedCodeSpan = Regex("""(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)""")
 private val sessionReferenceUrl = Regex("""(?:/[^?#]*)?/chat\?session=([^&#]+)""")
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
   if (input.trimStart().startsWith("/")) return null
   val token = sessionReferenceToken.find(input) ?: return null
-  // An odd number of backticks before it: the "#" is inside code.
-  if (input.take(token.range.first).count { it == '`' } % 2 == 1) return null
+  // A backtick outside every closed code span: the "#" is inside code.
+  if ('`' in input.take(token.range.first).replace(closedCodeSpan, "")) return null
   return token.groupValues[1]
 }
 

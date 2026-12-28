@@ -1916,6 +1916,14 @@ class MainViewModel internal constructor(
     ownerAgentId: String? = null,
   ): Unit = ensureRuntime().switchChatSession(sessionKey, ownerAgentId)
 
+  /** The Gateway's sub-path for a session link; the saved Gateway address answers while disconnected. */
+  fun sessionLinkBasePath(): String =
+    gatewaySourcePreviewConfig.value?.basePath
+      ?: pairedGateways.value
+        .firstOrNull { it.stableId == activeGatewayStableId.value }
+        ?.contextPath
+        .orEmpty()
+
   fun openLinkedChatSession(sessionKey: String): Unit = ensureRuntime().openLinkedChatSession(sessionKey)
 
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
