@@ -1,6 +1,7 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -64,6 +65,7 @@ export async function createCapturedChatSession({
   createParams,
   harnessUpdateSummary,
   newCommandText,
+  newCommandAttachments = [],
   readCreateAccess,
   confirmReset,
   signal,
@@ -74,6 +76,7 @@ export async function createCapturedChatSession({
   createParams: Parameters<ApplicationContext["sessions"]["create"]>[0] & { agentId: string };
   harnessUpdateSummary?: string;
   newCommandText?: string;
+  newCommandAttachments?: readonly ChatAttachment[];
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -154,6 +157,10 @@ export async function createCapturedChatSession({
     ) {
       return false;
     }
+    state.chatAttachments = [
+      ...state.chatAttachments,
+      ...cloneChatAttachmentsForIndependentOwner(newCommandAttachments),
+    ];
     state.handleChatDraftChange(newCommandText, []);
     state.composerDraftChanged?.();
     if (resetResult === "completed") {
@@ -187,7 +194,10 @@ export async function createCapturedChatSession({
     return false;
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
-    attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
+    attachments: cloneChatAttachmentsForIndependentOwner([
+      ...state.chatAttachments,
+      ...newCommandAttachments,
+    ]),
     draft: newCommandText ?? state.chatMessage,
     ...(!newCommandText && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
