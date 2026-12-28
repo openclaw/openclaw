@@ -162,7 +162,7 @@ export function bootstrapApplication(
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
-  const bootRecord = early ? early.readPending() : initial.bootRecord;
+  const bootRecord = early ? early.pending() : initial.bootRecord;
   const pendingIdentity = needsConfirmation(bootRecord);
   if (early && !bootRecord) {
     retireBootComposer();

@@ -207,7 +207,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         browserSignInRecovery ||
         initialConnectPending() ||
         snapshot().phase === "reconnecting" ||
-        snapshot().phase === "reload-required" ||
+        (snapshot().phase === "reload-required" && !snapshot().client?.offlineRecoveryPending) ||
         automaticConnectPending()
       )
     );

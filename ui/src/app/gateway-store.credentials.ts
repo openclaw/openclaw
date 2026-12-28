@@ -51,8 +51,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
   let liveOwner: BootRecordOwner | undefined;
   let hasReceivedHello = false;
   return {
-    readPending: () =>
-      scope && capturedOwner ? readBootRecord(scope, () => "", capturedOwner) : null,
+    pending: () => (scope && capturedOwner ? readBootRecord(scope, () => "", capturedOwner) : null),
     get hasWarmBoot() {
       return capturedOwner !== undefined;
     },
@@ -67,10 +66,10 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
+        boot.credential = boot.proxy ? "" : boot.credential;
       }
-      const credential = boot && !boot.proxy ? boot.credential : "";
       return {
-        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential },
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)

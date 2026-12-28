@@ -119,6 +119,7 @@ function isBootRecord(value: unknown): value is BootRecord {
     value.version === 2 &&
     (["token", "device-token"].includes(String(value.authMethod)) ||
       (["trusted-proxy", "tailscale", "password"].includes(String(value.authMethod)) &&
+        value.credential === "" &&
         typeof value.recoveryScope === "string" &&
         value.recoveryScope.length > 0)) &&
     (value.recoveryScope === undefined ||
@@ -184,16 +185,17 @@ export function readBootRecord(
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
       try {
+        if (owner) {
+          record.proxy = true;
+          return sameBootRecordOwner(owner, bootRecordOwner(record)) ? record : null;
+        }
         const credential = credentialForMethod(record.authMethod);
         const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
           record.authMethod,
         )
-          ? credential === "" && record.credential === ""
+          ? credential === ""
           : record.credential === credentialFingerprint(credential);
-        if (owner && !sameBootRecordOwner(owner, bootRecordOwner(record))) {
-          return null;
-        }
-        if ((matchesCredentialSelection || owner) && !record.proxy && hasExternalViewer(record)) {
+        if (matchesCredentialSelection && !record.proxy && hasExternalViewer(record)) {
           record.proxy = true;
           try {
             const marked = JSON.stringify(record);
@@ -202,8 +204,7 @@ export function readBootRecord(
             }
           } catch {}
         }
-        const paired = owner && record.authMethod === "device-token" && record.proxy;
-        return matchesCredentialSelection || paired ? record : null;
+        return matchesCredentialSelection ? record : null;
       } catch {
         return null;
       }
@@ -331,15 +332,11 @@ function flushBootRecord(): void {
     if (storage && record.authMethod === "device-token" && !record.proxy) {
       const prior = parseBootRecord(storage.getItem(key), record.scope);
       const id = prior?.recoveryScope ? "recoveryScope" : "profileId";
-      const proxy = prior?.authMethod === "trusted-proxy" ? !prior.credential : prior?.proxy;
+      const proxy = prior?.authMethod === "trusted-proxy" || prior?.proxy;
       if (hasExternalViewer(record) || (proxy && prior?.[id] && prior[id] === record[id])) {
         record = { ...record, proxy: true };
       }
     }
-  } catch {
-    return;
-  }
-  try {
     const agents = {
       ...record.agents,
       agents: record.agents.agents.map((agent) => {

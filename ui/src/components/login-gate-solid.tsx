@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import type { ThemeBranding, ThemeMascot } from "../../../packages/gateway-protocol/src/theme.ts";
 import { normalizeBasePath } from "../app-route-paths.ts";
+import { bootComposerElement } from "../app/boot-composer.ts";
 import { canReloadControlUiDocument } from "../app/document-reload-guard.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { controlUiPublicAssetPath } from "../app/public-assets.ts";
@@ -20,6 +21,7 @@ import { hasEmbedderTransport, isRemoteControlUiIngress } from "../app/remote-in
 import { retryStaleChunkReloadWhenReachable } from "../app/stale-chunk-reload.ts";
 import { currentThemeBranding } from "../app/theme-branding.ts";
 import { registerLoginEnglish } from "../i18n/locales/en-login.ts";
+import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { formatGatewayHost } from "../lib/gateway-host.ts";
 import "../lib/toast-host.tsx";
@@ -43,6 +45,7 @@ import { ThemeBrandIcon } from "./theme-brand-icon.tsx";
 import "./tooltip.ts";
 
 registerEnglishCatalog(registerLoginEnglish);
+registerEnglishCatalog(registerUpdateActionsEnglish);
 
 const LoginGateBrowserPairCard = lazy(() => import("./login-gate-browser-pair.tsx"), {
   export: "LoginGateBrowserPairCard",
@@ -288,6 +291,7 @@ function StatusBody(
     now: number;
   },
 ) {
+  const draft = bootComposerElement();
   const waiting = () => props.feedback.kind === "pairing-required" && props.model.reconnectPending;
   const retrySeconds = () =>
     Math.max(0, Math.ceil(((props.model.reconnectAt ?? 0) - props.now) / 1000));
@@ -323,6 +327,9 @@ function StatusBody(
         )}
       </Show>
       <Steps feedback={props.feedback} />
+      {props.feedback.refreshAction && draft?.value && (
+        <label class="field">{[t("lazyView.bootDraftRecovery"), draft]}</label>
+      )}
       {props.feedback.kind === "busy" && (
         <p class="login-gate__retry" aria-live="off">
           {retrySeconds() > 0

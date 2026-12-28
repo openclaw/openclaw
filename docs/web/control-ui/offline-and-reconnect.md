@@ -69,6 +69,7 @@ If an update or rollback leaves a tab on an incompatible protocol, the tab reloa
 once by itself. If it still cannot connect, it shows the compatibility error and
 **Refresh**. Reopen the Gateway's dashboard, or update and restart the Gateway. A
 separately hosted UI must be updated at its own host.
+If you typed during sign-in, copy and clear your draft before refreshing.
 
 ## Busy initial connection
 
