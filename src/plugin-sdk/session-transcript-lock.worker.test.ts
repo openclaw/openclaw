@@ -337,10 +337,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
     const updates: unknown[] = [];
     let joinOrder: string[] = [];
     const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.sessionKey));
-    const whileWaiting = async (
-      start: () => Promise<unknown>[],
-      onJoined?: () => void | Promise<unknown>,
-    ) => {
+    const whileWaiting = async (start: () => Promise<unknown>[], onJoined?: () => void) => {
       const held = createDeferred();
       const holder = runOpenClawAgentWriteAdmission(
         { ...first, path: first.storePath },
@@ -352,7 +349,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       const waiting = Promise.allSettled(outcomes);
       try {
         await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length + 1));
-        await onJoined?.();
+        onJoined?.();
       } finally {
         joinOrder = joined.mock.calls.map(([, request]) => request.plan.sessionKey);
         joined.mockRestore();
@@ -403,12 +400,12 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
 
       let later: Promise<unknown>[] = [];
       await whileWaiting(
-        () => [save(chats.a, "a2"), save(chats.b, "b3"), save(chats.d, "d1")],
-        async () => {
-          const waited = vi.spyOn(turnGroup, "settleGroupedSessionTurns");
+        // The second save of chat a starts a later group, which feedback could overtake.
+        () => [save(chats.a, "a2"), save(chats.a, "a3"), save(chats.b, "b3"), save(chats.d, "d1")],
+        () => {
           const message = (content: string) => ({ message: { role: "assistant", content } });
           later = [
-            persistSessionTranscriptTurn(chats.a, { messages: [message("a3")] }),
+            persistSessionTranscriptTurn(chats.a, { messages: [message("a4")] }),
             persistSessionTranscriptTurn(chats.b, {
               expectedSessionId: chats.b.sessionId,
               messages: [message("b4")],
@@ -420,8 +417,6 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
               event: { type: "feedback", id: "after-group", value: "negative" },
             }),
           ];
-          await vi.waitFor(() => expect(waited).toHaveBeenCalledTimes(later.length), 10_000);
-          waited.mockRestore();
         },
       );
       await Promise.all(later);
@@ -429,7 +424,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       off();
     }
     expect(Object.values(chats).map(contents)).toEqual([
-      ["a1", "a2", "a3"],
+      ["a1", "a2", "a3", "a4"],
       ["b1", "b2", "b3", "b4"],
       ["c1"],
       ["d1"],
