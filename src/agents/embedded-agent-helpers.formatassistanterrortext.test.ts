@@ -1013,6 +1013,16 @@ describe("formatAssistantErrorText", () => {
     ],
     [{ details: [{ message: "Upstream connect error." }] }, {}, {}, "server_error"],
     [{}, { details: ['Invalid value for mode: "Bad gateway"'] }, {}, "format"],
+    [{}, { detail: 'Invalid value for other: "Bad gateway"(expected low)' }, {}, "format"],
+    [
+      {},
+      {
+        detail:
+          'Invalid value for other: "Bad gateway"（expected low）. Service temporarily unavailable.',
+      },
+      {},
+      "overloaded",
+    ],
     [{}, { detail: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, {}, "server_error"],
     [
       {},

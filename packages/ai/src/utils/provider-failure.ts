@@ -1,4 +1,4 @@
-import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -9,7 +9,8 @@ export const PROVIDER_TRUNCATION_SUFFIX = "... [truncated]";
 export const REJECTED_LABEL =
   /\b(?:(?:invalid (?:choice|value)|unsupported value)(?:[ \t]+for[ \t]+["'`]?[\w.[\]-]+["'`]?)?|invalid request|param(?:eter)? incorrect)[ \t]*(?::[ \t]*)?/iu;
 const REJECTED_INPUT = new RegExp("(?:" + REJECTED_LABEL.source + ")$", "iu");
-const QUOTED_VALUE = /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?=$|[\s.,;:!?)\]}–—])/u;
+const QUOTED_VALUE =
+  /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?![\p{ID_Continue}"'`\\])/u;
 const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "gisu");
 const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
 
@@ -62,6 +63,17 @@ function cleanDiagnostic(json: string, depth: number, rejected?: string[]): stri
   }
 }
 
+// Timing reads uncut diagnostics. Keep one fragment at a time even when
+// the provider sends many JSON objects before the actual retry hint.
+function nextDiagnosticFragment(text: string, offset: number) {
+  const fragment = extractBalancedJsonPrefix(text.slice(offset), { skipQuotedOpeners: true });
+  if (fragment) {
+    fragment.startIndex += offset;
+    fragment.endIndex += offset;
+  }
+  return fragment;
+}
+
 export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]): string {
   if (
     depth > 4 ||
@@ -70,15 +82,12 @@ export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]
   ) {
     return raw;
   }
-  let fragments = extractBalancedJsonFragments(raw, { skipQuotedOpeners: true });
-  let next = 0;
+  let fragment = nextDiagnosticFragment(raw, 0);
   const text = raw.replace(
     QUOTED_INPUT,
     (match: string, label: string, _quote: string, index: number) => {
-      let fragment = fragments[next];
       while (fragment && fragment.endIndex < index) {
-        next += 1;
-        fragment = fragments[next];
+        fragment = nextDiagnosticFragment(raw, fragment.endIndex + 1);
       }
       if (fragment && fragment.startIndex <= index) {
         return match;
@@ -90,12 +99,14 @@ export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]
       return label + "(omitted)";
     },
   );
-  if (text !== raw) {
-    fragments = extractBalancedJsonFragments(text, { skipQuotedOpeners: true });
-  }
   let filtered = "";
   let offset = 0;
-  for (const { json, startIndex, endIndex } of fragments) {
+  for (
+    let part = nextDiagnosticFragment(text, 0);
+    part;
+    part = nextDiagnosticFragment(text, part.endIndex + 1)
+  ) {
+    const { json, startIndex, endIndex } = part;
     if (!json.includes('"')) {
       continue;
     }

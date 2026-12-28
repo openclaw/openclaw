@@ -155,6 +155,13 @@ describe("provider error retry authority", () => {
     expect(googleDelay(JSON.stringify({ error: "upstream", received: body.received }))).toBe(75);
   });
 
+  it("keeps an independent delay after many diagnostic fragments", () => {
+    const padding = "{} ".repeat(8000);
+    const rejected = 'Invalid value for mode: {"retryDelay":"75s"}';
+    const text = padding + rejected + padding + '{"retryDelay":"12s"}';
+    expect(googleDelay(text, withoutRejectedInput)).toBe(12);
+  });
+
   it("limits nested timing to typed diagnostics from the selected attempt", () => {
     const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
     const delay = (body: unknown) =>
