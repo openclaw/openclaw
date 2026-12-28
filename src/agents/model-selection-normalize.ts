@@ -7,7 +7,6 @@ import {
   normalizeConfiguredProviderCatalogModelRef,
   normalizeStaticProviderModelIdWithPolicies,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
-import { asOptionalRecord as readModelParams } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestModelIdNormalizationPolicies } from "../plugins/manifest-model-id-normalization.js";
@@ -87,8 +86,8 @@ export function resolveAgentDefaultModelParams(
   }
   const directKeys = [configuredModelKey(cfg, provider, modelId), `${provider}/${modelId}`];
   for (const key of directKeys) {
-    const direct = readModelParams(configuredModels[key]?.params);
-    if (direct) {
+    const direct = configuredModels[key]?.params;
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) {
       return direct;
     }
   }
@@ -109,7 +108,10 @@ export function resolveAgentDefaultModelParams(
       normalizeStaticProviderModelId(normalizedProvider, candidateModelId).trim().toLowerCase() ===
         normalizedModelId
     ) {
-      return readModelParams(entry.params);
+      const candidate = entry.params;
+      return candidate && typeof candidate === "object" && !Array.isArray(candidate)
+        ? candidate
+        : undefined;
     }
   }
   return undefined;
