@@ -485,6 +485,7 @@ const repositoryScriptEntries = [
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
+  "scripts/mantis/read-request-evidence.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
   "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.

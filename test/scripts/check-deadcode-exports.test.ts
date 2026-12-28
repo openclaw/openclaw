@@ -1072,6 +1072,7 @@ function other(workAuthority: { refuseStaleContinuationWorkAtReplay(): void }) {
     const wrapper = fs.readFileSync(wrapperPath, "utf8");
     const expected = [
       "claimCreatedAnchor",
+      "collectAndHoldDependencyCache",
       "dependencyCacheRoot",
       "holdDependencyCache",
       "publishDependencyCache",
@@ -1099,7 +1100,11 @@ function other(workAuthority: { refuseStaleContinuationWorkAtReplay(): void }) {
       expected.filter((name) => name !== "dependencyCacheRoot"),
     );
     for (const disconnected of [
-      replaceFixture(wrapper, '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" <<', '"" <<'),
+      replaceFixture(
+        wrapper,
+        '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}"',
+        '"" "${pr_bootstrap_revision:-}"',
+      ),
       replaceFixture(wrapper, "pathToFileURL(process.argv[6])", "pathToFileURL(process.argv[5])"),
       replaceFixture(wrapper, "const { claimCreatedAnchor,", "// const { claimCreatedAnchor,"),
       replaceFixture(
