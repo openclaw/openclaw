@@ -658,6 +658,11 @@ it.each([
     });
     assert(replacement && typeof replacement === "object");
     expect(replacement).toMatchObject({ thinking: { type: expected } });
+    const routed = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return { ...input, model: "alternate-model" };
+    });
+    expect(routed).toEqual({ ...replacement, model: "alternate-model" });
     for (const detached of [false, true]) {
       const replay = await completion.send(stream, (input) => {
         assert(input && typeof input === "object");
@@ -672,6 +677,25 @@ it.each([
     }
   },
 );
+
+it("copies template arrays without requiring an iterator", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+  });
+  const values = ["one", "two"];
+  Object.setPrototypeOf(values, null);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(
+    createOpenAICompletionsTransportStreamFn(),
+    [{ extra_body: { ...clearEffort, chat_template_kwargs: { values } } }],
+  );
+  expect(await captureCompletion(model, "high").send(stream)).toMatchObject({
+    ...clearEffort,
+    chat_template_kwargs: { values: ["one", "two"] },
+  });
+});
 
 it("runs a standalone reasoning patch on a replacement even if it contains null", async () => {
   const model = makeProviderModelFixture<"openai-completions">({

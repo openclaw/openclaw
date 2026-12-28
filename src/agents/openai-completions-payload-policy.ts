@@ -62,6 +62,7 @@ const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"
 
 const REASONING_FIELDS = [
   "reasoning_effort",
+  "model",
   "messages",
   "thinking",
   "reasoning",
@@ -148,7 +149,7 @@ function copyTemplate(template: Record<string, unknown>) {
       const value: unknown = Reflect.get(target, key);
       if (value && typeof value === "object") {
         if (!copies.has(value)) {
-          copies.set(value, Array.isArray(value) ? [...value] : { ...value });
+          copies.set(value, Array.isArray(value) ? Array.from(value) : { ...value });
         }
         Reflect.set(target, key, copies.get(value));
       }
