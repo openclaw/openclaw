@@ -275,10 +275,20 @@ describe("sessions import CLI", () => {
     "sessions import --all --limit 0",
     "sessions import --all --source-home home",
     "sessions import claude thread --catalog codex",
-    "sessions import claude thread --host gateway:local --agent team/ops --dry-run --json",
-    "sessions --agent team/ops import --all --json",
   ])("rejects invalid selection: %s", async (args) => {
     await expect(run(args)).rejects.toBeInstanceOf(ExpectedCliError);
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "sessions import claude thread --host gateway:local --agent team/ops --dry-run --json",
+    "sessions --agent team/ops import --all --json",
+  ])("rejects malformed destination agent ID with an example: %s", async (args) => {
+    await expect(run(args)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "--agent must be a valid agent ID. Use the destination agent's configured ID, for example --agent work.",
+    });
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 });

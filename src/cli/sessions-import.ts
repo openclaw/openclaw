@@ -78,7 +78,9 @@ export async function sessionsImportCommand(
   const agent = optionalValue(opts.agent, "--agent");
   const selector = agent === undefined ? undefined : normalizeAgentIdSelectorStrict(agent);
   if (selector && !selector.ok) {
-    invalidOptions("--agent must be a valid agent ID.");
+    invalidOptions(
+      "--agent must be a valid agent ID. Use the destination agent's configured ID, for example --agent work.",
+    );
   }
   const agentId = selector?.value;
   const hostId = optionalValue(opts.host, "--host");
