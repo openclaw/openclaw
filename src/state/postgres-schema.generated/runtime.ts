@@ -705,7 +705,7 @@ export const statePostgresRuntime = {
         indexes: ["secret_store_entries_live_idx"],
         dependencies: [],
         activation: "version-additive",
-        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "secret_store_entries" (\n  "scope_kind" text COLLATE "C" NOT NULL,\n  "scope_id" text COLLATE "C" NOT NULL,\n  "name" text COLLATE "C" NOT NULL,\n  "value" text COLLATE "C" NOT NULL,\n  "kind" text COLLATE "C" NOT NULL,\n  "created_at_ms" bigint NOT NULL,\n  "updated_at_ms" bigint NOT NULL,\n  "updated_by" text COLLATE "C",\n  "deleted_at_ms" bigint,\n  "allowed_hosts" text COLLATE "C",\n  PRIMARY KEY ("scope_kind", "scope_id", "name"),\n  CHECK (("scope_kind" IN (\'team\', \'identity\'))),\n  CHECK (("kind" IN (\'secret\', \'env\'))),\n  CHECK (("created_at_ms" >= 0)),\n  CHECK (("updated_at_ms" >= 0)),\n  CHECK ((("scope_kind" = \'team\') AND ("scope_id" = \'\')) OR (("scope_kind" = \'identity\') AND (char_length("scope_id") > 0)))\n);\n\nCREATE INDEX "secret_store_entries_live_idx" ON "secret_store_entries" (("scope_kind") ASC, ("scope_id") ASC, ("name") ASC) WHERE "deleted_at_ms" IS NULL;\n',
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "secret_store_entries" (\n  "scope_kind" text COLLATE "C" NOT NULL,\n  "scope_id" text COLLATE "C" NOT NULL,\n  "name" text COLLATE "C" NOT NULL,\n  "value" text COLLATE "C" NOT NULL,\n  "kind" text COLLATE "C" NOT NULL,\n  "created_at_ms" bigint NOT NULL,\n  "updated_at_ms" bigint NOT NULL,\n  "updated_by" text COLLATE "C",\n  "deleted_at_ms" bigint,\n  "allowed_hosts" text COLLATE "C",\n  "injection" text COLLATE "C",\n  PRIMARY KEY ("scope_kind", "scope_id", "name"),\n  CHECK (("scope_kind" IN (\'team\', \'identity\'))),\n  CHECK (("kind" IN (\'secret\', \'env\'))),\n  CHECK (("created_at_ms" >= 0)),\n  CHECK (("updated_at_ms" >= 0)),\n  CHECK ((("scope_kind" = \'team\') AND ("scope_id" = \'\')) OR (("scope_kind" = \'identity\') AND (char_length("scope_id") > 0)))\n);\n\nCREATE INDEX "secret_store_entries_live_idx" ON "secret_store_entries" (("scope_kind") ASC, ("scope_id") ASC, ("name") ASC) WHERE "deleted_at_ms" IS NULL;\n',
       },
       {
         id: "projects",
@@ -2951,6 +2951,7 @@ export const statePostgresRuntime = {
           nullableColumn("updated_by", "text"),
           nullableColumn("deleted_at_ms", "bigint"),
           nullableColumn("allowed_hosts", "text"),
+          nullableColumn("injection", "text"),
         ],
         pk: ["scope_kind", "scope_id", "name"],
         unique: [],

@@ -185,6 +185,9 @@ export function createSecretsTool(params: {
           if (entry.kind === "env") {
             fields.push(`value: ${entry.value}`);
           }
+          if (entry.injection) {
+            fields.push(`injection: ${entry.injection}`);
+          }
           fields.push(`updated: ${new Date(entry.updatedAtMs).toISOString()}`);
           if (entry.updatedBy) {
             fields.push(`by: ${entry.updatedBy}`);
@@ -323,9 +326,14 @@ export function createSecretsTool(params: {
               if (allowedHosts === undefined) {
                 return { status: "unavailable" as const };
               }
+              const injection = entry.injection ? { injection: entry.injection } : {};
               return JSON.stringify(allowedHosts).length > 512
-                ? { status: "omitted" as const, allowedHostCount: allowedHosts.length }
-                : { status: "available" as const, allowedHosts };
+                ? {
+                    status: "omitted" as const,
+                    allowedHostCount: allowedHosts.length,
+                    ...injection,
+                  }
+                : { status: "available" as const, allowedHosts, ...injection };
             })
             .catch(() => ({ status: "unavailable" as const }));
           signal?.throwIfAborted();
@@ -344,6 +352,7 @@ export function createSecretsTool(params: {
             "Only available hosts are complete; [] means no egress. Otherwise make no host claims.",
             "Stored does not prove proxy enabled or current exec snapshot; config refs are independent.",
             "Protected exec use is HTTPS proxy substitution only, not SSH/sudo passwords or stdin. `${secret:NAME}` is not shell substitution.",
+            "With injection on-request, name it in exec `secrets` on each command that uses it.",
           ];
           return textResult(`${guidance.join(" ")}\n\n${JSON.stringify(details)}`, details);
         }

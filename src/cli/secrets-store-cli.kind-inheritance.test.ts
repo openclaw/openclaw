@@ -127,6 +127,8 @@ async function seed(concurrent: boolean, allowHosts = true): Promise<void> {
     original,
     "--kind",
     concurrent ? "env" : "secret",
+    "--inject",
+    "always",
     ...(!concurrent && allowHosts ? ["--allow-host", host] : []),
   );
   expect(await entryFor()).toMatchObject(
@@ -176,6 +178,8 @@ describe("secrets store kind inheritance", () => {
         file("initial-value"),
         "--kind",
         initialKind,
+        "--inject",
+        "always",
         ...(initialKind === "secret" ? ["--allow-host", "previous.example.com"] : []),
       );
       mocks.beforeWrite.run = async () => {
@@ -275,7 +279,7 @@ describe("secrets store kind inheritance", () => {
 
   it.each([false, true])("revalidates literal kind (explicit env: %s)", async (explicitEnv) => {
     const name = "MY_APP_CRED";
-    await run("set", name, "--value", "initial-value");
+    await run("set", name, "--value", "initial-value", "--inject", "always");
     mocks.beforeWrite.run = async () => {
       await store.writeSecretStoreEntry({
         scope,

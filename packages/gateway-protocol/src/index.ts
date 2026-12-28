@@ -84,6 +84,7 @@ export type {
   SecretStoreEntry,
   SecretsStoreAllowedHostsParams,
   SecretsStoreDeleteParams,
+  SecretsStoreInjectionParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,
   SecretsStoreSetParams,

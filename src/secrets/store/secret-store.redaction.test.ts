@@ -75,10 +75,13 @@ it("rejects a stored marker in resolution, audit, and exec while preserving heal
   expect(report.findings).toContainEqual(expect.objectContaining(finding));
   expect(report.summary.unresolvedRefCount).toBe(1);
   expect(resolveSecretsAuditExitCode(report, false)).toBe(2);
-  await write({ name: "SERVICE_MODE", value: "synthetic-mode", kind: "env" });
+  await write({ name: "SERVICE_MODE", value: "synthetic-mode", kind: "env", injection: "always" });
   const result = await store.readSecretStoreExecEnvironment({
     includeSecretSentinels: true,
     database,
   });
-  expect(result).toEqual({ env: { SERVICE_MODE: "synthetic-mode" } });
+  expect(result).toEqual({
+    env: { SERVICE_MODE: "synthetic-mode" },
+    entries: [expect.objectContaining({ name: "SERVICE_MODE" })],
+  });
 });

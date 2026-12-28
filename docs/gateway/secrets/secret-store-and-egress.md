@@ -13,10 +13,10 @@ Store secrets for the whole Gateway, let agent commands use them without seeing 
 
 Manage the store from **Settings → Secrets** in the Control UI, or on the Gateway host with `openclaw secrets store`. The CLI works while the Gateway is stopped. It has no Gateway URL or token options.
 
-| Access mode                | Kind     | Who can read it                                                                                             |
-| -------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
-| Protected secret           | `secret` | Nobody after saving. Used by a SecretRef or the [secret egress proxy](#secret-egress-proxy).                |
-| Agent-readable environment | `env`    | Admins, and agent commands run on the Gateway host. The agent can print, send, or save the plaintext value. |
+| Access mode                | Kind     | Who can read it                                                                                        |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| Protected secret           | `secret` | Nobody after saving. Used by a SecretRef or the [secret egress proxy](#secret-egress-proxy).           |
+| Agent-readable environment | `env`    | Admins, and agent commands on the Gateway host that receive the entry. The agent can print or send it. |
 
 - Names use uppercase letters, digits, and underscores, like environment variables.
 - A value can be up to 64 KiB, so PEM keys and service-account JSON fit. Whitespace and newlines are kept.
@@ -47,6 +47,35 @@ The agent can ask you for a credential with the [`secrets` tool](/tools/secrets)
 Store values are not encrypted at rest. They sit in the shared state database (`state/openclaw.sqlite`), protected only by file permissions. For stronger isolation, use an external provider such as the [1Password plugin](/plugins/onepassword) or [Vault SecretRefs](/plugins/vault).
 </Warning>
 
+## Choose what each command receives
+
+Each entry has an injection setting:
+
+| Setting      | Which Gateway-host commands get the entry             |
+| ------------ | ----------------------------------------------------- |
+| `always`     | Every command.                                        |
+| `on-request` | Only a command whose exec call names it in `secrets`. |
+
+New entries are `on-request`. Entries saved before the setting existed are `always`. Change it in **Settings → Secrets**, or from the CLI:
+
+```bash
+openclaw secrets store set GITHUB_PAT --inject on-request
+openclaw secrets store set TZ_NAME --inject always
+```
+
+An agent names what a command needs:
+
+```json
+{ "tool": "exec", "command": "./publish-release.sh", "secrets": ["GITHUB_PAT"] }
+```
+
+- It finds the names with the [`secrets` tool](/tools/secrets), from you, or from a skill. The exec description never lists them, so editing the store does not change the prompt.
+- A protected entry can be named only while the egress proxy runs and the entry has an allowed host.
+- A name saved after the run's first command works when it is named.
+- Once a protected entry is `on-request`, a command that gets no protected entry also runs without the proxy, like [`secretProxy: false`](#run-a-command-without-the-proxy). With `allowedHosts` set, every command keeps the proxy.
+
+This narrows what an ordinary or mistaken command can use. It does not stop an agent from naming any entry it knows, so keep allowed hosts tight.
+
 ## Secret egress proxy
 
 The secret egress proxy lets agent commands on the Gateway host use `secret` entries without seeing them. The command gets a placeholder in its environment. A local proxy swaps in the real value as the request leaves, and only for hosts you allow. The proxy is off by default.
@@ -61,7 +90,7 @@ openclaw config set secrets.egressProxy.enabled true --strict-json
 openclaw gateway restart
 ```
 
-An agent can now run:
+An agent can now run this command with `"secrets": ["OPENAI_API_KEY"]` (or set the entry to [`always`](#choose-what-each-command-receives)):
 
 ```bash
 curl -sS https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"

@@ -9,6 +9,7 @@ import {
   deleteSecretsStoreEntry,
   parseSecretsStoreBulkInput,
   setSecretsStoreEntry,
+  updateSecretsStoreInjection,
 } from "./index.ts";
 
 function storeWithSnapshots(...snapshots: unknown[][]) {
@@ -181,5 +182,28 @@ describe("secrets store state", () => {
       kind: "secret",
       allowedHosts: ["api.example.com", "uploads.example.com", "api2.example.com"],
     });
+  });
+});
+
+describe("secrets store injection", () => {
+  it("sends the chosen injection with a save and through its own method", async () => {
+    const { state, request } = storeWithSnapshots([], []);
+    await setSecretsStoreEntry(state, {
+      name: "SERVICE_URL",
+      value: "synthetic",
+      kind: "env",
+      allowedHosts: "",
+      everyCommand: true,
+    });
+    await updateSecretsStoreInjection(state, {
+      name: "SERVICE_URL",
+      injection: "on-request",
+      expectedOwnerId: "owner",
+    });
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toContainEqual([
+      "secrets.store.set",
+      { name: "SERVICE_URL", value: "synthetic", kind: "env", injection: "always" },
+    ]);
+    expect(request.mock.calls.map(([method]) => method)).toContain("secrets.store.injection");
   });
 });

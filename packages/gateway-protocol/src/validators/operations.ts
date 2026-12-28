@@ -198,6 +198,10 @@ export const validateSecretsStoreAllowedHostsParams = createProtocolValidator(
   S.SecretsStoreAllowedHostsParamsSchema,
   Checks.isSecretsStoreAllowedHostsParams,
 );
+export const validateSecretsStoreInjectionParams = createProtocolValidator(
+  S.SecretsStoreInjectionParamsSchema,
+  Checks.isSecretsStoreInjectionParams,
+);
 export const validateSecretsStoreMutationResult = createProtocolValidator(
   S.SecretsStoreMutationResultSchema,
   Checks.isSecretsStoreMutationResult,

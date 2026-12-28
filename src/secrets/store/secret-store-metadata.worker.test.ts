@@ -34,7 +34,7 @@ const scope = { kind: "team" } as const;
 let state: OpenClawTestState;
 
 function entry(name: string, value: string, options: Partial<SecretStoreWriteEntry> = {}) {
-  return { name, value, kind: "secret" as const, ...options };
+  return { name, value, kind: "secret" as const, injection: "always" as const, ...options };
 }
 
 function write(name: string, value: string, options: Partial<SecretStoreWriteParams> = {}) {

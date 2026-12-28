@@ -13,6 +13,7 @@ import {
   validateSecretsResolveResult,
   validateSecretsStoreDeleteParams,
   validateSecretsStoreImportParams,
+  validateSecretsStoreInjectionParams,
   validateSecretsStoreAllowedHostsParams,
   validateSecretsStoreListParams,
   validateSecretsStoreListResult,
@@ -34,6 +35,7 @@ import {
   writeSecretStoreEntry,
   writeSecretStoreEntries,
   updateSecretStoreAllowedHosts,
+  updateSecretStoreInjection,
 } from "../../secrets/store/secret-store.js";
 import { isKnownCoreSecretTargetId, isKnownSecretTargetId } from "../../secrets/target-registry.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
@@ -62,6 +64,7 @@ function toProtocolStoreEntry(
     createdAtMs: entry.createdAtMs,
     updatedAtMs: entry.updatedAtMs,
     ...(entry.updatedBy ? { updatedBy: entry.updatedBy } : {}),
+    injection: entry.injection,
   };
   if (entry.kind === "env") {
     if (typeof entry.valuePreview !== "string") {
@@ -177,7 +180,7 @@ export function createSecretsHandlers(params: {
   log?: SecretStoreLogger;
 }): GatewayRequestHandlers {
   const mutateStore = <TParams extends { expectedOwnerId?: string }>(
-    action: "set" | "delete" | "import" | "allowedHosts",
+    action: "set" | "delete" | "import" | "allowedHosts" | "injection",
     names: string[],
     options: Omit<GatewayRequestHandlerOptions, "params"> & { params: TParams },
     mutate: (
@@ -191,7 +194,7 @@ export function createSecretsHandlers(params: {
     let assertOwner: (() => void) | undefined;
     try {
       const { expectedOwnerId } = requestParams;
-      if (expectedOwnerId && action === "allowedHosts") {
+      if (expectedOwnerId && (action === "allowedHosts" || action === "injection")) {
         const config = options.context.getRuntimeConfig();
         assertOwner = () => {
           if (
@@ -386,6 +389,9 @@ export function createSecretsHandlers(params: {
             kind: requestParams.kind,
             inheritExistingKind: requestParams.inheritExistingKind,
             valueSource: requestParams.valueSource,
+            ...(requestParams.injection !== undefined
+              ? { injection: requestParams.injection }
+              : {}),
             ...(requestParams.allowedHosts !== undefined
               ? { allowedHosts: requestParams.allowedHosts }
               : {}),
@@ -405,7 +411,12 @@ export function createSecretsHandlers(params: {
           (requestParams, assertCurrent, client) =>
             writeSecretStoreEntries({
               scope: teamScope,
-              entries: requestParams.entries,
+              entries: requestParams.injection
+                ? requestParams.entries.map((entry) => ({
+                    ...entry,
+                    injection: requestParams.injection,
+                  }))
+                : requestParams.entries,
               inheritExistingKind: requestParams.inheritExistingKind,
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
               assertCurrent,
@@ -426,6 +437,24 @@ export function createSecretsHandlers(params: {
               name: requestParams.name,
               allowedHosts: requestParams.allowedHosts,
               expectedEntry: requestParams.expectedEntry,
+              updatedBy: params.storeWriteService.resolveUpdatedBy(client),
+              assertCurrent,
+            }),
+        ),
+    ),
+    "secrets.store.injection": defineValidatedGatewayHandler(
+      "secrets.store.injection",
+      validateSecretsStoreInjectionParams,
+      (options) =>
+        mutateStore(
+          "injection",
+          [options.params.name],
+          options,
+          (requestParams, assertCurrent, client) =>
+            updateSecretStoreInjection({
+              scope: teamScope,
+              name: requestParams.name,
+              injection: requestParams.injection,
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
               assertCurrent,
             }),

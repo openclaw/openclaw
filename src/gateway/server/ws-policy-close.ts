@@ -17,6 +17,7 @@ const policyMethods = new Set([
   "secrets.store.delete",
   "secrets.store.import",
   "secrets.store.allowedHosts",
+  "secrets.store.injection",
   "device.pair.remove",
   "device.token.rotate",
   "device.token.revoke",

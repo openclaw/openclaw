@@ -15,6 +15,7 @@ import {
   deleteSecretStoreEntryInDatabase,
   rollbackSecretStoreEntryWriteInDatabase,
   updateSecretStoreAllowedHostsInDatabase,
+  updateSecretStoreInjectionInDatabase,
   writeSecretStoreEntriesInDatabase,
   type SecretStoreBatchWriteParams,
 } from "./secret-store-write.js";
@@ -53,6 +54,14 @@ export const secretStoreOperations = {
     context,
   ) =>
     updateSecretStoreAllowedHostsInDatabase(
+      { ...input, database: { database: context.open(), ...context.stateOptions() } },
+      (stage) => requestSqliteWorkerOperationAdmission({ stage, facts: undefined }),
+    ),
+  "secrets.injection": (
+    input: Omit<Parameters<typeof updateSecretStoreInjectionInDatabase>[0], "database">,
+    context,
+  ) =>
+    updateSecretStoreInjectionInDatabase(
       { ...input, database: { database: context.open(), ...context.stateOptions() } },
       (stage) => requestSqliteWorkerOperationAdmission({ stage, facts: undefined }),
     ),

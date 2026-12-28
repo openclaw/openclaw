@@ -30,6 +30,7 @@ type SecretsStoreViewProps = {
   busy: boolean;
   onSubmit: (bulk: boolean) => void;
   onRemove: (entry: SecretStoreEntry) => void;
+  onToggleInjection: (entry: SecretStoreEntry) => void;
   bulkSecretCount: number;
   bulkEntryCount: number;
   bulkInvalidNames: readonly string[];
@@ -99,6 +100,8 @@ function updatedLabel(entry: SecretStoreEntry): string {
 
 function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry }) {
   const hostsAction = () => props.entry.kind === "secret" && props.view.state.canEditAllowedHosts();
+  const injectionAction = () =>
+    props.entry.injection !== undefined && props.view.state.canSetInjection();
   return (
     <Show
       when={
@@ -122,13 +125,27 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
             ? [{ id: "edit", label: t("secretsStore.edit") }]
             : []),
           ...(hostsAction() ? [{ id: "hosts", label: t("secretsStore.editAllowedHosts") }] : []),
+          ...(injectionAction()
+            ? [
+                {
+                  id: "injection",
+                  label: t(
+                    props.entry.injection === "always"
+                      ? "secretsStore.makeOnRequest"
+                      : "secretsStore.makeAlways",
+                  ),
+                },
+              ]
+            : []),
           ...(props.view.state.canCall("secrets.store.delete")
             ? [{ id: "delete", label: t("common.delete"), variant: "danger" as const }]
             : []),
         ]}
         onSelect={(item) => {
           const entry = props.entry;
-          if (item.id === "hosts" && entry.kind === "secret") {
+          if (item.id === "injection") {
+            props.view.onToggleInjection(entry);
+          } else if (item.id === "hosts" && entry.kind === "secret") {
             props.view.state.act((state) => state.openAllowedHosts(entry));
           } else if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
             props.view.state.act((state) => state.openEntry(entry));
@@ -255,6 +272,17 @@ function SecretsTable(props: SecretsStoreViewProps) {
                       </div>
                     </div>
                     <div class="settings-row__control">
+                      <Show when={entry().injection}>
+                        {(injection) => (
+                          <span class="secrets-store__injection">
+                            {t(
+                              injection() === "always"
+                                ? "secretsStore.injectAlways"
+                                : "secretsStore.injectOnRequest",
+                            )}
+                          </span>
+                        )}
+                      </Show>
                       <SettingsStatus
                         kind={secret() ? "muted" : "warn"}
                         label={t(
@@ -436,6 +464,22 @@ function EntryDialog(props: SecretsStoreViewProps) {
         </fieldset>
         <Show when={props.state.draft.kind === "secret"}>
           <TextAreaField view={props} field="hosts" />
+        </Show>
+        <Show when={props.state.canSetInjection()}>
+          <label class="secrets-store-checkbox">
+            <Checkbox
+              checked={props.state.draft.everyCommand === true}
+              disabled={props.busy}
+              onChange={(event) => {
+                const everyCommand = event.currentTarget.checked;
+                props.state.act((state) => state.patchDraft({ everyCommand }));
+              }}
+            />
+            <span>
+              <strong>{t("secretsStore.everyCommand")}</strong>
+              <small>{t("secretsStore.everyCommandHint")}</small>
+            </span>
+          </label>
         </Show>
       </SecretDialog>
     </Show>

@@ -49,6 +49,7 @@ async function createFixture(
     ...entry,
     value: "synthetic-original-token",
     kind,
+    injection: "always",
     updatedBy: "fixture",
     ...(kind === "secret" ? { allowedHosts: ["gateway.example.test"] } : {}),
   });

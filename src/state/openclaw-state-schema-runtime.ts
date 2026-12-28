@@ -19,7 +19,10 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { withLegacyStateIndexesV42 } from "./openclaw-state-db-schema-v43-indexes.js";
-import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
+import {
+  withLegacySecretStoreInjection,
+  withLegacySubagentMaintenanceProtected,
+} from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const runtimeSchemaCache = new Map<string, string>();
@@ -80,7 +83,10 @@ export function withLegacyWorkshopActivity(schema: string): string {
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
-export { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
+export {
+  withLegacySecretStoreInjection,
+  withLegacySubagentMaintenanceProtected,
+} from "./openclaw-state-schema-legacy.js";
 
 export function withLegacySessionInbox(schema: string): string {
   const inbox = extractSqliteTableSchema(schema, "session_inbox", {
@@ -98,6 +104,7 @@ export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
     [43, withLegacyStateIndexesV42],
+    [43, withLegacySecretStoreInjection],
     [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],

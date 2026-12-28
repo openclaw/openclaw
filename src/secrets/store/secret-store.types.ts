@@ -3,6 +3,7 @@ import type { DB } from "../../state/openclaw-state-db.generated.js";
 
 export type SecretStoreScope = { kind: "team" };
 export type SecretStoreKind = "secret" | "env";
+export type SecretStoreInjection = "always" | "on-request";
 export type SecretStoreRow = Selectable<DB["secret_store_entries"]>;
 export type SecretStoreListInput = {
   scope: SecretStoreScope;
@@ -25,7 +26,7 @@ export type SecretStoreReadOperations = {
     input: { excludeNames: readonly string[] };
     output: {
       type: "secrets.execEnvironment";
-      rows: Pick<SecretStoreRow, "name" | "value" | "kind" | "allowed_hosts">[];
+      rows: Pick<SecretStoreRow, "name" | "value" | "kind" | "allowed_hosts" | "injection">[];
     };
   };
   "secrets.value": {

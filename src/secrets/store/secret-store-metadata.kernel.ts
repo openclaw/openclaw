@@ -32,7 +32,7 @@ function readExecEnvironmentRows(
   return withMissingSecretStoreFallback(() => {
     const query = getNodeSqliteKysely<SecretStoreDatabase>(sqlite)
       .selectFrom("secret_store_entries")
-      .select(["name", "value", "kind", "allowed_hosts"])
+      .select(["name", "value", "kind", "allowed_hosts", "injection"])
       .where("scope_kind", "=", "team")
       .where("scope_id", "=", "")
       .where("deleted_at_ms", "is", null)
@@ -46,7 +46,8 @@ function readExecEnvironmentRows(
         Buffer.byteLength(row.name) +
         Buffer.byteLength(row.value) +
         Buffer.byteLength(row.kind) +
-        Buffer.byteLength(row.allowed_hosts ?? "");
+        Buffer.byteLength(row.allowed_hosts ?? "") +
+        Buffer.byteLength(row.injection ?? "");
       if (bytes > EXEC_ENVIRONMENT_MAX_BYTES) {
         throw new Error(
           "Secret store exec environment exceeds its 32 MiB read limit. Reduce the stored exec environment before retrying.",

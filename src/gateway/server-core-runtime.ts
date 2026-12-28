@@ -135,6 +135,14 @@ export async function startGatewayCoreRuntime(input: {
   if (secretEgressProxy) {
     runtime.registerGatewayLifetimeSidecars({ name: "secret-egress-proxy", ...secretEgressProxy });
   }
+  const { watchSecretStoreOnRequestState } =
+    await import("../secrets/store/secret-store-on-request-state.js");
+  runtime.registerGatewayLifetimeSidecars({
+    name: "secret-store-on-request-state",
+    ...watchSecretStoreOnRequestState((error) =>
+      log.warn(`secret store on-request state unavailable: ${String(error)}`),
+    ),
+  });
   const sendNodeSessionEvent: (...args: Parameters<typeof nodeSendToSession>) => void = (
     sessionKey,
     event,

@@ -6,3 +6,7 @@ export function withLegacySubagentMaintenanceProtected(schema: string): string {
       "",
     );
 }
+
+export function withLegacySecretStoreInjection(schema: string): string {
+  return schema.replace("  injection TEXT,\n", "");
+}

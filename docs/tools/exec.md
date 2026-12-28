@@ -121,6 +121,10 @@ Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the
 Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 </ParamField>
 
+<ParamField path="secrets" type="string[]">
+[On-request entries](/gateway/secrets/secret-store-and-egress#choose-what-each-command-receives) to add.
+</ParamField>
+
 ## Behavior
 
 ### Host selection
@@ -164,7 +168,7 @@ partial clones and makes heavy commands in a shared clone take turns. It is not 
 
 ### Secrets and identity
 
-- Shared-store `env` entries are plain text. Commands on the Gateway host get them from the next agent run. Sandboxes, nodes, ACP, and
+- Shared-store `env` entries are plaintext. Gateway-host commands get `always` ones from the next run. Sandboxes, nodes, ACP, and
   Codex-native shell commands do not. With Codex, use `gateway_exec`.
 - With the optional [secret egress proxy](/gateway/secrets#secret-egress-proxy), commands get placeholders instead of `secret` entries. The proxy
   replaces them in outgoing HTTPS requests.

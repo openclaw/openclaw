@@ -101,6 +101,7 @@ async function writeEntries(
     await secretStore.writeSecretStoreEntry({
       scope: { kind: "team" },
       ...entry,
+      injection: "always",
       updatedBy: "test",
     });
   }

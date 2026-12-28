@@ -62,6 +62,7 @@ it("keeps personal sign-in across reopen without changing existing drafts or exp
     scope,
     name: "EXISTING",
     kind: "secret",
+    injection: "always",
     value: teamValue,
     updatedBy: "fixture",
   });

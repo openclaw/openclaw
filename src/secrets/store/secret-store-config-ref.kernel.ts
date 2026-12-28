@@ -11,6 +11,7 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "../../state/openclaw-state-db.js";
+import { SECRET_STORE_DEFAULT_INJECTION } from "./secret-store-injection.js";
 
 type SecretStoreDatabase = Pick<DB, "secret_store_entries">;
 
@@ -66,6 +67,7 @@ export function writeSecretStoreEntryForConfigRefInDatabase(
             updated_by: input.writer,
             deleted_at_ms: null,
             allowed_hosts: null,
+            injection: SECRET_STORE_DEFAULT_INJECTION,
           }),
         );
         admit?.("commit");

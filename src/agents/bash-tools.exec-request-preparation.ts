@@ -31,6 +31,7 @@ import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
 import { DEFAULT_PATH, applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
+import { parseExecSecretsParam } from "./bash-tools.exec-secrets.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { type ExecWorkdirResolution, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { buildSandboxEnv, coerceEnv } from "./bash-tools.shared.js";
@@ -57,6 +58,7 @@ export type ExecToolArgs = Record<string, unknown> & {
   pty?: boolean;
   elevated?: boolean;
   secretProxy?: boolean;
+  secrets?: string[];
   host?: string;
   ask?: string;
   node?: string;
@@ -114,6 +116,7 @@ export function assertSupportedExecParams(args: unknown): void {
   if (args.secretProxy !== undefined && typeof args.secretProxy !== "boolean") {
     throw new ToolInputError("exec secretProxy must be a boolean");
   }
+  parseExecSecretsParam(args.secrets);
   if (Object.hasOwn(args, "timeout")) {
     throw new ToolInputError(
       'exec parameter "timeout" is unsupported; use "timeoutSeconds" instead',

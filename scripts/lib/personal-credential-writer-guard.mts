@@ -761,6 +761,7 @@ const sinks = new Map<string, number>([
     "writeSecretStoreEntriesInDatabase",
     "rollbackSecretStoreEntryWriteInDatabase",
     "updateSecretStoreAllowedHostsInDatabase",
+    "updateSecretStoreInjectionInDatabase",
   ].map((name): [string, number] => [key("src/secrets/store/secret-store-write.ts", name), 1]),
   [key("src/secrets/store/secret-store-write.ts", "deleteSecretStoreEntryInDatabase"), 2],
   [

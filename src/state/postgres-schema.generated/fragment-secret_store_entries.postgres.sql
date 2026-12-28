@@ -11,6 +11,7 @@ CREATE TABLE "secret_store_entries" (
   "updated_by" text COLLATE "C",
   "deleted_at_ms" bigint,
   "allowed_hosts" text COLLATE "C",
+  "injection" text COLLATE "C",
   PRIMARY KEY ("scope_kind", "scope_id", "name"),
   CHECK (("scope_kind" IN ('team', 'identity'))),
   CHECK (("kind" IN ('secret', 'env'))),

@@ -1,3 +1,5 @@
+import { logWarn } from "../logger.js";
+import { ensureSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
@@ -34,6 +36,9 @@ export async function createOpenClawCodingToolsInternalAsync(
           : (options?.abortSignal ?? preparation.signal),
     },
     async (shared) => {
+      await ensureSecretStoreOnRequestState((error) =>
+        logWarn(`secret store on-request state unavailable: ${String(error)}`),
+      );
       const conversationCapabilityProfile =
         options?.conversationCapabilityProfile ??
         (await prepareConversationCapabilityProfile({

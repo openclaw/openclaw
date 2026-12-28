@@ -17,11 +17,11 @@ remove it, use tool policy, for example `tools.deny: ["secrets"]`.
 
 ## Actions
 
-| Action    | Effect                                                                                                                                                                              |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `request` | Asks you for a credential and stores it under a name such as `STRIPE_API_KEY`. The agent can suggest `allowedHosts` and a short `reason`.                                           |
-| `list`    | Shows each entry's name, kind, allowed hosts, and last update, but not secret values. `env` entries that you set yourself do show their value, because agents can read them anyway. |
-| `delete`  | Deletes an entry by name. Deleted entries are purged after 30 days.                                                                                                                 |
+| Action    | Effect                                                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `request` | Asks you for a credential and stores it under a name such as `STRIPE_API_KEY`. The agent can suggest `allowedHosts` and a short `reason`.                                |
+| `list`    | Shows each entry's name, kind, allowed hosts, injection, and last update, but not secret values. `env` entries do show their value, because agents can read them anyway. |
+| `delete`  | Deletes an entry by name. Deleted entries are purged after 30 days.                                                                                                      |
 
 A request waits 15 minutes by default. `timeoutSeconds` accepts 30-3600 seconds. If the agent's
 run ends first, the prompt is cancelled.
@@ -72,7 +72,9 @@ or channel token. For example:
 affected config after you save. See [Secrets management](/gateway/secrets).
 
 **In commands:** a protected secret reaches commands only through the egress proxy
-(`secrets.egressProxy.enabled`). The command sees a placeholder in an environment variable with
+(`secrets.egressProxy.enabled`). A requested secret is
+[`on-request`](/gateway/secrets/secret-store-and-egress#choose-what-each-command-receives): the
+agent names it in exec's `secrets`. The command sees a placeholder in an environment variable with
 the entry's name. The proxy replaces it with the real value in HTTPS requests to an allowed host.
 Do not override or print that variable.
 
@@ -83,7 +85,7 @@ This has limits:
 - It does not provide SSH or sudo passwords, for example through `sshpass` or `sudo -S`.
 - `${secret:NAME}` is not a shell syntax.
 - A run uses the credentials that existed at its first command. Start a new run to use a new or
-  changed entry.
+  changed entry, or name it in `secrets` if it was saved after that.
 - A background command keeps its access after the turn ends, until the command exits or is stopped.
 
 To give a Gateway command the plaintext value, store it with

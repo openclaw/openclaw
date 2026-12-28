@@ -64,7 +64,7 @@ Each entry has a kind:
 | Kind     | Behavior                                                                                                                          |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `secret` | Never shown again. Not passed to commands, except as a placeholder with the [egress proxy](/gateway/secrets#secret-egress-proxy). |
-| `env`    | Readable. Passed to commands that agents run on the Gateway host.                                                                 |
+| `env`    | Readable. Passed to Gateway-host agent commands that receive it.                                                                  |
 
 A new name that ends in `_API_KEY`, `_TOKEN`, `_PASSWORD`, `_PRIVATE_KEY`, `_SECRET`, or a similar suffix becomes
 `secret`. Other new names become `env`. Use `--kind secret|env` to choose or change the kind.
@@ -103,6 +103,15 @@ openclaw secrets store set SERVICE_TOKEN --clear-allowed-hosts
 ```
 
 Schemes, paths, ports, and wildcards are rejected.
+
+### Choose which commands get an entry
+
+A new entry is injected `on-request`: a command gets it only when its exec call names it in `secrets`. Set `always` to give it to every Gateway-host command. Changing the setting does not change the value, and `store import --inject` applies it to everything imported. See [Choose what each command receives](/gateway/secrets/secret-store-and-egress#choose-what-each-command-receives).
+
+```bash
+openclaw secrets store set LOG_LEVEL --inject always
+openclaw secrets store set SERVICE_TOKEN --inject on-request
+```
 
 ### Read values
 

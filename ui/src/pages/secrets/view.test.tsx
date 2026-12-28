@@ -37,6 +37,7 @@ function mount(
       busy={state.store.busy}
       onSubmit={(bulk) => void (bulk ? state.submitBulk() : state.submitDraft())}
       onRemove={(entry) => void state.removeEntry(entry)}
+      onToggleInjection={(entry) => void state.toggleInjection(entry)}
       bulkSecretCount={0}
       bulkEntryCount={0}
       bulkInvalidNames={[]}
@@ -168,4 +169,32 @@ it("keeps every allowed host and who updated it, and omits empty hosts", () => {
   expect(row("MANY_HOSTS")?.querySelector("time")?.textContent).toContain("Operator");
   expect(row("NO_HOSTS")?.querySelector(".secrets-store__value")).toBeNull();
   expect(row("NO_HOSTS")?.querySelector(".secrets-store__separator")).toBeNull();
+});
+
+it("labels each entry's injection and offers to change it once the owner is known", () => {
+  const base = { scopeKind: "team", scopeId: "", createdAtMs: 1, updatedAtMs: 2 } as const;
+  const container = mount(
+    [
+      { ...base, name: "SHARED_MODE", kind: "env", value: "a", injection: "always" },
+      { ...base, name: "NAMED_KEY", kind: "secret", allowedHosts: [], injection: "on-request" },
+    ],
+    { store: { ...createInitialSecretsStoreState(), ownerId: "owner", loaded: true } },
+    ["secrets.store.list", "secrets.store.set", "secrets.store.injection"],
+  );
+  const row = (name: string) => container.querySelector(`[role="listitem"][aria-label="${name}"]`);
+  expect(row("SHARED_MODE")?.querySelector(".secrets-store__injection")?.textContent).toBe(
+    "Every command",
+  );
+  expect(row("NAMED_KEY")?.querySelector(".secrets-store__injection")?.textContent).toBe(
+    "On request",
+  );
+});
+
+it("offers the every-command choice in the add dialog only when the Gateway supports it", () => {
+  const owner = { store: { ...createInitialSecretsStoreState(), ownerId: "owner", loaded: true } };
+  const dialog = { ...owner, dialogMode: "add" as const };
+  const supported = mount([], dialog, ["secrets.store.set", "secrets.store.injection"]);
+  expect(supported.textContent).toContain("Give to every command");
+  const older = mount([], dialog, ["secrets.store.set"]);
+  expect(older.textContent).not.toContain("Give to every command");
 });

@@ -22,6 +22,7 @@ import {
   captureSecretStoreExpiryCutoffs,
   type SecretStoreExpiryResult,
 } from "./secret-store-expiry.kernel.js";
+import { parseSecretStoreInjection } from "./secret-store-injection.js";
 import { SecretStoreValidationError } from "./secret-store-validation-error.js";
 import {
   assertSecretStoreEnvName,
@@ -29,9 +30,18 @@ import {
   type SecretStoreKind,
   type SecretStoreScope,
 } from "./secret-store-validation.js";
-import type { SecretStoreListInput, SecretStoreRow } from "./secret-store.types.js";
+import type {
+  SecretStoreInjection,
+  SecretStoreListInput,
+  SecretStoreRow,
+} from "./secret-store.types.js";
 
 export { subscribeSecretStoreChanges } from "./secret-store-changes.js";
+export {
+  assertSecretStoreInjection,
+  SECRET_STORE_DEFAULT_INJECTION,
+} from "./secret-store-injection.js";
+export type { SecretStoreInjection } from "./secret-store.types.js";
 
 export {
   assertSecretStoreValue,
@@ -42,6 +52,7 @@ export {
 export {
   deleteSecretStoreEntry,
   updateSecretStoreAllowedHosts,
+  updateSecretStoreInjection,
   writeSecretStoreEntry,
   writeSecretStoreEntries,
   writeSecretStoreEntryWithRollback,
@@ -70,6 +81,7 @@ export type SecretStoreEntryMetadata = {
   updatedAtMs: number;
   createdAtMs: number;
   updatedBy: string | null;
+  injection: SecretStoreInjection;
   allowedHosts?: string[];
   valuePreview?: string;
 };
@@ -80,10 +92,20 @@ type SecretStoreEgressBinding = {
   allowedHosts: string[];
 };
 
+export type SecretStoreExecEntry = {
+  name: string;
+  kind: SecretStoreKind;
+  injection: SecretStoreInjection;
+  allowedHosts: string[];
+  value?: string;
+  sentinel?: string;
+};
+
 export type SecretStoreExecEnvironment = {
   env?: Record<string, string>;
   secretSentinels?: Record<string, string>;
   secretEgressBindings?: SecretStoreEgressBinding[];
+  entries?: readonly SecretStoreExecEntry[];
 };
 
 type SecretStoreReadError =
@@ -105,6 +127,7 @@ function toMetadata(row: SecretStoreRow): SecretStoreEntryMetadata {
     updatedAtMs: normalizeSqliteNumber(row.updated_at_ms) ?? 0,
     createdAtMs: normalizeSqliteNumber(row.created_at_ms) ?? 0,
     updatedBy: row.updated_by,
+    injection: parseSecretStoreInjection(row.injection),
     ...(row.kind === "secret" ? { allowedHosts: parseSecretAllowedHosts(row.allowed_hosts) } : {}),
     ...(row.kind === "env" ? { valuePreview: row.value } : {}),
   };
@@ -204,6 +227,7 @@ export async function readSecretStoreExecEnvironment(params: {
   const env: Record<string, string> = {};
   const secretSentinels: Record<string, string> = {};
   const secretEgressBindings: SecretStoreEgressBinding[] = [];
+  const entries: SecretStoreExecEntry[] = [];
   for (const row of rows) {
     if (isRedactedSecretValue(row.value)) {
       log.warn(
@@ -211,24 +235,42 @@ export async function readSecretStoreExecEnvironment(params: {
       );
       continue;
     }
+    const injection = parseSecretStoreInjection(row.injection);
+    const always = injection === "always";
     if (row.kind === "env") {
-      env[row.name] = row.value;
+      entries.push({
+        name: row.name,
+        kind: "env",
+        injection,
+        allowedHosts: [],
+        value: row.value,
+      });
+      if (always) {
+        env[row.name] = row.value;
+      }
       continue;
     }
-    if (includeSecretSentinels) {
-      const sentinel = sealSecretSentinel(row.value, { label: `exec-store:${row.name}` });
+    const allowedHosts = parseSecretAllowedHosts(row.allowed_hosts);
+    const sentinel = includeSecretSentinels
+      ? sealSecretSentinel(row.value, { label: `exec-store:${row.name}` })
+      : undefined;
+    entries.push({
+      name: row.name,
+      kind: "secret",
+      injection,
+      allowedHosts,
+      ...(sentinel ? { sentinel } : {}),
+    });
+    if (always && sentinel) {
       secretSentinels[row.name] = sentinel;
-      secretEgressBindings.push({
-        name: row.name,
-        sentinel,
-        allowedHosts: parseSecretAllowedHosts(row.allowed_hosts),
-      });
+      secretEgressBindings.push({ name: row.name, sentinel, allowedHosts });
     }
   }
   return {
     ...(Object.keys(env).length > 0 ? { env } : {}),
     ...(Object.keys(secretSentinels).length > 0 ? { secretSentinels } : {}),
     ...(secretEgressBindings.length > 0 ? { secretEgressBindings } : {}),
+    ...(entries.length > 0 ? { entries } : {}),
   };
 }
 

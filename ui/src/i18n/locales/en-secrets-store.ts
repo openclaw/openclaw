@@ -16,6 +16,15 @@ const enSecretsStore = {
     add: "Add",
     edit: "Edit",
     editAllowedHosts: "Edit allowed hosts",
+    injectAlways: "Every command",
+    injectOnRequest: "On request",
+    makeAlways: "Give to every command",
+    makeOnRequest: "Give only when named",
+    everyCommand: "Give to every command",
+    everyCommandHint:
+      "Off: a command gets this entry only when it names it, which keeps it out of unrelated commands.",
+    savedAlways: "Every command now gets {name}.",
+    savedOnRequest: "Commands now get {name} only when they name it.",
     allowedHostsEditHint:
       "Change which hosts can receive this credential. Leave the list empty to allow no hosts. The stored value won’t change.",
     allowedHostsNeedsInventory: "Reload the secrets list to verify the current allowlist.",

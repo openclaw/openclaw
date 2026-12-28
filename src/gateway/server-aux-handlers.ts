@@ -503,6 +503,7 @@ export function createGatewayAuxHandlers(
       "secrets.store.delete": secretsHandler("secrets.store.delete"),
       "secrets.store.import": secretsHandler("secrets.store.import"),
       "secrets.store.allowedHosts": secretsHandler("secrets.store.allowedHosts"),
+      "secrets.store.injection": secretsHandler("secrets.store.injection"),
     },
   };
 }

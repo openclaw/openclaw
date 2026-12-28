@@ -45,6 +45,7 @@ import {
 import {
   getOpenClawStateRuntimeSchema,
   getOpenClawStatePredecessorSchema,
+  withLegacySecretStoreInjection,
   withLegacySessionInbox,
   withLegacySubagentMaintenanceProtected,
   withLegacyWebPushOpenClawIdGrants,
@@ -67,6 +68,8 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
   const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
   add("state-without-maintenance-protected", "state", withoutMaintenance);
+  const beforeSecretInjection = withLegacySecretStoreInjection(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-before-secret-injection", "state", beforeSecretInjection);
   for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
@@ -186,6 +189,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       );
       for (const [era, schema] of [
         ["without-maintenance-protected", withoutMaintenance],
+        ["before-secret-injection", beforeSecretInjection],
         ["before-v43", getOpenClawStatePredecessorSchema(42)],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [

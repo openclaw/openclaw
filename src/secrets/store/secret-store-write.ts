@@ -11,6 +11,10 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../../state/openclaw-state-db.js";
 import { classifyHiddenGitHubStoreName } from "./secret-store-github-names.js";
+import {
+  assertSecretStoreInjection,
+  SECRET_STORE_DEFAULT_INJECTION,
+} from "./secret-store-injection.js";
 import { withMissingSecretStoreFallback } from "./secret-store-sqlite.js";
 import { SecretStoreValidationError } from "./secret-store-validation-error.js";
 import {
@@ -22,6 +26,7 @@ import {
   type SecretStoreKind,
   type SecretStoreScope,
 } from "./secret-store-validation.js";
+import type { SecretStoreInjection } from "./secret-store.types.js";
 
 type SecretStoreDatabase = Pick<OpenClawStateKyselyDatabase, "secret_store_entries">;
 
@@ -32,6 +37,7 @@ export type SecretStoreWriteSnapshot = {
   value: string;
   kind: SecretStoreKind;
   allowedHosts: string | null;
+  injection: string | null;
   updatedBy: string | null;
 };
 
@@ -42,6 +48,7 @@ export type SecretStoreWriteEntry = {
   valueSource?: "argv";
   expectedValue?: string;
   allowedHosts?: readonly string[];
+  injection?: SecretStoreInjection;
 };
 
 export type SecretStoreBatchWriteParams = {
@@ -76,19 +83,16 @@ export function writeSecretStoreEntriesInDatabase(
       const db = getNodeSqliteKysely<SecretStoreDatabase>(sqlite);
       const resolved = params.entries.map((entry) => {
         const repair = entry.expectedValue !== undefined;
-        const previous =
-          capturePrevious || inheritExistingKind || repair
-            ? executeSqliteQueryTakeFirstSync(
-                sqlite,
-                db
-                  .selectFrom("secret_store_entries")
-                  .select(["value", "kind", "allowed_hosts", "updated_by"])
-                  .where("scope_kind", "=", "team")
-                  .where("scope_id", "=", "")
-                  .where("name", "=", entry.name)
-                  .where("deleted_at_ms", "is", null),
-              )
-            : undefined;
+        const previous = executeSqliteQueryTakeFirstSync(
+          sqlite,
+          db
+            .selectFrom("secret_store_entries")
+            .select(["value", "kind", "allowed_hosts", "injection", "updated_by"])
+            .where("scope_kind", "=", "team")
+            .where("scope_id", "=", "")
+            .where("name", "=", entry.name)
+            .where("deleted_at_ms", "is", null),
+        );
         if (repair && previous?.value !== entry.expectedValue) {
           throw new SecretStoreValidationError(
             "SECRET_STORE_VALUE_CHANGED",
@@ -111,9 +115,13 @@ export function writeSecretStoreEntriesInDatabase(
           kind === "secret" && entry.allowedHosts !== undefined
             ? normalizeSecretAllowedHosts(entry.allowedHosts)
             : undefined;
-        return { entry, previous, kind, allowedHosts, repair };
+        const injection =
+          repair || (previous && entry.injection === undefined)
+            ? undefined
+            : (entry.injection ?? SECRET_STORE_DEFAULT_INJECTION);
+        return { entry, previous, kind, allowedHosts, injection, repair };
       });
-      for (const { entry, kind, allowedHosts, repair } of resolved) {
+      for (const { entry, kind, allowedHosts, injection, repair } of resolved) {
         const allowedHostsJson = allowedHosts?.length ? JSON.stringify(allowedHosts) : null;
         const values = {
           value: entry.value,
@@ -133,11 +141,13 @@ export function writeSecretStoreEntriesInDatabase(
               kind,
               created_at_ms: now,
               allowed_hosts: allowedHostsJson,
+              injection: injection ?? null,
             })
             .onConflict((conflict) =>
               conflict.columns(["scope_kind", "scope_id", "name"]).doUpdateSet({
                 ...values,
                 ...(repair ? {} : { kind }),
+                ...(injection === undefined ? {} : { injection }),
                 ...(repair
                   ? {}
                   : kind === "env"
@@ -159,6 +169,7 @@ export function writeSecretStoreEntriesInDatabase(
                 // SAFETY: The canonical secret_store schema and write validation restrict kind to secret|env.
                 kind: previous.kind as SecretStoreKind,
                 allowedHosts: previous.allowed_hosts,
+                injection: previous.injection,
                 updatedBy: previous.updated_by,
               }
             : undefined,
@@ -196,6 +207,7 @@ export function rollbackSecretStoreEntryWriteInDatabase(
                   value: params.previous.value,
                   kind: params.previous.kind,
                   allowed_hosts: params.previous.allowedHosts,
+                  injection: params.previous.injection,
                   updated_at_ms: now,
                   updated_by: params.previous.updatedBy,
                   deleted_at_ms: null,
@@ -331,5 +343,46 @@ export function updateSecretStoreAllowedHostsInDatabase(
     },
     params.database,
     { operationLabel: "secrets.store.allowed-hosts" },
+  );
+}
+
+export function updateSecretStoreInjectionInDatabase(
+  params: {
+    scope: SecretStoreScope;
+    name: string;
+    injection: SecretStoreInjection;
+    updatedBy: string | null;
+    database?: OpenClawStateDatabaseOptions;
+    now: number;
+  },
+  admit: (stage: "transaction" | "commit") => void,
+): void {
+  assertSecretStoreEnvName(params.name);
+  const injection = assertSecretStoreInjection(params.injection);
+  const { now } = params;
+  runOpenClawStateWriteTransaction(
+    ({ db: sqlite }) => {
+      admit("transaction");
+      const db = getNodeSqliteKysely<SecretStoreDatabase>(sqlite);
+      const updated = executeSqliteQuerySync(
+        sqlite,
+        db
+          .updateTable("secret_store_entries")
+          .set({ injection, updated_at_ms: now, updated_by: params.updatedBy })
+          .where("scope_kind", "=", "team")
+          .where("scope_id", "=", "")
+          .where("name", "=", params.name)
+          .where("deleted_at_ms", "is", null),
+      );
+      if (Number(updated.numAffectedRows ?? 0n) !== 1) {
+        throw new SecretStoreValidationError(
+          "SECRET_STORE_INVALID_INJECTION",
+          `Secret store entry "${params.name}" was not found.`,
+        );
+      }
+      admit("commit");
+    },
+    params.database,
+    { operationLabel: "secrets.store.injection" },
   );
 }

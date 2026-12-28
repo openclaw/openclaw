@@ -18,6 +18,7 @@ import {
   parseSecretsStoreBulkInput,
   setSecretsStoreEntry,
   updateSecretsStoreAllowedHosts,
+  updateSecretsStoreInjection,
   type SecretsStoreDraft,
   type SecretsStoreState,
 } from "../../lib/secrets-store/index.ts";
@@ -41,6 +42,7 @@ export class SecretsPageState {
     kind: "env",
     allowedHosts: "",
   };
+  savedEveryCommand = false;
   secretKindOverridden = false;
   bulkOpen = false;
   bulkRaw = "";
@@ -118,6 +120,17 @@ export class SecretsPageState {
       canCallGatewayMethod(snapshot, "secrets.store.allowedHosts", "operator.admin", {
         requireAdvertisement: false,
       })
+    );
+  }
+
+  canSetInjection() {
+    return (
+      this.hostsInventoryReady &&
+      canCallGatewayMethod(
+        this.context.gateway.snapshot,
+        "secrets.store.injection",
+        "operator.admin",
+      )
     );
   }
 
@@ -199,8 +212,10 @@ export class SecretsPageState {
           value: entry.kind === "env" ? entry.value : "",
           kind: entry.kind,
           allowedHosts: entry.kind === "secret" ? (entry.allowedHosts ?? []).join("\n") : "",
+          everyCommand: entry.injection === "always",
         }
-      : { name: "", value: "", kind: "env", allowedHosts: "" };
+      : { name: "", value: "", kind: "env", allowedHosts: "", everyCommand: false };
+    this.savedEveryCommand = entry?.injection === "always";
     this.dialogMode = entry ? "edit" : "add";
   }
 
@@ -316,7 +331,11 @@ export class SecretsPageState {
       this.formError = error;
       return undefined;
     }
-    const draft = { ...this.draft };
+    const draft = {
+      ...this.draft,
+      everyCommand:
+        this.draft.everyCommand === this.savedEveryCommand ? undefined : this.draft.everyCommand,
+    };
     return this.saveEntryTask(
       (store) => setSecretsStoreEntry(store, draft),
       () => {
@@ -375,6 +394,28 @@ export class SecretsPageState {
         });
       },
     );
+  }
+
+  toggleInjection(entry: (typeof this.store.entries)[number]) {
+    const expectedOwnerId = this.store.ownerId;
+    if (!expectedOwnerId || !this.canSetInjection() || this.store.busy) {
+      return undefined;
+    }
+    const injection = entry.injection === "always" ? "on-request" : "always";
+    this.notice = null;
+    return this.runStoreTask(async (store) => {
+      const result = await updateSecretsStoreInjection(store, {
+        name: entry.name,
+        injection,
+        expectedOwnerId,
+      });
+      if (result && this.store === store) {
+        this.notice = t(
+          injection === "always" ? "secretsStore.savedAlways" : "secretsStore.savedOnRequest",
+          { name: entry.name },
+        );
+      }
+    });
   }
 
   async removeEntry(entry: (typeof this.store.entries)[number]) {

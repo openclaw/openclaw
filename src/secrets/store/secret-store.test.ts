@@ -58,6 +58,7 @@ function write(
     name,
     value,
     kind: "secret",
+    injection: "always",
     updatedBy: "test",
     database,
     ...options,
@@ -320,9 +321,10 @@ describe("secret store", () => {
     expect(environment.secretEgressBindings).toEqual([
       { name: "SERVICE_API_KEY", sentinel, allowedHosts },
     ]);
-    expect(await readExec({ includeSecretSentinels: false, database })).toEqual({
-      env: { SERVICE_URL: "https://service.test" },
-    });
+    const withoutProxy = await readExec({ includeSecretSentinels: false, database });
+    expect(withoutProxy.env).toEqual({ SERVICE_URL: "https://service.test" });
+    expect(withoutProxy).not.toHaveProperty("secretSentinels");
+    expect(withoutProxy).not.toHaveProperty("secretEgressBindings");
     expect(
       await readExec({ includeSecretSentinels: true, excludeNames: ["SERVICE_API_KEY"], database }),
     ).not.toHaveProperty("secretSentinels");

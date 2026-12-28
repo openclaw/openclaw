@@ -2193,6 +2193,7 @@ const reviewedOperations = new Map([
           "rollbackSecretStoreEntryWriteInDatabase",
           "deleteSecretStoreEntryInDatabase",
           "updateSecretStoreAllowedHostsInDatabase",
+          "updateSecretStoreInjectionInDatabase",
         ],
         evidence:
           "Only secretStoreOperations in secret-store.worker.ts calls these ordinary secret mutation kernels",

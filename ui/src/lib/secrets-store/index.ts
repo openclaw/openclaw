@@ -2,6 +2,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import type {
   SecretStoreEntry,
   SecretsStoreAllowedHostsParams,
+  SecretsStoreInjectionParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
@@ -20,9 +21,10 @@ export type SecretsStoreDraft = {
   value: string;
   kind: "secret" | "env";
   allowedHosts: string;
+  everyCommand?: boolean;
 };
 
-type SecretsStoreBulkEntry = Omit<SecretsStoreDraft, "allowedHosts">;
+type SecretsStoreBulkEntry = Omit<SecretsStoreDraft, "allowedHosts" | "everyCommand">;
 
 export type SecretsStoreState = {
   client: GatewayBrowserClient | null;
@@ -172,6 +174,9 @@ export function setSecretsStoreEntry(
             allowedHosts: draft.allowedHosts.split(/[\s,]+/u).filter(Boolean),
           }
         : {}),
+      ...(draft.everyCommand === undefined
+        ? {}
+        : { injection: draft.everyCommand ? "always" : "on-request" }),
     }),
   );
 }
@@ -191,6 +196,15 @@ export function updateSecretsStoreAllowedHosts(
       requestDeadline,
     );
   });
+}
+
+export function updateSecretsStoreInjection(
+  state: SecretsStoreState,
+  params: SecretsStoreInjectionParams,
+): Promise<SecretsStoreMutationResult | null> {
+  return mutateAndReload(state, (client) =>
+    client.request<SecretsStoreMutationResult>("secrets.store.injection", params, requestDeadline),
+  );
 }
 
 export function deleteSecretsStoreEntry(

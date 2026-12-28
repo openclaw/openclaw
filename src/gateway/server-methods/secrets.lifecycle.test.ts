@@ -109,6 +109,57 @@ function claimRun(name: string) {
 }
 
 describe("secret store mutation lifecycle", () => {
+  it("sets injection through set and the listed owner's injection method", async () => {
+    await withState(async (state) => {
+      const lock = await acquireGatewayLock({ allowInTests: true, timeoutMs: 0 });
+      const owner = captureGatewayStateOwner(state.statePath("state", "openclaw.sqlite"));
+      const ownerId = owner?.ownerId;
+      if (!ownerId || !lock) {
+        throw new Error("Test Gateway did not acquire state custody");
+      }
+      handlers = createSecretsHandlers({
+        getSecretsStoreOwnerId: owner.currentOwnerId,
+        reloadSecrets,
+        resolveSecrets,
+        storeWriteService,
+      });
+      const injections = async () => {
+        const [, inventory] = await invoke("secrets.store.list", {});
+        return (inventory as SecretsStoreListResult).entries.map(({ name, injection }) => [
+          name,
+          injection,
+        ]);
+      };
+      try {
+        await invoke("secrets.store.set", { name: "PLAIN_REGION", value: "eu", kind: "env" });
+        await invoke("secrets.store.set", {
+          name: "SHARED_REGION",
+          value: "eu",
+          kind: "env",
+          injection: "always",
+        });
+        expect(await injections()).toEqual([
+          ["PLAIN_REGION", "on-request"],
+          ["SHARED_REGION", "always"],
+        ]);
+        const edit = { name: "PLAIN_REGION", injection: "always", expectedOwnerId: ownerId };
+        expect(
+          await invoke("secrets.store.injection", { ...edit, expectedOwnerId: "retired-owner" }),
+        ).toMatchObject([false, undefined, { details: { reason: "STATE_OWNER_CHANGED" } }]);
+        expect(await invoke("secrets.store.injection", edit)).toMatchObject([true, { ok: true }]);
+        expect(await invoke("secrets.store.injection", { ...edit, name: "MISSING" })).toMatchObject(
+          [false, undefined, { code: "INVALID_REQUEST" }],
+        );
+        expect(await injections()).toEqual([
+          ["PLAIN_REGION", "always"],
+          ["SHARED_REGION", "always"],
+        ]);
+      } finally {
+        await lock.release();
+      }
+    });
+  });
+
   it("binds host edits to the listed owner and row without replacing the protected value", async () => {
     await withState(async (state) => {
       const lock = await acquireGatewayLock({ allowInTests: true, timeoutMs: 0 });
@@ -298,7 +349,11 @@ describe("secret store mutation lifecycle", () => {
           name: "APPROVED_POLICY_KEY",
           kind: "secret",
           ref: { source: "store", provider: "default", id: "APPROVED_POLICY_KEY" },
-          currentPolicy: { status: "available", allowedHosts: ["approved.example.test"] },
+          currentPolicy: {
+            status: "available",
+            allowedHosts: ["approved.example.test"],
+            injection: "on-request",
+          },
         });
         expect(JSON.stringify(result)).not.toContain("proposed.example.test");
         expect(JSON.stringify(result)).not.toContain("test-secret-operator-only");

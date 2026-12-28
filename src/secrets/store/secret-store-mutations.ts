@@ -12,6 +12,7 @@ import type {
   SecretStoreWriteParams as KernelWriteParams,
   SecretStoreWriteSnapshot,
 } from "./secret-store-write.js";
+import type { SecretStoreInjection } from "./secret-store.types.js";
 
 export type { SecretStoreWriteEntry } from "./secret-store-write.js";
 type WorkerWriteOptions = {
@@ -188,5 +189,28 @@ export async function updateSecretStoreAllowedHosts(
         input: { ...structuredClone(input), now: Date.now() },
       }),
     admission(context, assertCurrent),
+  );
+}
+
+export async function updateSecretStoreInjection(
+  params: Pick<
+    SecretStoreWriteParams,
+    "scope" | "name" | "database" | "assertCurrent" | "updatedBy"
+  > & { injection: SecretStoreInjection },
+): Promise<void> {
+  const context = captureOpenClawStateWorkerContext(params.database);
+  const { database: _database, assertCurrent, ...input } = params;
+  await observeSecretStoreMutation(
+    runOpenClawStateWorkerOperation(
+      context,
+      (owner) =>
+        owner.execute({
+          type: "secrets.injection",
+          input: { ...structuredClone(input), now: Date.now() },
+        }),
+      admission(context, assertCurrent),
+    ),
+    context.admission.databasePath,
+    [params.name],
   );
 }

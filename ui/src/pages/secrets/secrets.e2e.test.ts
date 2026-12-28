@@ -194,6 +194,7 @@ suite.define(() => {
           const region = {
             ...entry("ATLAS_WORKSPACE_AUTOMATION_REGION", "eu-central-1"),
             updatedBy: "atlas.workspace.automation.service.account@example.invalid",
+            injection: "on-request" as const,
           };
           await openStore(page, { list: { entries: [region] } }, ["secrets.store.set"]);
           const row = page.getByRole("listitem", { name: region.name });
@@ -207,6 +208,10 @@ suite.define(() => {
           const name = row.locator(".secrets-store__env-name");
           expect(await name.textContent()).toBe(region.name);
           expect(await name.locator("span").last().textContent()).toBe("_REGION");
+          const top = (el: Element) => el.getBoundingClientRect().top;
+          expect(
+            await row.locator(".secrets-store__injection").evaluate(top),
+          ).toBeGreaterThanOrEqual(await name.evaluate(top));
           const attribution = row.locator(".secrets-store__attribution");
           expect(
             await attribution.locator("time").evaluate((el) => {

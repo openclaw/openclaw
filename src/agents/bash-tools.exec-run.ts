@@ -63,6 +63,11 @@ import {
   runExecProcess,
 } from "./bash-tools.exec-runtime.js";
 import {
+  hasStoredSecretEntries,
+  parseExecSecretsParam,
+  selectExecStoreEntries,
+} from "./bash-tools.exec-secrets.js";
+import {
   attachExecApprovalReview,
   buildExecForegroundResult,
   buildExecRunningResult,
@@ -128,19 +133,17 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     defaults?.preparedStoreEnvironment === undefined
       ? undefined
       : Promise.resolve(defaults.preparedStoreEnvironment);
-  const resolveStoreEnv = () => {
-    if (storeEnvPromise === undefined) {
-      const context = captureOpenClawStateReadWorkerContext();
-      storeEnvPromise = import("../secrets/store/secret-store.js").then((store) =>
-        store.readSecretStoreExecEnvironment({
-          includeSecretSentinels: secretEgressEnabled,
-          excludeNames: preparedRunEnvironment.excludedStoreNames,
-          context,
-        }),
-      );
-    }
-    return storeEnvPromise;
+  const readStoreEnv = () => {
+    const context = captureOpenClawStateReadWorkerContext();
+    return import("../secrets/store/secret-store.js").then((store) =>
+      store.readSecretStoreExecEnvironment({
+        includeSecretSentinels: secretEgressEnabled,
+        excludeNames: preparedRunEnvironment.excludedStoreNames,
+        context,
+      }),
+    );
   };
+  const resolveStoreEnv = () => (storeEnvPromise ??= readStoreEnv());
   const defaultBackgroundMs = clampWithDefault(
     defaults?.backgroundMs ?? readEnvInt("OPENCLAW_BASH_YIELD_MS", "PI_BASH_YIELD_MS"),
     10_000,
@@ -448,7 +451,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const storeEnv = await resolveStoreEnv();
         const subagentExecution = await resolveSubagentExecution();
         signal?.throwIfAborted();
-        const storeBindings = storeEnv.secretEgressBindings ?? [];
+        const requestedSecrets = parseExecSecretsParam(params.secrets);
+        if (requestedSecrets.length > 0 && host !== "gateway") {
+          throw new ToolInputError(
+            `exec secrets works only on the Gateway host, not host=${host}.`,
+          );
+        }
         const skipsSecretEgress =
           secretEgressEnabled && host === "gateway" && params.secretProxy === false;
         if (skipsSecretEgress) {
@@ -461,10 +469,30 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             "Secret proxy off for this command: it skips OpenClaw's secret egress proxy and gets no protected stored secrets.",
           );
         }
-        const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
+        const selected = selectExecStoreEntries({
+          storeEnv,
+          requested: requestedSecrets,
+          requestedSource:
+            hasStoredSecretEntries(storeEnv, requestedSecrets) || defaults?.preparedStoreEnvironment
+              ? storeEnv
+              : await readStoreEnv(),
+          proxyDeclined: skipsSecretEgress,
+        });
+        if (requestedSecrets.length > 0) {
+          logInfo(
+            `exec: stored secrets requested: ${requestedSecrets.join(", ")} (session ${defaults?.sessionKey ?? "none"})`,
+          );
+        }
+        const useSecretEgress =
+          secretEgressEnabled &&
+          host === "gateway" &&
+          !skipsSecretEgress &&
+          (selected.secretEgressBindings.length > 0 ||
+            !selected.withholdsProtected ||
+            secretEgressProxyRestrictsTraffic());
         const durable =
           startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
-        const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
+        const secretEgressBindings = useSecretEgress ? selected.secretEgressBindings : undefined;
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
@@ -483,8 +511,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           subagentExecution,
           defaultPathPrepend,
           pluginEnv: resolvedExecEnvState?.pluginEnv,
-          storeEnv: host === "gateway" ? storeEnv.env : undefined,
-          storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
+          storeEnv: host === "gateway" ? selected.env : undefined,
+          storeSecretEnv: useSecretEgress ? selected.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
           skillEnv: defaults?.skillEnv,

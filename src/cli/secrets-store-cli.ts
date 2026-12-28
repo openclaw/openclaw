@@ -8,7 +8,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { Utf8InputError } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
 import { isSensitiveEnvName } from "../secrets/secret-env-name.js";
-import type { SecretStoreValidationError } from "../secrets/store/secret-store.js";
+import type {
+  SecretStoreInjection,
+  SecretStoreValidationError,
+} from "../secrets/store/secret-store.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { runSecretsCommand } from "./secrets-cli-output.js";
@@ -22,9 +25,10 @@ type SetOptions = {
   dryRun?: boolean;
   allowHost?: string[];
   clearAllowedHosts?: boolean;
+  inject?: string;
 };
 type RemoveOptions = { scope?: string; dryRun?: boolean; yes?: boolean };
-type ImportOptions = RemoveOptions & { from?: string; kind?: string };
+type ImportOptions = RemoveOptions & { from?: string; kind?: string; inject?: string };
 type StoreKind = "secret" | "env";
 
 class SecretStoreCliFailure extends Error {
@@ -57,6 +61,16 @@ function storeKind(kind: string | undefined, name: string): StoreKind {
   throw new SecretStoreCliFailure(2, `Invalid kind "${kind}"; use "secret" or "env".`);
 }
 
+function storeInjection(inject: string | undefined): SecretStoreInjection | undefined {
+  if (inject === undefined || inject === "always" || inject === "on-request") {
+    return inject;
+  }
+  throw new SecretStoreCliFailure(
+    2,
+    `Invalid injection "${inject}"; use "always" or "on-request".`,
+  );
+}
+
 function assertStoreName(name: string): void {
   if (!ENV_SECRET_REF_ID_RE.test(name)) {
     throw new SecretStoreCliFailure(2, `Name must match ${String(ENV_SECRET_REF_ID_RE)}.`);
@@ -84,7 +98,8 @@ function mapStoreError(error: unknown): SecretStoreCliFailure {
       validation.code === "SECRET_STORE_VALUE_IN_ARGV" ||
       validation.code === "SECRET_STORE_VALUE_EMPTY" ||
       validation.code === "SECRET_STORE_VALUE_REDACTED" ||
-      validation.code === "SECRET_STORE_INVALID_ALLOWED_HOST")
+      validation.code === "SECRET_STORE_INVALID_ALLOWED_HOST" ||
+      validation.code === "SECRET_STORE_INVALID_INJECTION")
   ) {
     return new SecretStoreCliFailure(2, validation.message ?? "Invalid secret store input.");
   }
@@ -193,7 +208,10 @@ export function registerSecretStoreCli(secrets: Command): void {
               entry.kind === "secret"
                 ? `; allowed hosts: ${(entry.allowedHosts ?? []).join(", ") || "none"}`
                 : "";
-            defaultRuntime.log(terminalText`${entry.name} [${entry.kind}]${value}${hosts}`);
+            const injection = entry.injection === "on-request" ? "; on request" : "";
+            defaultRuntime.log(
+              terminalText`${entry.name} [${entry.kind}]${value}${hosts}${injection}`,
+            );
           }
         },
       ),
@@ -212,12 +230,17 @@ export function registerSecretStoreCli(secrets: Command): void {
       [],
     )
     .option("--clear-allowed-hosts", "Remove all allowed hosts", false)
+    .option(
+      "--inject <always|on-request>",
+      "Give the entry to every Gateway command, or only to commands that name it",
+    )
     .option("--scope <team>", "Store scope", "team")
     .option("--dry-run", "Validate without writing", false)
     .action((name: string, options: SetOptions) =>
       runStoreAction(async () => {
         assertStoreName(name);
         const scope = teamScope(options.scope);
+        const injection = storeInjection(options.inject);
         const storeModule = await import("../secrets/store/secret-store.js");
         const requestedHosts = options.allowHost ?? [];
         const existingEntry = (await storeModule.listSecretStoreEntries({ scope })).find(
@@ -251,35 +274,65 @@ export function registerSecretStoreCli(secrets: Command): void {
           );
         }
         const policyOnly =
-          allowedHosts !== undefined &&
+          (allowedHosts !== undefined || injection !== undefined) &&
           options.value === undefined &&
           options.valueFile === undefined &&
-          existingEntry?.kind === "secret";
+          existingEntry !== undefined &&
+          existingEntry.kind === kind;
         if (policyOnly) {
           if (options.dryRun) {
-            defaultRuntime.log(terminalText`Would update allowed hosts for ${name}.`);
+            if (allowedHosts !== undefined) {
+              defaultRuntime.log(terminalText`Would update allowed hosts for ${name}.`);
+            }
+            if (injection !== undefined) {
+              defaultRuntime.log(terminalText`Would update injection for ${name}.`);
+            }
             return;
           }
-          await mutateStore(
-            "secrets.store.allowedHosts",
-            { name, allowedHosts },
-            name,
-            async ({ env, assertCurrent }) => {
-              await storeModule.updateSecretStoreAllowedHosts({
-                scope,
-                name,
-                allowedHosts,
-                updatedBy: "cli",
-                database: { env },
-                assertCurrent,
-              });
-            },
-          );
-          defaultRuntime.log(
-            allowedHosts.length > 0
-              ? terminalText`Allowed ${name} for ${allowedHosts.join(", ")}.`
-              : terminalText`Cleared allowed hosts for ${name}.`,
-          );
+          if (allowedHosts !== undefined) {
+            await mutateStore(
+              "secrets.store.allowedHosts",
+              { name, allowedHosts },
+              name,
+              async ({ env, assertCurrent }) => {
+                await storeModule.updateSecretStoreAllowedHosts({
+                  scope,
+                  name,
+                  allowedHosts,
+                  updatedBy: "cli",
+                  database: { env },
+                  assertCurrent,
+                });
+              },
+            );
+            defaultRuntime.log(
+              allowedHosts.length > 0
+                ? terminalText`Allowed ${name} for ${allowedHosts.join(", ")}.`
+                : terminalText`Cleared allowed hosts for ${name}.`,
+            );
+          }
+          if (injection !== undefined) {
+            await mutateStore(
+              "secrets.store.injection",
+              { name, injection },
+              name,
+              async ({ env, assertCurrent }) => {
+                await storeModule.updateSecretStoreInjection({
+                  scope,
+                  name,
+                  injection,
+                  updatedBy: "cli",
+                  database: { env },
+                  assertCurrent,
+                });
+              },
+            );
+            defaultRuntime.log(
+              injection === "always"
+                ? terminalText`Every Gateway command now gets ${name}.`
+                : terminalText`Commands now get ${name} only when they name it.`,
+            );
+          }
           return;
         }
         const value =
@@ -309,6 +362,7 @@ export function registerSecretStoreCli(secrets: Command): void {
           value,
           kind,
           ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+          ...(injection !== undefined ? { injection } : {}),
           inheritExistingKind: options.kind === undefined,
           ...(options.value !== undefined ? { valueSource: "argv" as const } : {}),
         };
@@ -327,6 +381,11 @@ export function registerSecretStoreCli(secrets: Command): void {
           }),
         );
         defaultRuntime.log(terminalText`Stored ${name} (${result.kind ?? kind}).`);
+        if (existingEntry === undefined && injection === undefined) {
+          defaultRuntime.log(
+            terminalText`Commands get ${name} when they name it. To give it to every command: openclaw secrets store set ${name} --inject always`,
+          );
+        }
       }),
     );
 
@@ -420,12 +479,14 @@ export function registerSecretStoreCli(secrets: Command): void {
     .description("Import dotenv-formatted entries from a file or stdin")
     .option("--from <file>", "Dotenv file; use - or omit for stdin")
     .option("--kind <secret|env>", "Override the detected kind for all entries")
+    .option("--inject <always|on-request>", "Set how every imported entry is injected")
     .option("--scope <team>", "Store scope", "team")
     .option("--dry-run", "Validate without writing", false)
     .option("--yes", "Skip confirmation", false)
     .action((options: ImportOptions) =>
       runStoreAction(async () => {
         const scope = teamScope(options.scope);
+        const injection = storeInjection(options.inject);
         if (!options.from && process.stdin.isTTY) {
           throw new SecretStoreCliFailure(2, "Import requires --from <file> or piped stdin.");
         }
@@ -474,14 +535,19 @@ export function registerSecretStoreCli(secrets: Command): void {
           return;
         }
         await confirmMutation(`Import ${writable.length} team store entries?`, options.yes);
-        const input = { entries: writable, inheritExistingKind: options.kind === undefined };
+        const input = {
+          entries: writable,
+          inheritExistingKind: options.kind === undefined,
+          ...(injection !== undefined ? { injection } : {}),
+        };
         await mutateStore(
           "secrets.store.import",
           input,
           "team secret store import",
           async ({ env, assertCurrent }) => {
             await storeModule.writeSecretStoreEntries({
-              ...input,
+              entries: injection ? writable.map((entry) => ({ ...entry, injection })) : writable,
+              inheritExistingKind: input.inheritExistingKind,
               scope,
               updatedBy: "cli",
               database: { env },

@@ -30,6 +30,8 @@ const SecretStoreEntryMetadataProperties = {
   updatedBy: Type.Optional(Type.String()),
 } as const;
 
+const SecretStoreInjectionSchema = Type.Union([Type.Literal("always"), Type.Literal("on-request")]);
+
 const SecretStoreAllowedHostsSchema = Type.Array(Type.String({ minLength: 1, maxLength: 253 }), {
   maxItems: 128,
   uniqueItems: true,
@@ -39,12 +41,14 @@ export const SecretStoreSecretEntrySchema = closedObject({
   ...SecretStoreEntryMetadataProperties,
   kind: Type.Literal("secret"),
   allowedHosts: Type.Optional(withSince("2026.8", SecretStoreAllowedHostsSchema)),
+  injection: Type.Optional(withSince("2026.12", SecretStoreInjectionSchema)),
 });
 
 export const SecretStoreEnvEntrySchema = closedObject({
   ...SecretStoreEntryMetadataProperties,
   kind: Type.Literal("env"),
   value: Type.String({ maxLength: 64 * 1024 }),
+  injection: Type.Optional(withSince("2026.12", SecretStoreInjectionSchema)),
 });
 
 export const SecretStoreEntrySchema = Type.Union([
@@ -67,6 +71,7 @@ export const SecretsStoreSetParamsSchema = closedObject({
   value: Type.String({ maxLength: 64 * 1024 }),
   kind: Type.Union([Type.Literal("secret"), Type.Literal("env")]),
   allowedHosts: Type.Optional(withSince("2026.8", SecretStoreAllowedHostsSchema)),
+  injection: Type.Optional(withSince("2026.12", SecretStoreInjectionSchema)),
 });
 
 export const SecretsStoreDeleteParamsSchema = closedObject({
@@ -77,6 +82,7 @@ export const SecretsStoreDeleteParamsSchema = closedObject({
 export const SecretsStoreImportParamsSchema = closedObject({
   expectedOwnerId: NonEmptyString,
   inheritExistingKind: Type.Boolean(),
+  injection: Type.Optional(withSince("2026.12", SecretStoreInjectionSchema)),
   entries: Type.Array(
     closedObject({
       name: SecretStoreNameSchema,
@@ -103,6 +109,12 @@ export const SecretsStoreAllowedHostsParamsSchema = closedObject({
   ),
 });
 
+export const SecretsStoreInjectionParamsSchema = closedObject({
+  expectedOwnerId: NonEmptyString,
+  name: SecretStoreNameSchema,
+  injection: SecretStoreInjectionSchema,
+});
+
 export const SecretsStoreMutationResultSchema = closedObject({
   ok: Type.Literal(true),
   reloaded: Type.Boolean(),
@@ -116,6 +128,7 @@ export type SecretStoreEntry = Static<typeof SecretStoreEntrySchema>;
 export type SecretsStoreListResult = Static<typeof SecretsStoreListResultSchema>;
 export type SecretsStoreAllowedHostsParams = Static<typeof SecretsStoreAllowedHostsParamsSchema>;
 export type SecretsStoreSetParams = Static<typeof SecretsStoreSetParamsSchema>;
+export type SecretsStoreInjectionParams = Static<typeof SecretsStoreInjectionParamsSchema>;
 export type SecretsStoreDeleteParams = Static<typeof SecretsStoreDeleteParamsSchema>;
 export type SecretsStoreMutationResult = Static<typeof SecretsStoreMutationResultSchema>;
 
