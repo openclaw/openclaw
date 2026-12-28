@@ -31,10 +31,11 @@ gh() {
 }
 `;
 
-const bash =
+// Git for Windows puts its own Bash on a shell alias's PATH, including for per-user installs.
+const [command, ...args]: [string, ...string[]] =
   process.platform === "win32"
-    ? (await import("../../src/agents/shell-utils.js")).getBashShellConfig().shell
-    : "bash";
+    ? ["git", "-c", "alias.waiter-test=!exec bash -s", "waiter-test"]
+    : ["bash", "-s"];
 
 it.each([
   ["error error error error error", 2, "API-ERROR tip"],
@@ -43,7 +44,7 @@ it.each([
   ["error error error old error error error error pass", 0, "PASS tip"],
 ] as const)("runs the documented CI waiter for %s", (polls, status, message) => {
   const steps = polls.split(" ");
-  const result = spawnSync(bash, ["-s"], {
+  const result = spawnSync(command, args, {
     input: `set -- ${polls}\n${fixture}${waiter}`,
     encoding: "utf8",
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
