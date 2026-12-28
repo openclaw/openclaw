@@ -7,6 +7,7 @@ type OptionalFields =
   | "groupWriteDisabledReason"
   | "groupCreateDisabledReason"
   | "archiveDisabledReason"
+  | "restoreDisabledReason"
   | "deleteArchivedDisabledReason"
   | "deleteSelectedDisabledReason";
 

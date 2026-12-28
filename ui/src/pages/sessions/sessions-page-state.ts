@@ -14,6 +14,8 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { sessionAccessRowForBatch } from "../../lib/session-method-access.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
 import {
@@ -120,6 +122,7 @@ export function createSessionsPage(
   let deepLinkSessionKey: string | null = null;
 
   let pageEpoch = 0;
+  let selectionEpoch = 0;
   let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
@@ -173,7 +176,7 @@ export function createSessionsPage(
     retirePageOperations();
     transcriptSearch.reset();
     if (!deepLinkSessionKey) {
-      state.selectedSessions = new Map();
+      resetSelection();
       clearSearchTimer();
       bindSessionList();
     }
@@ -195,7 +198,7 @@ export function createSessionsPage(
         state.result = null;
         state.deviceOptions = [];
         state.error = null;
-        state.selectedSessions = new Map();
+        resetSelection();
         if (presentationChanged) {
           transcriptSearch.reset("");
           deepLinkSessionKey = null;
@@ -208,6 +211,11 @@ export function createSessionsPage(
       },
     },
   );
+
+  function resetSelection() {
+    selectionEpoch += 1;
+    state.selectedSessions = new Map();
+  }
 
   function synchronize() {
     bindSessionList();
@@ -244,39 +252,79 @@ export function createSessionsPage(
     agentId: sessionAgentId,
   });
 
-  let restoringSelected = false;
+  let restoringSelection: number | undefined;
 
-  async function restoreSelected(): Promise<SessionsPageMutationResult | void> {
-    if (restoringSelected) {
-      return;
-    }
+  function selectedRestoreRows() {
     const rows = (state.result?.sessions ?? []).filter(
       (row) =>
         state.selectedSessions.has(row.key) &&
         state.selectedSessions.get(row.key)?.sessionId === row.sessionId &&
         row.archived === true,
     );
-    const saved = rows.filter((row) => row.sessionId?.trim());
-    const unsavedCount = rows.length - saved.length;
+    return {
+      saved: rows.filter((row) => row.sessionId?.trim()),
+      unsaved: rows.filter((row) => !row.sessionId?.trim()),
+    };
+  }
+
+  function restoreDisabledReason(): string | undefined {
+    if (state.statusFilter !== "archived" || state.selectedSessions.size === 0) {
+      return undefined;
+    }
+    const { saved, unsaved } = selectedRestoreRows();
+    const session = sessionAccessRowForBatch(saved.length > 0 ? saved : unsaved);
+    if (!session) {
+      return undefined;
+    }
+    const snapshot = application.gateway.snapshot;
+    const patch = { archived: false };
+    const deferred =
+      snapshot.phase !== "connected" ||
+      snapshot.deferredIntentCount ||
+      snapshot.deferredIntentDraining;
+    return mutationDisabledReason({
+      ...(deferred
+        ? { method: "sessions.patch", params: patch, allowDeferred: true }
+        : { method: "sessions.patchMany", params: { patch } }),
+      sessionScope: true,
+      session,
+    });
+  }
+
+  async function restoreSelected(): Promise<SessionsPageMutationResult | void> {
+    const selection = selectionEpoch;
+    if (restoringSelection === selection) {
+      return;
+    }
+    const { saved, unsaved } = selectedRestoreRows();
     const scope = captureRequestScope({ allowDeferred: true });
-    restoringSelected = true;
+    restoringSelection = selection;
     try {
       const restored = await archiveActions.restoreMany(saved);
-      if (unsavedCount > 0 && scope && isRequestScopeCurrent(scope)) {
-        const message = t("sessionsView.lifecycleIdentityRequired");
+      if (!scope || !isRequestScopeCurrent(scope)) {
+        return "stale";
+      }
+      if (unsaved.length > 0) {
+        const names = unsaved.map((row) => resolveSessionDisplayName(row.key, row)).join(", ");
+        const skipped = `${names}: ${t("sessionsView.lifecycleIdentityRequired")}`;
         state.error =
           saved.length > 0 && state.error != null
-            ? `${formatUiError(state.error)}; ${message}`
-            : message;
+            ? `${formatUiError(state.error)}; ${skipped}`
+            : skipped;
+      }
+      if (selectionEpoch !== selection) {
+        return "stale";
       }
       let selected = state.selectedSessions;
       for (const row of restored) {
         selected = settleSelectedSession(selected, row.key, row.sessionId ?? "");
       }
       state.selectedSessions = selected;
-      return selected.size === 0 && unsavedCount === 0 ? "completed" : undefined;
+      return selected.size === 0 && unsaved.length === 0 ? "completed" : undefined;
     } finally {
-      restoringSelected = false;
+      if (restoringSelection === selection) {
+        restoringSelection = undefined;
+      }
     }
   }
 
@@ -361,7 +409,7 @@ export function createSessionsPage(
     }
     if (data.linkedSessionKey) {
       state.searchQuery = "";
-      state.selectedSessions = new Map();
+      resetSelection();
     }
     deepLinkSessionKey = data.linkedSessionKey;
   }
@@ -395,7 +443,7 @@ export function createSessionsPage(
       }
       state.result = null;
       state.error = null;
-      state.selectedSessions = new Map();
+      resetSelection();
       state.visibleRows = SESSION_LIST_STEP;
       listBinding = { sessions, query, key, transcriptKey };
       appliedListResult = undefined;
@@ -546,7 +594,7 @@ export function createSessionsPage(
     state.deviceFilter = next.deviceFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
-    state.selectedSessions = new Map();
+    resetSelection();
     deepLinkSessionKey = null;
     if (deviceChanged) {
       navigateFilters();
@@ -560,7 +608,7 @@ export function createSessionsPage(
     }
     state.statusFilter = statusFilter;
     clearSearchTimer();
-    state.selectedSessions = new Map();
+    resetSelection();
     deepLinkSessionKey = null;
     state.loading = true;
     state.error = null;
@@ -616,6 +664,7 @@ export function createSessionsPage(
         params: { key: "", archived: true },
         sessionScope: true,
       }),
+      restoreDisabledReason: restoreDisabledReason(),
       deleteArchivedDisabledReason: mutationDisabledReason({
         method: "sessions.delete",
         params: { key: "", archivedOnly: true, deleteTranscript: true },
@@ -638,7 +687,7 @@ export function createSessionsPage(
       onSearchChange: (query: string) => {
         deepLinkSessionKey = null;
         state.searchQuery = query;
-        state.selectedSessions = new Map();
+        resetSelection();
         clearSearchTimer();
         if (captureRequestScope()) {
           searchTimer = setTimeout(() => {
@@ -682,9 +731,7 @@ export function createSessionsPage(
       onToggleSelect: (key: string) => updateSelection([key], "toggle"),
       onSelectPage: (keys: string[]) => updateSelection(keys, "select"),
       onDeselectPage: (keys: string[]) => updateSelection(keys, "deselect"),
-      onDeselectAll: () => {
-        state.selectedSessions = new Map();
-      },
+      onDeselectAll: resetSelection,
       onDeleteSelected: () => actions.deleteSelected(),
       onArchive: (row: GatewaySessionRow) => actions.archive(row),
       onArchiveSelected: async () => {

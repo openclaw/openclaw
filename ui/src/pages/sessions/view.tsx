@@ -331,6 +331,8 @@ function SelectionControls(
 ) {
   const restore = () => props.statusFilter === "archived";
   const lifecycleLabel = () => (restore() ? t("common.restore") : t("sessionsView.archive"));
+  const lifecycleDisabledReason = () =>
+    restore() ? props.restoreDisabledReason : props.archiveDisabledReason;
   const count = () => props.selectedKeys.size;
   const allSelected = () =>
     props.rootKeys.length > 0 && props.rootKeys.every((key) => props.selectedKeys.has(key));
@@ -354,8 +356,8 @@ function SelectionControls(
         type="button"
         class="btn btn--ghost sessions-selection__archive"
         aria-label={lifecycleLabel()}
-        disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
-        title={props.archiveDisabledReason ?? undefined}
+        disabled={count() === 0 || props.loading || Boolean(lifecycleDisabledReason())}
+        title={lifecycleDisabledReason() ?? undefined}
         onClick={() => {
           const outcome = restore() ? props.onRestoreSelected() : props.onArchiveSelected();
           void outcome.then((result) => {

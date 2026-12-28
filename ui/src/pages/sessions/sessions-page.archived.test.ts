@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
+import { createGatewayDeferredIntents } from "../../app/gateway-store.deferred-intents.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { undoHeldArchive } from "../../components/session-archive-hold.ts";
 /* @vitest-environment jsdom */
@@ -10,7 +11,10 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import "../../lib/toast-host.tsx";
 import { closeArchiveUndoToast } from "../../test-helpers/archive-undo-window.ts";
-import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import { selectMenuValue } from "../../test-helpers/session-menu.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -68,16 +72,20 @@ function selectionToolbarButton(page: HTMLElement, name: string) {
 async function mountArchivedSelection(
   patchMany: () => Promise<{ outcomes: unknown[] }>,
   rows: () => GatewaySessionRow[],
+  scopes?: readonly string[],
 ) {
   const request = mockSessionRequests({
     "sessions.list": () => sessionsResult(rows()),
     "sessions.subscribe": () => ({ subscribed: true }),
+    "sessions.patch": () => ({ ok: true, key: "", path: "", entry: {} }),
     "sessions.patchMany": patchMany,
   });
-  const { sessions, context } = createLiveSessionContext({
-    request,
-  } as unknown as GatewayBrowserClient);
+  const client = { request } as unknown as GatewayBrowserClient;
+  const { connection, sessions, context } = createLiveSessionContext(client);
   onTestFinished(() => sessions.dispose());
+  if (scopes) {
+    connection.emit({ hello: sessionMutationGatewayHello(scopes) });
+  }
   const page = await createRenderedPage(context, sessionsResult(rows()), "archived");
   page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
   await page.updateComplete;
@@ -85,7 +93,7 @@ async function mountArchivedSelection(
     request.mock.calls.filter(
       ([method]) => method === "sessions.patch" || method === "sessions.patchMany",
     );
-  return { page, writes };
+  return { page, writes, client, connection, context };
 }
 
 describe("sessions page bulk lifecycle actions", () => {
@@ -93,6 +101,10 @@ describe("sessions page bulk lifecycle actions", () => {
   const second = { ...archived("agent:main:plan"), sessionId: "plan-id", label: "Plan" };
   const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
   const legacy = archived("agent:main:legacy");
+  const drain = () =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
 
   it.each([
     { outcome: "accepted", selectAnother: false },
@@ -269,6 +281,315 @@ describe("sessions page bulk lifecycle actions", () => {
       sibling.key,
     ]);
     expect(writes()).toHaveLength(1);
+  });
+
+  describe("access", () => {
+    const sessionsWrite = ["operator.sessions.read", "operator.sessions.write"];
+    const owned = (row: GatewaySessionRow) => ({ ...row, sharingRole: "owner" as const });
+    const draft = { ...archived("agent:main:draft"), label: "Draft" };
+
+    it("lets a non-admin owner restore their selected sessions", async () => {
+      let rows: GatewaySessionRow[] = [owned(first), owned(second), sibling];
+      const { page, writes } = await mountArchivedSelection(
+        async () => {
+          rows = [sibling];
+          return {
+            outcomes: [
+              { key: first.key, ok: true },
+              { key: second.key, ok: true },
+            ],
+          };
+        },
+        () => rows,
+        sessionsWrite,
+      );
+      selectRows(page, first, second);
+      await page.updateComplete;
+
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      expect(writes()[0]).toMatchObject([
+        "sessions.patchMany",
+        { targets: [{ key: first.key }, { key: second.key }], patch: { archived: false } },
+      ]);
+      await waitForFast(() =>
+        expect(page.result?.sessions.map(({ key }) => key)).toEqual([sibling.key]),
+      );
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("tells a non-admin owner when their only selected session has no session ID", async () => {
+      const { page, writes } = await mountArchivedSelection(
+        async () => ({ outcomes: [] }),
+        () => [owned(draft)],
+        sessionsWrite,
+      );
+      selectRows(page, draft);
+      await page.updateComplete;
+
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "This action needs a saved session.",
+        ),
+      );
+      expect(writes()).toHaveLength(0);
+    });
+
+    it.each([
+      {
+        name: "a session owned by someone else",
+        scopes: sessionsWrite,
+        rows: [owned(first), { ...second, sharingRole: "viewer" as const }],
+        reason: "Only the session creator or an admin can make this change.",
+      },
+      {
+        name: "read-only access and no session ID",
+        scopes: ["operator.sessions.read"],
+        rows: [owned(draft)],
+        reason: "You don\u2019t have permission to do this.",
+      },
+    ])("disables Restore with the reason for $name", async ({ scopes, rows, reason }) => {
+      const { page } = await mountArchivedSelection(
+        async () => ({ outcomes: [] }),
+        () => rows,
+        scopes,
+      );
+      selectRows(page, ...rows);
+      await page.updateComplete;
+
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(true);
+      expect(selectionToolbarButton(page, "Restore").title).toBe(reason);
+    });
+
+    it("queues Restore while the Gateway is reconnecting", async () => {
+      const { page, writes, client, connection, context } = await mountArchivedSelection(
+        async () => ({ outcomes: [] }),
+        () => [owned(first), sibling],
+        sessionsWrite,
+      );
+      Object.assign(client, { recoveryScope: "bulk-restore", recoveryScopeReady: true });
+      const deferred = createGatewayDeferredIntents({
+        snapshot: () => context.gateway.snapshot,
+        connectionRevision: () => 0,
+        isStopped: () => false,
+        publish: (patch) => connection.emit(patch),
+      });
+      Object.assign(context.gateway, { defer: deferred.defer });
+      onTestFinished(() => deferred.discard());
+      connection.emit({ phase: "reconnecting" });
+      selectRows(page, first);
+      await page.updateComplete;
+
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(context.gateway.snapshot.deferredIntentCount).toBe(1));
+      expect(writes()).toHaveLength(0);
+      await waitForFast(() =>
+        expect(page.result?.sessions.map(({ key }) => key)).toEqual([sibling.key]),
+      );
+      await waitForFast(() =>
+        expect(page.querySelector(".sessions-controls--selecting")).toBeNull(),
+      );
+      expect(page.selectedSessions.size).toBe(0);
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+      connection.emit({ phase: "connected" });
+      await deferred.flush();
+      expect(writes()).toMatchObject([
+        ["sessions.patch", { key: first.key, expectedSessionId: first.sessionId, archived: false }],
+      ]);
+    });
+  });
+
+  describe("after the user leaves the selection that started Restore", () => {
+    async function startRestore(
+      outcome: "accepted" | "refused",
+      skipped: GatewaySessionRow[] = [],
+    ) {
+      let rows: GatewaySessionRow[] = [first, sibling, ...skipped];
+      const response = createDeferred();
+      const later = createDeferred();
+      onTestFinished(() => {
+        response.resolve();
+        later.resolve();
+      });
+      const responses = [response, later];
+      const { page, writes } = await mountArchivedSelection(
+        async () => {
+          await responses.shift()?.promise;
+          if (outcome === "refused") {
+            return {
+              outcomes: [
+                {
+                  key: first.key,
+                  ok: false,
+                  error: { code: "INVALID_REQUEST", message: "Restore not permitted" },
+                },
+              ],
+            };
+          }
+          rows = [{ ...first, archived: false }, sibling];
+          return { outcomes: [{ key: first.key, ok: true }] };
+        },
+        () => rows,
+      );
+      selectRows(page, first, ...skipped);
+      await page.updateComplete;
+      const exit = () => page.querySelector<HTMLButtonElement>(".sessions-selection__exit")!;
+      const select = () => page.querySelector<HTMLButtonElement>(".sessions-select")!;
+      selectionToolbarButton(page, "Restore").click();
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      exit().click();
+      await page.updateComplete;
+      return {
+        page,
+        writes,
+        showAll: async () => {
+          [...page.querySelectorAll<HTMLButtonElement>(".sessions-state__option")]
+            .find((button) => button.textContent === "All")!
+            .click();
+          await waitForFast(() => expect(page.result?.sessions).toHaveLength(rows.length));
+        },
+        enterSelectMode: async () => {
+          select().click();
+          await page.updateComplete;
+        },
+        settle: async () => {
+          const lists = vi.spyOn(page.context.sessions, "reconcileMutation");
+          response.resolve();
+          await waitForFast(() => expect(lists).toHaveBeenCalled());
+          await Promise.all(lists.mock.results.map(({ value }) => value));
+          await drain();
+          await page.updateComplete;
+        },
+      };
+    }
+    const selectedCount = (page: HTMLElement) =>
+      page.querySelector(".sessions-selection__count")?.textContent;
+
+    it("keeps the same session selected in All", async () => {
+      const { page, showAll, enterSelectMode, settle } = await startRestore("accepted");
+      await showAll();
+      await enterSelectMode();
+      selectRows(page, first);
+      await page.updateComplete;
+
+      await settle();
+
+      expect(page.result?.sessions.find(({ key }) => key === first.key)?.archived).toBe(false);
+      expect([...page.selectedSessions.keys()]).toEqual([first.key]);
+      expect(selectedCount(page)).toBe("1 selected");
+    });
+
+    it.each(["accepted", "refused"] as const)(
+      "keeps a newly opened empty toolbar open (%s)",
+      async (outcome) => {
+        const { page, enterSelectMode, settle } = await startRestore(outcome);
+        await enterSelectMode();
+
+        await settle();
+
+        expect(selectedCount(page)).toBe("0 selected");
+      },
+    );
+
+    it("restores a new selection once while the first Restore is pending", async () => {
+      const { page, writes, enterSelectMode, settle } = await startRestore("accepted");
+      await enterSelectMode();
+      selectRows(page, sibling);
+      await page.updateComplete;
+
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(writes()).toHaveLength(2));
+      expect(writes()[1]?.[1]).toMatchObject({ targets: [{ key: sibling.key }] });
+
+      await settle();
+      expect(selectionToolbarButton(page, "Restore").disabled).toBe(false);
+      selectionToolbarButton(page, "Restore").click();
+      await drain();
+
+      expect(selectedCount(page)).toBe("1 selected");
+      expect(writes()).toHaveLength(2);
+    });
+
+    it.each(["archived", "all"] as const)(
+      "still shows the refused and skipped sessions (now in %s)",
+      async (view) => {
+        const draft = { ...archived("agent:main:draft"), label: "Draft" };
+        const { page, showAll, settle } = await startRestore("refused", [draft]);
+        if (view === "all") {
+          await showAll();
+        }
+
+        await settle();
+
+        const alert = page.querySelector('[role="alert"]')?.textContent;
+        expect(alert).toContain("Notes: Restore not permitted");
+        expect(alert).toContain("This action needs a saved session.");
+      },
+    );
+  });
+
+  it("drops the skipped-session notice when the Gateway reconnects during Restore", async () => {
+    const draft = { ...archived("agent:main:draft"), label: "Draft" };
+    const response = createDeferred();
+    onTestFinished(() => response.resolve());
+    const { page, writes, connection } = await mountArchivedSelection(
+      async () => {
+        await response.promise;
+        return { outcomes: [{ key: first.key, ok: true }] };
+      },
+      () => [first, draft],
+    );
+    selectRows(page, first, draft);
+    await page.updateComplete;
+    selectionToolbarButton(page, "Restore").click();
+    await waitForFast(() => expect(writes()).toHaveLength(1));
+
+    connection.emit({ phase: "reconnecting" });
+    connection.emit({ phase: "connected" });
+    response.resolve();
+
+    await drain();
+    await page.updateComplete;
+    expect(page.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("names each session Restore skipped next to the refused one", async () => {
+    const draft = { ...archived("agent:main:draft"), label: "Draft" };
+    const outline = { ...archived("agent:main:outline"), sessionId: " ", label: "Outline" };
+    let rows: GatewaySessionRow[] = [first, second, draft, outline];
+    const { page } = await mountArchivedSelection(
+      async () => {
+        rows = [second, draft, outline];
+        return {
+          outcomes: [
+            { key: first.key, ok: true },
+            {
+              key: second.key,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message: "Restore not permitted" },
+            },
+          ],
+        };
+      },
+      () => rows,
+    );
+    selectRows(page, first, second, draft, outline);
+    await page.updateComplete;
+
+    selectionToolbarButton(page, "Restore").click();
+
+    await waitForFast(() =>
+      expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+        "Plan: Restore not permitted; Draft, Outline: This action needs a saved session.",
+      ),
+    );
   });
 
   it("sends one Restore for a double click while the first is pending", async () => {
