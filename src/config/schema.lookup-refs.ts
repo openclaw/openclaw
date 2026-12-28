@@ -53,9 +53,8 @@ function readMountedRefs(root: JsonSchemaObject): WeakMap<object, ResolvedLookup
 
 function readBareRef(
   schema: JsonSchemaObject,
-  root: JsonSchemaObject,
 ): { ref: string; annotations: JsonSchemaObject } | null {
-  if (typeof schema.$ref !== "string" || !readMountedRefs(root).has(schema)) {
+  if (typeof schema.$ref !== "string") {
     return null;
   }
   const annotations = schemaAnnotationsOnly(schema);
@@ -83,16 +82,14 @@ function resolveRefTarget(root: JsonSchemaObject, ref: string): JsonSchemaObject
 }
 
 function resolveLookupRef(schema: JsonSchemaObject, root: JsonSchemaObject): ResolvedLookupRef {
+  const mounted = readMountedRefs(root);
   const seen = new Set<string>();
   let current = schema;
   const annotations: JsonSchemaObject[] = [];
-  for (;;) {
-    const bare = readBareRef(current, root);
-    const target = bare && !seen.has(bare.ref) ? resolveRefTarget(root, bare.ref) : null;
-    if (!bare || !target) {
-      break;
-    }
-    if (seen.size === MAX_REF_CHAIN) {
+  for (let bare = readBareRef(current); bare; bare = readBareRef(current)) {
+    const canFollow = mounted.has(current) && !seen.has(bare.ref) && seen.size < MAX_REF_CHAIN;
+    const target = canFollow ? resolveRefTarget(root, bare.ref) : null;
+    if (!target) {
       return { schema, source: schema, annotations: {} };
     }
     seen.add(bare.ref);

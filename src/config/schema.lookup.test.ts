@@ -446,6 +446,35 @@ describe("config schema lookup through plugin references", () => {
   );
 
   it.each(["allOf", "anyOf", "oneOf"])(
+    "keeps the first matching %s branch when an alias never reaches a schema",
+    (keyword) => {
+      const deadEnds = {
+        cycle: { $ref: "#/$defs/cycle" },
+        missing: { $ref: "#/$defs/nowhere" },
+        remote: { $ref: "https://example.test/schema", description: "Remote" },
+        encoded: { $ref: "#%2F$defs%2Fcycle" },
+      };
+      const branches = [
+        { type: "object", additionalProperties: text },
+        { type: "object", properties: { port: { type: "integer" } } },
+      ];
+      const schema = {
+        type: "object",
+        properties: Object.fromEntries(
+          Object.keys(deadEnds).map((name) => [
+            name,
+            { [keyword]: [...branches, { $ref: `#/$defs/${name}`, title: "Alias" }] },
+          ]),
+        ),
+        $defs: deadEnds,
+      };
+      for (const name of Object.keys(deadEnds)) {
+        expect(lookupProbe(schema, `${name}.port`)?.schema).toEqual(text);
+      }
+    },
+  );
+
+  it.each(["allOf", "anyOf", "oneOf"])(
     "tries every declaration of a field when %s contains references",
     (keyword) => {
       const pollSeconds = { type: "integer", minimum: 15 };
