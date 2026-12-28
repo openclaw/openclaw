@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { resolveChangedNodeTestTargets } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import {
+  listRunnableVitestConfigTargets,
+  resolveChangedTestTargetPlan,
+} from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createFixtureGit, writeFiles } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -321,4 +325,11 @@ it.each([
   } else {
     expect(selected).toContain(unrelated);
   }
+});
+
+it("does not start the every-file config without a file list when a change edits it", () => {
+  const config = "test/vitest/vitest.every-file.config.ts";
+  expect(listRunnableVitestConfigTargets()).not.toContain(config);
+  expect(resolveChangedTestTargetPlan([config]).targets).not.toContain(config);
+  expect(resolveChangedNodeTestTargets([config])).not.toContain(config);
 });

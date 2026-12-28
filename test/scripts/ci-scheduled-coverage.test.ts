@@ -110,6 +110,14 @@ describe("scheduled test coverage", () => {
     ]);
   });
 
+  it("installs Chromium only for the row whose tests launch it", () => {
+    const browserTest = "scripts/control-ui-retention/dependency-retention.test.ts";
+    for (const row of createEveryFileTestMatrix().include) {
+      const groups = JSON.stringify(decodeNodeTestGroups(row.groups_gzip_base64));
+      expect(row.needs_chromium ?? false, row.check_name).toBe(groups.includes(browserTest));
+    }
+  });
+
   it("keeps live and non-Vitest tests out of the secretless every-file lane", () => {
     const restricted = listTrackedTests().filter(
       (file) => !/\.test\.(?:tsx?|mts)$/u.test(file) || /\.live\.test\./u.test(file),

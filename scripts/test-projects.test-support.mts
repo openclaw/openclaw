@@ -531,6 +531,7 @@ const FULL_SUITE_UNIT_FAST_TEST_TARGET_CHUNK_SIZE = 70;
 const FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE = 150;
 const TUI_VITEST_CONFIG = "test/vitest/vitest.tui.config.ts";
 const TUI_PTY_VITEST_CONFIG = "test/vitest/vitest.tui-pty.config.ts";
+const EVERY_FILE_VITEST_CONFIG = "test/vitest/vitest.every-file.config.ts";
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
 const UI_BROWSER_VITEST_CONFIG = "test/vitest/vitest.ui-browser.config.ts";
 export const UI_E2E_VITEST_CONFIG = "test/vitest/vitest.ui-e2e.config.ts";
@@ -577,6 +578,7 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   sharedCore: SHARED_CORE_VITEST_CONFIG,
   tui: TUI_VITEST_CONFIG,
   tuiPty: TUI_PTY_VITEST_CONFIG,
+  everyFile: EVERY_FILE_VITEST_CONFIG,
   mediaUnderstanding: MEDIA_UNDERSTANDING_VITEST_CONFIG,
   acp: ACP_VITEST_CONFIG,
   cliProcess: CLI_PROCESS_VITEST_CONFIG,
@@ -1073,7 +1075,7 @@ const RUNNABLE_VITEST_CONFIG_TARGETS = new Set([
   "ui/vitest.config.ts",
   "vitest.config.ts",
   DEFAULT_VITEST_CONFIG,
-  ...Object.values(VITEST_CONFIG_BY_KIND),
+  ...Object.values(VITEST_CONFIG_BY_KIND).filter((config) => config !== EVERY_FILE_VITEST_CONFIG),
   ...fullSuiteVitestShards.flatMap((shard) => [shard.config, ...shard.projects]),
 ]);
 export const CHANNEL_CONTRACT_CONFIG_PATTERNS = new Map<string, readonly string[]>([
