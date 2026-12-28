@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { constants, createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
+import { constants, createReadStream, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -386,6 +386,8 @@ async function start(arm, label) {
   gatewayTrace = randomUUID();
   const began = performance.now();
   const gatewayLabel = `Gateway ${arm} (${label})`;
+  gatewayLog = path.join(proof, `${label}.log`);
+  await using log = await fs.open(gatewayLog, "w");
   gateway = await spawnNode(
     gatewayLabel,
     [
@@ -399,14 +401,10 @@ async function start(arm, label) {
     {
       cwd: roots[arm],
       env: { ...env, OPENCLAW_NATIVE_ADMISSION_TRACE: gatewayTrace },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", log.fd, log.fd],
       detached: true,
     },
   );
-  gatewayLog = path.join(proof, `${label}.log`);
-  const log = createWriteStream(gatewayLog);
-  gateway.stdout.pipe(log);
-  gateway.stderr.pipe(log);
   await waitForSandboxBenchmarkProcess(
     gateway,
     async () => {
@@ -1379,6 +1377,11 @@ for line in sys.stdin:
     assert.equal(restored.root, nextRoot);
     assert.equal(restored.file.content, "previous shared work in the new workspace");
     await stop(gateway, true);
+    assertSandboxBenchmarkPreparationLog(
+      await fs.readFile(gatewayLog, "utf8"),
+      backend,
+      "shared-upgrade",
+    );
     assert.equal(await fs.readFile(privateFile, "utf8"), privateMarker);
     assert.equal(
       await fs.readFile(path.join(legacyRoot, "shared-upgrade-marker.txt"), "utf8"),
