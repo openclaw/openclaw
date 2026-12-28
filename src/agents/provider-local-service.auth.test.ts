@@ -12,6 +12,7 @@ import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { getFreePort } from "../test-utils/ports.js";
 import {
   buildInlineProviderModels,
   completeInlineProviderModel,
@@ -563,6 +564,90 @@ describe("local service credential authority", () => {
         expect(currentPid()).toBeUndefined();
       } finally {
         await Promise.all([closeHttpServer(api), closeHttpServer(health)]);
+      }
+    },
+  );
+
+  it.each(["chat", "embeddings"])(
+    "starts a stopped API once and waits through loading after a separate denial for %s",
+    async (kind) => {
+      const { model } = fixture;
+      const port = await getFreePort();
+      const baseUrl = "http://127.0.0.1:" + port + "/v1";
+      const probes: IncomingMessage["headers"][] = [];
+      const health = createServer((req, res) => {
+        probes.push(req.headers);
+        res.writeHead(req.headers.authorization ? 503 : 401).end();
+      });
+      const healthUrl = await listenLoopback(health);
+      const localService = {
+        command: process.execPath,
+        readyTimeoutMs: 6000,
+        idleStopMs: 30000,
+        healthUrl,
+        args: [
+          "-e",
+          `
+          const http=require("node:http");
+          let checks=0, pending=0;
+          http.createServer((req,res)=>{
+            if(req.headers.authorization!=="Bearer cold-key"){res.writeHead(401).end();return;}
+            if(req.url==="/v1/models"){res.writeHead(++checks===1?503:404).end();return;}
+            if(checks<2){res.writeHead(503).end();return;}
+            res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({
+              pid:process.pid,count:++pending,data:[{index:0,embedding:[0.6,0.8]}]
+            }));
+          }).listen(${port},"127.0.0.1");
+        `,
+        ],
+      };
+      try {
+        const target = attachModelProviderLocalService({ ...model, baseUrl }, localService);
+        const chat = buildGuardedModelFetch(target);
+        const config = {
+          models: {
+            providers: {
+              [model.provider]: {
+                baseUrl,
+                localService,
+                api: "openai-completions" as const,
+                apiKey: "cold-key",
+                models: [],
+              },
+            },
+          },
+        };
+        const { provider } = await openAICompatibleEmbeddingProviderAdapter.create({
+          config,
+          provider: model.provider,
+          model: "fixture-model",
+          acquireLocalService: createConfiguredProviderLocalServiceAcquirer(() => config),
+        });
+        let owner: number | undefined;
+        for (const count of [1, 2]) {
+          if (kind === "embeddings" && count === 1) {
+            expect(await provider?.embed("note")).toEqual([0.6, 0.8]);
+          } else {
+            const response = await chat(baseUrl + "/chat/completions", {
+              method: "POST",
+              headers: headers("cold-key"),
+              body: "{}",
+            });
+            expect(response.status).toBe(200);
+            expect(await response.json()).toMatchObject({ pid: currentPid(), count });
+          }
+          if (count === 1) {
+            owner = currentPid();
+            expect(owner).toBeDefined();
+          }
+          expect(currentPid()).toBe(owner);
+        }
+        expect(probes.length).toBeGreaterThan(1);
+        for (const probe of probes) {
+          expect(probe.authorization).toBeUndefined();
+        }
+      } finally {
+        await closeHttpServer(health);
       }
     },
   );

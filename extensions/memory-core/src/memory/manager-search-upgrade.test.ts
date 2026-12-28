@@ -358,6 +358,64 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
   await closeManager(reopened);
 });
 
+it.each([
+  ["formats only", { mimeTypes: ["image/jpeg"] }, ["media/photo.jpg"], false],
+  ["reuse only", { preservesTextEmbeddings: true }, ["media/diagram.png"], true],
+  ["empty formats", { mimeTypes: [] }, [], false],
+  ["explicit false", { preservesTextEmbeddings: false }, ["media/diagram.png"], false],
+  ["non-boolean guarantee", { preservesTextEmbeddings: "true" }, ["media/diagram.png"], false],
+] as const)(
+  "applies independent runtime media declarations: %s",
+  async (_label, inlineMedia, files, reuse) => {
+    registerEmbeddingProvider({
+      id: "gemini",
+      mediaModalities: () => ["image"],
+      mediaMimeTypes: () => ["image/png"],
+      create: async () => ({ provider: null }),
+    });
+    const media = path.join(fixture.paths.workspace, "media");
+    await fs.mkdir(media);
+    await fs.writeFile(path.join(media, "diagram.png"), "png");
+    await fs.writeFile(path.join(media, "photo.jpg"), "jpg");
+    const config = (enabled: boolean) =>
+      fixture.createConfig({
+        provider: "gemini",
+        model: "both",
+        cacheEnabled: false,
+        fallback: "none",
+        extraPaths: [media],
+        multimodal: { enabled, modalities: ["image"] },
+      });
+    const dbPath = await publishIndex(config(false));
+    const note = "memory/2026-01-12.md";
+    withDatabase(dbPath, (db) => {
+      expect(
+        db.prepare("UPDATE memory_index_chunks SET updated_at = 17 WHERE path = ?").run(note)
+          .changes,
+      ).toBe(1);
+    });
+    const create = embeddings.createEmbeddingProvider;
+    using factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (options) => {
+        const result = await create(options);
+        if (result.runtime) {
+          Object.assign(result.runtime, { inlineMedia });
+        }
+        return result;
+      });
+    const manager = await fixture.getFreshManager(config(true), "default");
+    await manager.sync({ reason: "cli" });
+    await closeManager(manager);
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ mediaModalities: ["image"] }));
+    const rows = withDatabase(dbPath, (db) =>
+      db.prepare("SELECT path, updated_at FROM memory_index_chunks ORDER BY path").all(),
+    );
+    expect(rows.map((row) => row.path)).toEqual([...files, note]);
+    expect(rows.at(-1)?.updated_at === 17).toBe(reuse);
+  },
+);
+
 const mediaUpgradeCases = [
   { mode: "enable" },
   { mode: "force" },

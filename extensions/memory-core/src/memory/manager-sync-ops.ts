@@ -349,7 +349,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       if (
         indexIdentity.status === "mismatched" &&
         indexIdentity.code === "scope" &&
-        media?.preservesTextEmbeddings &&
+        media?.preservesTextEmbeddings === true &&
         this.settings.multimodal.enabled &&
         this.settings.multimodal.modalities.length > 0 &&
         this.sources.has("memory") &&

@@ -15,7 +15,11 @@ import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
-import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
+import {
+  resolvePinnedHostnameWithPolicy,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "../infra/net/ssrf.js";
+import { probeTcpListener } from "../infra/ports-probe.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -335,12 +339,19 @@ async function acquireProviderLocalService(
     ) {
       return { ok: result.ok };
     }
-    // A denied probe without the API key is inconclusive, not a startup failure.
-    // Let the pending guarded request report its own result, even on inference-only APIs.
-    if (target.pendingRequestUrl && URL.parse(target.pendingRequestUrl)?.origin === origin) {
-      return { ok: true };
-    }
     const apiUrl = new URL(target.baseUrl);
+    const pending = URL.parse(target.pendingRequestUrl ?? "")?.origin === origin;
+    // The readiness server may authenticate before checking a stopped backend.
+    // Probe only the configured API port, without sending HTTP headers or a body.
+    if (!managed.process && pending) {
+      assertAuthCurrent?.();
+      const listener = await probeApiListener(apiUrl, probeSignal);
+      throwIfAborted(probeSignal);
+      assertAuthCurrent?.();
+      if (listener !== "unknown") {
+        return { ok: listener === "busy" };
+      }
+    }
     apiUrl.search = "";
     apiUrl.hash = "";
     apiUrl.pathname = apiUrl.pathname.replace(/\/+$/u, "") + "/models";
@@ -351,7 +362,15 @@ async function acquireProviderLocalService(
       assertAuthCurrent,
       0,
     );
-    return { ok: fallback.ok, denied: result.status };
+    // A newly spawned inference-only server can listen before loading completes.
+    // Wait through 503, but let the real request decide access if discovery is unavailable.
+    const unavailable =
+      fallback.status === 404 ||
+      fallback.status === 405 ||
+      fallback.status === 501 ||
+      fallback.status === 401 ||
+      fallback.status === 403;
+    return { ok: fallback.ok || (pending && unavailable), denied: result.status };
   };
   const release = () => {
     if (released) {
@@ -513,6 +532,31 @@ function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Header
     }
   }
   return [...headers].length > 0 ? headers : undefined;
+}
+
+async function probeApiListener(url: URL, signal?: AbortSignal | null) {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return "unknown";
+  }
+  const timeout = AbortSignal.timeout(DEFAULT_PROBE_TIMEOUT_MS);
+  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const { addresses } = await resolvePinnedHostnameWithPolicy(url.hostname, {
+      policy: { hostnameAllowlist: [url.hostname], allowPrivateNetwork: true },
+      signal: bounded,
+    });
+    const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+    const states = await Promise.all(
+      addresses.map((address) => probeTcpListener(port, address, bounded)),
+    );
+    if (states.includes("busy")) {
+      return "busy";
+    }
+    return states.length && states.every((state) => state === "free") ? "free" : "unknown";
+  } catch {
+    throwIfAborted(signal);
+    return "unknown";
+  }
 }
 
 const HEALTH_BOUNDARY = "to check local model provider health";
