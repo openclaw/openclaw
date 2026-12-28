@@ -12,7 +12,7 @@ import { failedToolResult } from "./dynamic-tool-response-state.js";
 import { notifyAgentToolResult } from "./dynamic-tools.js";
 
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
-const NO_DEFERRED_OPENCLAW_TOOLS = "Deferred tools: none.";
+const NO_DEFERRED_TOOLS = "Deferred tools: none.";
 const TEXT_RESULT_NOTE =
   "Inside exec this returns a plain text string, not an object: print it with text(), or JSON.parse it when it is JSON. It has no .content.";
 
@@ -93,7 +93,7 @@ export async function deferCodexMcpTools(input: {
     const controls = compacted.tools.filter((tool) => !source.has(tool.name));
     const directory = (compacted.promptToolPolicy.apply().toolSchemaDirectoryPrompt ?? "")
       .split("\n\n")
-      .filter((block) => block !== NO_DEFERRED_OPENCLAW_TOOLS)
+      .filter((block) => block !== NO_DEFERRED_TOOLS)
       .join("\n\n");
     for (const tool of controls) {
       tool.description += ` ${TEXT_RESULT_NOTE}`;
