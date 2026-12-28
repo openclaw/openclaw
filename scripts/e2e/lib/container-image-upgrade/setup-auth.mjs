@@ -53,6 +53,7 @@ const composePlugin = execFileSync(
 ).trim();
 assert(composePlugin, "Docker Compose must be installed to exercise setup.");
 const password = randomUUID();
+/** @satisfies {Array<[label: string, uid: number, auth: object | null, outcome: string, remote?: object]>} */
 const cases = [
   ["implicit password", 1000, { password }, "password"],
   ["restored explicit password", 0, { mode: "password", password }, "password"],
@@ -244,11 +245,20 @@ for (const [label, uid, auth, outcome, remote] of cases) {
       assert.equal(result.status, starts ? 0 : 1, label + " attempt " + attempt);
       if (starts) {
         const token = parseEnv(readFileSync(dotenv, "utf8")).OPENCLAW_GATEWAY_TOKEN;
-        if (outcome === "generate") assert.ok(/^[a-f0-9]{64}$/u.test(token), label);
-        if (outcome === "reuse") assert.ok(token === auth.token, label);
-        if (outcome === "password") assert.ok(token === "", label);
-        if (attempt === 1) firstToken = token;
-        else assert.ok(token === firstToken, label + " changed credentials on retry");
+        if (outcome === "generate") {
+          assert.ok(/^[a-f0-9]{64}$/u.test(token), label);
+        }
+        if (outcome === "reuse") {
+          assert.ok(token === auth.token, label);
+        }
+        if (outcome === "password") {
+          assert.ok(token === "", label);
+        }
+        if (attempt === 1) {
+          firstToken = token;
+        } else {
+          assert.ok(token === firstToken, label + " changed credentials on retry");
+        }
         const health = docker([
           ...compose,
           "exec",
@@ -289,9 +299,12 @@ for (const [label, uid, auth, outcome, remote] of cases) {
     console.log("Offline restored-config setup and retry:", label, outcome);
   } finally {
     try {
-      if (seed) docker(["rm", seed]);
-      if (existsSync(composeFile))
+      if (seed) {
+        docker(["rm", seed]);
+      }
+      if (existsSync(composeFile)) {
         docker([...compose, "down", "--remove-orphans", "--timeout", "2"]);
+      }
     } finally {
       try {
         if (seed) {

@@ -797,13 +797,13 @@ describe("scripts/docker/setup.sh", () => {
         DOCKER_STUB_GATEWAY_AUTH_EXIT: exit,
       };
       const { result, log, lines } = await runLoggedSetup(setupEnv, ["--offline"]);
-      const probes = lines.filter((line) => line.includes("--input-type=module --eval"));
-      const repairs = lines.filter((line) =>
-        line.includes("--user root --entrypoint sh openclaw-gateway"),
-      );
-      expect(repairs).toHaveLength(1);
-      expect(lines.indexOf(repairs[0])).toBeLessThan(lines.indexOf(probes[0]));
+      const isProbe = (line: string) => line.includes("--input-type=module --eval");
+      const isRepair = (line: string) =>
+        line.includes("--user root --entrypoint sh openclaw-gateway");
+      const probes = lines.filter(isProbe);
+      expect(lines.filter(isRepair)).toHaveLength(1);
       expect(probes).toHaveLength(1);
+      expect(lines.findIndex(isRepair)).toBeLessThan(lines.findIndex(isProbe));
       expect(probes[0]).toContain("--entrypoint node openclaw-gateway");
       expect(probes[0]).toContain("-f - run");
       const proposedOverlay = await read("probe.yml");
