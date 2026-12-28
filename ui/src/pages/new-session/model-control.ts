@@ -724,12 +724,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     };
     const needsRecovery = () =>
       this.metadataState.retired || (!this.metadataReader.pending && !this.accountSelectionReady());
-    const recoverAccount = canReset() && needsRecovery();
+    const recoverAccount =
+      canReset() && needsRecovery() ? () => needsRecovery() && onAutomatic() : undefined;
     return {
       ...modelControls,
-      accountRecovery: draft
-        ? { recover: recoverAccount ? () => needsRecovery() && onAutomatic() : undefined }
-        : undefined,
+      accountRecovery: draft ? { recover: recoverAccount } : undefined,
       accountSelection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
@@ -743,7 +742,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           ownsSelection,
           onSelect: (account) =>
             ownsSelection() ? this.selectDraftAccount(account, model) : Promise.resolve(false),
-          onAutomatic: draft && !recoverAccount ? onAutomatic : undefined,
+          onAutomatic: draft ? (recoverAccount ?? onAutomatic) : undefined,
           navigate: options.context?.navigate,
         }),
       activeRunId: null,

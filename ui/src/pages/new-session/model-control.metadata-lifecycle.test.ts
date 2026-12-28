@@ -239,6 +239,12 @@ it("offers Automatic when the previewed model needs authentication", async () =>
   }
   expect(f.draw().querySelector("[data-chat-model-auth-state]")).not.toBeNull();
   expect(f.draw().querySelectorAll('[data-chat-account-option="automatic"]')).toHaveLength(1);
+  await vi.waitFor(() => expect(f.accountToggle().disabled).toBe(false));
+  f.openAccounts();
+  await vi.waitFor(() => expect(f.accountToggle().getAttribute("aria-expanded")).toBe("true"));
+  expect(f.draw().querySelectorAll('[data-chat-account-option="automatic"]')).toHaveLength(1);
+  f.accountToggle().click();
+  flush();
   const trigger = f.find("model-select", "true")!;
   const automatic = f.find("account-option", "automatic")!;
   automatic.focus();

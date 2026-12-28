@@ -137,11 +137,15 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       state().hasOptions ||
       (panel.params.accountSection && !isModelCatalogLoading(panel.params.modelCatalogState)),
   );
-  const accounts = createMemo(() =>
-    panel.params.accountSection?.viewProps(
+  const recovery = () => panel.params.accountRecovery?.recover;
+  const accounts = createMemo(() => {
+    const account = panel.params.accountSection?.viewProps(
       state().orderedOptions.length + state().targetOptionCount,
-    ),
-  );
+    );
+    return account && recovery()
+      ? { ...account, options: account.options.filter((option) => option.value !== "automatic") }
+      : account;
+  });
   const searchCopy = createMemo(
     () =>
       [
@@ -713,7 +717,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               </div>
             </>
           ) : undefined}
-          <Show when={panel.params.accountRecovery?.recover}>
+          <Show when={recovery()}>
             {(recover) => (
               <button
                 type="button"
