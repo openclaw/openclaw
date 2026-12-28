@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isMissingPathError } from "../infra/errors.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { isPathInside, relativePathEscapesRoot } from "../infra/path-guards.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { readSqliteDatabaseAdmissionIdentity } from "../infra/sqlite-worker-identity.js";
 import type {
@@ -59,7 +59,11 @@ export function retainedPluginGenerationOutputs(
     }
     // Interrupted state capture may predate publication and today's allocator
     // may use TEMP. Shape prompts a parent check, never an output exemption.
-    const parts = path.relative(boundary, file).split(path.sep);
+    const relative = path.relative(boundary, file);
+    if (relativePathEscapesRoot(relative)) {
+      return false;
+    }
+    const parts = relative.split(path.sep);
     for (let i = 0; i < parts.length; i++) {
       if (!generationId.test(parts[i]!)) {
         continue;
