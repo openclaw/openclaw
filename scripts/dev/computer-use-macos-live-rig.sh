@@ -369,9 +369,16 @@ run_fixture() {
   local target_pid sentinel_pid target_window sentinel_window
   gjs -c '
     imports.gi.versions.Gtk = "3.0";
-    const Gtk = imports.gi.Gtk;
-    const [, title, text] = ARGV;
+    const { GLib, Gtk } = imports.gi;
     Gtk.init(null);
+    // GJS reads ARGV as UTF-8. Read the shell bytes in the session encoding
+    // so legacy X11 locales keep their text and the C locale still accepts UTF-8.
+    const locale = GLib.getenv("LC_ALL") || GLib.getenv("LC_CTYPE") || GLib.getenv("LANG") || "C";
+    const charset = locale === "C" || locale === "POSIX" ? "UTF-8" : GLib.get_charset()[1];
+    const [, fields] = GLib.file_get_contents("/dev/stdin");
+    const sep = fields.indexOf(0);
+    const title = imports.byteArray.toString(fields.subarray(0, sep), charset);
+    const text = imports.byteArray.toString(fields.subarray(sep + 1), charset);
     const window = new Gtk.Window({ title, default_width: 520, default_height: 180 });
     const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, border_width: 24 });
     box.pack_start(new Gtk.Label({ label: "Background-edit target", xalign: 0 }), false, false, 0);
@@ -380,7 +387,7 @@ run_fixture() {
     window.connect("destroy", () => Gtk.main_quit());
     window.show_all();
     Gtk.main();
-  ' -- "$target_title" "$before_text" &
+  ' < <(printf '%s\0%s' "$target_title" "$before_text") &
   target_pid=$!
   xmessage -title "$sentinel_title" "This window must remain frontmost during proof." &
   sentinel_pid=$!
