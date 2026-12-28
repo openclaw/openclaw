@@ -62,18 +62,53 @@ it("explains a broken CLI input pipe when no backup answers", () => {
   );
 });
 
-it("keeps both attempted models in the returned error reply used by agent.wait", () => {
+it.each([true, false])(
+  "keeps both failures and the requested recovery (pipe first: %s)",
+  (pipeFirst) => {
+    const pipe = {
+      provider: "local",
+      model: "pipe",
+      reason: "unknown",
+      code: "cli_input_closed",
+    } as const;
+    const server = {
+      provider: "remote",
+      model: "api",
+      reason: "server_error",
+      status: 503,
+      error: "private diagnostic",
+    } as const;
+    const attempts = pipeFirst ? [pipe, server] : [server, pipe];
+    const requested = pipeFirst ? pipe : server;
+    const error = new FailoverError("private diagnostic", {
+      ...(pipeFirst ? server : pipe),
+      requested: { provider: requested.provider, model: requested.model },
+      attempts,
+    });
+    const reply = externalReply(error).text;
+    expect(reply).toContain("local/pipe: local CLI input pipe closed");
+    expect(reply).toContain("remote/api: server error");
+    expect(reply).toContain(pipeFirst ? "Check the CLI configuration" : "Please try again");
+    expect(reply).not.toContain("private diagnostic");
+  },
+);
+
+it("labels a skipped candidate without counting it as a failed model", () => {
   const error = new FailoverError("private diagnostic", {
     reason: "unknown",
     code: "cli_input_closed",
+    requested: { provider: "primary", model: "first" },
     attempts: [
-      { provider: "primary", model: "first", reason: "rate_limit", error: "private diagnostic" },
-      { provider: "backup", model: "second", reason: "unknown", code: "cli_input_closed" },
+      { provider: "primary", model: "first", reason: "rate_limit" },
+      { provider: "middle", model: "second", reason: "auth", code: "MODEL_FALLBACK_SKIPPED" },
+      { provider: "backup", model: "third", reason: "unknown", code: "cli_input_closed" },
     ],
   });
-  expect(externalReply(error).text).toBe(
-    "All models failed (2): primary/first: rate limit | backup/second: local CLI input pipe closed",
+  const reply = externalReply(error).text;
+  expect(reply).toContain(
+    "failed (2): primary/first: rate limit | middle/second: skipped | backup/third: local CLI input pipe closed",
   );
+  expect(reply).toContain("short break");
 });
 
 it.each(["rate_limit", "billing"] as const)(

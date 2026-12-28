@@ -46,10 +46,16 @@ import {
   readValidationContent,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
-import { isFailoverError } from "./error.js";
+import {
+  CLI_INPUT_CLOSED_CODE,
+  CLI_INPUT_CLOSED_LABEL,
+  CLI_INPUT_CLOSED_TEXT,
+  isFailoverError,
+} from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
@@ -284,6 +290,48 @@ export function renderAssistantRequestFailureCopy(
     return undefined;
   }
   return `⚠️ OpenClaw couldn't finish this reply. ${ERROR_DETAILS_HINT}`;
+}
+
+export function renderCliInputClosedFailure(error: unknown): string | undefined {
+  if (!isFailoverError(error)) {
+    return undefined;
+  }
+  const { attempts, requested } = error;
+  if (!attempts?.length) {
+    return error.code === CLI_INPUT_CLOSED_CODE ? CLI_INPUT_CLOSED_TEXT : undefined;
+  }
+  if (!attempts.some((attempt) => attempt.code === CLI_INPUT_CLOSED_CODE)) {
+    return undefined;
+  }
+  const failed = attempts.filter((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE);
+  const summary = attempts.map(({ provider, model, code, reason }) => {
+    const label =
+      code === CLI_INPUT_CLOSED_CODE
+        ? CLI_INPUT_CLOSED_LABEL
+        : code === MODEL_FALLBACK_SKIPPED_CODE
+          ? "skipped"
+          : reason.replaceAll("_", " ");
+    return `${provider}/${model}: ${label}`;
+  });
+  const subject = failed.length === attempts.length ? "All models" : "All attempted models";
+  const text = `${subject} failed (${failed.length}): ${summary.join(" | ")}`;
+  const selected = requested
+    ? failed.find(
+        ({ provider, model }) => provider === requested.provider && model === requested.model,
+      )
+    : failed[0];
+  if (!selected || failed.every((attempt) => attempt.code === CLI_INPUT_CLOSED_CODE)) {
+    return text;
+  }
+  const recovery =
+    selected.code === CLI_INPUT_CLOSED_CODE
+      ? CLI_INPUT_CLOSED_TEXT
+      : renderAssistantRequestFailureCopy({
+          reason: selected.reason,
+          status: selected.status,
+          code: selected.code,
+        });
+  return recovery ? `${text}\n${recovery}` : text;
 }
 
 export function renderRuntimeCoordinationFailureCopy(code: string | undefined): string | undefined {

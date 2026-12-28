@@ -3,7 +3,6 @@ import type { Writable } from "node:stream";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { ManagedRunStdin } from "../types.js";
 
-// Preserve the original errno and distinguish stdin failures from unrelated transport writes.
 const closedChildInputs = new WeakSet<object>();
 
 function markChildInputFailure(error: unknown) {

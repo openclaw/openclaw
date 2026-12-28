@@ -6,7 +6,8 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
-import { describeFailoverError, isFailoverError } from "../../agents/failover-error.js";
+import { describeFailoverError } from "../../agents/failover-error.js";
+import { renderCliInputClosedFailure } from "../../agents/failover/assistant-request-failure-copy.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   isAgentRunResetAbortReason,
@@ -200,11 +201,8 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
         ? "The request was interrupted because OpenClaw storage is busy."
         : (resolveChatSendStorageErrorMessage(error) ??
           renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
-          renderFailoverCodeUserCopy(
-            failover.code,
-            failover.reason,
-            isFailoverError(error) ? error.attempts : undefined,
-          ));
+          renderCliInputClosedFailure(error) ??
+          renderFailoverCodeUserCopy(failover.code, failover.reason));
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
 
@@ -220,11 +218,8 @@ function formatChatSendError(error: unknown): string {
     resolveStateContentionPresentation(error)?.errorMessage ??
     resolveChatSendStorageErrorMessage(error) ??
     renderAgentHarnessPreflightUserMessage(error) ??
-    renderFailoverCodeUserCopy(
-      failover.code,
-      failover.reason,
-      isFailoverError(error) ? error.attempts : undefined,
-    ) ??
+    renderCliInputClosedFailure(error) ??
+    renderFailoverCodeUserCopy(failover.code, failover.reason) ??
     String(error)
   );
 }

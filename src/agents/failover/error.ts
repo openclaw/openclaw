@@ -60,19 +60,6 @@ export type FallbackAttemptRecord = {
   rateLimitAccounts?: RateLimitAccountResets;
 };
 
-// An exhausted chain inherits the last attempt's code. Never expose raw attempt diagnostics.
-export function renderCliInputClosedFailure(attempts?: readonly FallbackAttemptRecord[]) {
-  if (!attempts?.length) {
-    return CLI_INPUT_CLOSED_TEXT;
-  }
-  const summary = attempts.map(({ provider, model, code, reason }) => {
-    const label =
-      code === CLI_INPUT_CLOSED_CODE ? CLI_INPUT_CLOSED_LABEL : reason.replaceAll("_", " ");
-    return `${provider}/${model}: ${label}`;
-  });
-  return `All models failed (${attempts.length}): ${summary.join(" | ")}`;
-}
-
 export class FailoverError extends Error {
   readonly reason: FailoverReason;
   readonly provider?: string;

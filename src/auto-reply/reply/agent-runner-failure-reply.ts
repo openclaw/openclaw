@@ -24,6 +24,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
+  renderCliInputClosedFailure,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
   renderSharedProviderFailureCopy,
@@ -358,13 +359,10 @@ export function buildExternalRunFailureReply(
     options?.failoverFacts ??
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
-    options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(
-          failoverFacts.code,
-          failoverFacts.reason,
-          readFallbackAttempts(error),
-        )
-      : undefined;
+    renderCliInputClosedFailure(error) ??
+    (options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
+      : undefined);
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
   }

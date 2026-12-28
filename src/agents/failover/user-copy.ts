@@ -24,6 +24,7 @@ import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  renderCliInputClosedFailure,
   renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
@@ -33,7 +34,7 @@ import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   CLI_INPUT_CLOSED_CODE,
-  renderCliInputClosedFailure,
+  CLI_INPUT_CLOSED_TEXT,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
@@ -66,11 +67,7 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
-export const renderFailoverCodeUserCopy = (
-  code: unknown,
-  reason?: FailoverReason,
-  attempts?: readonly FallbackAttemptRecord[],
-) =>
+export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
     : code === MODEL_CHAT_REJECTED_CODE
@@ -85,13 +82,13 @@ export const renderFailoverCodeUserCopy = (
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
               : code === CLI_INPUT_CLOSED_CODE
-                ? renderCliInputClosedFailure(attempts)
+                ? CLI_INPUT_CLOSED_TEXT
                 : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 
 export function renderFailoverLifecycleUserCopy(error: unknown) {
   const code = getFailoverErrorCode(error);
   const failover = isFailoverError(error) ? error : undefined;
-  return renderFailoverCodeUserCopy(code, failover?.reason, failover?.attempts);
+  return renderCliInputClosedFailure(error) ?? renderFailoverCodeUserCopy(code, failover?.reason);
 }
 
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =

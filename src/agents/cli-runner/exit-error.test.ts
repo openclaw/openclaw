@@ -15,15 +15,19 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
   lane: "run",
 };
 
+function markStdinFailure(cause: Error) {
+  const stdin = new Writable({
+    write() {
+      throw cause;
+    },
+  });
+  expect(() => submitChildInput(stdin, "prompt", () => {})).toThrow(cause);
+}
+
 describe("resolveCliRunError", () => {
   it("keeps a broken CLI pipe eligible for fallback without reporting an HTTP timeout", () => {
     const cause = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
-    const stdin = new Writable({
-      write() {
-        throw cause;
-      },
-    });
-    expect(() => submitChildInput(stdin, "prompt", () => {})).toThrow(cause);
+    markStdinFailure(cause);
     const error = resolveCliRunError(cause, context);
 
     expect(isTimeoutError(error)).toBe(false);
@@ -46,6 +50,7 @@ describe("resolveCliRunError", () => {
 
   it("preserves an explicit timeout even when the CLI reports a broken pipe", () => {
     const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE", status: 408 });
+    markStdinFailure(error);
     expect(resolveCliRunError(error, context)).toMatchObject({ reason: "timeout", status: 408 });
   });
 });
