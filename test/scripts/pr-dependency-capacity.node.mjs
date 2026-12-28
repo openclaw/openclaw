@@ -742,7 +742,12 @@ assert.throws(() => ${create}, error => error === failure);`
           fd,
         ),
       );
-    return { path, release, publish };
+    const nestedStage = () => {
+      const nested = run(`nested-${suffix}`, `process.stdout.write(${create});`, lease, fd);
+      succeeded(nested);
+      return nested.stdout;
+    };
+    return { path, release, publish, nestedStage };
   };
   const miss = (role, remaining = [], target = requested) => {
     const result = run(
@@ -783,6 +788,11 @@ for (const route of ["standalone", "related", "unrelated"]) {
     async (t) => {
       for (const first of [true, false]) {
         const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+        seedInstallations(cache, db, 1, 6);
+        const [retired] = api.withDependencyCacheLock(cache, (lock) =>
+          api.collectUnusedDependencyCaches(lock),
+        );
+        const detached = identity(retired);
         const stages = [stage("a"), stage("b")].toSorted((a, b) => a.path.localeCompare(b.path));
         const [publisher, competitor] = first ? stages : stages.reverse();
         api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
@@ -791,16 +801,47 @@ for (const route of ["standalone", "related", "unrelated"]) {
         if (route === "standalone") {
           collect();
         } else {
-          miss("caller", [], route === "related" ? requested : join(cache, key(1)));
+          miss("caller", ["retire"], route === "related" ? requested : join(cache, key(6)));
         }
         assert.equal(existsSync(competitor.path), false);
         assert.equal(existsSync(requested), false);
-        assert.deepEqual(kinds(), []);
+        assert.deepEqual(kinds(), ["retire"]);
+        assert.deepEqual(identity(retired), detached);
         assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+        collect();
+        assert.equal(existsSync(retired), false);
+        assert.deepEqual(kinds(), ["retire"]);
       }
     },
   );
 }
+
+test(
+  "interrupted publication protects distinct nested anchors sharing one operation lease",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage, collect, miss } = await replayFixture(t);
+    const publisher = stage("a");
+    const nested = publisher.nestedStage();
+    assert.notEqual(identity(nested)[1], identity(publisher.path)[1]);
+    const leases = db.prepare("SELECT anchor_path, lease_path, retired FROM operation_lifetimes");
+    const owners = leases.all();
+    assert.equal(owners.length, 2);
+    assert.notEqual(owners[0].anchor_path, owners[1].anchor_path);
+    assert.equal(owners[0].lease_path, owners[1].lease_path);
+    rmSync(nested, { recursive: true });
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const before = identity(requested);
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(leases.all(), owners);
+    assert.deepEqual(kinds(), ["install", "install"]);
+    publisher.release();
+    miss("caller");
+    assert.deepEqual(leases.all(), []);
+    assert.equal(existsSync(owners[0].lease_path), false);
+  },
+);
 
 test(
   "interrupted replay protects live competitors and defers recovery beyond the four-slot limit",

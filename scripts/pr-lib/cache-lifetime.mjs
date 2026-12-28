@@ -86,6 +86,7 @@ const ledgers = new WeakMap();
 const ledgerName = "lifetime.sqlite";
 const identityKeys = ["dev", "ino", "uid", "mode"];
 const identityValues = (stat) => identityKeys.map((key) => String(stat[key]));
+const anchorKey = (row) => JSON.stringify([row.anchor_path, row.anchor_dev, row.anchor_ino]);
 const rowMatches = (row, prefix, stat) =>
   identityKeys.every((key) => row[`${prefix}${key}`] === String(stat[key]));
 
@@ -1301,9 +1302,10 @@ function classifyDependencyReplay(cache, rows, identity) {
   ) {
     return { detaches: matching.length ? matching : detaches };
   }
-  const leases = new Set();
+  const owners = new Set();
   const inodes = new Set();
   for (const row of missing) {
+    const owner = anchorKey(row);
     if (
       (!publication && matching.length !== 1) ||
       !hasStageLifetime(cache, row) ||
@@ -1313,12 +1315,12 @@ function classifyDependencyReplay(cache, rows, identity) {
       !/^[1-9][0-9]{0,19}$/.test(row.ino) ||
       BigInt.asUintN(64, BigInt(row.ino)) !== BigInt(row.ino) ||
       inodes.has(row.ino) ||
-      leases.has(row.lease_path)
+      owners.has(owner)
     ) {
       throw new Error("PR dependency publication identity changed or ambiguous");
     }
     inodes.add(row.ino);
-    leases.add(row.lease_path);
+    owners.add(owner);
   }
   return publication ? { publication, stages, missing } : { detaches: matching };
 }
@@ -1337,7 +1339,6 @@ function collectDependencyRetirements(lock, current, retired) {
   const eligibleInstallations = () =>
     eligible.all().filter((row) => join(context.cache, row.key) !== current);
   const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
-  const anchorKey = (row) => JSON.stringify([row.anchor_path, row.anchor_dev, row.anchor_ino]);
   const transitions = `
     SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
       l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
@@ -1492,7 +1493,7 @@ function collectDependencyRetirements(lock, current, retired) {
     const priority = (row) => blocking.get(row.path) ?? (unrecordedStage(row) ? 0 : -1);
     ordered.sort((a, b) => priority(b) - priority(a));
   }
-  const originalTransitionCount = ordered.length;
+  const waiting = new Map();
   for (const [index, row] of ordered.entries()) {
     if (budget <= 0) {
       break;
@@ -1549,10 +1550,14 @@ function collectDependencyRetirements(lock, current, retired) {
         }
         if (replay.stages.length) {
           if (
-            index < originalTransitionCount &&
+            !waiting.has(row.entry_key) &&
+            replay.stages.length < budget &&
             replay.stages.every((stage) => stage.retired === 1 && !unrecordedStage(stage))
           ) {
-            ordered.push(row);
+            waiting.set(row.entry_key, {
+              publication: row,
+              stages: new Set(replay.stages.map((stage) => stage.path)),
+            });
           }
           continue;
         }
@@ -1576,6 +1581,10 @@ function collectDependencyRetirements(lock, current, retired) {
           removeTransition.run(stage.path);
         }
       });
+      const blocked = waiting.get(row.entry_key);
+      if (blocked?.stages.delete(row.path) && blocked.stages.size === 0) {
+        ordered.splice(index + 1, 0, blocked.publication);
+      }
     } else {
       if (source !== row.path) {
         renameSync(source, row.path);
