@@ -68,6 +68,7 @@ export async function withNoticeGateway(
     },
   });
   let gateway: Gateway | undefined;
+  let shutdownPending = false;
   const close = async (reason: string) => {
     const current = gateway;
     gateway = undefined;
@@ -75,7 +76,9 @@ export async function withNoticeGateway(
       try {
         await disconnectGatewayClient(current.client);
       } finally {
+        shutdownPending = true;
         await current.server.close({ reason });
+        shutdownPending = false;
       }
     }
   };
@@ -186,7 +189,9 @@ export async function withNoticeGateway(
     try {
       await close(options.cleanupReason);
     } finally {
-      await state.cleanup();
+      if (!shutdownPending) {
+        await state.cleanup();
+      }
     }
   }
 }
