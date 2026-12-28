@@ -84,12 +84,15 @@ function afterWorkerCommand(type: string, after: () => void | Promise<void>) {
 }
 
 /** Commits a custom message through a second manager, leaving the tested view stale. */
-async function appendLateNotice(scope: Awaited<ReturnType<typeof openSession>>["scope"]) {
-  const writer = await SessionManager.openAsync(scope);
-  const id = await writer.appendMessageAsync({
+async function appendLateNotice(
+  scope: Awaited<ReturnType<typeof openSession>>["scope"],
+  writer?: SessionManager,
+) {
+  const manager = writer ?? (await SessionManager.openAsync(scope));
+  const id = await manager.appendMessageAsync({
     role: "custom",
     customType: "notice",
-    content: "first",
+    content: "done",
     display: false,
     timestamp: 2,
   });
@@ -308,13 +311,13 @@ it.each(["suffix", "version"] as const)(
     const kept = await appendUser(manager, "keep");
     const removed = await appendUser(manager, "temporary");
     const first = await appendLateNotice(scope);
-    const writer = SessionManager.open(scope);
+    const writer = await SessionManager.openAsync(scope);
     let second: string | undefined;
     const observer = afterMaintenanceRead(
       (operation) => operation === boundary,
-      () => {
-        // The trim holds this process's write queue, so commit the way another process would.
-        second = writer.appendCustomMessageEntry("notice", "second", false);
+      async () => {
+        // Awaited inside the trim's own write admission, so it runs now instead of queueing.
+        second = await appendLateNotice(scope, writer);
       },
     );
     const before = structuredClone(manager.getPersistedEntries());
@@ -338,6 +341,28 @@ it.each(["suffix", "version"] as const)(
     expect(manager.getBranch()).toEqual(reopened.getBranch());
   },
 );
+
+it("refuses to trim a row that was steered to another run before a late notice", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const selected = await manager.appendMessageWithTranscriptAnchorAsync(userMessage("queued", 1));
+  const { anchor } = selected;
+  assert(anchor, "Missing user anchor");
+  const edited = await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+    ...selected.message,
+    __openclaw: { steerTargetRunId: "steered-run" },
+  }));
+  expect(edited?.generation).toBe(anchor.generation);
+  await appendLateNotice(scope);
+  const before = await loadTranscriptEvents(scope);
+
+  await expect(
+    manager.removeTrailingEntriesAsync((entry) => entry.id === selected.entryId),
+  ).rejects.toThrow("changed while preparing suffix removal");
+
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+  expect(manager.getLeafId()).toBe(selected.entryId);
+});
 
 it("trims at the edge of a bounded view and keeps a late notice", async () => {
   const { scope, manager } = await openSession();

@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
@@ -69,6 +69,11 @@ function readLateNoticeIds(stored: readonly unknown[], leafId: string | null): s
     parentId = entry.id;
   }
   return ids;
+}
+
+function readSteerTarget(entry: SessionEntry | undefined): unknown {
+  const message = entry?.type === "message" ? asOptionalRecord(entry.message) : undefined;
+  return asOptionalRecord(message?.["__openclaw"])?.steerTargetRunId;
 }
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
@@ -343,12 +348,17 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         worker ? () => worker.read({ operation: "version" }) : undefined,
       );
       const loaded = this.transcriptVersion;
-      // Read after the suffix, whose rows the commit compares again. A metadata-only edit to an
-      // older row keeps the generation, so it passes.
+      // Steering a queued message to another run keeps the generation, so check it here.
       if (
         loaded &&
         facts?.version &&
-        countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length
+        countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length &&
+        expectedPersistedEntries.every(
+          (entry) =>
+            !isIndexedSessionEntry(entry) ||
+            !removableEntryIds.has(entry.id) ||
+            readSteerTarget(entry) === readSteerTarget(this.byId.get(entry.id)),
+        )
       ) {
         expectedMutationAt = facts.version.updatedAt;
         lateLeafId = lateNoticeIds.at(-1);
