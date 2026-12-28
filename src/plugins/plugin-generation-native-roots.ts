@@ -23,7 +23,12 @@ export function createPluginGenerationNativeRoots() {
       snapshotOwners.set(root, new Set());
       const id = ++nextId;
       roots.set(id, { root, custody: retainPluginNativeRoot(root) });
-      return { id, directory: root.directory };
+      return {
+        id,
+        directory: root.directory,
+        generationRoot: root.generationRoot,
+        redirectedGeneration: root.redirectedGeneration,
+      };
     },
     retain(id: number) {
       const entry = roots.get(id);
@@ -47,7 +52,12 @@ export function createPluginGenerationNativeRoots() {
       }
       const id = ++nextId;
       roots.set(id, { root: snapshot.root, custody });
-      return { id, directory: snapshot.root.directory };
+      return {
+        id,
+        directory: snapshot.root.directory,
+        generationRoot: snapshot.root.generationRoot,
+        redirectedGeneration: snapshot.root.redirectedGeneration,
+      };
     },
     async close() {
       closed = true;

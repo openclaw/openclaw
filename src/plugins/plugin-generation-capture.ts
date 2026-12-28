@@ -54,6 +54,7 @@ import {
   isPluginPackageFile as inPackage,
   createPluginCapturedPackages,
 } from "./plugin-package-metadata-capture.js";
+import { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
 import {
   createPluginSourceDirectoryCapture,
   inspectPluginCaptureSource,
@@ -121,6 +122,12 @@ export function* createPluginGenerationArtifactSteps(
   }
   const sourceCapture = retained?.source.sourceCapture ?? createPluginSourceCapture();
   const directory = sourceCapture.directory;
+  // Recovery reuses the original materialized package groups even after custody moves.
+  // The logical package marker stays stable in every review receipt.
+  const compactPackageGroups =
+    retained?.compactPackageGroups ??
+    (process.platform === "win32" &&
+      pluginSourceCaptureDirectory.getStore()?.purpose === "module-preparation");
   const packages = createPluginCapturedPackages<
     PluginPackageCapture & { materializeSteps(entry?: string): Generator<void, void, void> }
   >(directory);
@@ -180,10 +187,7 @@ export function* createPluginGenerationArtifactSteps(
       : undefined;
     const metadataOnly = requestedMetadataOnly && !sourceOnly && !resolveFrozenInput;
     const boundary = root;
-    const outputRoot =
-      sourceCapture.outputRoot && isPathInside(boundary, sourceCapture.outputRoot)
-        ? sourceCapture.outputRoot
-        : undefined;
+    const isOutput = nativeAdmission.outputFilter(boundary);
     const existing = packages.get(root);
     if (existing) {
       if (!metadataOnly) {
@@ -199,7 +203,12 @@ export function* createPluginGenerationArtifactSteps(
       ? path.dirname(path.dirname(boundary))
       : path.dirname(boundary);
     const moduleRoot =
-      capturedModuleRoots.get(sourceModuleRoot) ?? path.join(directory, packageId, "node_modules");
+      capturedModuleRoots.get(sourceModuleRoot) ??
+      path.join(
+        directory,
+        compactPackageGroups ? String(packages.size) : packageId,
+        "node_modules",
+      );
     const destination = path.join(
       moduleRoot,
       parentName.startsWith("@") ? parentName : "",
@@ -265,7 +274,7 @@ export function* createPluginGenerationArtifactSteps(
       destination,
       directory,
       packageKind,
-      outputRoot,
+      isOutput,
       capturedPaths,
       capturedDirectories,
       hostModuleLinks,
@@ -373,7 +382,7 @@ export function* createPluginGenerationArtifactSteps(
           boundary,
           prepared,
           nativeAdmission.isRetainedReference,
-          outputRoot,
+          isOutput,
         );
         if (!input) {
           return;
@@ -656,6 +665,7 @@ export function* createPluginGenerationArtifactSteps(
     });
     const custodyFacts = <T>(capture: () => T) => ({
       ...sourceFacts.captureCustody(capture),
+      compactPackageGroups,
       packageManifests: metadataCapture.snapshot(directory),
       modules: new Map(inspectedModules),
     });

@@ -232,6 +232,9 @@ it("merges source admissions into the current install without main-thread SQL or
   } satisfies InstalledPluginIndex["plugins"][number];
   const current = { ...index("current inventory"), plugins: [plugin] };
   await seed(env, current);
+  const generation = "/captures/7b50cb0e-aa76-405a-9086-f7db7becf48d";
+  const namespace = generation + "/native/admission-12abcd";
+  const witness = { root: generation, directoryIdentity: "1:4", tokenIdentity: "1:5" };
   const publication = {
     pluginId: plugin.pluginId,
     rootDir: plugin.rootDir,
@@ -245,15 +248,16 @@ it("merges source admissions into the current install without main-thread SQL or
           sourceIdentity: "1:2:3:4:5:6",
           contentHash: "b".repeat(64),
           sizeBytes: 4,
-          capturedPath: "/captures/namespace/content/native-tool",
-          namespace: "/captures/namespace",
+          capturedPath: namespace + "/content/native-tool",
+          namespace,
           capturedIdentity: "1:7:3:4:5:6",
         },
       },
       nativeNamespaces: {
-        "/captures/namespace": {
+        [namespace]: {
           sourceDirectory: plugin.rootDir,
-          capturedRoot: "/captures/namespace",
+          capturedRoot: namespace,
+          redirectedGeneration: witness,
           managed: false,
           members: {
             "native-tool": {
@@ -291,6 +295,15 @@ it("merges source admissions into the current install without main-thread SQL or
     expect(await metadataWorker.readPluginMetadataStateRow("installed-index", { env })).toEqual(
       committed,
     );
+    const replacement = { ...publication.receipt, nativeArtifacts: {}, nativeNamespaces: {} };
+    expect(await publish({ ...publication, receipt: replacement })).toBe(true);
+    await withPluginCache(createPluginCache(), async () => {
+      const persisted = await readPersistedInstalledPluginIndex({ env });
+      expect(persisted?.plugins[0]?.sourceAdmissions?.[publication.key]).toEqual({
+        ...replacement,
+        priorGenerationOutputs: { [namespace]: witness },
+      });
+    });
   });
   expect(
     parseInstalledPluginIndex({

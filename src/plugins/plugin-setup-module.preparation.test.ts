@@ -199,6 +199,7 @@ it.for(["readdirSync", "lstatSync", "realpathSync", "escape", "cycle", "nonregul
           destination: directory,
           directory,
           packageKind: "package",
+          isOutput: native.outputFilter(original),
           capturedPaths: new Map(),
           capturedDirectories: new Set(),
           originalSources: new Map(),

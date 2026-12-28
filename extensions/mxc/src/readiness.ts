@@ -33,6 +33,22 @@ function probeMxcIsolationTier(executablePath: string): { tier: string; warnings
       windowsHide: true,
     });
   } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    // Node can find an installed file using extended paths even when process creation
+    // cannot launch that image. A successful probe is authoritative at any length.
+    if (
+      (code === "ENOENT" || code === "ENAMETOOLONG") &&
+      path.win32.isAbsolute(executablePath) &&
+      executablePath.length >= 260
+    ) {
+      throw new Error(
+        `[mxc] Cannot launch the MXC executor from its ${executablePath.length}-character path. ` +
+          `Ordinary Windows paths support 259 characters plus a terminator. ` +
+          `Use a shorter Gateway state directory or shorten the configured ` +
+          `mxcBinaryPath, then restart the Gateway.`,
+        { cause: error },
+      );
+    }
     const detail = error instanceof Error && error.message ? `: ${error.message.trim()}` : "";
     throw notReady(`the MXC host check failed${detail}`, error);
   }

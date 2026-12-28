@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { classifyOpenClawArgv, parseProcCmdline } from "./gateway-process-argv.js";
+import {
+  classifyOpenClawArgv,
+  parseProcCmdline,
+  referencesRetainedArtifact,
+} from "./gateway-process-argv.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Options = NonNullable<Parameters<typeof classifyOpenClawArgv>[1]>;
@@ -26,6 +30,23 @@ function scriptFixture(entry: string, packageName = "openclaw") {
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: packageName }));
   return { root, script };
 }
+
+it("identifies compact Windows preparation artifacts through their managed parent", () => {
+  const capture = path.win32.join(
+    "C:\\fixture",
+    "tmp",
+    "plugin-captures",
+    "z".repeat(25),
+    "c",
+    "pA12345",
+    "bB67890",
+  );
+  expect(referencesRetainedArtifact(capture)).toBe(true);
+  expectKind(["cmd.exe", path.win32.join(capture, "index.cjs")], "openclaw");
+  const unrelated = path.win32.join("C:\\fixture", "captures", "pA12345", "bB67890", "index.cjs");
+  expect(referencesRetainedArtifact(unrelated)).toBe(false);
+  expectKind(["cmd.exe", unrelated], "other");
+});
 
 it("parses proc arguments without retaining empty entries", () => {
   expect(

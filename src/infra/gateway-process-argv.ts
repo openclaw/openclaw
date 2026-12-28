@@ -10,7 +10,10 @@ import {
   isNodeRuntime,
   resolveRuntimeScriptPosition,
 } from "../daemon/runtime-binary.js";
-import { isLegacyPluginSourceCaptureName } from "../plugins/plugin-source-capture-path.js";
+import {
+  isCompactPluginSourceBuildPath,
+  isLegacyPluginSourceCaptureName,
+} from "../plugins/plugin-source-capture-path.js";
 import { getRootOptionAwareCommandPath } from "./cli-root-options.js";
 import type { GatewayOwnerLeaseIdentity } from "./gateway-owner-lease.types.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
@@ -29,13 +32,16 @@ const ENTRY_CANDIDATES = [
 ] as const;
 
 export function referencesRetainedArtifact(value: string): boolean {
-  return value
-    .split(/[\\/=]/u)
-    .some(
-      (part) =>
-        isLegacyPluginSourceCaptureName(part) ||
-        /^openclaw-update-runtime-[A-Za-z0-9]{6}$/u.test(part),
-    );
+  return (
+    isCompactPluginSourceBuildPath(value) ||
+    value
+      .split(/[\\/=]/u)
+      .some(
+        (part) =>
+          isLegacyPluginSourceCaptureName(part) ||
+          /^openclaw-update-runtime-[A-Za-z0-9]{6}$/u.test(part),
+      )
+  );
 }
 
 export type OpenClawArgvClassification =
@@ -328,8 +334,10 @@ export function classifyOpenClawArgv(
   if (
     identity.kind === "openclaw" ||
     (!opts.requirePackageIdentity &&
-      args.some((arg) =>
-        arg.replaceAll("\\", "/").split("/").some(isLegacyPluginSourceCaptureName),
+      args.some(
+        (arg) =>
+          isCompactPluginSourceBuildPath(arg) ||
+          arg.replaceAll("\\", "/").split("/").some(isLegacyPluginSourceCaptureName),
       ))
   ) {
     return identity.kind === "openclaw" ? identity : { kind: "openclaw" };

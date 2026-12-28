@@ -35,7 +35,10 @@ import {
 import { clearLoadInstalledPluginIndexInstallRecordsCache } from "./installed-plugin-index-record-cache.js";
 import { inspectPersistedInstalledPluginIndexInstallRecords } from "./installed-plugin-index-record-state.js";
 import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "./installed-plugin-index-row.js";
-import { preservePluginSourceAdmissions } from "./installed-plugin-index-source-admissions.js";
+import {
+  preservePluginSourceAdmissions,
+  preservePriorGenerationOutputs,
+} from "./installed-plugin-index-source-admissions.js";
 import {
   applyPluginSourceSnapshotChanges,
   diffPluginSourceSnapshotStates,
@@ -396,12 +399,18 @@ export function publishPluginSourceAdmissionInDatabase(
   ) {
     return false;
   }
-  if (isDeepStrictEqual(plugin.sourceAdmissions?.[publication.key], publication.receipt)) {
+  const previous = plugin.sourceAdmissions?.[publication.key];
+  const receipt = preservePriorGenerationOutputs(
+    previous,
+    publication.receipt,
+    publication.collectedGenerationOutputs,
+  );
+  if (isDeepStrictEqual(previous, receipt)) {
     return true;
   }
   plugin.sourceAdmissions = {
     ...plugin.sourceAdmissions,
-    [publication.key]: publication.receipt,
+    [publication.key]: receipt,
   };
   writePersistedInstalledPluginIndexRow(
     database,

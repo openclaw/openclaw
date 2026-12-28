@@ -126,6 +126,24 @@ test("warns when the system drive lacks AppContainer ACEs", () => {
   expectWarning(/prepare-system-drive/u);
 });
 
+test.each([259, 260])("explains a Windows image-path launch failure at %i characters", (length) => {
+  const image = "wxc-exec.exe";
+  const binary = path.win32.join("C:\\", "x".repeat(length - image.length - 4), image);
+  expect(binary).toHaveLength(length);
+  mocks.resolveBinary.mockReturnValue(binary);
+  const refused = createApi();
+  mockHost(Object.assign(new Error("spawn failed"), { code: "ENOENT" }), undefined, binary);
+  expect(refused.register).toThrow(
+    length === 260
+      ? /259 characters.*shorter Gateway state directory.*mxcBinaryPath/u
+      : /MXC host check failed.*spawn failed/u,
+  );
+  expect(readBackend()).toEqual(refused.original);
+
+  mockHost({ tier: "base-container" }, undefined, binary);
+  expect(createApi().register().factory).toEqual(expect.any(Function));
+});
+
 test.each([
   ["unsupported host", "darwin", "full"],
   ["discovery", "win32", "discovery"],

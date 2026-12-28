@@ -139,7 +139,7 @@ export function createPluginGenerationFileCapture({
   destination,
   directory,
   packageKind,
-  outputRoot,
+  isOutput,
   capturedPaths,
   capturedDirectories,
   hostModuleLinks,
@@ -162,7 +162,7 @@ export function createPluginGenerationFileCapture({
   destination: string;
   directory: string;
   packageKind: "package" | "dependency";
-  outputRoot?: string;
+  isOutput: (physicalPath: string) => boolean;
   capturedPaths: Map<string, string>;
   capturedDirectories: Set<string>;
   hostModuleLinks?: ReadonlySet<string>;
@@ -214,7 +214,7 @@ export function createPluginGenerationFileCapture({
         !prepared,
       );
     }
-    if (!prepared && outputRoot && isPathInside(outputRoot, real)) {
+    if (!prepared && isOutput(real)) {
       return;
     }
     const stat = ordinary

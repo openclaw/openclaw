@@ -47,7 +47,7 @@ export function inspectPluginCaptureSource(
   boundary: string,
   prepared: { path: string; boundary: string } | undefined,
   isRetainedReference: (source: string, real: string) => boolean,
-  outputRoot: string | undefined,
+  isOutput?: (physicalPath: string) => boolean,
 ) {
   const real = realpathPluginSource(prepared?.path ?? source, !prepared);
   if (!isPathInside(prepared?.boundary ?? boundary, real) && !isRetainedReference(source, real)) {
@@ -56,7 +56,7 @@ export function inspectPluginCaptureSource(
       !prepared,
     );
   }
-  if (!prepared && outputRoot && isPathInside(outputRoot, real)) {
+  if (!prepared && isOutput?.(real)) {
     return undefined;
   }
   return { real, directory: acquirePluginSource(() => fs.statSync(real), !prepared).isDirectory() };

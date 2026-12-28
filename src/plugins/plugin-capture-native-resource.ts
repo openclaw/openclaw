@@ -92,6 +92,7 @@ export function createNativeWorkerResource(
               copyInput.directory.directory,
               createPluginSourceCapture,
               copyInput.directory.managedRoot,
+              copyInput.directory.purpose,
             )
           : createPluginSourceCapture(),
       );
@@ -137,6 +138,7 @@ export function createNativeWorkerResource(
         command.storage.stateDir,
         command.prefix,
         command.storage.placement,
+        command.purpose,
       );
       owned.sources.set(command.captureId, source);
       return {
@@ -163,7 +165,12 @@ export function createNativeWorkerResource(
       const announcement = {
         id,
         captureId: command.captureId,
-        root: { id: rootId, directory: root.directory },
+        root: {
+          id: rootId,
+          directory: root.directory,
+          generationRoot: root.generationRoot,
+          redirectedGeneration: root.redirectedGeneration,
+        },
       } satisfies PluginCaptureRootAnnouncement & { id: number };
       sendOwnerMessage(announcement);
       const reply = await response.promise;

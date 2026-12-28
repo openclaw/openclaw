@@ -239,6 +239,8 @@ function createPreparationSession(
     }
     const root = {
       directory: reference.directory,
+      generationRoot: reference.generationRoot,
+      redirectedGeneration: reference.redirectedGeneration,
       commit() {},
       dispose() {},
       async disposeAsync() {},
@@ -258,6 +260,7 @@ function createPreparationSession(
                 current.scratch,
                 () => (current.readOnly ? withArtifactPreservingStateReads(run) : run()),
                 current.managedRoot,
+                "module-preparation",
               ),
             ),
           ),
@@ -536,6 +539,7 @@ serveOwnedWorkerTasks<GenerationWorkerReply>(
           captureId: command.captureId,
           storage: command.storage,
           prefix: "plugin-preparation-",
+          purpose: "module-preparation",
         });
         if (!source) {
           throw new Error("Plugin capture owner returned no source root");

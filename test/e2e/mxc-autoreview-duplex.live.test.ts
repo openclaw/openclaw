@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
@@ -12,8 +13,16 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
+import {
+  createPluginCache,
+  retirePluginCache,
+  withPluginCache,
+} from "../../src/plugins/plugin-cache.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import {
   buildFakeProvider,
   readWireRequest,
@@ -39,6 +48,95 @@ const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
 const enabled = parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true;
 const installBudgetMs = 420_000;
+
+// The registry fixture owns removal in afterEach. A Windows recursive rm error reports
+// only its top directory, so classify survivors after that failure and keep the original error.
+afterAll(async () => {
+  if (!enabled || !state.root) {
+    return;
+  }
+  const stats = await fs.lstat(state.root).catch((error: unknown) => {
+    if (!isMissingPathError(error)) {
+      console.error("[mxc-autoreview] fixture cleanup residual root unreadable");
+    }
+  });
+  if (!stats) {
+    return;
+  }
+  const counts = {
+    directories: 0,
+    files: 0,
+    links: 0,
+    nativeImages: 0,
+    sqlite: 0,
+    sqliteLayout: { sharedState: 0, agentState: 0, captureOwner: 0, other: 0 },
+    sqliteRole: { database: 0, journal: 0, wal: 0, shm: 0 },
+    cachedNativeModules: 0,
+    unreadable: 0,
+    capped: false,
+  };
+  const loaded = createRequire(import.meta.url).cache;
+  const queue = [state.root];
+  let inspected = 0;
+  for (const dir of queue) {
+    if (inspected >= 256) {
+      break;
+    }
+    try {
+      if (
+        (await fs.lstat(dir)).isSymbolicLink() ||
+        path.relative(dir, await fs.realpath(dir)) !== ""
+      ) {
+        counts.links++;
+        continue;
+      }
+      const handle = await fs.opendir(dir);
+      for await (const entry of handle) {
+        if (++inspected >= 256) {
+          counts.capped = true;
+          break;
+        }
+        const filename = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          counts.links++;
+        } else if (entry.isDirectory()) {
+          counts.directories++;
+          queue.push(filename);
+        } else if (entry.isFile()) {
+          counts.files++;
+          if (/\.(?:node|dll|exe)$/iu.test(entry.name)) {
+            counts.nativeImages++;
+            if (Object.hasOwn(loaded, filename)) {
+              counts.cachedNativeModules++;
+            }
+          } else if (/\.sqlite(?:-shm|-wal|-journal)?$/iu.test(entry.name)) {
+            counts.sqlite++;
+            const relative = path.relative(state.root, filename).replaceAll("\\", "/");
+            const role = /\.sqlite-(journal|wal|shm)$/iu.exec(relative)?.[1]?.toLowerCase();
+            counts.sqliteRole[
+              role === "journal" || role === "wal" || role === "shm" ? role : "database"
+            ]++;
+            const database = relative.replace(/-(?:journal|wal|shm)$/iu, "");
+            if (/^state\/openclaw\.sqlite$/iu.test(database)) {
+              counts.sqliteLayout.sharedState++;
+            } else if (/^agents\/[^/]+\/agent\/openclaw-agent\.sqlite$/iu.test(database)) {
+              counts.sqliteLayout.agentState++;
+            } else if (
+              /^tmp\/(?:pg\/[a-z0-9]{25}|plugin-captures\/[^/]+)\/owner\.sqlite$/iu.test(database)
+            ) {
+              counts.sqliteLayout.captureOwner++;
+            } else {
+              counts.sqliteLayout.other++;
+            }
+          }
+        }
+      }
+    } catch {
+      counts.unreadable++;
+    }
+  }
+  console.error("[mxc-autoreview] fixture cleanup residuals", JSON.stringify(counts));
+});
 let prepared: {
   external: string;
   workspace: string;
@@ -104,10 +202,37 @@ beforeEach(async () => {
   return () => closeHttpServer(server);
 }, installBudgetMs + 10_000);
 
+function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
+  return async () => {
+    await using resources = new AsyncDisposableStack();
+    expect(await setupMxcWorkspace(resources, state.root)).toBe(prepared.workspace);
+    // Retire the registry and its source-capture cache while this fixture still
+    // owns the Gateway state. Close only databases in this test's selected root.
+    resources.defer(async () => {
+      await closeOpenClawStateDatabaseByPathAsync(
+        resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: state.root }),
+      );
+    });
+    resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
+    const cache = createPluginCache();
+    resources.defer(async () => {
+      const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
+      if (result.failures.length > 0) {
+        throw new Error(
+          `Reviewer fixture plugin cache retirement failed for ${result.failures.length} resources.`,
+        );
+      }
+    });
+    await withPluginCache(cache, async () => {
+      await using owned = resources.move();
+      await run(owned);
+    });
+  };
+}
+
 it.runIf(enabled)(
   "runs the installed Rust guest through Windows MXC with caller model and cancellation policy",
-  async () => {
-    await using resources = new AsyncDisposableStack();
+  withFixtureGateway(async (resources) => {
     const { external, workspace, server, provider } = prepared;
     const model = provider.config.models[0]!.id;
     const installed = path.join(state.root, "skills", "autoreview");
@@ -178,7 +303,6 @@ it.runIf(enabled)(
     server.on("request", (req, res) => {
       void serveReview(req, res);
     });
-    expect(await setupMxcWorkspace(resources, state.root)).toBe(workspace);
     const snapshotConfig = await readConfigFileSnapshot();
     expect(snapshotConfig.valid).toBe(true);
     const config = snapshotConfig.runtimeConfig;
@@ -387,6 +511,6 @@ it.runIf(enabled)(
         await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
       }
     }
-  },
+  }),
   420_000,
 );

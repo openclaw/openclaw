@@ -178,12 +178,16 @@ function installResolutionCounters(counts: Int32Array) {
   };
 }
 
-if (workerData?.doctorDependencyLinkFailure) {
+const refusedDependency = workerData?.doctorDependencyLinkFailure as string | undefined;
+if (refusedDependency) {
   const symlink = fs.symlinkSync;
   fs.symlinkSync = (destination, filename, type) => {
+    // Windows links the final package directly. POSIX stages it beside that link.
+    const link = String(filename);
+    const leaf = path.basename(link);
     if (
-      String(filename).includes("openclaw-plugin-build-") &&
-      path.basename(String(filename)).startsWith("broken-dependency")
+      path.basename(path.dirname(link)) === "node_modules" &&
+      (leaf === refusedDependency || leaf.startsWith(`${refusedDependency}.`))
     ) {
       throw Object.assign(new Error("fixture dependency link permission denied"), {
         code: "EACCES",

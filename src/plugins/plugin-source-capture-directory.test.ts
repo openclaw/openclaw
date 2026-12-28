@@ -19,7 +19,10 @@ import {
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { retainGatewayPluginMetadata } from "./plugin-metadata-lifecycle.js";
-import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
+import {
+  createPluginSourceCapture,
+  withPluginSourceCaptureDirectory,
+} from "./plugin-package-metadata-capture.js";
 import { resolvePluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import {
   createPluginNativeCaptureRoot,
@@ -31,6 +34,7 @@ import {
   interceptPluginCaptureReclamation,
   sweepPluginSourceCapturesForTest,
 } from "./plugin-source-capture-directory.test-support.js";
+import * as capturePlacement from "./plugin-source-capture-path.js";
 import { pluginProcessRuntimeEntrypoints } from "./process-runtime.test-support.js";
 
 const temp = createTempDirTracker();
@@ -102,6 +106,178 @@ function captureFixture() {
   fs.writeFileSync(payload, capturedSource);
   return { instance, capture, root, payload };
 }
+
+it.each(["generation-first", "native-first"] as const)(
+  "keeps durable native custody independent of generation placement (%s)",
+  async (order) => {
+    const state = path.join(stateDir, "long-state-prefix-".repeat(4));
+    fs.mkdirSync(state);
+    await using nativeOwner = new AsyncDisposableStack();
+    await using sourceOwner = new AsyncDisposableStack();
+    const native = () => {
+      const result = createPluginNativeCaptureRoot(state);
+      nativeOwner.defer(() => result.disposeAsync());
+      return result;
+    };
+    const first = order === "native-first" ? native() : undefined;
+    const generation = createPluginSourceCaptureRoot(
+      state,
+      "plugin-preparation-",
+      "state",
+      "module-preparation",
+    );
+    sourceOwner.defer(() => generation.release());
+    const admission = first ?? native();
+    const managed = fs.realpathSync(capturePlacement.resolvePluginSourceCapturesDirectory(state));
+    expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
+    const instance = path.dirname(path.dirname(generation.directory));
+    if (process.platform === "win32") {
+      expect(path.dirname(instance)).toBe(managed);
+      expect(path.basename(instance)).toMatch(/^[0-9a-z]{25}$/u);
+      expect(path.basename(generation.directory)).toMatch(/^p[a-zA-Z0-9]{6}$/u);
+    } else {
+      expect(path.dirname(instance)).toBe(managed);
+      expect(path.basename(generation.directory)).toMatch(/^plugin-preparation-.{6}$/u);
+    }
+    expect(generation.managedRoot).toBe(path.dirname(instance));
+    expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
+    const allocateBuild = () =>
+      withPluginSourceCaptureDirectory(
+        generation.directory,
+        createPluginSourceCapture,
+        generation.managedRoot,
+        "module-preparation",
+      );
+    const firstBuild = allocateBuild();
+    sourceOwner.defer(() => firstBuild.disposeAsync());
+    const otherBuild = allocateBuild();
+    sourceOwner.defer(() => otherBuild.disposeAsync());
+    const expectedLeaf =
+      process.platform === "win32" ? /^b[a-zA-Z0-9]{6}$/u : /^openclaw-plugin-build-/u;
+    expect(path.basename(firstBuild.directory)).toMatch(expectedLeaf);
+    expect(path.dirname(firstBuild.directory)).toBe(generation.directory);
+    expect(firstBuild.directory).not.toBe(otherBuild.directory);
+    await firstBuild.disposeAsync();
+    expect(fs.existsSync(firstBuild.directory)).toBe(false);
+    expect(fs.statSync(otherBuild.directory).isDirectory()).toBe(true);
+    await sourceOwner.disposeAsync();
+    expect(fs.statSync(admission.directory).isDirectory()).toBe(true);
+  },
+);
+
+it("uses the ordinary canonical state parent when compact placement is redirected", async () => {
+  const redirected = temp.make("redirected-capture-volume-");
+  fs.symlinkSync(redirected, path.join(stateDir, "tmp"), "junction");
+  const unavailable = path.join(redirected, "unavailable-temp");
+  fs.writeFileSync(unavailable, "occupied");
+  for (const key of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(key, unavailable);
+  }
+  const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => instance.releaseAsync());
+  const capture = instance.createDirectory("p");
+  const ordinary = fs.realpathSync.native(path.join(redirected, "plugin-captures"));
+  expect(instance.managedRoot).toBe(path.dirname(path.dirname(capture)));
+  expect(path.dirname(path.dirname(path.dirname(capture)))).toBe(ordinary);
+  expect(fs.existsSync(path.join(redirected, "pg"))).toBe(false);
+  expect(
+    capturePlacement.pluginSourceBuildDirectoryPrefix(capture, "module-preparation", "win32"),
+  ).toBe(capturePlacement.PLUGIN_SOURCE_CAPTURE_PREFIX);
+  await instance.releaseAsync();
+  expect(fs.existsSync(capture)).toBe(false);
+});
+
+it("excludes the owned generation fallback when state storage is unavailable", async () => {
+  fs.mkdirSync(path.join(stateDir, "tmp"));
+  fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
+  const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => instance.releaseAsync());
+  const capture = instance.createDirectory("p");
+  const root = path.dirname(path.dirname(capture));
+  expect(instance.managedRoot).toBe(root);
+  expect(path.basename(root)).toMatch(/^openclaw-plugin-captures-[0-9a-f]{32}-[a-zA-Z0-9]{6}$/u);
+  await instance.releaseAsync();
+  expect(fs.existsSync(root)).toBe(false);
+});
+
+it.each([
+  ["EACCES", "Select a writable TEMP directory"],
+  ["ENOSPC", "Free space or select another TEMP volume"],
+])("explains the final %s allocation failure without echoing its path", (code, action) => {
+  fs.mkdirSync(path.join(stateDir, "tmp"));
+  fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
+  const refusal = Object.assign(new Error("private-temporary-location"), { code });
+  vi.spyOn(capturePlacement, "mkdtempPluginCaptureSync").mockImplementation(() => {
+    throw refusal;
+  });
+  const owner = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => owner.releaseAsync());
+  let failure: unknown;
+  try {
+    owner.createDirectory("p");
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toMatchObject({ cause: refusal, message: expect.stringContaining(action) });
+  expect((failure as Error).message).not.toContain(refusal.message);
+});
+
+it("preserves unreserved sibling data while reclaiming an authenticated generation", async () => {
+  const parent = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
+  const retired = path.join(parent, "1".repeat(25));
+  fs.mkdirSync(capturePlacement.resolvePluginCaptureContentsDirectory(retired), {
+    recursive: true,
+  });
+  acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
+  const durable = path.join(stateDir, "tmp", "pg", "1".repeat(25), "owner.sqlite");
+  fs.mkdirSync(path.dirname(durable), { recursive: true });
+  fs.writeFileSync(durable, "operator data");
+  const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
+    startup: true,
+  });
+  expect(result.warnings).toEqual([]);
+  expect(fs.existsSync(retired)).toBe(false);
+  expect(fs.readFileSync(durable, "utf8")).toBe("operator data");
+});
+
+it("reclaims retired generation tokens from stable state after TEMP changes", async () => {
+  const parent = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const create = (name: string) => {
+    const directory = path.join(parent, name);
+    fs.mkdirSync(path.join(directory, "captures"), { recursive: true });
+    return directory;
+  };
+  const retired = create("1".repeat(25));
+  acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
+  const excluded = path.join(stateDir, "tmp", "pg", "unadmitted-root");
+  fs.mkdirSync(excluded, { recursive: true });
+  acquireSqliteStagingToken(excluded, "create", { exclusiveCreate: true })(true);
+  const live = create("2".repeat(25));
+  const release = acquireSqliteStagingToken(live, "create", { exclusiveCreate: true });
+  const tokenless = create("3".repeat(25));
+  const unrelated = create("unrelated");
+  const alternate = temp.make("changed-process-temp-");
+  for (const key of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(key, alternate);
+  }
+  try {
+    const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
+      startup: true,
+      stateRoots: [fs.realpathSync.native(parent)],
+    });
+    expect(result.warnings).toEqual([]);
+    expect(fs.existsSync(retired)).toBe(false);
+    expect(fs.existsSync(excluded)).toBe(true);
+    expect([live, tokenless, unrelated].map((dir) => fs.existsSync(dir))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  } finally {
+    release(true);
+  }
+});
 
 it("keeps a capture claimed while its last owner retires", async () => {
   let onRollback = () => {};

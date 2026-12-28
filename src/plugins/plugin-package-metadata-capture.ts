@@ -20,7 +20,7 @@ import {
 } from "./plugin-source-capture-directory.js";
 import {
   mkdtempPluginCaptureSync,
-  PLUGIN_SOURCE_CAPTURE_PREFIX,
+  pluginSourceBuildDirectoryPrefix,
 } from "./plugin-source-capture-path.js";
 import { createPluginSourceCaptureState } from "./plugin-source-capture-state.js";
 import { isPluginSourceEntry } from "./plugin-source-file.js";
@@ -676,8 +676,9 @@ export function withPluginSourceCaptureDirectory<T>(
   directory: string,
   run: () => T,
   managedRoot?: string,
+  purpose?: "module-preparation",
 ): T {
-  return pluginSourceCaptureDirectory.run({ directory, managedRoot }, run);
+  return pluginSourceCaptureDirectory.run({ directory, managedRoot, purpose }, run);
 }
 
 export function createPluginSourceCapture() {
@@ -688,7 +689,12 @@ export function createPluginSourceCapture() {
   try {
     created =
       override !== undefined
-        ? mkdtempPluginCaptureSync(path.join(override.directory, PLUGIN_SOURCE_CAPTURE_PREFIX))
+        ? mkdtempPluginCaptureSync(
+            path.join(
+              override.directory,
+              pluginSourceBuildDirectoryPrefix(override.directory, override.purpose),
+            ),
+          )
         : instance!.createDirectory();
     directory = fs.realpathSync.native(created);
     fs.chmodSync(directory, 0o700);

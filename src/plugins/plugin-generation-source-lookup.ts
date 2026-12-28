@@ -50,6 +50,7 @@ export function isPluginSourceCaptureOperation(operation: object): boolean {
 
 type SourceCustody<Source> = {
   source: Source;
+  compactPackageGroups: boolean;
   files: ReadonlyMap<string, PluginCapturedSourceFact>;
   executionAliases: ReadonlyMap<string, string>;
   executionSources: ReadonlyMap<string, string>;

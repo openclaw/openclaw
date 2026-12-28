@@ -1,6 +1,12 @@
 import { z } from "zod";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 
+const RedirectedGenerationSchema = z.object({
+  root: z.string().min(1),
+  directoryIdentity: z.string().min(1),
+  tokenIdentity: z.string().min(1),
+});
+
 export const SourceAdmissionReceiptSchema = z.object({
   signature: z.string().min(1),
   sourceDigest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -22,6 +28,7 @@ export const SourceAdmissionReceiptSchema = z.object({
       capturedRoot: z.string().min(1),
       managed: z.boolean(),
       referenceRoot: z.string().min(1).optional(),
+      redirectedGeneration: RedirectedGenerationSchema.optional(),
       members: z.record(
         z.string(),
         z.object({
@@ -38,6 +45,7 @@ export const SourceAdmissionReceiptSchema = z.object({
       ),
     }),
   ),
+  priorGenerationOutputs: z.record(z.string(), RedirectedGenerationSchema).optional(),
 });
 
 export type PluginSourceAdmissionReceipt = SchemaContract<
@@ -52,4 +60,5 @@ export type PluginSourceAdmissionPublication = {
   installRecordHash?: string;
   key: string;
   receipt: PluginSourceAdmissionReceipt;
+  collectedGenerationOutputs?: PluginSourceAdmissionReceipt["priorGenerationOutputs"];
 };

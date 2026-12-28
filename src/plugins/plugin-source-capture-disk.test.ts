@@ -1,3 +1,4 @@
+import { throws } from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { createStatfsFixture } from "../infra/disk-space.test-support.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { capturePluginSourceSnapshot } from "./plugin-generation-capture.js";
+import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import {
   createPluginSourceCapture,
@@ -17,7 +19,7 @@ import {
 } from "./plugin-setup-module.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
-import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-path.js";
+import * as capturePlacement from "./plugin-source-capture-path.js";
 import {
   pluginSourceSnapshotClosureDigest,
   stagePluginSourceSnapshot,
@@ -111,9 +113,27 @@ it("refuses snapshot staging before copying payload onto a low destination volum
         },
       ),
     ).rejects.toThrow(/Plugin source capture refused.*512 MiB.*Free space/);
-    expect(fs.existsSync(resolvePluginSourceCapturesDirectory(stateDir))).toBe(false);
+    expect(fs.existsSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir))).toBe(
+      false,
+    );
   } finally {
     await capture.disposeAsync();
+  }
+});
+
+it("preserves the setup acquisition refusal when both capture placements are out of space", async () => {
+  const stateDir = dirs.make("setup-disk-state-");
+  vi.spyOn(fs, "statfsSync").mockReturnValue(createStatfsFixture({ bavail: 1 }));
+  const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  try {
+    throws(
+      () => instance.createDirectory(),
+      (failure: unknown) =>
+        isPluginSourceAcquisitionError(failure) &&
+        /Plugin source capture refused.*512 MiB.*Free space/u.test(failure.message),
+    );
+  } finally {
+    await instance.releaseAsync();
   }
 });
 

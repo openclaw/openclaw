@@ -5,7 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
-import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
+import * as placement from "../plugins/plugin-source-capture-path.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { DoctorSqliteMaintenanceLockUnavailableError } from "./doctor-sqlite-maintenance-lock.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
@@ -87,6 +87,50 @@ beforeEach(async () => {
 
 afterEach(restoreMocksAndEnvs);
 
+it("preserves a redirected capture directory outside the state maintenance lock", async () => {
+  const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
+  const separate = temp.make("startup-capture-redirected-");
+  await fs.rmdir(ordinary);
+  await fs.symlink(separate, ordinary, "junction");
+  await fs.writeFile(path.join(separate, "kept"), "independent state");
+  const { withDoctorSqliteMaintenanceLock } = await vi.importActual<
+    typeof import("./doctor-sqlite-maintenance-lock.js")
+  >("./doctor-sqlite-maintenance-lock.js");
+  mocks.maintenance.mockImplementation(withDoctorSqliteMaintenanceLock);
+  await cleanupStartupPluginSourceCaptures();
+  expect(mocks.warning).toHaveBeenCalledWith(
+    expect.stringContaining("symbolic-link path component"),
+  );
+  expect(mocks.prune).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(separate, "kept"), "utf8")).toBe("independent state");
+});
+
+it("leaves inaccessible state untouched and protects the independently selected TEMP fallback", async () => {
+  const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
+  const temporary = temp.make("startup-capture-fallback-");
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, temporary);
+  }
+  await fs.mkdtemp(
+    path.join(temporary, placement.resolvePluginSourceCaptureFallbackPrefix(stateDir)),
+  );
+  const open = fs.opendir;
+  vi.spyOn(fs, "opendir").mockImplementation((directory, options) =>
+    directory === ordinary
+      ? Promise.reject(Object.assign(new Error("ordinary unavailable"), { code: "EACCES" }))
+      : open(directory, options),
+  );
+  await cleanupStartupPluginSourceCaptures();
+  expect(mocks.warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("ordinary unavailable"),
+  );
+  expect(mocks.maintenance).toHaveBeenCalledWith(expect.objectContaining({ protectedPaths: [] }));
+  expect(mocks.prune).toHaveBeenCalledWith(stateDir, expect.any(Function), expect.anything(), {
+    startup: true,
+    stateRoots: [],
+  });
+});
+
 it.each(["gateway", "observe", "artifact-preserving"])(
   "leaves captures untouched for %s",
   async (kind) => {
@@ -165,7 +209,7 @@ it.each(["selected", "other", "absent"])(
     if (profile !== "absent") {
       const owner = profile === "selected" ? stateDir : path.join(stateDir, "other-profile");
       await fs.mkdir(
-        path.join(systemTmp, `${resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
+        path.join(systemTmp, `${placement.resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
       );
     }
     await cleanupStartupPluginSourceCaptures({ OPENCLAW_STATE_DIR: selected });

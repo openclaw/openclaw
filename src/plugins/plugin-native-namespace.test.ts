@@ -11,6 +11,10 @@ import {
   writablePluginNativeMember,
 } from "./plugin-native-namespace.js";
 import type { PluginNativeNamespaceFact } from "./plugin-source-admission.types.js";
+import {
+  createPluginNativeCaptureRoot,
+  retainPluginSourceCaptureInstance,
+} from "./plugin-source-capture-directory.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -18,6 +22,54 @@ afterEach(() => vi.restoreAllMocks());
 const originalBytes = Buffer.from("unchanged native companion\n");
 const changedBytes = Buffer.from("different native companion\n");
 const modifiedAt = new Date("2020-01-01T00:00:00Z");
+
+it.each(["nested", "package root"] as const)(
+  "keeps native admission usable with compact preparation and state at the %s",
+  async (placement) => {
+    const source = fs.realpathSync(dirs.make("plugin-native-coexistence-"));
+    const stateDir = placement === "nested" ? path.join(source, ".state") : source;
+    await using lifecycle = new AsyncDisposableStack();
+    const generation = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+    lifecycle.defer(() => generation.releaseAsync());
+    generation.createDirectory("p");
+    const companion = path.join(source, "addon.node");
+    const adjacent = path.join(stateDir, "tmp", "pg", "vendor-data", "companion.txt");
+    fs.mkdirSync(path.dirname(adjacent), { recursive: true });
+    fs.writeFileSync(companion, originalBytes);
+    fs.writeFileSync(adjacent, "package data");
+    const existing = createPluginNativeCaptureRoot(stateDir, "state");
+    try {
+      const root = createPluginNativeCaptureRoot(stateDir, "state");
+      try {
+        const outputRoots = new Set([generation.managedRoot!, root.generationRoot]);
+        const { fact } = capturePluginNativeNamespace({
+          sourceDirectory: source,
+          boundary: source,
+          capturedRoot: root.directory,
+          outputRoots,
+          managed: false,
+          copyOnly: true,
+        });
+        finishPluginNativeNamespace(fact);
+        const captured = path.join(root.directory, "content");
+        expect(fs.readFileSync(path.join(captured, "addon.node"))).toEqual(originalBytes);
+        expect(fs.readFileSync(path.join(captured, path.relative(source, adjacent)), "utf8")).toBe(
+          "package data",
+        );
+        for (const output of outputRoots) {
+          expect(fs.existsSync(path.join(captured, path.relative(source, output)))).toBe(false);
+        }
+        expect(pluginNativeNamespaceIsCurrent(fact, source, outputRoots)).toBe(true);
+        fs.writeFileSync(adjacent, changedBytes);
+        expect(pluginNativeNamespaceIsCurrent(fact, source, outputRoots)).toBe(false);
+      } finally {
+        await root.disposeAsync();
+      }
+    } finally {
+      await existing.disposeAsync();
+    }
+  },
+);
 
 it.each([
   { recapture: false, swap: false },
@@ -76,7 +128,7 @@ it.each(["nested", "enclosing"] as const)(
     const fact = fixture.finish();
     expect(fs.readdirSync(path.dirname(fixture.capturedFile))).toEqual(["LICENSE.md"]);
     expect(fs.readFileSync(fixture.capturedFile)).toEqual(originalBytes);
-    expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory, fixture.outputRoot)).toBe(
+    expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory, fixture.outputRoots)).toBe(
       true,
     );
   },
@@ -97,7 +149,7 @@ function namespaceFixture(
   const fixture = {
     sourceDirectory,
     sourceFile,
-    outputRoot,
+    outputRoots: outputRoot ? [outputRoot] : [],
     capturedFile: (name: string) => path.join(outputRoot ?? root, name, "content", "LICENSE.md"),
     capture(name: string, previous?: PluginNativeNamespaceFact) {
       const capturedRoot = path.join(outputRoot ?? root, name);
@@ -106,7 +158,7 @@ function namespaceFixture(
         sourceDirectory,
         boundary: sourceDirectory,
         capturedRoot,
-        outputRoot,
+        outputRoots: outputRoot ? [outputRoot] : [],
         managed: false,
         copyOnly: true,
         previous,

@@ -137,30 +137,41 @@ export function assertPluginNativeNamespaceHost(
   }
 }
 
+type IsCaptureOutput = (file: string) => boolean;
+type CaptureOutputs = Iterable<string> | ((directory: string) => IsCaptureOutput);
+
 function inspectDirectory(
   directory: string,
   boundary: string,
-  outputRoot?: string,
+  outputRoots: CaptureOutputs = [],
   sourceDependencies = true,
 ) {
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
-  const excludedOutputRoot =
-    outputRoot && isPathInside(directory, outputRoot) ? outputRoot : undefined;
+  const selectOutputs = (packageBoundary: string): IsCaptureOutput => {
+    if (typeof outputRoots === "function") {
+      return outputRoots(packageBoundary);
+    }
+    const eligible = Array.from(outputRoots).filter((output) =>
+      isPathInside(packageBoundary, output),
+    );
+    return (file) => eligible.some((output) => isPathInside(output, file));
+  };
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
     relative: string,
     packageBoundary: string,
+    isOutput: IsCaptureOutput,
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (excludedOutputRoot && isPathInside(excludedOutputRoot, source)) {
-      return;
-    }
     if (!isPathInside(packageBoundary, source)) {
       throw new Error(`Native plugin companion leaves its package: ${filename}`);
+    }
+    if (isOutput(source)) {
+      return;
     }
     const stat = fs.statSync(source, { bigint: true });
     if (!stat.isDirectory() && !stat.isFile()) {
@@ -185,7 +196,7 @@ function inspectDirectory(
       ancestors.add(source);
       for (const name of fs.readdirSync(source).toSorted()) {
         if (isPluginSourceEntry(name)) {
-          visit(path.join(source, name), path.join(relative, name), packageBoundary);
+          visit(path.join(source, name), path.join(relative, name), packageBoundary, isOutput);
         }
       }
       if (sourceDependencies) {
@@ -205,6 +216,7 @@ function inspectDirectory(
                 dependency.root,
                 path.join(relative, "node_modules", name),
                 dependency.root,
+                selectOutputs(dependency.root),
                 true,
               );
             },
@@ -225,6 +237,7 @@ function inspectDirectory(
                 path.join(modules, dependency),
                 path.join(relative, "node_modules", dependency),
                 boundary,
+                isOutput,
               );
             }
           }
@@ -233,20 +246,20 @@ function inspectDirectory(
       ancestors.delete(source);
     }
   };
-  visit(directory, "", boundary);
+  visit(directory, "", boundary, selectOutputs(boundary));
   return members;
 }
 
 export function pluginNativeNamespaceIsCurrent(
   fact: PluginNativeNamespaceFact,
   boundary: string,
-  outputRoot?: string,
+  outputRoots: CaptureOutputs = [],
 ): boolean {
-  const source = inspectDirectory(fact.sourceDirectory, boundary, outputRoot);
+  const source = inspectDirectory(fact.sourceDirectory, boundary, outputRoots);
   const captured = inspectDirectory(
     pluginNativeNamespaceDirectory(fact),
     pluginNativeNamespaceBoundary(fact),
-    fact.referenceRoot ? outputRoot : undefined,
+    fact.referenceRoot ? outputRoots : undefined,
     Boolean(fact.referenceRoot),
   );
   return (
@@ -269,20 +282,20 @@ export function capturePluginNativeNamespace(params: {
   capturedRoot: string;
   managed: boolean;
   copyOnly: boolean;
-  outputRoot?: string;
+  outputRoots?: CaptureOutputs;
   previous?: PluginNativeNamespaceFact;
   inspectionRoots?: readonly string[];
   inspectedFiles?: readonly string[];
   retainedRoot?: string;
   managedRoots?: readonly string[];
 }) {
-  const { sourceDirectory, boundary, capturedRoot, managed, outputRoot, previous } = params;
+  const { sourceDirectory, boundary, capturedRoot, managed, outputRoots, previous } = params;
   const from = previous ? pluginNativeNamespaceDirectory(previous) : sourceDirectory;
   const fromBoundary = previous ? pluginNativeNamespaceBoundary(previous) : boundary;
   const before = inspectDirectory(
     from,
     fromBoundary,
-    previous ? undefined : outputRoot,
+    previous && !previous.referenceRoot ? undefined : outputRoots,
     !previous || Boolean(previous.referenceRoot),
   );
   const inspectedEntries = [...before.values()].map((member) => ({
@@ -384,13 +397,13 @@ export function capturePluginNativeNamespace(params: {
   const after = inspectDirectory(
     from,
     fromBoundary,
-    previous ? undefined : outputRoot,
+    previous && !previous.referenceRoot ? undefined : outputRoots,
     !previous || Boolean(previous.referenceRoot),
   );
   const captured = inspectDirectory(
     referenceRoot ? sourceDirectory : directory,
     referenceRoot ?? capturedRoot,
-    referenceRoot ? outputRoot : undefined,
+    referenceRoot ? outputRoots : undefined,
     Boolean(referenceRoot),
   );
   if (

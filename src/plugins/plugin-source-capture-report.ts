@@ -192,6 +192,7 @@ export async function pruneUnreferencedPluginNativeCaptures(
   env?: NodeJS.ProcessEnv,
   options: {
     startup?: boolean;
+    stateRoots?: readonly string[];
     installedIndex?: Awaited<ReturnType<typeof preparePersistedInstalledPluginIndexCacheEntry>>;
   } = {},
 ) {
@@ -243,7 +244,7 @@ export async function pruneUnreferencedPluginNativeCaptures(
       stateDir,
       retainedPaths,
       assertCleanupCurrent,
-      { startup: options.startup },
+      { startup: options.startup, stateRoots: options.stateRoots },
     );
   } catch (error) {
     return { removed: [], warnings: [`Native capture cleanup skipped: ${String(error)}`] };
