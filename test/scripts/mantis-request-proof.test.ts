@@ -304,6 +304,7 @@ describe("trusted finalizer CLI", () => {
   const finalizer = path.resolve("scripts/mantis/finalize-request-proof.mts");
   it.each([
     "complete",
+    ...(process.platform === "win32" ? [] : ["caller-cancelled"]),
     ...(process.platform === "darwin" ||
     (process.platform === "linux" &&
       (process.env.GITHUB_ACTIONS === "true" || existsSync("/usr/lib/7zip/7z")))
@@ -408,6 +409,19 @@ describe("trusted finalizer CLI", () => {
         mockPath,
         [
           'import { readFileSync } from "node:fs";',
+          ...(fault === "caller-cancelled"
+            ? [
+                'import cp from "node:child_process";',
+                'import { syncBuiltinESMExports } from "node:module";',
+                "const originalSpawn = cp.spawn;",
+                "cp.spawn = (bin, args, options) => {",
+                "  const child = originalSpawn(bin, args, options);",
+                '  if (args[0]?.endsWith("/read-request-evidence.mts")) child.once("spawn", () => process.kill(process.pid, "SIGTERM"));',
+                "  return child;",
+                "};",
+                "syncBuiltinESMExports();",
+              ]
+            : []),
           "const routes = " + JSON.stringify(routes) + ";",
           "const archive = readFileSync(" + JSON.stringify(archivePath) + ");",
           "globalThis.fetch = async (url, options) => {",
@@ -447,6 +461,12 @@ describe("trusted finalizer CLI", () => {
             GITHUB_RUN_ATTEMPT: "1",
           },
         });
+      if (fault === "caller-cancelled") {
+        expect(invoke).toThrow(expect.objectContaining({ status: 143 }));
+        expect(existsSync(filesPath)).toBe(false);
+        expect(existsSync(path.join(path.dirname(filesPath), "receipt.json"))).toBe(false);
+        return;
+      }
       if (
         [
           "wrong-attempt",

@@ -110,7 +110,7 @@ try {
       entries.has(name) ||
       entry.directory ||
       entry.encrypted ||
-      entry.bitFlag.strongEncryption ||
+      entry.bitFlag?.strongEncryption ||
       (type !== 0 && type !== 0o100000) ||
       entry.uncompressedSize > cap ||
       total > limit

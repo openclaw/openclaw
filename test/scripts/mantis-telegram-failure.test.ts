@@ -98,7 +98,6 @@ it.each(["strong-encryption", "patched-data"])("rejects parsed %s metadata", asy
   const zip = new JSZip();
   zip.file("telegram-failure.json", JSON.stringify(makeDiagnostic()));
   await writeFile(archive, await zip.generateAsync({ type: "nodebuffer" }));
-  // Supply the library's parsed declarations without constructing nonstandard ZIP bytes.
   const probe = `
     import { pathToFileURL } from "node:url";
     import { ZipReader, WARNING_COMPRESSED_PATCHED_DATA } from "@zip.js/zip.js";
