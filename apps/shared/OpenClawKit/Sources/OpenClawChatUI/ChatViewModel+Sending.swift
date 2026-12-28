@@ -661,16 +661,27 @@ extension OpenClawChatViewModel {
         return draft
     }
 
+    /// The switch has passed its last refusal point but has not saved the source composer yet.
+    func consumeNewChatCommandIfAccepted(_ draft: NewChatDraft?) {
+        guard draft != nil, self.newChatCommandRevision == self.composerRevision(for: self.sessionKey) else { return }
+        self.input = ""
+    }
+
+    private func recordLocalCommand(_ draft: SendDraft) {
+        self.recordSuccessfulInput(
+            draft.trimmed,
+            submittedRevision: draft.composerRevision,
+            sessionKey: draft.composerSessionKey)
+    }
+
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
-        if command == "/new", let openNewChat {
-            if input == draft.input { input = "" }
-            self.flushComposerDraftText()
-            self.recordSuccessfulInput(
-                draft.trimmed,
-                submittedRevision: draft.composerRevision,
-                sessionKey: draft.composerSessionKey)
-            openNewChat()
+        if command == "/new", let openNewChatDraft {
+            guard self.isCurrentSession(draft.session) else { return false }
+            self.newChatCommandRevision = draft.composerRevision
+            defer { self.newChatCommandRevision = nil }
+            guard openNewChatDraft(false) else { return false }
+            self.recordLocalCommand(draft)
             return false
         }
         if localSessionCommands.contains(command) {
@@ -688,10 +699,7 @@ extension OpenClawChatViewModel {
             case "/compact": await performCompact()
             default: await performReset()
             }
-            self.recordSuccessfulInput(
-                draft.trimmed,
-                submittedRevision: draft.composerRevision,
-                sessionKey: draft.composerSessionKey)
+            self.recordLocalCommand(draft)
             return false
         }
         return await self.validateSlashCommandDraftForSend(

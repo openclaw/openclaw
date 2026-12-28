@@ -1276,6 +1276,9 @@ extension OpenClawChatViewModel {
         var settingsApplied = false
         var title: String?
         var requestsComposerFocus = false
+        #if os(iOS)
+        var excerptFocus: ChatExcerptFocus?
+        #endif
 
         var entry: OpenClawChatSessionEntry {
             var entry = OpenClawChatSessionEntry(

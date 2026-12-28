@@ -792,6 +792,11 @@ struct ChatProTab: View {
         if let viewModel {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
+            let allowsSubmission = self.appModel.allowsChatSubmission(in: viewModel)
+            let allowsComposer = (self.gatewayConnected || self.canQueueOffline) && allowsSubmission
+            let awaitingAgent = self.gatewayConnected && owner.isCurrent(appModel: self.appModel) &&
+                !viewModel.isNewChatDraft && self.appModel.isVerifyingChatRoster
+            let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -809,8 +814,8 @@ struct ChatProTab: View {
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
-                isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
-                isAttachmentInputEnabled: self.gatewayConnected || self.canQueueOffline,
+                isComposerEnabled: allowsComposer || awaitingAgent,
+                isAttachmentInputEnabled: allowsComposer,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -872,7 +877,15 @@ struct ChatProTab: View {
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }
+                .environment(\.openClawChatSendEnabled, allowsComposer)
                 .openClawChatComposerPanels(viewModel: viewModel)
+                .onChange(of: rosterStatus, initial: true) { _, status in
+                    if let status {
+                        viewModel.statusStrip.post(status)
+                    } else {
+                        viewModel.statusStrip.clear("agent-roster")
+                    }
+                }
                 .modifier(ChatConnectionStrip(strip: viewModel.statusStrip, input: self.connectionStripInput))
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -932,13 +945,13 @@ struct ChatProTab: View {
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 {
+            if agents.count > 1 || (!agents.isEmpty && selectedAgent == nil) {
                 Menu {
                     Picker(selection: Binding(
-                        get: { self.currentAgentID },
+                        get: { selectedAgent?.id },
                         set: { agentID in
-                            guard agentID != self.currentAgentID else { return }
-                            viewModel.startNewChatDraft(agentID: agentID)
+                            guard let agentID, agentID != self.currentAgentID else { return }
+                            self.appModel.startNewChatDraft(in: viewModel, selecting: agentID)
                         })) {
                             ForEach(agents, id: \.id) { agent in
                                 AgentMenuLabel(agent: agent)
@@ -952,7 +965,7 @@ struct ChatProTab: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: selectedAgent.map(AgentIdentityPresentation.displayName(for:))
-                            ?? self.agentDisplayName)
+                            ?? String(localized: "Choose an agent"))
                             .font(OpenClawType.title3SemiBold)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
@@ -1273,6 +1286,21 @@ struct ChatProTab: View {
     private var messagePlaceholder: String {
         if self.childKey != nil { return String(localized: "Message subagent") }
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
+    }
+
+    private var agentRosterStatus: OpenClawChatStatus? {
+        guard self.gatewayConnected else { return nil }
+        let failed = self.appModel.showsGatewayAgentRosterRetry
+        guard failed || self.appModel.hasEmptyGatewayAgentRoster else { return nil }
+        return OpenClawChatStatus(
+            id: "agent-roster",
+            priority: OpenClawChatStatusPriority.composerReplacement,
+            text: failed ? String(localized: "Couldn’t load agents") : String(localized: "No agents available"),
+            tone: .info,
+            action: .init(title: String(localized: "Try again")) { [weak appModel] in
+                await appModel?.refreshSidebarAgentRoster()
+            },
+            scope: .app)
     }
 
     private var connectionStripInput: ChatConnectionStatus.Input {

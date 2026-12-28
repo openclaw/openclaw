@@ -85,10 +85,26 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         let isGatewaySelected = self.selectedDestination == .gateway
+        let selectedAgent = self.selectedAgent
         return HStack(spacing: 8) {
-            if let selectedAgent = self.selectedAgent {
+            if let selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
-            } else {
+            }
+            if self.appModel.showsGatewayAgentRosterRetry {
+                Button {
+                    Task { await self.appModel.refreshSidebarAgentRoster() }
+                } label: {
+                    let label = Label(String(localized: "Retry loading agents"), systemImage: "arrow.clockwise")
+                        .font(OpenClawType.subheadSemiBold)
+                        .frame(minWidth: 44, minHeight: 44)
+                    if selectedAgent == nil {
+                        label
+                    } else {
+                        label.labelStyle(.iconOnly)
+                    }
+                }
+                .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
+            } else if selectedAgent == nil {
                 Image("OpenClawHorizontal")
                     .resizable()
                     .scaledToFit()
@@ -109,22 +125,10 @@ struct RootSidebar: View {
         .padding(.vertical, 8)
     }
 
-    private var selectableAgents: [AgentSummary] {
-        self.appModel.displayAgents
-    }
-
     private var selectedAgent: AgentSummary? {
-        self.selectableAgents.first(where: { $0.id == self.currentAgentID })
-    }
-
-    private var currentAgentID: String {
-        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selected.isEmpty {
-            return selected
-        }
-        // A cold start draws the sidebar before the routing identity restores the default agent.
-        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
+        let agents = self.appModel.displayAgents
+        let activeID = self.appModel.activeAgentID ?? self.appModel.cachedAgentIdentities.defaultAgentID
+        return agents.first { $0.id == activeID } ?? agents.first
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -346,7 +350,7 @@ struct RootSidebar: View {
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
-                self.appModel.openChat(sessionKey: mainKey)
+                self.appModel.openChat(sessionKey: self.appModel.isOperatorGatewayConnected ? nil : mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
                 HStack(alignment: .sidebarTitleCenter, spacing: 10) {
@@ -387,10 +391,12 @@ struct RootSidebar: View {
     }
 
     private var resolvedMainSessionKey: String {
-        self.model.resolvedSessionKey(
+        let home = self.appModel.mainSessionKey
+        if OpenClawChatSessionKey.agentID(from: home) != nil { return home }
+        return self.model.resolvedSessionKey(
             current: "main",
-            mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
+            mainSessionKey: home,
+            activeAgentID: self.appModel.activeAgentID,
             sessionRoutingContract: self.appModel.chatSessionRoutingContract)
     }
 
@@ -691,7 +697,7 @@ private struct RootSidebarAgentIdentity: View {
             Menu {
                 Picker(selection: Binding(
                     get: { selectedAgent.id },
-                    set: { self.appModel.setSelectedAgentId($0) }))
+                    set: self.appModel.selectSidebarAgent))
                 {
                     ForEach(agents, id: \.id) { agent in
                         AgentMenuLabel(agent: agent)

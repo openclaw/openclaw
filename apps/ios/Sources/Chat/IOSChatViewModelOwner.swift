@@ -96,11 +96,41 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
+    @discardableResult
+    static func startNewChat(
+        in chat: OpenClawChatViewModel?,
+        appModel: NodeAppModel?,
+        focusComposer: Bool = false) -> Bool
+    {
+        guard let appModel else { return false }
+        if let chat, appModel.startNewChatDraft(
+            in: chat,
+            focusComposer: focusComposer || UIDevice.current.userInterfaceIdiom == .phone)
+        {
+            return true
+        }
+        let message = if chat?.isAttachmentOwnerPinned == true {
+            String(
+                localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")
+        } else if appModel.showsGatewayAgentRosterRetry {
+            String(localized: "Couldn’t load agents. Open the sidebar and retry.")
+        } else if appModel.hasEmptyGatewayAgentRoster {
+            String(localized: "No agents available. Ask your administrator for access.")
+        } else if appModel.isOperatorGatewayConnected, !appModel.canStartNewChat {
+            String(localized: "Agents are loading. Wait a moment and try again.")
+        } else {
+            String(localized: "Couldn’t start a new chat. Try again.")
+        }
+        appModel.toasts.post(.failure(message))
+        return false
+    }
+
     func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
-        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId)
+        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId ?? appModel.selectedAgentId ??
+            appModel.gatewayDefaultAgentId)
         let routingContract = appModel.chatSessionRoutingContract ?? ""
         let connected = appModel.isOperatorGatewayConnected
         let controlUIInputs = appModel.activeGatewayConnectConfig?.controlUIInputs
@@ -175,7 +205,7 @@ final class IOSChatViewModelOwner {
         let viewModel = OpenClawChatViewModel(
             sessionKey: appModel.chatSessionKey,
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
-            activeAgentId: appModel.chatDeliveryAgentId,
+            activeAgentId: agentID,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
                 guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
@@ -198,7 +228,9 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.openNewChatDraft = { [weak appModel, weak viewModel] focusComposer in
+            Self.startNewChat(in: viewModel, appModel: appModel, focusComposer: focusComposer)
+        }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

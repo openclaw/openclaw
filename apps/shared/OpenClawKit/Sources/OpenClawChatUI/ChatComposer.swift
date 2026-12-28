@@ -22,6 +22,11 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 #endif
 #endif
 
+extension EnvironmentValues {
+    /// A host can allow typing before it has resolved a delivery route.
+    @Entry public var openClawChatSendEnabled = true
+}
+
 @MainActor
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
@@ -78,6 +83,7 @@ struct OpenClawChatComposer: View {
     }
 
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
+    @Environment(\.openClawChatSendEnabled) private var isSendEnabled
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -1628,7 +1634,7 @@ extension OpenClawChatComposer {
 
     var canSendMessage: Bool {
         guard let inputModel else { return false }
-        return self.isComposerEnabled
+        return self.isComposerEnabled && self.isSendEnabled
             // Dictation appends when capture completes; sending mid-capture
             // would split one draft across two messages.
             && self.dictationTask == nil
