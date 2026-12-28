@@ -2,9 +2,16 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isChannelAccountExplicitlyDisabled } from "../../channels/account-config-enabled.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+
+export type ExecReplyOrigin = Readonly<{
+  sessionId: string;
+  lifecycleRevision?: string;
+  operatorSource?: QueuedOperatorRecoverySource;
+}>;
 
 export function outboundRouteBinding(
   cfg: OpenClawConfig,

@@ -229,6 +229,7 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   /** @internal Caller preflight explicitly required provider unknown-send reconciliation. */
   requireUnknownSendReconciliation?: boolean;
   expectedRouteKey?: string;
+  execReplyOrigin?: import("./route-binding.js").ExecReplyOrigin;
   session?: OutboundSessionContext;
   transcriptRoute?: OutboundSessionRoute | null;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */

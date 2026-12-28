@@ -87,6 +87,7 @@ export type SessionEventTarget = {
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
   execReportDisabled?: true;
+  visibleSpawnedSession?: true;
   privateParentCompletion?: true;
   assertCurrent?: () => void;
   deliver?: boolean;

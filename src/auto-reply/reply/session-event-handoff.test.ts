@@ -935,6 +935,26 @@ describe("session event target custody", () => {
     expect(await allowed()).toBe(false);
   });
 
+  it("ignores an ineligible mark on an already visible spawned session", async ({
+    state: { env },
+  }) => {
+    const visible = "agent:main:dashboard:visible";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: visible, env },
+      {
+        sessionId: "visible",
+        updatedAt: 1,
+        spawnDepth: 1,
+        spawnedBy: sessionKey,
+        createdVia: "spawn",
+        delivery: normalizeSessionDeliveryState({ context: route }),
+      },
+    );
+    const target = await captureTarget("main", visible, { env, replyOnExit: true });
+    expect(target.deliver).toBeUndefined();
+    expect(captureExecExitDelivery(target, route, true, false)).toBeUndefined();
+  });
+
   it("ignores a report request on a scheduled wake without removing ordinary visibility", async ({
     state: { env },
     onTestFinished,

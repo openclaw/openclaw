@@ -67,6 +67,7 @@ type RouteReplyParams = {
   policyConversationType?: SilentReplyConversationType;
   accountId?: string;
   expectedRouteKey?: string;
+  execReplyOrigin?: import("../../infra/outbound/route-binding.js").ExecReplyOrigin;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -340,7 +341,9 @@ async function routeReplyOperation(
       channel: channelId,
       to,
       accountId: accountId ?? undefined,
-      ...(params.expectedRouteKey ? { expectedRouteKey: params.expectedRouteKey } : {}),
+      ...(params.expectedRouteKey
+        ? { expectedRouteKey: params.expectedRouteKey, execReplyOrigin: params.execReplyOrigin }
+        : {}),
       replyPayloadSendingHook: {
         kind: params.replyKind,
         channel: channelId,

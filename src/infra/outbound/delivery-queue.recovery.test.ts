@@ -565,11 +565,15 @@ describe("delivery-queue recovery", () => {
     "unavailable",
     "confirmed",
     "confirmed-replaced",
+    "reset",
+    "participant",
+    "revoked",
+    "confirmed-revoked",
     "harness",
   ])("recovers a queued final with sender binding %s", async (scenario) => {
     const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
     const direct = scenario === "harness";
-    const confirmed = scenario === "confirmed" || scenario === "confirmed-replaced";
+    const confirmed = scenario.startsWith("confirmed");
     let bot = "original";
     const plugin = createChannelTestPluginBase({
       id: "telegram",
@@ -604,11 +608,50 @@ describe("delivery-queue recovery", () => {
         },
       );
     await save("42");
+    const participant = ["revoked", "confirmed-revoked", "participant"].includes(scenario);
+    const notify = await import("../../agents/bash-tools.exec-notify.js");
+    const release = vi.fn();
+    const assertion = vi.fn();
+    using reauthorize = vi
+      .spyOn(notify, "captureOwedRequesterTarget")
+      .mockImplementation(async () => {
+        if (scenario !== "participant") {
+          throw new Error("participant revoked");
+        }
+        return {
+          target: { ...chat, sessionId: "group", generation: "fresh", assertCurrent: assertion },
+          release,
+        };
+      });
     const id = await enqueue({
       ...route,
       expectedRouteKey,
+      execReplyOrigin:
+        scenario === "legacy"
+          ? undefined
+          : {
+              sessionId: "group",
+              operatorSource: participant
+                ? {
+                    kind: "channel-owner",
+                    sender: { channelId: "telegram", accountId: "work", senderId: "member" },
+                  }
+                : undefined,
+            },
       sessionGeneration: scenario === "legacy" ? undefined : chat,
     });
+    if (scenario === "reset") {
+      await replaceSessionEntry(
+        { ...chat, env },
+        {
+          sessionId: "group",
+          lifecycleRevision: "after-reset",
+          updatedAt: Date.now(),
+          chatType: "group",
+          delivery: normalizeSessionDeliveryState({ context: route }),
+        },
+      );
+    }
     if (scenario === "denied") {
       await save("42", "deny");
     }
@@ -650,6 +693,15 @@ describe("delivery-queue recovery", () => {
       log: createRecoveryLog(),
       stateDir: tmpDir(),
     });
+    if (participant) {
+      expect(reauthorize).toHaveBeenCalledTimes(confirmed ? 0 : 1);
+      if (!confirmed) {
+        expect(reauthorize.mock.calls[0]?.[1]).toMatchObject({ sender: { senderId: "member" } });
+      }
+      if (scenario === "participant") {
+        expect(release).toHaveBeenCalledOnce();
+      }
+    }
     if (scenario === "unavailable") {
       expect(deliver).toHaveBeenCalledOnce();
       expect(mockCallRecord(deliver).to).toBe("+2");
@@ -668,7 +720,7 @@ describe("delivery-queue recovery", () => {
     if (direct) {
       expect(defaults).toHaveBeenCalled();
     }
-    const allowed = scenario === "unchanged" || scenario === "legacy";
+    const allowed = scenario === "unchanged" || scenario === "legacy" || scenario === "participant";
     expect(deliver).toHaveBeenCalledTimes(allowed ? 1 : 0);
     expect(saved?.expectedRouteKey).toBe(expectedRouteKey);
     expect(saved?.id).toBe(id);

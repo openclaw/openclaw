@@ -26,6 +26,7 @@ type SessionEventDeliveryParams = Pick<
   | "beforeDeliver"
   | "sessionGeneration"
   | "expectedRouteKey"
+  | "execReplyOrigin"
   | "assertCurrent"
 >;
 
@@ -110,6 +111,7 @@ export function createSessionEventReplyDelivery(params: {
       }
       let route: DeliveryContext | undefined;
       let chat: ChatRef | undefined;
+      let execReplyOrigin: RouteReplyParams["execReplyOrigin"];
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -144,6 +146,13 @@ export function createSessionEventReplyDelivery(params: {
             "Background command update withheld because the original conversation or its delivery policy changed.";
           return;
         }
+        const { captureExecRequesterSource } =
+          await import("../../agents/bash-tools.exec-notify.js");
+        execReplyOrigin = {
+          sessionId: target.sessionId,
+          lifecycleRevision: target.lifecycleRevision,
+          operatorSource: captureExecRequesterSource(target),
+        };
         chat = chatRef({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
@@ -217,7 +226,7 @@ export function createSessionEventReplyDelivery(params: {
         payload: deliveryPayload,
         replyKind: kind,
         ...(saved?.reportRoute
-          ? { expectedRouteKey: saved.reportRoute, sessionGeneration: chat }
+          ? { expectedRouteKey: saved.reportRoute, execReplyOrigin, sessionGeneration: chat }
           : {}),
         abortSignal: params.signal,
         beforeDeliver: async () => {

@@ -1,8 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { outboundRouteBinding } from "../../infra/outbound/route-binding.js";
+import { type ExecReplyOrigin, outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
@@ -61,7 +62,11 @@ export function captureExecExitDelivery(
 ): ExecExitDelivery | undefined {
   const visibility =
     target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  if (!replyOnExit || readSessionEventTargetScheduledOrigin(target)) {
+  if (
+    !replyOnExit ||
+    readSessionEventTargetScheduledOrigin(target) ||
+    target.visibleSpawnedSession
+  ) {
     return visibility === "automatic" ? undefined : { visibility };
   }
   if (internal || target.execReportDisabled || visibility === "private") {
@@ -123,7 +128,7 @@ export async function checkExecReportRoute(
   target: SessionEventTarget | ChatRef,
   key: string,
   assertCurrent: () => void,
-  recovery?: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
+  recovery?: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; origin: ExecReplyOrigin },
 ) {
   const { agentId, sessionKey, storePath } = target;
   if (!agentId || !sessionKey || !storePath) {
@@ -140,6 +145,9 @@ export async function checkExecReportRoute(
     },
     assertCurrent,
   );
+  if (recovery && (!entry || !isSameSessionOccurrence(recovery.origin, entry))) {
+    return false;
+  }
   const cfg = recovery?.cfg ?? getSessionEventRuntimeConfig();
   const route = bindReportAccount(deliveryContextFromSession(entry), cfg);
   if (

@@ -129,6 +129,7 @@ export interface RecoveryLogger {
 }
 
 type RecoveryOptions = {
+  resolveGatewayContext?: import("../../gateway/server-methods/types.js").GatewayContextResolver;
   cfg: OpenClawConfig;
   deliver: DeliverFn;
   log: RecoveryLogger;
@@ -646,18 +647,50 @@ async function drainQueuedEntry(
         : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
     );
   }
+  let requester: { target: { assertCurrent?: () => void }; release: () => void } | undefined;
+  using heldRequester = { [Symbol.dispose]: () => requester?.release() };
+  void heldRequester;
   if (entry.expectedRouteKey !== undefined) {
     let allowed: boolean | undefined;
     try {
       const { checkExecReportRoute } = await import("../../auto-reply/reply/exec-exit-delivery.js");
       allowed =
         entry.sessionGeneration &&
+        entry.execReplyOrigin &&
         (await checkExecReportRoute(
           entry.sessionGeneration,
           entry.expectedRouteKey,
           () => stateContext.workerContext.admission.assertCurrent(),
-          { cfg: opts.cfg, env: resolveDeliveryQueueStateEnv(opts.stateDir, stateContext) },
+          {
+            cfg: opts.cfg,
+            env: resolveDeliveryQueueStateEnv(opts.stateDir, stateContext),
+            origin: entry.execReplyOrigin,
+          },
         ));
+      if (allowed && entry.execReplyOrigin?.operatorSource && entry.sessionGeneration) {
+        const [
+          { captureOwedRequesterTarget },
+          { getInProcessGatewayRequestContext },
+          { isOperatorAuthorityUnavailable },
+        ] = await Promise.all([
+          import("../../agents/bash-tools.exec-notify.js"),
+          import("../../plugins/runtime/gateway-request-scope.js"),
+          import("../operator-authority-error.js"),
+        ]);
+        try {
+          requester = await captureOwedRequesterTarget(
+            entry.sessionGeneration,
+            entry.execReplyOrigin.operatorSource,
+            getInProcessGatewayRequestContext(opts.resolveGatewayContext),
+            () => stateContext.workerContext.admission.assertCurrent(),
+          );
+        } catch (error) {
+          if (isOperatorAuthorityUnavailable(error)) {
+            throw error;
+          }
+          allowed = false;
+        }
+      }
     } catch {
       stateContext.workerContext.admission.assertCurrent();
       opts.order?.defer(entry);
@@ -789,11 +822,13 @@ async function drainQueuedEntry(
       stateContext,
     );
     releaseWriterAuthority = release;
+    requester?.target.assertCurrent?.();
     let dispatchAdmitted = false;
     const result = await deliver({
       ...deliveryParams,
       deliveryQueueOwner: owner,
       assertDirectAdapterHandoff: () => {
+        requester?.target.assertCurrent?.();
         deliveryParams.assertDirectAdapterHandoff?.();
         generation?.assertCurrent();
       },
@@ -810,6 +845,7 @@ async function drainQueuedEntry(
       },
       onPlatformSendDispatch: async () => {
         await deliveryParams.onPlatformSendDispatch?.();
+        requester?.target.assertCurrent?.();
         generation?.assertCurrent();
         if (dispatchAdmitted) {
           return;
