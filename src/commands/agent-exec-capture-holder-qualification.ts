@@ -49,6 +49,8 @@ type NativeQuery = (
 ) => Promise<unknown>;
 class ChangedCaptureIdentity extends Error {}
 class UnsettledCaptureChild extends Error {}
+const CHILD_SETTLE_MS = 1_000;
+const PREPARATION_RETIREMENT_MS = 3_000;
 const childStages = [
   "native-input",
   "native-compile",
@@ -138,20 +140,27 @@ async function runFixture(
   });
   run.child.stdin?.on("error", () => {});
   run.child.stdin?.end(JSON.stringify(input));
-  let stdout: string;
-  try {
-    ({ stdout } = await run);
-  } finally {
-    await raceWithTimeout(
-      () => closed,
-      1_000,
-      () => {
-        throw new UnsettledCaptureChild();
-      },
-    );
-  }
+  const { stdout } = await waitForCaptureChild(run, closed, deadline + CHILD_SETTLE_MS);
   stage("native-reply");
   return JSON.parse(stdout) as unknown;
+}
+
+export async function waitForCaptureChild<T>(
+  outcome: Promise<T>,
+  closed: Promise<void>,
+  until: number,
+) {
+  // A failed exec callback can precede close. Never retire a compiler directory
+  // or report settled until both the actual result and the owned pipes have ended.
+  const joined = Promise.allSettled([outcome, closed]).then(([, closure]) => {
+    if (closure.status !== "fulfilled") {
+      throw new UnsettledCaptureChild();
+    }
+    return outcome;
+  });
+  return raceWithTimeout(joined, Math.max(1, until - Date.now()), () => {
+    throw new UnsettledCaptureChild();
+  });
 }
 
 export async function prepareOwnedCaptureAssembly(
@@ -303,13 +312,22 @@ export function observeExecCaptureHolder(
     }
     if (!preparation) {
       const deadline = Date.now() + 30_000;
-      const pending = prepareNativeCaptureQuery(deadline, (stage) => {
-        prepStage = stage;
+      let terminal = false;
+      const pending = prepareNativeCaptureQuery(deadline - PREPARATION_RETIREMENT_MS, (stage) => {
+        if (!terminal) {
+          prepStage = stage;
+        }
       });
       preparation = raceWithTimeout(
         () => pending,
         Math.max(1, deadline - Date.now()),
-        () => undefined,
+        () => {
+          // Retain uncertainty about any outstanding compiler or filesystem owner.
+          // A late close cannot promote this preparation to usable binary evidence.
+          terminal = true;
+          prepStage = "preparation-unsettled";
+          return undefined;
+        },
       )
         .then((query) => {
           if (!query || Date.now() >= deadline) {
@@ -321,7 +339,7 @@ export function observeExecCaptureHolder(
         })
         .catch((error: unknown) => {
           prepReason =
-            Date.now() >= deadline
+            Date.now() >= deadline - PREPARATION_RETIREMENT_MS
               ? "deadline"
               : error instanceof ChangedCaptureIdentity
                 ? "changed"

@@ -23,6 +23,7 @@ const holderStages = [
   "native-compile",
   "artifact",
   "compile-cleanup",
+  "preparation-unsettled",
   "native-load",
   "rm-start",
   "rm-register",

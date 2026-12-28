@@ -7,9 +7,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { retainPluginSourceCaptureInstance } from "../plugins/plugin-source-capture-directory.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   observeExecCaptureHolder,
   prepareOwnedCaptureAssembly,
+  waitForCaptureChild,
 } from "./agent-exec-capture-holder-qualification.js";
 import {
   markExecCaptureHolder,
@@ -23,6 +25,45 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const born = "133014551234567890";
+
+it("waits for a failed compiler to close and retains its file if closure stays unconfirmed", async () => {
+  const root = await fs.realpath(dirs.make("exec-capture-settlement-"));
+  const written = createDeferredCore<string>();
+  const closed = createDeferredCore();
+  const failed = new Error("compiler exited");
+  const preparation = prepareOwnedCaptureAssembly(
+    root,
+    async (target) => {
+      await fs.writeFile(target, "partial", { flag: "wx" });
+      written.resolve(target);
+      await waitForCaptureChild(Promise.reject(failed), closed.promise, Date.now() + 5_000);
+    },
+    () => {},
+  );
+  const target = await written.promise;
+  expect(await fs.readFile(target, "utf8")).toBe("partial");
+  closed.resolve();
+  await expect(preparation).rejects.toBe(failed);
+  expect(await fs.readdir(root)).toEqual([]);
+
+  const unsettled = createDeferredCore();
+  const retained = createDeferredCore<string>();
+  const stages: string[] = [];
+  await expect(
+    prepareOwnedCaptureAssembly(
+      root,
+      async (file) => {
+        retained.resolve(file);
+        await fs.writeFile(file, "pending", { flag: "wx" });
+        await waitForCaptureChild(Promise.resolve(), unsettled.promise, Date.now() + 10);
+      },
+      (stage) => stages.push(stage),
+    ),
+  ).rejects.toThrow();
+  unsettled.resolve();
+  expect(stages).toContain("compile-cleanup");
+  expect(await fs.readFile(await retained.promise, "utf8")).toBe("pending");
+});
 
 it("retains only the emitted bytes after the preparation child exits and its directory is removed", async () => {
   const root = await fs.realpath(dirs.make("exec-capture-prepare-"));
