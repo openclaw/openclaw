@@ -9,6 +9,7 @@ import {
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import {
   createEmptyDeliveryRecoverySummary,
   getErrnoCode,
@@ -1114,13 +1115,32 @@ async function processQueuedRecovery(
       agentId: entry.session?.agentId,
       expectedRouteKey: entry.expectedRouteKey,
       threadId: entry.threadId,
+      replyToId:
+        entry.effectiveReplyToId !== undefined ? entry.effectiveReplyToId : entry.reply?.replyToId,
       assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
     },
   );
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const admission = resolveAdmission();
+  let admission = resolveAdmission();
+  if (admission.status === "allowed" && entry.expectedRouteKey !== undefined) {
+    const { checkExecReportRoute } = await import("../../auto-reply/reply/exec-exit-delivery.js");
+    const allowed =
+      entry.sessionGeneration &&
+      (await checkExecReportRoute(
+        entry.sessionGeneration,
+        entry.expectedRouteKey,
+        () => stateContext.workerContext.admission.assertCurrent(),
+        { cfg: opts.cfg, env: resolveDeliveryQueueStateEnv(opts.stateDir, stateContext) },
+      ));
+    if (!allowed) {
+      admission = {
+        status: "permanent_rejection",
+        reason: "The original conversation no longer accepts automatic replies.",
+      };
+    }
+  }
   if (admission.status !== "allowed") {
     const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;

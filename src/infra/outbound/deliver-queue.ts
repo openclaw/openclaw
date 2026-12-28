@@ -324,6 +324,7 @@ async function runOutboundDeliveryWithQueue(
           agentId: params.session?.agentId,
           expectedRouteKey: params.expectedRouteKey,
           threadId: params.threadId,
+          replyToId: params.reply?.replyToId,
           assertCurrent: assertDeliveryCurrent,
         },
       );

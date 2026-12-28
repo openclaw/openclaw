@@ -12,6 +12,7 @@ import {
   markConversationDeliverySuppressed,
 } from "../../config/sessions/conversation-delivery-store.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -19,6 +20,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import {
   OutboundDeliveryError,
@@ -551,7 +553,7 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
-  it.each(["unchanged", "replacement", "legacy"])(
+  it.each(["unchanged", "replacement", "legacy", "manual", "denied", "moved"])(
     "recovers a queued final with sender binding %s",
     async (scenario) => {
       const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
@@ -569,20 +571,59 @@ describe("delivery-queue recovery", () => {
         "original",
       ]);
       const expectedRouteKey = scenario === "legacy" ? undefined : key;
-      const id = await enqueue({ ...route, expectedRouteKey });
-      const [saved] = await loadPendingDeliveries(tmpDir());
-      if (scenario !== "unchanged") {
+      const chat = chatRef({
+        agentId: "main",
+        sessionKey: "agent:main:telegram:group:-100001:topic:42",
+        storePath: path.join(tmpDir(), "bound-sessions.json"),
+      });
+      const env = resolveDeliveryQueueStateEnv(tmpDir());
+      const save = async (threadId: string, sendPolicy?: "deny") =>
+        replaceSessionEntry(
+          { ...chat, env },
+          {
+            sessionId: "group",
+            updatedAt: Date.now(),
+            chatType: "group",
+            sendPolicy,
+            delivery: normalizeSessionDeliveryState({ context: { ...route, threadId } }),
+          },
+        );
+      await save("42");
+      const id = await enqueue({
+        ...route,
+        expectedRouteKey,
+        sessionGeneration: scenario === "legacy" ? undefined : chat,
+      });
+      if (scenario === "denied") {
+        await save("42", "deny");
+      }
+      if (scenario === "moved") {
+        await save("43");
+      }
+      const [saved] = await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir());
+      if (scenario === "replacement" || scenario === "legacy") {
         bot = "different";
       }
-      const { result } = await recover({ deliver });
-      expect(deliver).toHaveBeenCalledTimes(scenario === "replacement" ? 0 : 1);
+      const result = await recoverPendingDeliveries({
+        cfg: {
+          agents: { entries: { main: {} } },
+          messages: {
+            groupChat: { visibleReplies: scenario === "manual" ? "message_tool" : "automatic" },
+          },
+        },
+        deliver: asDeliverFn(deliver),
+        log: createRecoveryLog(),
+        stateDir: tmpDir(),
+      });
+      const allowed = scenario === "unchanged" || scenario === "legacy";
+      expect(deliver).toHaveBeenCalledTimes(allowed ? 1 : 0);
       expect(saved?.expectedRouteKey).toBe(expectedRouteKey);
       expect(saved?.id).toBe(id);
-      if (scenario === "replacement") {
+      if (!allowed) {
         expect(result).toEqual(RECOVERY_SUMMARY.failed);
       }
-      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
-      if (scenario !== "legacy") {
+      expect(await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).toHaveLength(0);
+      if (scenario === "unchanged") {
         expect(loaded).toHaveBeenCalledWith(route.channel);
       }
     },

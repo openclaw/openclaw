@@ -1,8 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
@@ -34,7 +36,10 @@ export function readExecExitDelivery(value: unknown): ExecExitDelivery | undefin
   return { visibility, reportRoute };
 }
 
-function bindReportAccount(route: DeliveryContext | undefined): DeliveryContext | undefined {
+function bindReportAccount(
+  route: DeliveryContext | undefined,
+  cfg?: OpenClawConfig,
+): DeliveryContext | undefined {
   if (!route?.channel || !route.to?.trim() || !isDeliverableMessageChannel(route.channel)) {
     return undefined;
   }
@@ -43,7 +48,8 @@ function bindReportAccount(route: DeliveryContext | undefined): DeliveryContext 
   }
   const plugin = getLoadedChannelPluginForRead(route.channel);
   const accountId =
-    plugin && resolveChannelDefaultAccountId({ plugin, cfg: getSessionEventRuntimeConfig() });
+    plugin &&
+    resolveChannelDefaultAccountId({ plugin, cfg: cfg ?? getSessionEventRuntimeConfig() });
   return accountId?.trim() ? { ...route, accountId } : undefined;
 }
 
@@ -110,9 +116,10 @@ export function resolveExecExitDelivery(
 }
 
 export async function checkExecReportRoute(
-  target: SessionEventTarget,
+  target: SessionEventTarget | ChatRef,
   key: string,
   assertCurrent: () => void,
+  recovery?: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
 ) {
   const { agentId, sessionKey, storePath } = target;
   if (!agentId || !sessionKey || !storePath) {
@@ -125,12 +132,12 @@ export async function checkExecReportRoute(
       agentId,
       sessionKey,
       storePath,
-      env: readSessionEventTargetEnvironment(target),
+      env: "generation" in target ? readSessionEventTargetEnvironment(target) : recovery?.env,
     },
     assertCurrent,
   );
-  const route = bindReportAccount(deliveryContextFromSession(entry));
-  const cfg = getSessionEventRuntimeConfig();
+  const cfg = recovery?.cfg ?? getSessionEventRuntimeConfig();
+  const route = bindReportAccount(deliveryContextFromSession(entry), cfg);
   if (
     !route?.channel ||
     !route.accountId ||
@@ -152,5 +159,5 @@ export async function checkExecReportRoute(
     accountId: route.accountId,
   }).catch(() => undefined);
   assertCurrent();
-  return Boolean(verified && cfg === getSessionEventRuntimeConfig());
+  return Boolean(verified && (recovery || cfg === getSessionEventRuntimeConfig()));
 }

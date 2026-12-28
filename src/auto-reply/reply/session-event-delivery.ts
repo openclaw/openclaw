@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -23,6 +24,7 @@ type SessionEventDeliveryParams = Pick<
   | "replyKind"
   | "abortSignal"
   | "beforeDeliver"
+  | "sessionGeneration"
   | "expectedRouteKey"
   | "assertCurrent"
 >;
@@ -107,6 +109,7 @@ export function createSessionEventReplyDelivery(params: {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       let route: DeliveryContext | undefined;
+      let chat: ChatRef | undefined;
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -134,12 +137,18 @@ export function createSessionEventReplyDelivery(params: {
         ).destination;
         if (
           !route ||
+          !target.storePath ||
           !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
           return;
         }
+        chat = chatRef({
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          storePath: target.storePath,
+        });
       } else {
         route = state.channelRoute;
       }
@@ -207,7 +216,9 @@ export function createSessionEventReplyDelivery(params: {
         sessionKey: params.sessionKey,
         payload: deliveryPayload,
         replyKind: kind,
-        ...(saved?.reportRoute ? { expectedRouteKey: saved.reportRoute } : {}),
+        ...(saved?.reportRoute
+          ? { expectedRouteKey: saved.reportRoute, sessionGeneration: chat }
+          : {}),
         abortSignal: params.signal,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();
