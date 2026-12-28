@@ -185,6 +185,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
     runId?: string;
     preserveCadence: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     onExitWatcherCompletion?: boolean;
   };
 };

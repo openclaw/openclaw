@@ -43,6 +43,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
     preserveCadence: boolean;
     onExitWatcherCompletion?: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     runId?: string;
     terminalTracker?: { emitted: boolean };
   };

@@ -230,6 +230,7 @@ export async function finalizeCompletedCronRunOutcomes(
                 preserveCadence: request.preserveCadence,
                 onExitWatcherCompletion: request.onExitWatcherCompletion,
                 scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
+                releasedRetryAtMs: request.releasedRetryAtMs,
                 runId: request.runId,
               },
             }),
