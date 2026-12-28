@@ -59,10 +59,13 @@ available. When all are present, the export skips the temporary index and leaves
 no extra tree objects in the repository. If any are missing or Git lacks
 `--no-lazy-fetch`, a disposable index lets Git fetch the selected blobs in one
 batch through its configured promisor remote. The working index stays intact.
-Exports preserve raw blob bytes, executable modes,
-and symlinks without applying archive attributes or checkout filters. The
-bootstrap exporter itself comes directly from the authenticated main revision;
-the existing verification still checks extracted helpers before execution.
+Bash passes literal POSIX path bytes to Git. Node.js writes the original blob
+bytes, executable modes, and symlink targets without applying archive attributes
+or checkout filters. The bootstrap authenticates the exporter against its recorded
+main revision before use and verifies the extracted helpers before execution.
+It also stages `export-tree.py` for older wrappers that still select it.
+When the authoritative main revision itself predates the native exporter,
+the wrapper uses the authenticated Python exporter from that revision.
 Frozen dependency installation uses the same exporter for its required full
 source tree. This avoids `git archive` building an index and fetching unrelated
 promisor blobs even when only a few wrapper files were requested.
