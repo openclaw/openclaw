@@ -102,11 +102,12 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 
 If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
 
-| Key                                               | Type             | Default   | Effect                                                                          |
-| ------------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------------- |
-| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds per title attempt when unset; one shared deadline when configured. |
-| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                             |
-| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                         |
+| Key                                               | Type             | Default   | Effect                                                                                                     |
+| ------------------------------------------------- | ---------------- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds per Gateway title attempt when unset; one shared deadline when configured.                    |
+| `timeouts.conversation-label`                     | Positive integer | `15000`   | Milliseconds per channel label attempt, such as Telegram DM topic naming. An explicit caller timeout wins. |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                                                        |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                                                    |
 
 Without a title timeout override, a title request that fails while the opening reply is running can retry after that reply finishes. Setting `timeouts.session-title` gives setup, model attempts and that retry wait one shared deadline.
 

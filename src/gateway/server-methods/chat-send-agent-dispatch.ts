@@ -349,6 +349,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   });
   const phase = diagnostics.scope("dispatch");
   const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
+  const titleEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry ?? entry;
+  const admittedOccurrence =
+    titleEntry?.sessionId === admittedSessionId
+      ? { sessionId: admittedSessionId, lifecycleRevision: titleEntry.lifecycleRevision }
+      : undefined;
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {
@@ -377,6 +382,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         {
           ...titleScope,
           admittedSessionId: anchor.sessionId,
+          expectedOccurrence:
+            anchor.sessionId === admittedSessionId &&
+            anchor.agentId === agentId &&
+            (anchor.storePath === storePath || anchor.storePath === session.sessionTarget.storePath)
+              ? admittedOccurrence
+              : undefined,
           confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
           storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
@@ -387,7 +398,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     });
   } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
-      { ...titleScope, admittedSessionId, storePath, request },
+      {
+        ...titleScope,
+        admittedSessionId,
+        expectedOccurrence: admittedOccurrence,
+        storePath,
+        request,
+      },
       titleTurn.promise,
       userTurnRecorder.getAdmissionReceipt(),
     );

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { dirname, relative } from "node:path/posix";
 import { afterEach, expect, it } from "vitest";
 import { findNewFixedTimeouts } from "../../scripts/check-configurable-timeouts.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -33,22 +34,22 @@ it("only blocks native timeout operands in code, not examples beside them", asyn
     ],
     [
       "apps/android/Client.kt",
-      'val detail = """Expected "withTimeout(61)" """; /* outer /* inner */ withTimeout(62) */ withTimeout(63) { fetch() }',
+      'val detail = """Expected "withTimeout(61)" """; /* outer /* inner */ withTimeout(62) */ kotlinx.coroutines.withTimeout(63) { fetch() }',
       ["1 fixed withTimeout(63"],
     ],
     [
       "apps/android/Interpolation.kt",
-      'val detail = "Expected ${show("withTimeout(64)")}"; withTimeout(65) { fetch() }',
+      'val detail = "Expected ${show("withTimeout(64)")}"; kotlinx.coroutines.withTimeout(65) { fetch() }',
       ["1 fixed withTimeout(65"],
     ],
     [
       "scripts/client.py",
-      'detail = """Example:\nrequest(timeout=71) and "withTimeout(72)"\n"""; request(timeout=73) # withTimeout(74)',
+      'from urllib.request import urlopen as request; detail = """Example:\nrequest(timeout=71) and "withTimeout(72)"\n"""; request(timeout=73) # withTimeout(74)',
       ["3 fixed timeout=73"],
     ],
     [
       "crates/example/src/client.rs",
-      'let detail = r##"Expected "client.timeout(Duration::from_secs(81))""##; /* timeout(82) */ client.timeout(Duration::from_secs(83));',
+      'let detail = r##"Expected "client.timeout(Duration::from_secs(81))""##; /* timeout(82) */ tokio::time::timeout(Duration::from_secs(83), work);',
       ["1 fixed timeout(Duration::from_secs(83"],
     ],
     [
@@ -134,7 +135,12 @@ it("requires a known deadline owner for native member assignments", async () => 
         ["import java.net.URLConnection", null],
         ["import javax.net.ssl.HttpsURLConnection as SecureConnection", null],
         ["val connection = Telemetry(); connection.readTimeout = 71", false],
-        ["withTimeout(72) { fetch() }", true],
+        ["kotlinx.coroutines.withTimeout(72) { fetch() }", true],
+        [
+          "val wireForSetter: java.net.URLConnection = open(); wireForSetter.setReadTimeout(101)",
+          true,
+        ],
+        ["metric.setReadTimeout(102)", false],
         ["val wire: java.net.HttpURLConnection = open()", null],
         ['wire.setRequestProperty("Accept", "application/json")', null],
         ["wire.connectTimeout = 5_000", true],
@@ -211,7 +217,7 @@ it("requires a known deadline owner for native member assignments", async () => 
     [
       "scripts/telemetry.py",
       [
-        ["request = Diagnostic(); request.timeout = 81", false],
+        ["import requests; request = Diagnostic(); request.timeout = 81", false],
         ["requests.get(url, timeout=82)", true],
       ],
     ],
@@ -219,7 +225,7 @@ it("requires a known deadline owner for native member assignments", async () => 
       "crates/example/src/telemetry.rs",
       [
         ["let mut client = Diagnostic::default(); client.read_timeout = 91;", false],
-        ["transport.timeout(Duration::from_secs(92));", true],
+        ["tokio::time::timeout(Duration::from_secs(92), work);", true],
       ],
     ],
   ] as const;
@@ -258,6 +264,9 @@ it("requires a known deadline owner for native member assignments", async () => 
 it("distinguishes defaults and diagnostic data from deadlines that reach a request", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
+  const axiosImport = 'import axios from "axios";';
+  const httpImport = 'import http, {request} from "node:http";';
+  const processImport = 'import childProcess, {spawn,exec,execFile} from "node:child_process";';
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
     [
@@ -587,19 +596,22 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "lexical-json",
-      "function timeout(){} function local(){const timeout=0;}axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
+      axiosImport +
+        "function timeout(){} function local(){const timeout=0;}axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
       true,
     ],
     [
       "ts",
       "lexical-zero",
-      "const timeout=0;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
+      axiosImport +
+        "const timeout=0;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
       false,
     ],
     [
       "ts",
       "known-options",
-      "const body=JSON.stringify({timeoutMs:5000});const init=JSON.parse(body);client.request(init);",
+      httpImport +
+        "const body=JSON.stringify({timeout:5000});const init=JSON.parse(body);http.request(init);",
       true,
     ],
     [
@@ -663,7 +675,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       'import * as http2 from "node:http2"; const client = http2.connect(url); client.setTimeout(5000, () => client.close());',
       true,
     ],
-    ["ts", "callback-http", "http.request(url, {timeout:5000}, onResponse)", true],
+    ["ts", "callback-http", httpImport + "http.request(url, {timeout:5000}, onResponse)", true],
     [
       "ts",
       "callback-https",
@@ -679,7 +691,8 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "disabled-override",
-      "const zero=0;const disabled=zero;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:disabled}))})",
+      axiosImport +
+        "const zero=0;const disabled=zero;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:disabled}))})",
       false,
     ],
     ["sh", "timeout-wrapper", 'timeout "$budget" curl --max-time 30 "$url"', true],
@@ -687,224 +700,266 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "own-read",
-      "const settings={timeout:configured}; const o={timeout:5000};while(true){try{o.timeout=settings.timeout;connect();break;}catch{break;}finally{close();}}axios.get(url,o)",
+      axiosImport +
+        "const settings={timeout:configured}; const o={timeout:5000};while(true){try{o.timeout=settings.timeout;connect();break;}catch{break;}finally{close();}}axios.get(url,o)",
       false,
     ],
     [
       "ts",
       "separate-exits",
-      "const a={},b={};while(true){try{if(flag){a.timeout=configured;break;}b.timeout=configured;break;}finally{axios.get(url,{timeout:5000,...a,...b});}}",
+      axiosImport +
+        "const a={},b={};while(true){try{if(flag){a.timeout=configured;break;}b.timeout=configured;break;}finally{axios.get(url,{timeout:5000,...a,...b});}}",
       false,
     ],
-    ["ts", "plain-control", "const o={};o.timeout=5000;axios.get(url,o)", true],
-    ["ts", "immutable-in-loop", "const o={timeout:5000};while(active){axios.get(url,o)}", true],
-    ["ts", "conditional-direct", "if(active){axios.get(url,{timeout:5000})}", true],
+    ["ts", "plain-control", axiosImport + "const o={};o.timeout=5000;axios.get(url,o)", true],
+    [
+      "ts",
+      "immutable-in-loop",
+      axiosImport + "const o={timeout:5000};while(active){axios.get(url,o)}",
+      true,
+    ],
+    ["ts", "conditional-direct", axiosImport + "if(active){axios.get(url,{timeout:5000})}", true],
     [
       "ts",
       "inner-finally",
-      "async function run(){const opts={};while(true){try{try{opts.timeout=5000;await connect();return;}finally{opts.timeout=configured;}}catch{break;}finally{close();}}return axios.get(url,opts);}",
+      axiosImport +
+        "async function run(){const opts={};while(true){try{try{opts.timeout=5000;await connect();return;}finally{opts.timeout=configured;}}catch{break;}finally{close();}}return axios.get(url,opts);}",
       false,
     ],
     [
       "ts",
       "config-read",
-      "async function run(){const opts={timeout:5000};while(true){try{opts.timeout=settings.network.timeout;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
+      axiosImport +
+        "async function run(){const opts={timeout:5000};while(true){try{opts.timeout=settings.network.timeout;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
       false,
     ],
     [
       "ts",
       "catch-fallback",
-      "async function run(){ const opts={};while(true){try{opts.timeout=5000;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
+      axiosImport +
+        "async function run(){ const opts={};while(true){try{opts.timeout=5000;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
       false,
     ],
     [
       "ts",
       "catch-cleanup",
-      "async function run(){const opts={};while(true){try{opts.timeout=5000;await connect();return;}catch{break;}finally{opts.timeout=cfg.value;}}return axios.get(url,opts);}",
+      axiosImport +
+        "async function run(){const opts={};while(true){try{opts.timeout=5000;await connect();return;}catch{break;}finally{opts.timeout=cfg.value;}}return axios.get(url,opts);}",
       false,
     ],
     [
       "ts",
       "cleanup-override",
-      "const opts={};while(true){try{opts.timeout=5000;break;}finally{opts.timeout=cfg.timeout;}}axios.get(url,opts);",
+      axiosImport +
+        "const opts={};while(true){try{opts.timeout=5000;break;}finally{opts.timeout=cfg.timeout;}}axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "cleanup-fixed",
-      "const opts={};while(true){try{opts.timeout=cfg.timeout;break;}finally{opts.timeout=5000;}}axios.get(url,opts);",
+      axiosImport +
+        "const opts={};while(true){try{opts.timeout=cfg.timeout;break;}finally{opts.timeout=5000;}}axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "cleanup-read",
-      "const opts={};while(true){try{opts.timeout=5000;break;}finally{close();}}axios.get(url,opts);",
+      axiosImport +
+        "const opts={};while(true){try{opts.timeout=5000;break;}finally{close();}}axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "try-break",
-      "async function run(){while(true){try{await connect();break;}catch(error){log(error);}}axios.get(url,{timeout:5000});}",
+      axiosImport +
+        "async function run(){while(true){try{await connect();break;}catch(error){log(error);}}axios.get(url,{timeout:5000});}",
       true,
     ],
     [
       "ts",
       "next-cycle",
-      "const opts={};while(true){if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
+      axiosImport +
+        "const opts={};while(true){if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "reset-before-break",
-      "const opts={};for(;;){opts.timeout=cfg.timeout;if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
+      axiosImport +
+        "const opts={};for(;;){opts.timeout=cfg.timeout;if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "loop-local",
-      "const opts={};for(;;){if(ready()){axios.get(url,opts);break;}opts.timeout=5000;}",
+      axiosImport +
+        "const opts={};for(;;){if(ready()){axios.get(url,opts);break;}opts.timeout=5000;}",
       false,
     ],
     [
       "ts",
       "break-first",
-      "const o={timeout:5000};while(true){ if(ready())break; o.timeout=cfg.value;}axios.get(url,o);",
+      axiosImport +
+        "const o={timeout:5000};while(true){ if(ready())break; o.timeout=cfg.value;}axios.get(url,o);",
       false,
     ],
     [
       "ts",
       "break-later",
-      "const o={timeout:5000};for(;;){o.timeout=cfg.value;break;}axios.get(url,o);",
+      axiosImport + "const o={timeout:5000};for(;;){o.timeout=cfg.value;break;}axios.get(url,o);",
       false,
     ],
     [
       "ts",
       "replacement-write",
-      "function run(input){input={}; input.timeout=5000;return axios.get(url,input);}",
+      axiosImport +
+        "function run(input){input={}; input.timeout=5000;return axios.get(url,input);}",
       true,
     ],
     [
       "ts",
       "replacement-overwrite",
-      "function run(input){input={timeout:5000};input.timeout=cfg.timeout;return axios.get(url,input);}",
+      axiosImport +
+        "function run(input){input={timeout:5000};input.timeout=cfg.timeout;return axios.get(url,input);}",
       false,
     ],
     [
       "ts",
       "hoisted",
-      "function run(){return send();function send(){return axios.get(url,{timeout:5000});}}",
+      axiosImport +
+        "function run(){return send();function send(){return axios.get(url,{timeout:5000});}}",
       true,
     ],
     [
       "ts",
       "same-parameter",
-      "function run(input){ const payload=input; payload.timeout=5000;input={timeout:cfg.timeout};return axios.post(url,payload,input);}",
+      axiosImport +
+        "function run(input){ const payload=input; payload.timeout=5000;input={timeout:cfg.timeout};return axios.post(url,payload,input);}",
       false,
     ],
     [
       "ts",
       "alias-destructured",
-      "function send({options}) { const opts=options; opts.timeout=5000;return axios.get(url,opts);}",
+      axiosImport +
+        "function send({options}) { const opts=options; opts.timeout=5000;return axios.get(url,opts);}",
       true,
     ],
     [
       "ts",
       "required-loop",
-      "const opts={timeout:5000};for(;;){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
+      axiosImport +
+        "const opts={timeout:5000};for(;;){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "while-true",
-      "const opts={timeout:5000};while(true){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
+      axiosImport +
+        "const opts={timeout:5000};while(true){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
       false,
     ],
     [
       "ts",
       "early-response",
-      "function report(){const opts={}; if(!url){opts.timeout=5000;return Response.json(opts)} return axios.get(url,opts)}",
+      axiosImport +
+        "function report(){const opts={}; if(!url){opts.timeout=5000;return Response.json(opts)} return axios.get(url,opts)}",
       false,
     ],
     [
       "ts",
       "early-throw",
-      "const opts={}; if(!url){opts.timeout=5000;throw Error()}else{opts.timeout=cfg.timeout;} axios.get(url,opts)",
+      axiosImport +
+        "const opts={}; if(!url){opts.timeout=5000;throw Error()}else{opts.timeout=cfg.timeout;} axios.get(url,opts)",
       false,
     ],
     [
       "ts",
       "skipped-loop",
-      "const opts={timeout:5000};for(const item of items){opts.timeout=item.timeout;}axios.get(url,opts)",
+      axiosImport +
+        "const opts={timeout:5000};for(const item of items){opts.timeout=item.timeout;}axios.get(url,opts)",
       false,
     ],
     [
       "ts",
       "skipped-while",
-      "const opts={timeout:5000};while(ready){opts.timeout=cfg.timeout;}axios.get(url,opts)",
+      axiosImport +
+        "const opts={timeout:5000};while(ready){opts.timeout=cfg.timeout;}axios.get(url,opts)",
       false,
     ],
     [
       "ts",
       "parameter-overwrite",
-      "function run(input){const alias=input;alias.timeout=5000;input.timeout=cfg.timeout;return axios.get(url,alias);}",
+      axiosImport +
+        "function run(input){const alias=input;alias.timeout=5000;input.timeout=cfg.timeout;return axios.get(url,alias);}",
       null,
     ],
     [
       "ts",
       "parameter-after",
-      "function run(input){const alias=input;input.timeout=5000;return axios.get(url,alias);}",
+      axiosImport +
+        "function run(input){const alias=input;input.timeout=5000;return axios.get(url,alias);}",
       true,
     ],
     [
       "ts",
       "parameter-alias",
-      "function send(input) { const opts = input; opts.timeout = 5000; return axios.get(url, opts); }",
+      axiosImport +
+        "function send(input) { const opts = input; opts.timeout = 5000; return axios.get(url, opts); }",
       true,
     ],
     [
       "ts",
       "exhaustive-write",
-      "const o={}; o.timeout=5000; if(flag){o.timeout=a;} else {o.timeout=b;} axios.get(url,o);",
+      axiosImport +
+        "const o={}; o.timeout=5000; if(flag){o.timeout=a;} else {o.timeout=b;} axios.get(url,o);",
       false,
     ],
     [
       "ts",
       "exhaustive-inline",
-      "const o={timeout:5000}; if(flag)o.timeout=a; else o.timeout=b; request(o);",
+      httpImport + "const o={timeout:5000}; if(flag)o.timeout=a; else o.timeout=b; request(o);",
       false,
     ],
     [
       "ts",
       "selective-write",
-      "const o={};o.timeout=5000;if(flag){o.timeout=a;}else{o.headers=b;}request(o);",
+      httpImport + "const o={};o.timeout=5000;if(flag){o.timeout=a;}else{o.headers=b;}request(o);",
       false,
     ],
     [
       "ts",
       "option-identity",
-      "const opts={};opts.timeout=5000;const alias=opts;opts.timeout=cfg.timeout;axios.get(url,alias)",
+      axiosImport +
+        "const opts={};opts.timeout=5000;const alias=opts;opts.timeout=cfg.timeout;axios.get(url,alias)",
       null,
     ],
     [
       "ts",
       "option-write-alias",
-      "const opts={};const alias=opts;alias.timeout=5000;axios.get(url,opts)",
+      axiosImport + "const opts={};const alias=opts;alias.timeout=5000;axios.get(url,opts)",
       true,
     ],
     [
       "ts",
       "option-copy",
-      "const opts={};opts.timeout=5000;const copy={...opts};opts.timeout=cfg.timeout;axios.get(url,copy)",
+      axiosImport +
+        "const opts={};opts.timeout=5000;const copy={...opts};opts.timeout=cfg.timeout;axios.get(url,copy)",
       true,
     ],
     [
       "ts",
       "option-branch",
-      "const opts={timeout:cfg.value};opts.timeout=5000;if(flag){opts.timeout=cfg.other;}axios.get(url,opts)",
+      axiosImport +
+        "const opts={timeout:cfg.value};opts.timeout=5000;if(flag){opts.timeout=cfg.other;}axios.get(url,opts)",
       false,
     ],
-    ["ts", "option-counter", "const opts={};opts.timeoutRetries=3;axios.get(url,opts)", null],
-    ["ts", "option-counter-inline", "axios.get(url,{timeoutRetries:3});", null],
+    [
+      "ts",
+      "option-counter",
+      axiosImport + "const opts={};opts.timeoutRetries=3;axios.get(url,opts)",
+      null,
+    ],
+    ["ts", "option-counter-inline", axiosImport + "axios.get(url,{timeoutRetries:3});", null],
     [
       "ts",
       "overwrite",
@@ -914,25 +969,25 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "overwrite-key",
-      'const opts={timeoutMs:5000};opts["timeoutMs"]=cfg.value;request(opts)',
+      httpImport + 'const opts={timeout:5000};opts["timeout"]=cfg.value;request(opts)',
       false,
     ],
     [
       "ts",
       "overwrite-unrelated",
-      "const opts={timeoutMs:5000};opts.headers=headers;request(opts)",
+      httpImport + "const opts={timeout:5000};opts.headers=headers;request(opts)",
       true,
     ],
     [
       "ts",
       "read-before-write",
-      "const opts={timeoutMs:5000};request(opts);opts.timeoutMs=cfg.timeout;request(opts)",
+      httpImport + "const opts={timeout:5000};request(opts);opts.timeout=cfg.timeout;request(opts)",
       true,
     ],
     [
       "ts",
       "overwrite-fallback",
-      "const opts={timeout:5000};if(enabled){opts.timeout=cfg.timeout;}request(opts)",
+      httpImport + "const opts={timeout:5000};if(enabled){opts.timeout=cfg.timeout;}request(opts)",
       false,
     ],
     ["ts", "cjs-direct", 'const axios = require("axios");axios({url,timeout:5000})', true],
@@ -996,23 +1051,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["ts", "shadowed-spawn", "function report(Bun){Bun.spawn({timeoutMs:5000})}", false],
     ["ts", "spawn-single", 'Bun.spawn({cmd:["sleep","10"],timeout:5000})', true],
     ["ts", "spawn-sync-single", 'Bun.spawnSync({cmd:["sleep","10"],timeout:5000})', true],
-    ["ts", "spawn-argv", "spawn(command,args,{timeout:5000})", true],
+    ["ts", "spawn-argv", processImport + "spawn(command,args,{timeout:5000})", true],
     ["ts", "spawn-split", "Bun.spawn(args,{timeout:5000})", true],
     ["ts", "spawn-default", "Bun.spawn({cmd:args,timeout:cfg.timeout ?? 5000})", null],
-    ["ts", "callback", "exec(command, {timeout:5000}, callback)", true],
-    ["ts", "exec-file", "execFile(file,args,{timeout:5000}, callback)", true],
-    ["ts", "exec-simple", "childProcess.execFile(file,{timeout:5000}, cb)", true],
-    ["ts", "exec-overrides", "exec(cmd, {timeout:cfg.timeout ?? 5000}, callback)", null],
+    ["ts", "callback", processImport + "exec(command, {timeout:5000}, callback)", true],
+    ["ts", "exec-file", processImport + "execFile(file,args,{timeout:5000}, callback)", true],
+    ["ts", "exec-simple", processImport + "childProcess.execFile(file,{timeout:5000}, cb)", true],
+    [
+      "ts",
+      "exec-overrides",
+      processImport + "exec(cmd, {timeout:cfg.timeout ?? 5000}, callback)",
+      null,
+    ],
     [
       "ts",
       "json-overrides",
-      "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:cfg.timeoutMs ?? 5000}))})",
+      axiosImport +
+        "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:cfg.timeout ?? 5000}))})",
       false,
     ],
     [
       "ts",
       "json-omission",
-      "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:undefined}))})",
+      axiosImport +
+        "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:undefined}))})",
       true,
     ],
     ["ts", "alias-factory", 'import http from "axios";http.create({timeout:5000})', true],
@@ -1048,18 +1110,129 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       false,
     ],
     ["ts", "imported-config", 'import http from "axios";http.post(url,body,{timeout:5000})', true],
+    ["ts", "local-write", "function write(sample) { log(sample) } write({timeoutMs:5000});", false],
+    [
+      "ts",
+      "local-request",
+      "function request(options) { log(options) } const o={timeout:5000};request(o);",
+      false,
+    ],
+    ["ts", "unbound-http", "http.request({timeout:5000});", false],
+    ["ts", "unknown-method", "diagnostics.post(url, body, {timeout:5000});", false],
+    ["ts", "unknown-browser", "history.click({timeout:5000});", false],
+    ["ts", "unknown-spawn", "logger.spawn(cmd, args, {timeout:5000});", false],
+    ["ts", "ignored-field", httpImport + "request({timeoutMs:5000});", false],
+    [
+      "ts",
+      "local-client",
+      "class DiagnosticClient {} new DiagnosticClient({timeout:5000});",
+      false,
+    ],
+    [
+      "ts",
+      "method-shadow",
+      'import http from "node:http";function show(http){http.request({timeout:5000})}',
+      false,
+    ],
+    ["ts", "imported-client", 'import SDK from "openai";new SDK({timeout:5000});', true],
+    ["ts", "fake-sdk", 'import {request as send} from "example";send({timeout:5000});', false],
+    [
+      "ts",
+      "http-write",
+      'import {request as write} from "node:http";const o={};o.timeout=5000;write(o);',
+      true,
+    ],
+    ["py", "record", "def record_sample(**fields): pass\nrecord_sample(timeout=5000)", false],
+    ["py", "local-request", "def request(**fields): pass\nsend=request\nsend(timeout=5000)", false],
+    ["py", "unknown-method", "diagnostic.get(url, timeout=5000)", false],
+    ["py", "unbound", "requests.get(url, timeout=5000)", false],
+    [
+      "py",
+      "shadowed",
+      "import requests\ndef show(requests):\n    requests.get(url, timeout=5000)",
+      false,
+    ],
+    [
+      "py",
+      "rebound",
+      "from urllib.request import urlopen as send\nsend=sample\nsend(url, timeout=5000)",
+      false,
+    ],
+    ["py", "module-alias", "import requests as transport\ntransport.get(url, timeout=5000)", true],
+    [
+      "py",
+      "function-alias",
+      "from urllib.request import urlopen as send\nsend(url, timeout=5000)",
+      true,
+    ],
+    ["rs", "local-send", "let opts = Options { timeout: 30 }; audit.send(opts);", false],
+    ["rs", "local-timeout", "record.timeout(Duration::from_secs(30));", false],
+    ["kt", "local-request", "diagnostic.request(timeout = 30)", false],
+    ["swift", "local-request", "diagnostic.request(timeoutInterval: 30)", false],
+    [
+      "ts",
+      "gateway-call",
+      'import {callGateway as send} from "../src/gateway/call.js";send({timeoutMs:5000})',
+      true,
+    ],
+    ["ts", "shadowed-signal", "function show(AbortSignal){AbortSignal.timeout(5000)}", false],
+    [
+      "ts",
+      "local-helper",
+      "function withTimeout(work, sample) {log(sample)} withTimeout(job, 5000)",
+      false,
+    ],
+    [
+      "ts",
+      "shadowed-timer",
+      "const c=new AbortController();function show(setTimeout){setTimeout(()=>c.abort(),5000)}",
+      false,
+    ],
+    [
+      "ts",
+      "settling-timer",
+      "new Promise((resolve,reject)=>setTimeout(()=>reject(Error()),5000))",
+      true,
+    ],
+    [
+      "rs",
+      "other-field",
+      "let opts=Options {timeout: 30}; tokio::time::timeout(Duration::from_secs(opts.sample), work);",
+      false,
+    ],
+    [
+      "rs",
+      "transformed",
+      "let opts=Options {timeout: 30}; tokio::time::timeout(Duration::from_secs(opts.timeout).min(limit), work);",
+      false,
+    ],
     ["ts", "unknown", "publishDiagnostics({timeoutMs: 5000});", false],
     ["ts", "unknown-class", "new EventDetail({timeoutMs:5000});", false],
     ["ts", "inspected-call", "inspect({timeoutMs:5000})", false],
-    ["ts", "unknown-shared", "const p={timeoutMs: 5000}; display(p); client.request(p);", true],
+    [
+      "ts",
+      "unknown-shared",
+      httpImport + "const p={timeout: 5000}; display(p); http.request(p);",
+      true,
+    ],
     [
       "ts",
       "custom",
-      "function send(structuredClone){client.request(structuredClone({timeoutMs:5400}))}",
+      httpImport + "function send(structuredClone){http.request(structuredClone({timeout:5400}))}",
       false,
     ],
-    ["rs", "construct", "Client::new(ClientOptions { timeout: 30 });", true],
-    ["rs", "qualified", "http::HttpClient::new(ClientOptions { timeout: 30 });", true],
+    [
+      "rs",
+      "construct",
+      "tokio::time::timeout(Duration::from_secs(ClientOptions { timeout: 30 }.timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "qualified",
+      "tokio::time::timeout(Duration::from_secs(http::ClientOptions { timeout: 30 }.timeout), work);",
+      true,
+    ],
     ["rs", "construct-data", "Report::new(ReportOptions { timeout: 30 });", false],
     ["sh", "ipv4", "curl --ipv4 --max-time 30 example.test", true],
     ["sh", "transport", "curl -4 --http2 --tlsv1.2 --connect-timeout 3 example.test", true],
@@ -1070,13 +1243,13 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "rs",
       "tracing",
-      "let opts = RequestOptions {timeout: 30}; tracing::debug!(?opts); client.send(opts);",
+      "let opts = RequestOptions {timeout: 30}; tracing::debug!(?opts); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
       true,
     ],
     [
       "rs",
       "debug",
-      'let opts = RequestOptions {timeout: 30}; println!("{:?}", opts); client.send(&opts);',
+      'let opts = RequestOptions {timeout: 30}; println!("{:?}", opts); tokio::time::timeout(Duration::from_secs(opts.timeout), work);',
       true,
     ],
     [
@@ -1089,24 +1262,34 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "rs",
       "borrow-serial",
-      "let opts = RequestOptions {timeout: 30}; serde_json::to_string(&opts);client.send(opts);",
+      "let opts = RequestOptions {timeout: 30}; serde_json::to_string(&opts);tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
       true,
     ],
     ["rs", "unproven", "let report = Report {timeout: 30}; log_report(&report);", false],
-    ["ts", "axios-data", "axios.post(url, {timeoutMs: 5000}, {timeout: cfg.timeoutMs})", false],
-    ["ts", "axios-init", "axios.post(url, data, {timeout: 5000})", true],
+    [
+      "ts",
+      "axios-data",
+      axiosImport + "axios.post(url, {timeout: 5000}, {timeout: cfg.timeout})",
+      false,
+    ],
+    ["ts", "axios-init", axiosImport + "axios.post(url, data, {timeout: 5000})", true],
     [
       "ts",
       "axios-instance",
-      "const api = axios.create({}); api.patch(url, {timeoutMs: 5000})",
+      axiosImport + "const api = axios.create({}); api.patch(url, {timeout: 5000})",
       false,
     ],
-    ["ts", "axios-form", "axios.putForm(url, {timeout: 5000})", false],
-    ["ts", "axios-read", "axios.get(url,{timeout:5000})", true],
-    ["ts", "browser-post", "page.request.post(url,{timeout:5000})", true],
+    ["ts", "axios-form", axiosImport + "axios.putForm(url, {timeout: 5000})", false],
+    ["ts", "axios-read", axiosImport + "axios.get(url,{timeout:5000})", true],
+    [
+      "ts",
+      "browser-post",
+      'import type { Page } from "playwright"; function run(page: Page) { page.request.post(url,{timeout:5000}) }',
+      true,
+    ],
     ["ts", "chain", "res.status(200).json({timeoutMs:5000})", false],
     ["ts", "chain-header", 'reply.status(200).header("x-test", "a").send({timeoutMs:5000})', false],
-    ["ts", "chain-request", "res.status(200).json(request({timeoutMs:5000}))", true],
+    ["ts", "chain-request", httpImport + "res.status(200).json(request({timeout:5000}))", true],
     ["sh", "curl-data", "curl --data '--timeout=30' https://example.test", false],
     ["sh", "curl-header", "curl -H '--timeout=30' https://example.test", false],
     ["sh", "curl-form", "curl --form '--timeout=30' https://example.test", false],
@@ -1133,112 +1316,186 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "http-both",
-      "const options = JSON.parse(JSON.stringify({timeoutMs:5000}));Response.json(options);request(options);",
+      httpImport +
+        "const options = JSON.parse(JSON.stringify({timeout:5000}));Response.json(options);request(options);",
       true,
     ],
-    ["ts", "http-nested", "Response.json(client.request({timeoutMs:5000}))", true],
-    ["rs", "clone", rust + "client.send(opts.clone());", true],
-    ["rs", "borrow-clone", rust + "client.send(&opts.clone());", true],
-    ["rs", "read-copy", rust + "let next = opts.clone(); client.send(next);", true],
+    ["ts", "http-nested", httpImport + "Response.json(http.request({timeout:5000}))", true],
+    [
+      "rs",
+      "clone",
+      rust + "tokio::time::timeout(Duration::from_secs(opts.clone().timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "borrow-clone",
+      rust + "tokio::time::timeout(Duration::from_secs((&opts).clone().timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "read-copy",
+      rust +
+        "let next = opts.clone(); tokio::time::timeout(Duration::from_secs(next.timeout), work);",
+      true,
+    ],
     [
       "rs",
       "copy-set",
-      rust + "let mut next = opts.clone(); next.timeout = configured; client.send(next);",
+      rust +
+        "let mut next = opts.clone(); next.timeout = configured; tokio::time::timeout(Duration::from_secs(next.timeout), work);",
       false,
     ],
     [
       "rs",
       "discard-copy",
-      rust + "let mut next = opts.clone(); next.timeout = configured; client.send(opts);",
+      rust +
+        "let mut next = opts.clone(); next.timeout = configured; tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
       true,
     ],
-    ["py", "module", "timeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)", true],
+    [
+      "py",
+      "module",
+      "import requests\ntimeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)",
+      true,
+    ],
     [
       "py",
       "parameter",
-      "timeout = 30\ndef fetch(timeout):\n    requests.get(url, timeout=timeout)",
+      "import requests\ntimeout = 30\ndef fetch(timeout):\n    requests.get(url, timeout=timeout)",
       false,
     ],
     [
       "py",
       "module-shadow",
-      "timeout = 30\ndef fetch():\n    timeout = cfg.timeout\n    requests.get(url, timeout=timeout)",
+      "import requests\ntimeout = 30\ndef fetch():\n    timeout = cfg.timeout\n    requests.get(url, timeout=timeout)",
       false,
     ],
     [
       "py",
       "sibling",
-      "timeout = 30\ndef local(timeout):\n    pass\ndef fetch():\n    requests.get(url, timeout=timeout)",
+      "import requests\ntimeout = 30\ndef local(timeout):\n    pass\ndef fetch():\n    requests.get(url, timeout=timeout)",
       true,
     ],
     [
       "py",
       "local-only",
-      "def local():\n    timeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)",
+      "import requests\ndef local():\n    timeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)",
       false,
     ],
     [
       "ts",
       "truthy",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => value)));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value)));",
       true,
     ],
     [
       "ts",
       "boolean",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => Boolean(value))));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => Boolean(value))));",
       true,
     ],
     [
       "ts",
       "negated",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => !value)));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !value)));",
       false,
     ],
     [
       "ts",
       "positive",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => value > 0)));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value > 0)));",
       true,
     ],
     [
       "ts",
       "boolean-entry",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(Boolean)));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(Boolean)));",
       true,
     ],
     [
       "ts",
       "negated-twice",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => !!value)));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !!value)));",
       true,
     ],
     [
       "ts",
       "bound-filter",
-      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => { return value; })));",
+      httpImport +
+        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => { return value; })));",
       true,
     ],
-    ["rs", "checked", rust + "opts.validate()?; client.send(opts);", true],
-    ["rs", "inspect", rust + "opts.is_valid(); client.send(opts);", true],
-    ["rs", "headers", rust + "opts.set_headers(headers); client.send(opts);", true],
-    ["rs", "setter", rust + "opts.set_timeout(configured); client.send(opts);", false],
-    ["py", "named", "timeout = 30\nrequests.get(url, timeout=timeout)", true],
+    [
+      "rs",
+      "checked",
+      rust + "opts.validate()?; tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "inspect",
+      rust + "opts.is_valid(); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "headers",
+      rust +
+        "opts.set_headers(headers); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "setter",
+      rust +
+        "opts.set_timeout(configured); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      false,
+    ],
+    ["py", "named", "import requests\ntimeout = 30\nrequests.get(url, timeout=timeout)", true],
     [
       "py",
       "override",
-      "timeout = 30\ntimeout = cfg.timeout\nrequests.get(url, timeout=timeout)",
+      "import requests\ntimeout = 30\ntimeout = cfg.timeout\nrequests.get(url, timeout=timeout)",
       false,
     ],
     ["py", "unrelated", "timeout = 30\nlog(timeout=cfg.value)", false],
-    ["kt", "named", "val timeout = 30\nclient.request<Response>(timeout = timeout)", true],
-    ["swift", "named", "let timeoutInterval = 30\nsend(timeoutInterval: timeoutInterval)", true],
+    [
+      "kt",
+      "named",
+      "val timeout = 30\nkotlinx.coroutines.withTimeout<Response>(timeMillis = timeout) { work() }",
+      true,
+    ],
+    [
+      "swift",
+      "named",
+      "let timeoutInterval = 30\nFoundation.URLRequest(url: url, timeoutInterval: timeoutInterval)",
+      true,
+    ],
     ["sh", "shell", "sh -c 'curl --max-time 60 example.test'", true],
     ["sh", "shell-wrapper", "env bash -lc 'wget --read-timeout=31 example.test'", true],
     ["sh", "shell-log", "sh -c 'echo curl --max-time 10'", false],
     ["sh", "shell-printed", "printf '%s' 'sh -c curl --max-time 10'", false],
-    ["rs", "borrow", rust + "client.send(&mut opts);", true],
-    ["rs", "borrow-field", rust + "inspect(&mut opts.headers); client.send(&opts);", true],
+    [
+      "rs",
+      "borrow",
+      rust + "tokio::time::timeout(Duration::from_secs((&mut opts).timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "borrow-field",
+      rust +
+        "inspect(&mut opts.headers); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      true,
+    ],
     [
       "ts",
       "diagnostics",
@@ -1248,7 +1505,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "parsed-options",
-      "const body=JSON.stringify({timeoutMs:5000}); client.request(JSON.parse(body));",
+      httpImport + "const body=JSON.stringify({timeout:5000}); http.request(JSON.parse(body));",
       true,
     ],
     [
@@ -1260,7 +1517,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "parsed-inline",
-      "client.post(url, payload, JSON.parse(JSON.stringify({timeoutMs:5000})));",
+      axiosImport + "axios.post(url, payload, JSON.parse(JSON.stringify({timeout:5000})));",
       true,
     ],
     ["ts", "body", "fetch(url, { body: JSON.stringify({ timeoutMs: 5000 }) })", false],
@@ -1281,28 +1538,50 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "rs",
       "optional",
-      rust + "if let Some(timeout) = configured { opts.timeout = timeout; } client.send(opts);",
+      rust +
+        "if let Some(timeout) = configured { opts.timeout = timeout; } tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
       true,
     ],
     [
       "rs",
       "nested",
-      rust + "if ready { if connected { opts.timeout = configured; } client.send(opts); }",
+      rust +
+        "if ready { if connected { opts.timeout = configured; } tokio::time::timeout(Duration::from_secs(opts.timeout), work); }",
       true,
     ],
-    ["rs", "loop", rust + "while ready { opts.timeout = configured; } client.send(opts);", true],
-    ["rs", "always", rust + "{ opts.timeout = configured; } client.send(opts);", false],
-    ["rs", "inside", rust + "if ready { opts.timeout = configured; client.send(opts); }", false],
+    [
+      "rs",
+      "loop",
+      rust +
+        "while ready { opts.timeout = configured; } tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      true,
+    ],
+    [
+      "rs",
+      "always",
+      rust +
+        "{ opts.timeout = configured; } tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      false,
+    ],
+    [
+      "rs",
+      "inside",
+      rust +
+        "if ready { opts.timeout = configured; tokio::time::timeout(Duration::from_secs(opts.timeout), work); }",
+      false,
+    ],
     [
       "rs",
       "other",
-      rust + "if ready { opts.timeout = configured; } else { client.send(opts); }",
+      rust +
+        "if ready { opts.timeout = configured; } else { tokio::time::timeout(Duration::from_secs(opts.timeout), work); }",
       true,
     ],
     [
       "rs",
       "match",
-      rust + "match choice { Some(t) => { opts.timeout = t; }, None => client.send(opts) }",
+      rust +
+        "match choice { Some(t) => { opts.timeout = t; }, None => tokio::time::timeout(Duration::from_secs(opts.timeout), work) }",
       true,
     ],
     ["sh", "usage", "printf '%s\\n' 'Usage: download --timeout=30'", false],
@@ -1473,7 +1752,17 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
 });
 
 it("rejects new fixed runtime deadlines but permits defaults, delays and existing debt", async () => {
-  const { root, write, git } = timeoutFixture();
+  const { root, write: writeFixture, git } = timeoutFixture();
+  const write = (file: string, source: string) => {
+    if (!file.endsWith(".ts")) {
+      return writeFixture(file, source);
+    }
+    const gateway = "./" + relative(dirname(file), "src/gateway/call.js");
+    return writeFixture(
+      file,
+      source + `\nimport {callGateway as request} from "${gateway}"; import axios from "axios";`,
+    );
+  };
   const old = "request({ timeoutMs: 20 });\n";
   write("src/client.ts", old);
   write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; Object.keys(defaults);");
@@ -1484,8 +1773,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "extensions/example/index.ts",
     "const LIMIT = 5 * 1_000;\nAbortSignal.timeout(\n LIMIT\n);",
   );
-  write("packages/example/src/request.ts", "setTimeout(() => controller.abort(), 9000);");
-  write("ui/src/request.ts", "request({ requestTimeoutMs: 3000 });");
+  write(
+    "packages/example/src/request.ts",
+    "const controller = new AbortController(); setTimeout(() => controller.abort(), 9000);",
+  );
+  write("ui/src/request.ts", "request({ timeoutMs: 3000 });");
   write("src/client.test.ts", "AbortSignal.timeout(1000);");
   write(
     "src/preference.ts",
@@ -1505,12 +1797,12 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "packages/example/src/request.ts",
     'setTimeout(() => refresh("abort"), 9000); // AbortSignal.timeout(30)',
   );
-  write("ui/src/request.ts", "request({ requestTimeoutMs: configured, timeout: 0 });");
+  write("ui/src/request.ts", "request({ timeoutMs: configured, timeout: 0 });");
   expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([
     "extensions/example/index.ts:3 fixed AbortSignal.timeout: 5 * 1000",
     "packages/example/src/request.ts:1 fixed setTimeout: 9000",
     "src/client.ts:2 fixed timeoutMs: 20",
-    "ui/src/request.ts:1 fixed requestTimeoutMs: 3000",
+    "ui/src/request.ts:1 fixed timeoutMs: 3000",
   ]);
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
@@ -1535,16 +1827,16 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   write(
     "src/browser.ts",
     [
-      "page.goto(url, { timeout: 9000 });",
+      'import type { Page } from "playwright"; async function run(page: Page) { await page.goto(url, { timeout: 9000 });',
       'page.getByRole("button").click({ timeout: 5000 });',
       'const button = page.getByRole("button");',
       "button.click({ timeout: 5000 });",
-      "button.innerText({ timeout: 6000 });",
+      "button.innerText({ timeout: 6000 }); }",
     ].join("\n"),
   );
   write(
     "src/sdk.ts",
-    'execa("git", ["status"], { timeout: 5000 }); new OpenAI({ timeout: 30_000 });',
+    'import {execa} from "execa"; import OpenAI from "openai"; execa("git", ["status"], { timeout: 5000 }); new OpenAI({ timeout: 30_000 });',
   );
   write("src/entries.ts", "request(Object.fromEntries(Object.entries({ timeoutMs: 2400 })));");
   write(
@@ -1622,9 +1914,9 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/cloned.ts",
     [
       "structuredClone({ timeoutMs: 5000 });",
-      "const options = structuredClone({ timeoutMs: 5100 }); client.request(options);",
-      "new Client(structuredClone({ timeoutMs: 5200 }));",
-      "client.request({ ...structuredClone({ timeoutMs: 5300 }), timeoutMs: configured });",
+      "const options = structuredClone({ timeoutMs: 5100 }); request(options);",
+      'import OpenAI from "openai"; new OpenAI(structuredClone({ timeout: 5200 }));',
+      "request({ ...structuredClone({ timeoutMs: 5300 }), timeoutMs: configured });",
       "function send(structuredClone) { structuredClone({ timeoutMs: 5400 }); }",
     ].join("\n"),
   );
@@ -1633,7 +1925,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     [
       "function reply({ respond, client }) {",
       "  respond(true, { timeoutMs: 5000 });",
-      "  respond(true, client.request({ timeoutMs: 5100 }));",
+      "  respond(true, request({ timeoutMs: 5100 }));",
       "  client.respond(true, { timeoutMs: 5200 });",
       "}",
     ].join("\n"),
@@ -1648,12 +1940,12 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       'function send(undefined = ["headers"]) { axios.get(url, JSON.parse(JSON.stringify({ timeout: 5400 }, undefined))); }',
       '{ const undefined = (key, value) => key === "timeout" ? 0 : value; axios.get(url, JSON.parse(JSON.stringify({ timeout: 5500 }), undefined)); }',
       "function encode(JSON) { JSON.stringify({ timeout: 5600 }); }",
-      'client.request(JSON.parse(JSON.stringify({ timeoutMs: 5000 }, ["timeoutMs"])));',
+      'request(JSON.parse(JSON.stringify({ timeoutMs: 5000 }, ["timeoutMs"])));',
       'const savedOptions = JSON.stringify({ timeout: 5700, timeoutMs: 5800 }, ["headers", "timeout"]);',
-      "client.request({ timeout: 5900, ...JSON.parse(savedOptions) });",
-      "client.request({ timeoutMs: 6000, ...JSON.parse(JSON.stringify({ timeoutMs: 6100 }, replacer)) });",
-      'const shared = { timeoutMs: 6200 }; client.request({ ...shared, ...JSON.parse(JSON.stringify(shared, ["headers"])) });',
-      'client.request({ timeoutMs: 6300, ...JSON.parse(JSON.stringify({ timeoutMs: cfg.timeoutMs }, ["timeoutMs"])) });',
+      "axios.get(url, { timeout: 5900, ...JSON.parse(savedOptions) });",
+      "request({ timeoutMs: 6000, ...JSON.parse(JSON.stringify({ timeoutMs: 6100 }, replacer)) });",
+      'const shared = { timeoutMs: 6200 }; request({ ...shared, ...JSON.parse(JSON.stringify(shared, ["headers"])) });',
+      'request({ timeoutMs: 6300, ...JSON.parse(JSON.stringify({ timeoutMs: cfg.timeoutMs }, ["timeoutMs"])) });',
     ].join("\n"),
   );
   write(
@@ -1664,8 +1956,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request({ timeoutMs: 5200, ...JSON.parse(JSON.stringify({ timeoutMs: null }, undefined)) });",
     ].join("\n"),
   );
-  write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
-  write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
+  write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); request(opts);");
+  write(
+    "src/constructor.ts",
+    'import {GatewayClient} from "openclaw/plugin-sdk/gateway-runtime"; new GatewayClient({ requestTimeoutMs: 1900 });',
+  );
   write(
     "src/overridden.ts",
     "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
@@ -1674,7 +1969,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/shared-override.ts",
     "const configured = { timeoutMs: cfg.timeoutMs }; request(flag ? configured : { timeoutMs: 1000, ...configured });",
   );
-  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; axios.get(url, defaults);");
+  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; request(defaults);");
   write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
   write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
@@ -1694,25 +1989,25 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write(
     "apps/ios/Client.swift",
-    "var request = URLRequest(url: url); request.timeoutInterval = 42\nsend(\n    timeout: 12\n)",
+    "var request = URLRequest(url: url); request.timeoutInterval = 42\nFoundation.URLRequest(url: url,\n    timeoutInterval: 12\n)",
   );
   write(
     "apps/android/Client.kt",
-    "withTimeout(2_000L) { fetch() }\nsend(\n    timeout = 13\n)\nsend(Runnable {\n    val timeout = 14\n})",
+    "kotlinx.coroutines.withTimeout(2_000L) { fetch() }\nkotlinx.coroutines.withTimeout(\n    timeMillis = 13\n) { work() }\nsend(Runnable {\n    val timeout = 14\n})",
   );
   write(
     "apps/android/Generic.kt",
     [
-      "client.request<Response>(timeout = 5000)",
-      "client.request<Map<String, List<Response?>>>(",
-      "    timeout = 5100,",
-      ")",
+      "kotlinx.coroutines.withTimeout<Response>(timeMillis = 5000) { work() }",
+      "kotlinx.coroutines.withTimeout<Map<String, List<Response?>>>( ",
+      "    timeMillis = 5100,",
+      ") { work() }",
       "fun <T> request(timeout: Int = 5200) = timeout",
     ].join("\n"),
   );
   write(
     "apps/linux/worker.py",
-    "request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)\nClient[Response](timeout=8)",
+    "from urllib.request import urlopen as request; request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)\nimport http.client; http.client.HTTPConnection(host, timeout=8)",
   );
   write(
     "apps/linux/config.py",
@@ -1723,49 +2018,49 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   write(
     "crates/client/src/request.rs",
     [
-      "client.timeout(Duration::from_secs(8));",
-      "client.send(RequestOptions { timeout: 30, ..options });",
-      "send(",
-      "    request,",
-      "    &http::RequestOptions {",
+      "tokio::time::timeout(Duration::from_secs(8), work);",
+      "tokio::time::timeout(Duration::from_secs(RequestOptions { timeout: 30, ..options }.timeout), work);",
+      "tokio::time::timeout(Duration::from_secs(",
+      "    http::RequestOptions",
+      "    {",
       "        timeout: 31,",
       "        ..options",
-      "    },",
-      ");",
-      "client.send::<Reply>(RequestOptions { timeout: 32 });",
+      "    }.timeout),",
+      "    work);",
+      "tokio::time::timeout::<Reply>(Duration::from_secs(RequestOptions { timeout: 32 }.timeout), work);",
       "let defaults = RequestOptions { timeout: 33 };",
-      "client.send({",
+      "tokio::time::timeout(Duration::from_secs({",
       "    let defaults = RequestOptions { timeout: 34, ..options };",
-      "    defaults",
-      "});",
+      "    defaults.timeout",
+      "}), work);",
       "struct RequestOptions { timeout: u64 }",
       "let opts = RequestOptions { timeout: 35, ..options };",
-      "client.send(opts);",
+      "tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
       "let opts = RequestOptions { timeout: 36 };",
-      "{ let opts = configured; client.send(opts); }",
-      '"client.send(opts)"; // client.send(opts)',
-      "client.send(opts.headers);",
-      "client.send({ let unused = RequestOptions { timeout: 37 }; configured });",
+      "{ let opts = configured; tokio::time::timeout(Duration::from_secs(opts.timeout), work); }",
+      '"tokio::time::timeout(Duration::from_secs(opts.timeout), work)"; // tokio::time::timeout(Duration::from_secs(opts.timeout), work)',
+      "tokio::time::timeout(Duration::from_secs(opts.headers.timeout), work);",
+      "tokio::time::timeout({ let unused = RequestOptions { timeout: 37 }; configured }, work);",
       "let opts = RequestOptions { timeout: 38 };",
-      "let opts = configured; client.send(opts);",
-      "let opts = RequestOptions { timeout: 39 }; client.send(route, &opts);",
-      "let opts = RequestOptions { timeout: 40 }.with_timeout(configured); client.send(opts);",
-      "let opts = RequestOptions { timeout: 41 }; for Wrapped(opts) in rows { client.send(opts); }",
+      "let opts = configured; tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      "let opts = RequestOptions { timeout: 39 }; tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      "let opts = RequestOptions { timeout: 40 }.with_timeout(configured); tokio::time::timeout(Duration::from_secs(opts.timeout), work);",
+      "let opts = RequestOptions { timeout: 41 }; for Wrapped(opts) in rows { tokio::time::timeout(Duration::from_secs(opts.timeout), work); }",
       "fn nested(client: Client, ready: bool) {",
       "    let opts = RequestOptions { timeout: 42 };",
-      "    if ready { if enabled { client.send(&opts); } }",
+      "    if ready { if enabled { tokio::time::timeout(Duration::from_secs(opts.timeout), work); } }",
       "    let scoped = RequestOptions { timeout: 43 };",
-      "    { let scoped = configured; client.send(scoped); }",
-      "    for route in routes { client.send(route, &scoped); }",
+      "    { let scoped = configured; tokio::time::timeout(Duration::from_secs(scoped.timeout), work); }",
+      "    for route in routes { tokio::time::timeout(Duration::from_secs(scoped.timeout), work); }",
       "    let separate = RequestOptions { timeout: 44 };",
-      "    fn other<T>(client: Client, separate: Options<T>) -> Reply { client.send(separate) }",
+      "    fn other<T>(client: Client, separate: Options<T>) -> Reply { tokio::time::timeout(Duration::from_secs(separate.timeout), work) }",
       "    let unused = RequestOptions { timeout: 45 };",
-      "    if let Some(unused) = configured { client.send(unused); }",
+      "    if let Some(unused) = configured { tokio::time::timeout(Duration::from_secs(unused.timeout), work); }",
       "    let hidden = RequestOptions { timeout: 46 };",
-      "    if let Settings { hidden } = configured { client.send(hidden); }",
-      "    match configured { Settings { hidden } => client.send(hidden) }",
+      "    if let Settings { hidden } = configured { tokio::time::timeout(Duration::from_secs(hidden.timeout), work); }",
+      "    match configured { Settings { hidden } => tokio::time::timeout(Duration::from_secs(hidden.timeout), work) }",
       "    let inherited = RequestOptions { timeout: 47 };",
-      "    match choice { Some(inherited) => client.send(inherited), None => client.send(inherited) }",
+      "    match choice { Some(inherited) => tokio::time::timeout(Duration::from_secs(inherited.timeout), work), None => tokio::time::timeout(Duration::from_secs(inherited.timeout), work) }",
       "}",
     ].join("\n"),
   );
@@ -1779,24 +2074,27 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "tool --timeout-ms 250 --write-timeout=0 --timeout=$configured",
     ].join("\n"),
   );
-  write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
+  write(
+    "apps/android/Other.kt",
+    "kotlinx.coroutines.withTimeout(settings.timeoutMs ?: 5000) { fetch() }",
+  );
   write(
     "crates/client/src/bindings.rs",
     [
-      "let typed: RequestOptions = RequestOptions { timeout: 30 }; client.send(typed);",
-      "let mut edited = RequestOptions { timeout: 31 }; edited.headers = headers; client.send(edited);",
+      "let typed: RequestOptions = RequestOptions { timeout: 30 }; tokio::time::timeout(Duration::from_secs(typed.timeout), work);",
+      "let mut edited = RequestOptions { timeout: 31 }; edited.headers = headers; tokio::time::timeout(Duration::from_secs(edited.timeout), work);",
       "let mut pair: http::Options<Reply> = http::Options { read_timeout: 32, write_timeout: 33 };",
-      "pair.read_timeout = configured; client.send(&pair);",
-      "let mut replaced: Options = Options { timeout: 34 }; { replaced = configured; } client.send(replaced);",
+      "pair.read_timeout = configured; tokio::time::timeout(Duration::from_secs(pair.write_timeout), work);",
+      "let mut replaced: Options = Options { timeout: 34 }; { replaced = configured; } tokio::time::timeout(Duration::from_secs(replaced.timeout), work);",
       "let unused: RequestOptions = RequestOptions { timeout: 35 };",
-      "let mut hidden = Options { timeout: 36 }; { let hidden = configured; client.send(hidden); }",
-      "let mut changed = Options { timeout: 37 }; changed.set_timeout(configured); client.send(changed);",
-      "let mut kept: Options = Options { timeout: 38 }; stats.kept.timeout = configured; if kept.timeout <= limit { client.send(kept); }",
+      "let mut hidden = Options { timeout: 36 }; { let hidden = configured; tokio::time::timeout(Duration::from_secs(hidden.timeout), work); }",
+      "let mut changed = Options { timeout: 37 }; changed.set_timeout(configured); tokio::time::timeout(Duration::from_secs(changed.timeout), work);",
+      "let mut kept: Options = Options { timeout: 38 }; stats.kept.timeout = configured; if kept.timeout <= limit { tokio::time::timeout(Duration::from_secs(kept.timeout), work); }",
     ].join("\n"),
   );
   write(
     "src/extra.ts",
-    'import { Socket } from "node:net"; const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); const socket = new Socket(); socket.setTimeout(8000, () => socket.destroy());',
+    'import {raceWithTimeout,withTimeout} from "openclaw/plugin-sdk/time-runtime"; import { Socket } from "node:net"; const timeoutMs = 30; request({ timeoutMs });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); const socket = new Socket(); socket.setTimeout(8000, () => socket.destroy());',
   );
   const warnings: string[] = [];
   const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
@@ -1856,11 +2154,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   expect(findings).toEqual([
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
-    "apps/android/Client.kt:3 fixed timeout = 13",
-    "apps/android/Generic.kt:1 fixed timeout = 5000",
-    "apps/android/Generic.kt:3 fixed timeout = 5100",
+    "apps/android/Client.kt:3 fixed timeMillis = 13",
+    "apps/android/Generic.kt:1 fixed timeMillis = 5000",
+    "apps/android/Generic.kt:3 fixed timeMillis = 5100",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
-    "apps/ios/Client.swift:3 fixed timeout: 12",
+    "apps/ios/Client.swift:3 fixed timeoutInterval: 12",
     "apps/linux/worker.py:1 fixed timeout=3",
     "apps/linux/worker.py:4 fixed timeout=4",
     "apps/linux/worker.py:6 fixed timeout=8",
@@ -1894,13 +2192,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/browser.ts:4 fixed timeout: 5000",
     "src/browser.ts:5 fixed timeout: 6000",
     "src/cloned.ts:2 fixed timeoutMs: 5100",
-    "src/cloned.ts:3 fixed timeoutMs: 5200",
+    "src/cloned.ts:3 fixed timeout: 5200",
     "src/conditional.ts:1 fixed timeoutMs: 1400",
     "src/conditional.ts:1 fixed timeoutMs: 1500",
-    "src/constructor.ts:1 fixed timeoutMs: 1900",
+    "src/constructor.ts:1 fixed requestTimeoutMs: 1900",
     "src/consumed.ts:1 fixed timeoutMs: 1800",
     "src/entries.ts:1 fixed timeoutMs: 2400",
-    "src/extra.ts:1 fixed timeoutSeconds: 30",
+    "src/extra.ts:1 fixed timeoutMs: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",

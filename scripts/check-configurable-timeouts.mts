@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join, resolve } from "node:path";
+import { extname, join, posix, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { createFileSystem } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
@@ -17,9 +17,39 @@ import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-ut
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
-const clientType = /(?:Client|Transport|Connection|Session|Request|OpenAI|Anthropic)$/u;
-const operation =
-  /(?:^|_)(?:send|request|fetch|execute|connect|listen|read|write|call|run|wait|spawn|open|dispatch|invoke|download|upload|timeout)(?:_|$)/iu;
+const directDeadlineArguments = new Map([
+  ["@openclaw/retry.raceWithTimeout", 1],
+  ["packages/retry/src/index.js.raceWithTimeout", 1],
+  ["openclaw/plugin-sdk/time-runtime.raceWithTimeout", 1],
+  ["openclaw/plugin-sdk/time-runtime.withTimeout", 1],
+  ["@openclaw/fs-safe/advanced.withTimeout", 1],
+  ["src/infra/fs-safe.js.withTimeout", 1],
+  ["extensions/browser/src/sdk-node-runtime.js.withTimeout", 1],
+  ["extensions/codex/src/app-server/timeout.js.withTimeout", 1],
+  ["src/plugins/hook-timeout.js.withHookTimeout", 1],
+  ["src/shared/settle-within.js.settlesWithin", 1],
+  ["test/helpers/promise.js.raceWithTimeoutResult", 1],
+  ["src/utils/fetch-timeout.js.fetchWithTimeout", 2],
+  ["openclaw/plugin-sdk/text-utility-runtime.fetchWithTimeout", 2],
+]);
+
+const directDeadlineNames = new Map(
+  Array.from(directDeadlineArguments, ([member, slot]) => [
+    member.slice(member.lastIndexOf(".") + 1),
+    slot,
+  ]),
+);
+
+const transportOptionSlots: readonly [RegExp, number[]][] = [
+  [/^(?:src\/gateway\/call\.js\.callGateway|axios\.create)$/u, [0]],
+  [/^(?:https?\.(?:request|get)|bun\.spawn(?:Sync)?|axios\.(?:default|request))$/u, [0, 1]],
+  [/^(?:child_process\.exec(?:Sync)?|axios\.(?:get|delete|head|options))$/u, [1]],
+  [/^(?:child_process\.(?:execFile|spawn)(?:Sync)?|execa\.execa)$/u, [1, 2]],
+  [/^axios\.(?:post|put|patch)(?:Form)?$/u, [2]],
+];
+
+const gatewayClientOwner =
+  /^(?:openclaw\/plugin-sdk\/gateway-runtime|src\/gateway\/client\.js|packages\/gateway-client\/src\/client\.js)\.GatewayClient$/u;
 
 const nativeLanguages = new Map([
   [".kt", "kotlin"],
@@ -65,6 +95,14 @@ async function nativeCode(text: string, language: string) {
 function rustCallArguments(text: string) {
   const consumed = new Set<number>();
   const mutable = new WeakSet<Set<number>>();
+  const durations = new Map<number, number>();
+  if (!/\b(?:mod|as)\s+tokio\b|\b(?:struct|enum|type|as)\s+Duration\b/u.test(text)) {
+    for (const { 0: call, index } of text.matchAll(
+      /(?<![\w.:])(?:::)?tokio::time::timeout(?:::<[\w:,\s]+>)?\s*\(\s*(?:std::time::)?Duration::from_(?:secs|millis)\s*\(/gu,
+    )) {
+      durations.set(index + call.lastIndexOf("from_"), index + call.indexOf("timeout"));
+    }
+  }
   const tokens = Array.from(
     text.matchAll(
       /\b(?:fn|let|for|if|else|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
@@ -84,7 +122,10 @@ function rustCallArguments(text: string) {
     return visible;
   }
   type Group = {
-    kind: "call" | "argument-block" | "other";
+    kind: "duration" | "argument-block" | "borrow" | "other";
+    literal?: boolean;
+    deadline?: number;
+    reads?: Set<number>;
     locals: Locals;
     header?: Locals;
     pattern?: boolean;
@@ -95,8 +136,21 @@ function rustCallArguments(text: string) {
     nameAt?: number;
   };
   let initializer: number | undefined;
-  const startsArgument = (before: string) => before.endsWith("(") || before === ",";
-  const endsArgument = (after: string) => after === ")" || after === ",";
+  function readField(
+    reads: Set<number> | undefined,
+    fields: Set<number>,
+    dot: number,
+    end: string,
+  ) {
+    if (at(dot) !== "." || at(dot + 2) !== end) {
+      return;
+    }
+    for (const field of fields) {
+      if (at(field) === at(dot + 1)) {
+        reads?.add(tokens[field]!.index);
+      }
+    }
+  }
   const groups: Group[] = [{ kind: "other", locals: new Map() }];
   for (const [i, [token]] of tokens.entries()) {
     const group = groups.at(-1)!;
@@ -124,21 +178,24 @@ function rustCallArguments(text: string) {
       group.pattern = false;
     }
     if (token.endsWith("(") || token === "[") {
-      if (!group.pattern && /^\w/u.test(token)) {
-        consumed.add(i);
-      }
-      const method = token.split(/[:(\s]/u, 1)[0]!;
-      const constructor = prev === ":" && at(i - 2) === ":" && clientType.test(at(i - 3));
+      const deadline = group.pattern ? undefined : durations.get(tokens[i]!.index);
       groups.push({
-        kind: !group.pattern && (operation.test(method) || constructor) ? "call" : "other",
+        kind:
+          deadline !== undefined
+            ? "duration"
+            : group.kind === "duration" && token === "(" && prev.endsWith("(")
+              ? "borrow"
+              : "other",
+        deadline,
+        reads: deadline !== undefined ? new Set() : group.reads,
         locals,
         pattern: group.pattern,
       });
     } else if (token.endsWith("{")) {
-      const argument = group.kind === "call" && startsArgument(prev);
+      const argument = group.kind === "duration" && prev.endsWith("(");
       const bound = token !== "{" && prev === "=" ? initializer : undefined;
       const fields =
-        bound !== undefined ? new Set<number>() : argument && token !== "{" ? consumed : undefined;
+        bound !== undefined || (argument && token !== "{") ? new Set<number>() : undefined;
       if (bound !== undefined && fields && at(bound - 1) === "mut") {
         mutable.add(fields);
       }
@@ -149,6 +206,8 @@ function rustCallArguments(text: string) {
         arms: group.matchBody ? locals : undefined,
         fields,
         binding: bound !== undefined ? at(bound) : undefined,
+        literal: argument && token !== "{",
+        reads: group.reads,
       });
       if (!group.pattern) {
         group.header = undefined;
@@ -158,6 +217,15 @@ function rustCallArguments(text: string) {
       if (groups.length > 1) {
         groups.pop();
         const parent = groups.at(-1)!;
+        if (group.literal && group.fields) {
+          readField(group.reads, group.fields, i + 1, ")");
+        }
+        if (group.deadline !== undefined && next === ",") {
+          consumed.add(group.deadline);
+          for (const field of group.reads!) {
+            consumed.add(field);
+          }
+        }
         if (group.binding && group.fields && next === ";") {
           parent.locals.set(group.binding, group.fields);
         }
@@ -210,17 +278,21 @@ function rustCallArguments(text: string) {
           }
           locals.set(at(initializer), copied);
         }
-        const direct =
-          group.kind === "call" && startsArgument(argumentStart) && endsArgument(after);
-        const tail =
-          group.kind === "argument-block" &&
-          prev === ";" &&
-          next === "}" &&
-          endsArgument(at(i + 2));
-        if (!group.pattern && (direct || tail)) {
-          for (const field of fields) {
-            consumed.add(field);
-          }
+        let dot = i + 1;
+        if (group.kind === "borrow" && next === ")") {
+          dot++;
+        }
+        if (
+          at(dot) === "." &&
+          /^(?:clone|to_owned)\s*\($/u.test(at(dot + 1)) &&
+          at(dot + 2) === ")"
+        ) {
+          dot += 3;
+        }
+        if ((group.kind === "duration" || group.kind === "borrow") && argumentStart.endsWith("(")) {
+          readField(group.reads, fields, dot, ")");
+        } else if (group.kind === "argument-block" && prev === ";" && at(dot + 3) === ")") {
+          readField(group.reads, fields, dot, "}");
         }
         if (group.pattern || (borrowed && next !== ".")) {
           locals.delete(token);
@@ -228,18 +300,79 @@ function rustCallArguments(text: string) {
       }
     }
   }
-  return new Set(Array.from(consumed, (field) => tokens[field]!.index));
+  return consumed;
 }
 
-function nativeCallArguments(text: string, python: boolean) {
+function nativeArgumentField(text: string, language: string) {
+  const imports = new Map<string, { path: string; end: number }>();
+  const remaining = text.replace(
+    /^(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*(?=;|\r?$)/gmu,
+    (
+      statement: string,
+      from: string | undefined,
+      item: string,
+      alias: string | undefined,
+      index: number,
+    ) => {
+      const name = alias ?? (language === "kotlin" ? item.split(".").at(-1)! : item.split(".")[0]!);
+      const path = from ? from + "." + item : language === "python" && !alias ? name : item;
+      imports.set(name, { path: imports.has(name) ? "" : path, end: index + statement.length });
+      return " ".repeat(statement.length);
+    },
+  );
+  const certain = new Map<string, boolean>();
+  function unshadowed(root: string) {
+    let ok = certain.get(root);
+    if (ok !== undefined) {
+      return ok;
+    }
+    const name = "\\b" + escapeRegExp(root) + "\\b";
+    const ambiguous = new RegExp(
+      "\\b(?:as|class|def|func|fun|import|struct|typealias)\\s+" +
+        name +
+        "|" +
+        name +
+        "(?![ \\t]*[.(<\\[])|" +
+        name +
+        "(?:\\s*\\.\\s*\\w+)+\\s*=(?!=)",
+      "u",
+    );
+    ok = !ambiguous.test(remaining) && !/^\s*from [\w.]+ import \*/mu.test(remaining);
+    certain.set(root, ok);
+    return ok;
+  }
+  return (name: string, index: number) => {
+    const root = name.split(".")[0]!;
+    const binding = imports.get(root);
+    if (binding && (!binding.path || binding.end > index)) {
+      return undefined;
+    }
+    const path = binding ? binding.path + name.slice(root.length) : name;
+    const supported =
+      language === "python"
+        ? binding &&
+          /^(?:(?:requests|httpx)\.(?:get|post|head|request|put|patch|delete|options)|urllib\.request\.urlopen|http\.client\.HTTPS?Connection|subprocess\.run)$/u.test(
+            path,
+          ) &&
+          "timeout"
+        : language === "kotlin"
+          ? /^kotlinx\.coroutines\.withTimeout(?:OrNull)?$/u.test(path) && "timeMillis"
+          : /^(?:Foundation\.)?URLRequest$/u.test(path) && "timeoutInterval";
+    return supported && unshadowed(root) ? supported : undefined;
+  };
+}
+
+function nativeCallArguments(text: string, language: string) {
+  const argumentField = nativeArgumentField(text, language);
+  const python = language === "python";
   const offsets = new Set<number>();
-  const groups: ("call" | "signature" | "group")[] = [];
+  const groups: string[] = [];
   const moduleBindings = new Map<string, number>();
   let bindings = moduleBindings;
   let declarationLine = -1;
   const assignment = /(\w+)\s*([:=])\s*(\w+)/uy;
   const tokens =
-    /\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=,)])/gu;
+    /\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?(?:\w+\.)*\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=,)])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
     const lineStart = text.lastIndexOf("\n", index - 1) + 1;
     if (python && !groups.length && lineStart > declarationLine && !/\s/u.test(text[lineStart]!)) {
@@ -251,10 +384,16 @@ function nativeCallArguments(text: string, python: boolean) {
         bindings = new Map(moduleBindings);
         groups.push("signature");
       } else {
-        if (token !== "(") {
-          offsets.add(index);
+        const callee = token.split(/[<([\s]/u, 1)[0]!;
+        const field = callee && argumentField(callee, index);
+        if (field && text.slice(0, index).trimEnd().endsWith(".")) {
+          groups.push("unknown");
+          continue;
         }
-        groups.push(token === "(" ? "group" : "call");
+        if (field) {
+          offsets.add(index + callee.lastIndexOf(".") + 1);
+        }
+        groups.push(token === "(" ? "group" : field || "unknown");
       }
     } else if (token === "[" || token === "{") {
       groups.push("group");
@@ -263,13 +402,9 @@ function nativeCallArguments(text: string, python: boolean) {
     } else {
       assignment.lastIndex = index;
       const match = assignment.exec(text);
-      if (groups.at(-1) === "call") {
+      if (groups.at(-1) === token && match?.[2] === (language === "swift" ? ":" : "=")) {
         offsets.add(index);
-        if (
-          match &&
-          /timeout/iu.test(token) &&
-          /^\s*[,)]/u.test(text.slice(assignment.lastIndex))
-        ) {
+        if (/^\s*[,)]/u.test(text.slice(assignment.lastIndex))) {
           const binding = bindings.get(match[3]!);
           if (binding !== undefined) {
             offsets.add(binding);
@@ -277,7 +412,7 @@ function nativeCallArguments(text: string, python: boolean) {
         }
       } else if (groups.at(-1) === "signature") {
         bindings.delete(token);
-      } else if (match?.[2] === "=" && text[index - 1] !== ".") {
+      } else if (!groups.length && match?.[2] === "=" && text[index - 1] !== ".") {
         if (/^[\d_]+$/u.test(match[3]!)) {
           bindings.set(token, index);
         } else {
@@ -346,6 +481,11 @@ function nativeDeadlineAssignments(code: string, language: keyof typeof nativeDe
       continue;
     }
     const member = /^\s*(\w+)\s*\.\s*(\w+)\s*=(?!=)/u.exec(statement);
+    const setter =
+      language === "kotlin" && /^\s*(\w+)\s*\.\s*(set(Read|Connect)Timeout)\s*\(/u.exec(statement);
+    if (setter && owners.get(setter[1]!)?.includes(setter[3]!.toLowerCase() + "Timeout")) {
+      offsets.add(index + setter[0].lastIndexOf(setter[2]!));
+    }
     if (member) {
       const field = member[2]!;
       if (owners.get(member[1]!)?.includes(field)) {
@@ -674,7 +814,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
       ? shellArguments
       : language === "rust"
         ? rustCallArguments(code)
-        : nativeCallArguments(code, language === "python");
+        : nativeCallArguments(code, language!);
   const provenMembers =
     code && (language === "kotlin" || language === "swift")
       ? nativeDeadlineAssignments(code, language)
@@ -682,7 +822,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
   const memberAssignment = /(?<=\.\s*)\w+\s*=(?!=)/uy;
   let offset = 0;
   const fixed =
-    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
+    /\b(?:withTimeout(?:OrNull)?|timeMillis|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:(?:std::time::)?Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
@@ -696,7 +836,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
       const operand =
         code !== undefined && memberAssignment.test(code)
           ? (provenMembers?.has(at) ?? false)
-          : operands?.has(at);
+          : provenMembers?.has(at) || operands?.has(at);
       if (commentLine && !operand) {
         continue;
       }
@@ -708,23 +848,6 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
     }
   }
   return hits;
-}
-
-function cancelsWork(callback: ts.Expression | undefined): boolean {
-  if (!callback) {
-    return false;
-  }
-  const cancels = (node: ts.Expression) => {
-    const name = ts.isPropertyAccessExpression(node) ? node.name : node;
-    return ts.isIdentifier(name) && ["abort", "reject", "onTimeout"].includes(name.text);
-  };
-  function visit(node: ts.Node): boolean | undefined {
-    if (ts.isCallExpression(node) && cancels(node.expression)) {
-      return true;
-    }
-    return node.forEachChild(visit);
-  }
-  return cancels(callback) || Boolean(visit(callback));
 }
 
 function objectMethod(callee: ts.Expression) {
@@ -1034,7 +1157,7 @@ function entryFilter(
   }
 }
 
-function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
+function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
@@ -1198,7 +1321,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     value: ts.Expression,
     keys: Map<string, ts.Expression | undefined>,
     seen: Set<ts.Node>,
-    properties: Set<ts.Node>,
+    deadlineKeys: readonly string[],
     include?: KeyFilter,
     form: OptionsForm = "options",
   ) {
@@ -1224,7 +1347,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           }
           const direct = last.parent.parent === block && last.end < node.pos;
           keys.set(key, direct ? last.right : undefined);
-          if (direct && properties === requestProperties) {
+          if (direct && deadlineKeys.includes(key)) {
             appliedWrites.set(last, key);
           } else {
             for (const write of possible) {
@@ -1232,7 +1355,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
             }
           }
         }
-        collectOptions(initializer, keys, seen, properties, include, form);
+        collectOptions(initializer, keys, seen, deadlineKeys, include, form);
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
@@ -1243,7 +1366,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           first,
           serialized,
           new Set(seen),
-          properties,
+          deadlineKeys,
           intersectKeys(input, include),
           "options",
         );
@@ -1253,7 +1376,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           }
         }
       } else if (first && typeof input === "string") {
-        collectOptions(first, keys, seen, properties, include, input);
+        collectOptions(first, keys, seen, deadlineKeys, include, input);
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const filter =
           node.expression.name.text === "filter" ? entryFilter(first, checker) : undefined;
@@ -1262,18 +1385,18 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           node.expression.expression,
           keep ? keys : new Map(keys),
           new Set(seen),
-          filter ? properties : otherProperties,
+          filter ? deadlineKeys : [],
           intersectKeys(keep, include),
           "entries",
         );
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, properties, include, form);
+      collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Map(keys);
       const right = new Map(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), properties, include, form);
-      collectOptions(node.whenFalse, right, new Set(seen), properties, include, form);
+      collectOptions(node.whenTrue, left, new Set(seen), deadlineKeys, include, form);
+      collectOptions(node.whenFalse, right, new Set(seen), deadlineKeys, include, form);
       for (const [key, propertyValue] of left) {
         if (right.has(key)) {
           keys.set(key, hasJsonValue(right.get(key)) ? propertyValue : undefined);
@@ -1282,7 +1405,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
-          collectOptions(element.expression, keys, seen, properties, include, "entries");
+          collectOptions(element.expression, keys, seen, deadlineKeys, include, "entries");
           continue;
         }
         const pair = unwrapExpression(element);
@@ -1294,28 +1417,27 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           (!include || include(key.text))
         ) {
           keys.set(key.text, optionValue(pair));
-          properties.add(pair);
+          (deadlineKeys.includes(key.text) ? requestProperties : otherProperties).add(pair);
         }
       }
     } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, properties, include, form);
+          collectOptions(property.expression, keys, seen, deadlineKeys, include, form);
         } else {
           const name = getPropertyNameText(property.name);
           if (name && keys.has(name)) {
             otherProperties.add(property);
           } else if (name && (!include || include(name))) {
             keys.set(name, optionValue(property));
-            properties.add(property);
+            (deadlineKeys.includes(name) ? requestProperties : otherProperties).add(property);
           }
         }
       }
     }
   }
-  type ImportBinding = { binding: ts.Node; module: string; method?: string };
+  type ImportBinding = { binding: ts.Node; module: string; method?: string; typeOnly?: boolean };
   const imports = new Map<string, ImportBinding>();
-  const timerImports = new Map<string, ImportBinding>();
   for (const [name, value] of constants) {
     const init = unwrapExpression(value);
     if (
@@ -1335,72 +1457,64 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
     const module = statement.moduleSpecifier.text;
     const clause = statement.importClause;
-    if (!clause || clause.phaseModifier === ts.SyntaxKind.TypeKeyword) {
+    if (!clause) {
       continue;
     }
-    const bindings = [
-      "bun",
-      "axios",
-      "child_process",
-      "node:child_process",
-      "node:http",
-      "node:https",
-      "http",
-      "https",
-    ].includes(module)
-      ? imports
-      : timerImports;
-    if (
-      bindings === timerImports &&
-      !/^(?:node:)?(?:net|tls|http2|timers\/promises)$/u.test(module)
-    ) {
-      continue;
-    }
+    const typeOnly = clause.phaseModifier === ts.SyntaxKind.TypeKeyword;
     if (clause.name) {
-      bindings.set(clause.name.text, { binding: clause, module });
+      imports.set(clause.name.text, { binding: clause, module, typeOnly });
     }
     const named = clause.namedBindings;
     if (named && ts.isNamespaceImport(named)) {
-      bindings.set(named.name.text, { binding: named, module });
+      imports.set(named.name.text, { binding: named, module, typeOnly });
     } else if (named) {
       for (const binding of named.elements) {
         const method = (binding.propertyName ?? binding.name).text;
-        if (!binding.isTypeOnly) {
-          bindings.set(binding.name.text, {
-            binding,
-            module,
-            method: method === "default" ? undefined : method,
-          });
-        }
+        imports.set(binding.name.text, {
+          binding,
+          module,
+          typeOnly: typeOnly || binding.isTypeOnly,
+          method: method === "default" ? undefined : method,
+        });
       }
     }
   }
-  function imported(node: ts.Expression, bindings = imports) {
-    const item = ts.isIdentifier(node) ? bindings.get(node.text) : undefined;
+  function imported(node: ts.Node, allowTypes = false) {
+    const item = ts.isIdentifier(node) ? imports.get(node.text) : undefined;
     return item &&
+      (!item.typeOnly || allowTypes) &&
       checker
         .getSymbolAtLocation(node)
         ?.declarations?.some((decl) => decl.resolve() === item.binding)
       ? item
       : undefined;
   }
-  function timerMember(node: ts.Expression) {
+  function importedMember(node: ts.Expression) {
     const receiver = ts.isPropertyAccessExpression(node) ? node.expression : node;
-    const origin = imported(receiver) ?? imported(receiver, timerImports);
+    const origin = imported(receiver);
     if (!origin) {
       return undefined;
     }
+    if (
+      (ts.isPropertyAccessExpression(node) && origin.method) ||
+      (!ts.isPropertyAccessExpression(node) && ts.isNamespaceImport(origin.binding))
+    ) {
+      return undefined;
+    }
     const member = ts.isPropertyAccessExpression(node)
-      ? !origin.method && node.name.text
-      : origin.method;
-    return member ? origin.module.replace(/^node:/u, "") + "." + member : undefined;
+      ? node.name.text
+      : (origin.method ?? "default");
+    const module = origin.module.startsWith(".")
+      ? posix.join(posix.dirname(file), origin.module)
+      : origin.module.replace(/^node:/u, "");
+    return module + "." + member;
   }
   function deadlineReceiver(receiver: ts.Identifier) {
     const value = resolveObjectInitializer(receiver);
     if (!value || (!ts.isCallExpression(value) && !ts.isNewExpression(value))) {
       return false;
     }
-    const member = timerMember(value.expression);
+    const member = importedMember(value.expression);
     const supported = ts.isNewExpression(value)
       ? member === "net.Socket" || member === "tls.TLSSocket" || member === "http.ClientRequest"
       : member !== undefined &&
@@ -1463,12 +1577,55 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       !checker.getSymbolAtLocation(call.expression)?.declarations?.length
     );
   }
+  function cancellation(callback: ts.Expression | undefined) {
+    if (!callback) {
+      return false;
+    }
+    const handler = ts.isIdentifier(callback)
+      ? (resolveObjectInitializer(callback) ?? callback)
+      : callback;
+    if (ts.isIdentifier(handler)) {
+      return isPromiseSettlement(handler);
+    }
+    if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
+      return false;
+    }
+    function cancels(node: ts.Node): boolean | undefined {
+      if (ts.isFunctionLikeDeclaration(node)) {
+        return undefined;
+      }
+      if (ts.isCallExpression(node)) {
+        const target = node.expression;
+        if (ts.isIdentifier(target) && isPromiseSettlement(target)) {
+          return true;
+        }
+        if (
+          ts.isPropertyAccessExpression(target) &&
+          target.name.text === "abort" &&
+          ts.isIdentifier(target.expression)
+        ) {
+          const controller = resolveObjectInitializer(target.expression);
+          if (
+            controller &&
+            ts.isNewExpression(controller) &&
+            ts.isIdentifier(controller.expression) &&
+            controller.expression.text === "AbortController" &&
+            !checker.getSymbolAtLocation(controller.expression)?.declarations?.length
+          ) {
+            return true;
+          }
+        }
+      }
+      return node.forEachChild(cancels);
+    }
+    return Boolean(cancels(handler.body));
+  }
   function enforcesDeadline(node: ts.CallExpression, name: ts.Identifier) {
     const receiver = deadlineReceiver(name);
     if (!receiver) {
       return false;
     }
-    const api = timerMember(receiver.expression) ?? "";
+    const api = importedMember(receiver.expression) ?? "";
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
     const callbacks: (ts.Node | string)[] = [];
@@ -1586,85 +1743,85 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       return Boolean(terminates(handler.body));
     });
   }
-  function optionIndex(node: ts.CallExpression | ts.NewExpression) {
-    const callee = unwrapExpression(node.expression);
-    const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-    if (!ts.isIdentifier(name)) {
-      return -1;
+  function playwrightOwner(node: ts.Expression): string | undefined {
+    const value = ts.isIdentifier(node) ? resolveObjectInitializer(node) : node;
+    if (
+      value &&
+      ts.isCallExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      value.expression.name.text === "getByRole" &&
+      ts.isIdentifier(value.expression.expression) &&
+      pageType(value.expression.expression) === "Page"
+    ) {
+      return "Locator";
     }
-    const owner = ts.isPropertyAccessExpression(callee)
-      ? unwrapExpression(callee.expression)
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "request" &&
+      ts.isIdentifier(node.expression) &&
+      pageType(node.expression) === "Page"
+    ) {
+      return "APIRequestContext";
+    }
+    return ts.isIdentifier(node) ? pageType(node) : undefined;
+  }
+  function pageType(node: ts.Identifier) {
+    const decl = checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve();
+    const type =
+      decl && (ts.isParameterDeclaration(decl) || ts.isVariableDeclaration(decl)) && decl.type;
+    const binding = type && ts.isTypeReferenceNode(type) && imported(type.typeName, true);
+    return binding && /^(?:playwright|playwright-core)$/u.test(binding.module)
+      ? binding.method
       : undefined;
-    const origin = imported(owner ?? callee);
-    const method = (!owner && origin?.method) || name.text;
-    const last = (node.arguments?.length ?? 0) - 1;
+  }
+  function optionSlots(node: ts.CallExpression | ts.NewExpression, api: string): number[] {
+    const callee = unwrapExpression(node.expression);
     if (ts.isNewExpression(node)) {
-      return clientType.test(method) ? last : -1;
+      if (gatewayClientOwner.test(api)) {
+        return [0];
+      }
+      return /^(?:openai\.(?:default|OpenAI)|@anthropic-ai\/sdk\.(?:default|Anthropic))$/u.test(api)
+        ? [0]
+        : [];
     }
-    if (/^exec(?:Sync)?$/u.test(method)) {
-      return 1;
+    if (api) {
+      return transportOptionSlots.find(([matches]) => matches.test(api))?.[1] ?? [];
     }
-    if (/^(?:execFile|spawn)(?:Sync)?$/u.test(method)) {
-      if (last !== 0 || !method.startsWith("spawn")) {
-        return [1, 2];
-      }
-      if (origin?.module === "bun" && (owner ? !origin.method : Boolean(origin.method))) {
-        return 0;
-      }
-      if (!owner) {
-        return -1;
-      }
+    if (!ts.isPropertyAccessExpression(callee)) {
+      return [];
+    }
+    const owner = callee.expression;
+    const method = callee.name.text;
+    if (/^spawn(?:Sync)?$/u.test(method)) {
       const runtime =
         ts.isPropertyAccessExpression(owner) && owner.name.text === "Bun"
           ? owner.expression
           : owner;
-      const expected = runtime === owner ? "Bun" : "globalThis";
-      return ts.isIdentifier(runtime) &&
-        runtime.text === expected &&
+      if (
+        ts.isIdentifier(runtime) &&
+        runtime.text === (runtime === owner ? "Bun" : "globalThis") &&
         !checker.getSymbolAtLocation(runtime)?.declarations?.length
-        ? 0
-        : -1;
-    }
-    const receiver = owner ?? callee;
-    const sourceName =
-      origin?.module ??
-      (ts.isIdentifier(receiver) &&
-      /^(?:https?|axios)$/u.test(receiver.text) &&
-      !checker.getSymbolAtLocation(receiver)
-        ? receiver.text
-        : undefined);
-    if (sourceName && /^(?:node:)?https?$/u.test(sourceName) && /^(?:get|request)$/u.test(method)) {
-      return [0, 1];
-    }
-    const axios = origin
-      ? origin.module === "axios" && origin.method === undefined
-      : sourceName === "axios";
-    if (owner) {
-      if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
-        return ts.isPropertyAccessExpression(owner) && owner.name.text === "request" ? 1 : 2;
+      ) {
+        return [0, 1];
       }
-      if (/^(?:get|delete|head|options)$/u.test(method)) {
-        return 1;
-      }
-      if (method === "create" && axios) {
-        return 0;
+    }
+    if (
+      /^(?:post|get|delete|head|patch|put|goto|click|dblclick|hover|fill|press|innerText|textContent|waitFor)$/u.test(
+        method,
+      )
+    ) {
+      const type = playwrightOwner(owner);
+      if (type === "APIRequestContext" && /^(?:post|get|delete|head|patch|put)$/u.test(method)) {
+        return [1];
       }
       if (
-        /^(?:goto|click|dblclick|hover|fill|type|press|innerText|textContent|waitFor\w*)$/u.test(
-          method,
-        )
+        (type === "Page" || type === "Locator") &&
+        /^(?:goto|click|dblclick|hover|fill|press|innerText|textContent|waitFor)$/u.test(method)
       ) {
-        return last;
-      }
-      if (method === "send") {
-        return -1;
+        return [(type === "Page" ? 1 : 0) + (/^(?:fill|press)$/u.test(method) ? 1 : 0)];
       }
     }
-    return operation.test(method) ||
-      (!owner && axios) ||
-      /^(?:execa|callGateway|fetchWithTimeout|runWithTimeout)$/u.test(method)
-      ? last
-      : -1;
+    return [];
   }
   function collectWrites(node: ts.Node): void {
     if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
@@ -1703,16 +1860,16 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           }
         }
       }
-      const options = optionIndex(node);
+      const api = importedMember(unwrapExpression(node.expression)) ?? "";
+      const slots = optionSlots(node, api);
+      const keys =
+        api === "src/gateway/call.js.callGateway"
+          ? ["timeoutMs"]
+          : gatewayClientOwner.test(api)
+            ? ["requestTimeoutMs", "connectChallengeTimeoutMs", "preauthHandshakeTimeoutMs"]
+            : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
-        collectOptions(
-          argument,
-          new Map(),
-          new Set(),
-          (typeof options === "number" ? position === options : options.includes(position))
-            ? requestProperties
-            : otherProperties,
-        );
+        collectOptions(argument, new Map(), new Set(), slots.includes(position) ? keys : []);
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -1767,38 +1924,53 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
+      const api = importedMember(node.expression) ?? "";
+      const position = directDeadlineArguments.get(api);
       if (
         ts.isIdentifier(node.expression) &&
-        (timerImports.has(node.expression.text) || constants.has(node.expression.text)) &&
-        timerMember(
+        (imports.has(node.expression.text) || constants.has(node.expression.text)) &&
+        importedMember(
           unwrapExpression(constantAt(node.expression, constants, checker) ?? node.expression),
         ) === "timers/promises.setTimeout"
       ) {
         check(callee, node.arguments[0], true);
-      } else if (callee === "AbortSignal.timeout") {
-        check(callee, node.arguments[0]);
       } else if (
-        [
-          "raceWithTimeout",
-          "raceWithTimeoutResult",
-          "withTimeout",
-          "withHookTimeout",
-          "settlesWithin",
-        ].includes(callee)
+        callee === "AbortSignal.timeout" &&
+        ts.isPropertyAccessExpression(node.expression)
       ) {
-        check(callee, node.arguments[1]);
+        check(
+          callee,
+          node.arguments[0],
+          Boolean(checker.getSymbolAtLocation(node.expression.expression)?.declarations?.length),
+        );
+      } else if (position !== undefined) {
+        check(callee, node.arguments[position]);
+      } else if (directDeadlineNames.has(callee)) {
+        check(callee, node.arguments[directDeadlineNames.get(callee)!], true);
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.expression) &&
         node.expression.name.text === "setTimeout" &&
+        api !== "timers.setTimeout" &&
         !["window", "globalThis"].includes(node.expression.expression.text)
       ) {
         check(callee, node.arguments[0], !enforcesDeadline(node, node.expression.expression));
       } else if (
-        /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) &&
-        cancelsWork(node.arguments[0])
+        /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) ||
+        api === "timers.setTimeout" ||
+        api === "src/utils/timer-delay.js.setSafeTimeout"
       ) {
-        check(callee, node.arguments[1]);
+        const target = ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.expression
+          : node.expression;
+        const clock =
+          api === "timers.setTimeout" ||
+          api === "src/utils/timer-delay.js.setSafeTimeout" ||
+          (callee.endsWith("setTimeout") &&
+            !checker.getSymbolAtLocation(target)?.declarations?.length);
+        if (cancellation(node.arguments[0])) {
+          check(callee, node.arguments[1], !clock);
+        }
       }
     }
     node.forEachChild(visit);
@@ -1917,7 +2089,7 @@ export async function findNewFixedTimeouts(
       if (!parsed) {
         throw new Error(`Native TypeScript did not parse ${fileName}`);
       }
-      return fixedTimeouts(parsed, program.getProject().checker);
+      return fixedTimeouts(parsed, program.getProject().checker, file);
     };
     const existing = prior ? await scan(prior) : [];
     for (const hit of await scan(text)) {

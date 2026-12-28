@@ -33,6 +33,7 @@ const params = {
   utilityModelRef: "openai/gpt-mini@work",
   regularModelRef: "openai/gpt-main@work",
   preferredProfile: "work",
+  timeoutMs: 15_000,
 };
 const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });
@@ -213,6 +214,7 @@ describe("generateConversationLabel", () => {
           ...baseParams,
           cfg,
           agentId: "main",
+          timeoutMs: 15_000,
           utilityModelRef: "anthropic/claude-haiku",
           regularModelRef: `anthropic/${primary}`,
           agentHarnessRuntimeOverride: sessionRuntime,
@@ -227,16 +229,23 @@ describe("generateConversationLabel", () => {
 
   it.each([
     [undefined, undefined, 15_000],
+    [0, undefined, 15_000],
     [500, undefined, 500],
     [45_000, undefined, 45_000],
     [45_000, 900, 900],
+    [500, 0, 500],
   ] as const)(
-    "dispatches configured %s or explicit %s milliseconds",
+    "dispatches conversation-label %s or explicit %s milliseconds independently of session-title",
     async (configured, timeoutMs, expected) => {
       vi.useFakeTimers();
       try {
         await generate({
-          cfg: { timeouts: configured ? { "session-title": configured } : undefined },
+          cfg: {
+            timeouts: {
+              "session-title": 1_000,
+              ...(configured === undefined ? {} : { "conversation-label": configured }),
+            },
+          },
           modelRef: "anthropic/claude-haiku@team",
           timeoutMs,
         });
@@ -253,29 +262,45 @@ describe("generateConversationLabel", () => {
     },
   );
 
-  it("keeps the caller's per-attempt budget across configured utility fallbacks", async () => {
-    vi.useFakeTimers();
-    try {
-      runIsolatedCompletion
-        .mockImplementationOnce(async () => {
-          vi.advanceTimersByTime(50_000);
-          throw unavailable();
-        })
-        .mockImplementationOnce(async () => {
-          vi.advanceTimersByTime(20_000);
-          return { text: "Recovered thread title" };
-        });
-      await expect(
-        generate({
-          cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-backup"]),
-          timeoutMs: 60_000,
-        }),
-      ).resolves.toBe("Recovered thread title");
-      expect(attemptedRoutes("timeoutMs")).toEqual([[60_000], [60_000]]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    [undefined, undefined, 15_000],
+    [4_000, undefined, 4_000],
+    [4_000, 60_000, 60_000],
+  ] as const)(
+    "gives each utility fallback the full budget (conversation-label: %s, caller: %s)",
+    async (configured, timeoutMs, expected) => {
+      vi.useFakeTimers();
+      try {
+        runIsolatedCompletion
+          .mockImplementationOnce(async () => {
+            vi.advanceTimersByTime(expected - 1_000);
+            throw unavailable();
+          })
+          .mockImplementationOnce(async () => {
+            vi.advanceTimersByTime(2_000);
+            return { text: "Recovered thread title" };
+          });
+        await expect(
+          generate({
+            cfg: {
+              ...modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-backup"]),
+              timeouts: {
+                "session-title": 1_000,
+                ...(configured === undefined ? {} : { "conversation-label": configured }),
+              },
+            },
+            timeoutMs,
+          }),
+        ).resolves.toBe("Recovered thread title");
+        expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+          ["gpt-mini", expected],
+          ["gpt-backup", expected],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps the full default for the main model after a slow utility failure", async () => {
     vi.useFakeTimers();
@@ -318,7 +343,10 @@ describe("generateConversationLabel", () => {
             );
           });
         });
-      const label = fallback({ cfg: { timeouts: { "session-title": 1_000 } } });
+      const label = fallback({
+        deadline: performance.now() + 1_000,
+        cfg: { timeouts: { "conversation-label": 200 } },
+      });
       const rejected = expect(label).rejects.toThrow();
       await started.promise;
       expect(attemptedRoutes("model", "timeoutMs")).toEqual([

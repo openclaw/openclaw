@@ -133,6 +133,7 @@ type SessionTitleParams = {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: SessionEntry;
+  expectedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   sessionId: string;
   sessionKey: string;
   storePath: string;
@@ -355,8 +356,10 @@ async function generateDashboardSessionTitle(params: {
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
       const timeoutMs =
-        deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
-      if (timeoutMs !== undefined && timeoutMs <= 0) {
+        deadline === undefined
+          ? resolveTimeoutMs("session-title", 15_000, params.cfg)
+          : Math.ceil(remainingMonotonicMs(deadline));
+      if (timeoutMs <= 0) {
         return null;
       }
       return await generateConversationLabelWithFallback({
@@ -629,31 +632,54 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
 
   const run = async (markStarted: (started?: boolean) => void) => {
+    const readTarget = async () => {
+      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
+      return current?.sessionId === params.sessionId && !hasExplicitSessionName(current)
+        ? current
+        : undefined;
+    };
+    let initialRead: ReturnType<typeof readTarget> | undefined;
     const entry = await awaitWithinDeadline(
-      () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
+      () =>
+        (initialRead = racePromiseWithAbortSignal(
+          readTarget,
+          getAsyncWorkSignal(),
+          (s) => s.reason,
+        )),
       deadline,
       monotonicNow,
     );
-    if (
-      entry === ABSOLUTE_DEADLINE_EXPIRED ||
-      entry?.sessionId !== params.sessionId ||
-      hasExplicitSessionName(entry)
-    ) {
+    if (!entry) {
       return false;
     }
-    const deferred = Boolean(params.openingReply);
     const warnFallback = (error: unknown) => {
       sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
     };
     const startFallback = async () => {
-      if (entry.titleFallbackReady) {
-        markStarted(false);
-        return;
-      }
       const owner = sessionTitleRequests.get(requestTarget);
       const write = trackAsyncWork(() =>
         runWithRetainedGatewayRootWork(async () => {
-          const stored = await persistTitle(entry, null, getAsyncWorkSignal());
+          const target = entry === ABSOLUTE_DEADLINE_EXPIRED ? await initialRead : entry;
+          const expected = params.expectedOccurrence ?? params.entry;
+          if (
+            !target ||
+            (entry === ABSOLUTE_DEADLINE_EXPIRED &&
+              expected &&
+              !isSameSessionOccurrence(target, expected))
+          ) {
+            return;
+          }
+          if (target.titleFallbackReady) {
+            if (sessionTitleRequests.get(requestTarget) === owner) {
+              markStarted(false);
+            }
+            return;
+          }
+          const signal = getAsyncWorkSignal();
+          signal?.throwIfAborted();
+          assertCurrent();
+          assertMemoryCurrent();
+          const stored = await persistTitle(target, null, signal);
           if (
             sessionTitleRequests.get(requestTarget) === owner &&
             sessionTitleRequests.isPending(requestTarget)
@@ -671,6 +697,13 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         void write.catch(warnFallback);
       }
     };
+    if (entry === ABSOLUTE_DEADLINE_EXPIRED) {
+      if (dashboard && initialRead) {
+        await startFallback();
+      }
+      return false;
+    }
+    const deferred = Boolean(params.openingReply);
     let fallback: Promise<void> | undefined;
     const publishFallback = (beforeRetry = false) => {
       const work = (fallback ??= startFallback());

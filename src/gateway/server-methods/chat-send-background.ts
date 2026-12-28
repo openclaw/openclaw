@@ -33,6 +33,7 @@ type DashboardSessionTitleRequest = {
   confirmedRecording?: boolean;
   trackTitle?: (work: Promise<unknown>) => void;
   admittedSessionId: string;
+  expectedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -77,6 +78,10 @@ export function scheduleCreatedDashboardSessionTitle(
   }
   scheduleChatDashboardSessionTitle({
     admittedSessionId: created.entry.sessionId,
+    expectedOccurrence: {
+      sessionId: created.entry.sessionId,
+      lifecycleRevision: created.entry.lifecycleRevision,
+    },
     agentId: created.agentId,
     cfg,
     context,
@@ -158,6 +163,7 @@ export function scheduleChatDashboardSessionTitle(
       cfg: params.cfg,
       agentId: params.agentId,
       sessionId: params.admittedSessionId,
+      expectedOccurrence: params.expectedOccurrence,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
       currentUserMessage: params.request.rawMessage,

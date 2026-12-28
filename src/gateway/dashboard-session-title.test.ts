@@ -480,6 +480,145 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   );
 
   it.each([
+    ["untitled", "dashboard:chat-1", true],
+    ["deferred", "dashboard:chat-1", true],
+    ["new owner", "dashboard:chat-1", true],
+    ["missing", "dashboard:chat-1", false],
+    ["replacement", "dashboard:chat-1", false],
+    ["reset", "dashboard:chat-1", false],
+    ["named", "dashboard:chat-1", false],
+    ["already published", "dashboard:chat-1", false],
+    ["read rejected", "dashboard:chat-1", false],
+    ["owner closed", "dashboard:chat-1", false],
+    ["custody lost", "dashboard:chat-1", false],
+    ["source unavailable", "dashboard:chat-1", false],
+    ["untitled", "ios-chat-1", false],
+    ["untitled", "discussion:chat-1", false],
+  ] as const)(
+    "reconciles an expired first session read (%s, %s)",
+    async (scenario, target, publishes) => {
+      vi.useFakeTimers();
+      const params = {
+        ...titleParams(),
+        sessionKey: `agent:main:${target}`,
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      };
+      const initial = createDeferredCore<SessionEntry | undefined>();
+      const commit = createDeferredCore();
+      const next = createDeferredCore<boolean>();
+      const reply = createDeferredCore<string>();
+      const owner = new AsyncWorkScope();
+      const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
+      const notify = vi.fn();
+      const row =
+        scenario === "missing"
+          ? undefined
+          : {
+              ...baseEntry,
+              ...(scenario === "named" ? { label: "Saved name" } : {}),
+              ...(scenario === "replacement" ? { sessionId: "replaced" } : {}),
+              ...(scenario === "reset" ? { lifecycleRevision: "reset" } : {}),
+              ...(scenario === "already published" ? { titleFallbackReady: true as const } : {}),
+            };
+      mocks.load.mockReturnValueOnce(initial.promise).mockReturnValue(row);
+      mockSessionUpdate(baseEntry, () => commit.promise);
+      let custody = true;
+      let sourceCalls = 0;
+      const withSource: WorktreeSourceStage = async (run) => {
+        sourceCalls++;
+        if (scenario === "source unavailable") {
+          throw new Error("source unavailable");
+        }
+        return run({ assertCurrent: () => {} });
+      };
+      const name = target.startsWith("dashboard:")
+        ? maybeGenerateDashboardSessionTitle
+        : maybeGenerateSessionTitle;
+      const release = sessionTitleRequests.holdCreation(params);
+      const naming = owner.run(() =>
+        name({
+          ...params,
+          entry: scenario === "reset" ? params.entry : undefined,
+          openingReply: scenario === "deferred" ? reply.promise : undefined,
+          commitGuard: () => {
+            if (!custody) {
+              throw new Error("custody lost");
+            }
+          },
+          withSource: ["new owner", "owner closed", "custody lost", "source unavailable"].includes(
+            scenario,
+          )
+            ? withSource
+            : undefined,
+          onTitleStateChanged: notify,
+        }),
+      );
+      const settled = vi.fn();
+      void naming.then(settled, settled);
+      let replacement: Promise<boolean> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(sessionTitleRequests.isPending(params)).toBe(false);
+        expect(notify).toHaveBeenCalledOnce();
+        expect(mocks.patch).not.toHaveBeenCalled();
+        if (scenario === "new owner") {
+          replacement = sessionTitleRequests.run(params, (markStarted) => {
+            markStarted();
+            return next.promise;
+          });
+        }
+        if (scenario === "owner closed") {
+          owner.beginClose(new Error("owner closed"));
+        }
+        custody = scenario !== "custody lost";
+        await vi.advanceTimersByTimeAsync(250);
+        if (scenario === "read rejected") {
+          initial.reject(new Error("read rejected"));
+        } else {
+          initial.resolve(row);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expectCalls(1, mocks.load);
+        expectCalls(0, mocks.prepareSkills, mocks.readTranscript, mocks.generate);
+        expect(mocks.load()).toEqual(row);
+        const writePending = owner.hasPendingWork;
+        commit.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.load()).toEqual(publishes ? { ...baseEntry, titleFallbackReady: true } : row);
+        expect(writePending).toBe(publishes);
+        expect(mocks.patch).toHaveBeenCalledTimes(publishes ? 1 : 0);
+        expect(sourceCalls).toBe(
+          scenario === "new owner" || scenario === "source unavailable" ? 1 : 0,
+        );
+        expect(notify).toHaveBeenCalledTimes(publishes ? 2 : 1);
+        expect(sessionTitleRequests.get(params)).toBe(replacement);
+        expect(sessionTitleRequests.isPending(params)).toBe(Boolean(replacement));
+        if (
+          ["read rejected", "owner closed", "custody lost", "source unavailable"].includes(scenario)
+        ) {
+          expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(scenario));
+        } else {
+          expect(warn).not.toHaveBeenCalled();
+        }
+      } finally {
+        release();
+        initial.resolve(row);
+        commit.resolve();
+        reply.resolve("Late reply");
+        next.resolve(false);
+        await Promise.allSettled([naming, replacement]);
+        await owner.drain();
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     ["opening reply", "excerpt"],
     ["before retry", "excerpt"],
     ["before retry", "write rejected"],
@@ -730,23 +869,39 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it("retries after a long opening turn when no title deadline was configured", async () => {
-    vi.useFakeTimers();
-    const first = pendingLabel(true);
-    const reply = createDeferredCore();
-    const pending = maybeGenerateDashboardSessionTitle({
-      ...titleParams(),
-      retryAfter: reply.promise,
-    });
-    await first.started;
-    await vi.advanceTimersByTimeAsync(15_000);
-    first.reject(new Error("Endpoint busy"));
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(mocks.generate).toHaveBeenCalledOnce();
-    reply.resolve();
-    await expect(pending).resolves.toBe(true);
-    expect(mocks.load().displayName).toBe("Release Planning");
-  });
+  it.each([undefined, 0])(
+    "retries with a full title attempt after a long turn (session-title: %s)",
+    async (budget) => {
+      vi.useFakeTimers();
+      const first = pendingLabel(true);
+      const reply = createDeferredCore();
+      const pending = maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        cfg: {
+          ...cfg,
+          timeouts: {
+            "conversation-label": 500,
+            ...(budget === undefined ? {} : { "session-title": budget }),
+          },
+        },
+        retryAfter: reply.promise,
+      });
+      await first.started;
+      await vi.advanceTimersByTimeAsync(15_000);
+      first.reject(new Error("Endpoint busy"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(mocks.generate).toHaveBeenCalledOnce();
+      reply.resolve();
+      await expect(pending).resolves.toBe(true);
+      expect(mocks.load().displayName).toBe("Release Planning");
+      expect(
+        mocks.generate.mock.calls.map(([request]) => [request.deadline, request.timeoutMs]),
+      ).toEqual([
+        [undefined, 15_000],
+        [undefined, 15_000],
+      ]);
+    },
+  );
 
   it.each([400, 1_000])(
     "does not restart the model budget after a %s ms retry wait",

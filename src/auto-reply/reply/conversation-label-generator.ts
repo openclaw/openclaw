@@ -21,15 +21,10 @@ import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  monotonicDeadlineAfter,
-  monotonicNow,
-  remainingMonotonicMs,
-} from "../../shared/monotonic-time.js";
+import { monotonicNow, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 
 const DEFAULT_MAX_LABEL_LENGTH = 128;
-const TIMEOUT_MS = 15_000;
 const log = createSubsystemLogger("conversation-label");
 const failureWarnings = createDedupeCache({ ttlMs: 60_000, maxSize: 128 });
 
@@ -57,6 +52,7 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  timeoutMs: number;
   deadline?: number;
   streamParamsMode?: "preferred";
   utilityModelRef?: string;
@@ -132,7 +128,7 @@ function resolveAttemptPlan(
 }
 
 type LabelAttemptParams = ConversationLabelParams & {
-  deadline?: number;
+  timeoutMs: number;
   agentId: string;
   attempts: readonly ConversationLabelAttempt[];
   skipAttempts?: readonly ConversationLabelAttempt[];
@@ -140,12 +136,10 @@ type LabelAttemptParams = ConversationLabelParams & {
   normalizeLabel?: (label: string) => string | null;
 };
 
-async function runLabelAttempts(params: LabelAttemptParams): Promise<string | null> {
-  const sharedMs =
-    params.deadline === undefined && !resolvePositiveInteger(params.timeoutMs, 0)
-      ? resolveTimeoutMs("session-title", 0, params.cfg)
-      : 0;
-  const deadline = params.deadline ?? (sharedMs ? monotonicDeadlineAfter(sharedMs) : undefined);
+async function runLabelAttempts(
+  params: LabelAttemptParams,
+  deadline?: number,
+): Promise<string | null> {
   if (deadline === undefined) {
     return await runLabelAttemptsBeforeDeadline(params);
   }
@@ -241,10 +235,7 @@ async function runLabelAttemptsBeforeDeadline(
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
         timeoutMs:
           deadline === undefined
-            ? resolvePositiveInteger(
-                params.timeoutMs,
-                resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg),
-              )
+            ? params.timeoutMs
             : Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
@@ -308,7 +299,16 @@ export async function generateConversationLabel(
         ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts, streamParamsMode: undefined });
+  const timeoutMs =
+    resolvePositiveInteger(params.timeoutMs, 0) ||
+    resolveTimeoutMs("conversation-label", 15_000, params.cfg);
+  return await runLabelAttempts({
+    ...params,
+    agentId,
+    attempts,
+    timeoutMs,
+    streamParamsMode: undefined,
+  });
 }
 
 export async function generateConversationLabelWithFallback(
@@ -342,10 +342,13 @@ export async function generateConversationLabelWithFallback(
       : candidate;
   }
   const utilityAttempts = utilityAttempt ? [utilityAttempt] : [];
-  return await runLabelAttempts({
-    ...params,
-    agentId,
-    attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
-    ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
-  });
+  return await runLabelAttempts(
+    {
+      ...params,
+      agentId,
+      attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
+      ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
+    },
+    params.deadline,
+  );
 }

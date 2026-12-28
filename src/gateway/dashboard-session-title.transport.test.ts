@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
@@ -30,6 +30,33 @@ import { appendTalkClientTranscript } from "./talk/client-transcript.js";
 const { appendRelayVoiceTranscript, createOrResumeClientVoiceSession } = clientVoice;
 
 describe("generated titles over the real OpenAI-compatible transport", () => {
+  it("returns a two-second Telegram DM topic label despite a one-second Gateway title budget", async () => {
+    await withTitleProvider(
+      () => {
+        vi.advanceTimersByTime(2_000);
+        return "Invoice follow-up";
+      },
+      async ({ cfg, agentDir, requests }) => {
+        vi.useFakeTimers({ toFake: ["performance"] });
+        try {
+          await expect(
+            generateConversationLabel({
+              userMessage: "Help me follow up on the invoice.",
+              prompt: "Generate a topic label.",
+              maxLength: 128,
+              cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+              agentId: "main",
+              agentDir,
+            }),
+          ).resolves.toBe("Invoice follow-up");
+          expect(requests.map(({ body }) => body.model)).toEqual([model]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+  });
+
   it.each(["/topic_proof", "/skill topic-proof"])(
     "names registered skill tasks sent with %s",
     async (command) => {
