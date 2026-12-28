@@ -115,6 +115,9 @@ export function compactCommandResultDetails(
     const outcome = steering ? { status, deniedReason: "steering" } : { status };
     return { tool, result: { details: outcome } };
   }
+  if (status === "blocked") {
+    return tool ? { tool, status } : { status };
+  }
   if (!poll && !(status === "completed" && exited) && !(dispatched && status === "failed")) {
     return tool ? { tool } : undefined;
   }

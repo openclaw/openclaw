@@ -1776,6 +1776,37 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun stagedDispatcherKeepsItsLivePreviewAcrossRunAdmission() =
+    runTest {
+      for (early in listOf(true, false)) {
+        val controller = loadSubscribedController()
+        controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"openclaw:core:exec","args":{"command":"check report"}}}""")
+        if (!early) controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+        fun update(
+          name: String,
+          text: String,
+        ) = controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"main","sessionId":"session-1","runId":"remote","stream":"tool","data":{"phase":"update","name":"$name","toolCallId":"call","partialResult":{"text":"$text"}}}""",
+        )
+        update("dispatch_action", "Checking report")
+        if (early) {
+          assertTrue(controller.attachedRows().isEmpty())
+          controller.handleGatewayEvent("sessions.changed", remoteActive)
+        }
+        val row = controller.attachedRows().single()
+        assertEquals("Checking report", row.result)
+        assertEquals("Requested: check report", completedToolResultPresentation(row).commandCaption)
+        update("exec", "different source")
+        assertEquals("Checking report", controller.attachedRows().single().result)
+        controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":true,"result":"Report missing"}""")
+        update("dispatch_action", "late update")
+        assertEquals("Report missing", controller.attachedRows().single().result)
+      }
+    }
+
+  @Test
   fun earlyDispatcherKeepsItsTargetWhenTheResultOmitsArguments() =
     runTest {
       for (admitBeforeResult in listOf(false, true)) {

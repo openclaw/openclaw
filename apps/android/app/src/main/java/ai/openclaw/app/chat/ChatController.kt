@@ -7809,8 +7809,9 @@ class ChatController internal constructor(
               }
 
               phase == "update" -> {
-                if (existing == null || call.isComplete || !call.showsProgress || name != call.name) return
-                val command = unwrapToolCallForDisplay(name, input, call.activity?.name)
+                val sameTool = if (call.dispatcher) dispatcher else name == call.name
+                if (existing == null || call.isComplete || !call.showsProgress || !sameTool) return
+                val command = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
                 if (command.name != "exec" && command.name != "bash") return
                 val preview = boundedToolText(toolResultText(data["partialResult"]), CHAT_TOOL_RESULT_MAX_CHARS) ?: return
                 if (preview == call.liveOutput) return

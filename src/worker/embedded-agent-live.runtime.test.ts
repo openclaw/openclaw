@@ -16,6 +16,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { fakeTool } from "../agents/test-helpers/fake-tool.js";
+import { projectStandaloneToolActivity } from "../infra/agent-activity-events.js";
 import { readAgentAssistantSource } from "../infra/agent-events.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { testing as sessionTesting } from "../sessions/session-controller.test-support.js";
@@ -186,6 +187,47 @@ describe("createWorkerLiveRuntime", () => {
       expect(JSON.stringify(emitted)).not.toContain("LANG");
       expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(5 * 1024);
       expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+    },
+  );
+
+  it.each(["exec", "dispatch_action"])(
+    "keeps a blocked %s visible across the worker result size limit",
+    (toolName) => {
+      const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+      const input = { command: "check report" };
+      const args = toolName === "exec" ? input : { id: target.id, args: input };
+      const { emitted, send } = liveFixture();
+      for (const size of [8, 40_000]) {
+        const refusal = { status: "blocked", reason: "x".repeat(size) };
+        const details =
+          toolName === "exec"
+            ? refusal
+            : { tool: target, result: { details: refusal }, status: "blocked" };
+        send({
+          type: "tool_execution_end",
+          toolName,
+          toolCallId: "check-" + size,
+          isError: true,
+          result: { content: [{ type: "text", text: "Not permitted" }], details },
+        });
+        const event = emitted.at(-1);
+        if (event?.kind !== "tool" || event.payload.phase !== "result") {
+          throw new Error("Expected a worker result");
+        }
+        expect(projectStandaloneToolActivity({ ...event.payload, args })).toMatchObject({
+          name: "exec",
+          status: "blocked",
+        });
+        expect(Value.Check(WorkerLiveEventSchema, event)).toBe(true);
+        if (size === 40_000) {
+          expect(event.payload.result).toEqual({
+            truncated: true,
+            preview: "Not permitted",
+            details:
+              toolName === "exec" ? { status: "blocked" } : { tool: target, status: "blocked" },
+          });
+        }
+      }
     },
   );
 
