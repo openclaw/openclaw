@@ -6,6 +6,7 @@ import {
   type FileEntry,
   Uint8ArrayReader,
   Uint8ArrayWriter,
+  WARNING_COMPRESSED_PATCHED_DATA,
   WARNING_TRAILING_CENTRAL_DIRECTORY_DATA,
   ZipReader,
   ZipWriter,
@@ -109,6 +110,7 @@ try {
       entries.has(name) ||
       entry.directory ||
       entry.encrypted ||
+      entry.bitFlag.strongEncryption ||
       (type !== 0 && type !== 0o100000) ||
       entry.uncompressedSize > cap ||
       total > limit
@@ -117,11 +119,14 @@ try {
     }
     entries.set(name, entry);
   }
-  // Every name is already admitted and unique. A diagnostic must be the only member.
   const expectedCount = entries.has(diagnostic) ? 1 : required.length;
   if (
     entries.size !== expectedCount ||
-    reader.warnings?.some((warning) => warning.reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA)
+    reader.warnings?.some(
+      ({ reason }) =>
+        reason === WARNING_COMPRESSED_PATCHED_DATA ||
+        reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA,
+    )
   ) {
     throw new Error("Incomplete Mantis evidence archive");
   }
