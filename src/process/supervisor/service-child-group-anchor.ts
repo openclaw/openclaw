@@ -52,6 +52,7 @@ export function runServiceChildGroupAnchor(): void {
   let start: ServiceChildStart | undefined;
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
+  let descendantsDenied = false;
   let state: AnchorState = "starting";
   let sequence = 0;
   let lastHostSequence = 0;
@@ -67,7 +68,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
-  let releaseOutput: Array<() => Promise<void>> = [];
+  let commandOutput: Array<ReturnType<typeof relayCommandOutput>> = [];
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
@@ -137,7 +138,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (start.treeOwnership === "linux-subreaper") {
-      if (command && !descendantsReaped) {
+      if (command && !descendantsReaped && !descendantsDenied) {
         throw new Error("native owner cannot close before descendant extinction");
       }
       traceCleanup("closing-receipt");
@@ -270,7 +271,32 @@ export function runServiceChildGroupAnchor(): void {
       try {
         traceCleanup("descendants-wait");
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          // The kernel will not let this owner signal a child that changed uid, so
+          // once the budget is spent and only such children remain, stop waiting
+          // for them. The close below carries no extinction receipt: the host
+          // reports the cleanup as unconfirmed and keeps the root result.
+          if (left(deadline) <= 0 && subreaper.deniedOnly().length > 0) {
+            descendantsDenied = true;
+            break;
+          }
           await delay(10, true);
+        }
+        if (descendantsDenied) {
+          // A denied child that inherited the command's stdout or stderr can hold
+          // it open long after the root exits, which would keep this anchor alive
+          // and the relay's bounded drain from ever starting. Settle the output
+          // with what was already captured, then close, so the root's last output
+          // still reaches the host before the closing message.
+          for (const output of commandOutput) {
+            output.cut();
+          }
+          await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
+          await rootResultDelivery;
+          // The lineage pipe is the command's too. A denied child that kept it would
+          // hold this reader, and with it this anchor, open the same way.
+          ownedLineage?.destroy();
+          await closeAuthority(reason, false);
+          return;
         }
         descendantsReaped = true;
         traceCleanup("root-result-output-wait");
@@ -424,7 +450,7 @@ export function runServiceChildGroupAnchor(): void {
     await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = Promise.all(releaseOutput.map((release) => release()));
+    const drained = Promise.all(commandOutput.map((output) => output.release()));
     command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
@@ -683,7 +709,7 @@ export function runServiceChildGroupAnchor(): void {
       }
     };
     const outputCommand = command;
-    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+    commandOutput = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);

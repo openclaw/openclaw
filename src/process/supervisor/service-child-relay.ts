@@ -12,6 +12,7 @@ import {
 } from "../../infra/runtime-worker-url.js";
 import { resolveLaunchableNodePath } from "../../infra/stable-node-path.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
 import type {
@@ -57,10 +58,20 @@ function runServiceChildRelay(): void {
   };
   const releaseParentLineage = async () => {
     if (subreaper) {
-      while (!subreaper.drain("SIGKILL")) {
-        await delay(10);
-      }
-      if (process.connected) {
+      const { drainWithinBudget } = await import("./linux-child-subreaper.js");
+      const drained = await drainWithinBudget(subreaper, GRACEFUL_CANCEL_TIMEOUT_MS, delay);
+      if (!drained.extinct) {
+        // Adopted children the kernel will not let us signal outlived the
+        // cleanup budget. Report that extinction is unconfirmed (no custody
+        // receipt) and let go, rather than polling without bound.
+        report({
+          type: "relay-error",
+          generation: generation!,
+          error:
+            "adopted child still running and cannot be signalled (EPERM): " +
+            drained.denied.join(", "),
+        });
+      } else if (process.connected) {
         await new Promise<void>((resolve) => {
           process.send?.({ type: "custody-closed", generation }, () => resolve());
         });
