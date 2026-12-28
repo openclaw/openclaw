@@ -923,12 +923,27 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
     const rawTarget = this.resolveTarget(params);
-    await this.ensureMirrorSkillsWorkspacePublicationFor(rawTarget.containerPath);
-    const target = this.resolveCopySourceTarget(params);
-    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
-      throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+    const publicationState = this.mirrorSkillsWorkspacePublicationState();
+    let target = this.resolveCopySourceTarget(params);
+    let mappedUnsettledSkills = false;
+    if (
+      this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath) &&
+      publicationState !== "uploaded" &&
+      publicationState !== "empty" &&
+      publicationState !== "absent"
+    ) {
+      const publicationRoot = this.mirrorPublicationRootFor(rawTarget.containerPath);
+      if (publicationRoot?.remote === this.mirrorMaterializedSkillsRemotePath()) {
+        const mapped = this.publishedTargetFor(rawTarget, publicationRoot);
+        if (mapped) {
+          target = mapped;
+          mappedUnsettledSkills = true;
+        }
+      }
     }
-    const clearOnlyRoot = this.mirrorClearOnlyPublicationRootFor(target.containerPath);
+    const clearOnlyRoot = mappedUnsettledSkills
+      ? undefined
+      : this.mirrorClearOnlyPublicationRootFor(target.containerPath);
     if (clearOnlyRoot) {
       return target.containerPath === clearOnlyRoot.remote
         ? { type: "directory", size: 0, mtimeMs: 0 }

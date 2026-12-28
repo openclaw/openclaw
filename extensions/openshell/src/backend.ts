@@ -270,9 +270,6 @@ class OpenShellSandboxBackendImpl {
       }
       return undefined;
     } catch (error) {
-      if (this.getSkillsWorkspacePublication() === undefined) {
-        this.setSkillsWorkspacePublication("incomplete");
-      }
       return error;
     }
   }

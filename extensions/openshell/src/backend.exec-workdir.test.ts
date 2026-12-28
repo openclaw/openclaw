@@ -783,9 +783,14 @@ it("keeps the last settled skills publication through failed staging and upload"
   });
   try {
     await expect(prepare(backend)).rejects.toThrow("skills upload failed");
-    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
-      "publication is incomplete",
-    );
+    await expect(statCopySource({ filePath: rootPath })).resolves.toMatchObject({
+      type: "directory",
+    });
+    await expect(
+      statCopySource({ filePath: `${rootPath}/skills/demo/SKILL.md` }),
+    ).resolves.toMatchObject({
+      type: "file",
+    });
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).rejects.toThrow("publication is incomplete");
@@ -872,9 +877,9 @@ it("keeps the last settled skills publication through failed staging and upload"
     failZetaUpload = true;
     await expect(prepare(backend)).rejects.toThrow("zeta upload failed");
     failZetaUpload = false;
-    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
-      "publication is incomplete",
-    );
+    await expect(statCopySource({ filePath: rootPath })).resolves.toMatchObject({
+      type: "directory",
+    });
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).rejects.toThrow("publication is incomplete");
@@ -907,9 +912,9 @@ it("keeps the last settled skills publication through failed staging and upload"
     } finally {
       sdkMocks.runSshSandboxCommand.mockImplementation(defaultSshImplementation);
     }
-    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
-      "publication is incomplete",
-    );
+    await expect(statCopySource({ filePath: rootPath })).resolves.toMatchObject({
+      type: "directory",
+    });
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).rejects.toThrow("publication is incomplete");
@@ -956,6 +961,7 @@ it("recovers missing skills publication on demand and sanitizes recovery failure
       backend.createFsBridge?.({ sandbox }),
       "missing skills publication state bridge",
     );
+    const admission = expectDefined(bridge.copySourceAdmission, "missing publication admission");
     const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
       const result = bridge.statCopySource?.(params);
       if (!result) {
@@ -974,13 +980,65 @@ it("recovers missing skills publication on demand and sanitizes recovery failure
     const rootPath = "/sandbox/.openclaw/sandbox-skills";
     let error: Error | undefined;
     try {
-      await statCopySource({ filePath: rootPath });
+      await admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath });
     } catch (caught) {
       error = caught instanceof Error ? caught : new Error(String(caught));
     }
     expect(error?.message).toContain("mirror skills publication recovery failed");
     expect(error?.message).toContain(rootPath);
     expect(error?.message).not.toContain("/gateway/host/secret");
+    expect(seedUploadCalls().length).toBeGreaterThan(0);
+  } finally {
+    cliMocks.runOpenShellCli.mockImplementation(
+      defaultCliImplementation ?? (async () => cliResult()),
+    );
+  }
+});
+
+it("retries a skills publication lookup after a pre-clear transient failure", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-retry");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
+  const backend = await createBackend("agent:skills-retry", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "retry-runtime",
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "skills retry bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "skills retry admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
+  let failLookup = true;
+  cliMocks.runOpenShellCli.mockImplementation(async (params) => {
+    if (failLookup && params.args[1] === "get") {
+      throw new Error("temporary get failure");
+    }
+    return await (defaultCliImplementation ?? (async () => cliResult()))(params);
+  });
+  try {
+    await expect(
+      bridge.statCopySource?.({ filePath: `${rootPath}/skills/demo/SKILL.md` }),
+    ).resolves.toMatchObject({ type: "file" });
+    expect(seedUploadCalls()).toHaveLength(0);
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).rejects.toThrow("mirror skills publication recovery failed");
+    expect(seedUploadCalls()).toHaveLength(0);
+    failLookup = false;
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
     expect(seedUploadCalls().length).toBeGreaterThan(0);
   } finally {
     cliMocks.runOpenShellCli.mockImplementation(
