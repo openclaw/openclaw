@@ -331,7 +331,7 @@ it.each([
           resolveCreatorToolAuthority: runWithCronCreatorAuthorityResolver({
             runId,
             resolve: async (options) => {
-              if (!options?.visibleToolsOnly) {
+              if (options?.toolScope !== "visible") {
                 throw new Error("Unrelated MCP server requires sign-in");
               }
               return {

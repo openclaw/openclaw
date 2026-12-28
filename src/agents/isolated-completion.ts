@@ -524,6 +524,10 @@ async function runIsolatedCompletionOwned(
             profileIds: (harnessAuth?.attempts ?? []).flatMap((candidate) =>
               candidate.kind === "profile" ? [candidate.profileId] : [],
             ),
+            authAliasLookupParams: {
+              ...context,
+              metadataSnapshot: lease.snapshot.metadataSnapshot,
+            },
           });
         let firstError: unknown;
         let priorProfileAttempted = false;

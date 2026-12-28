@@ -31,7 +31,7 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 
 type CronCreatorAuthorityResolver = NonNullable<CronToolOptions["resolveCreatorToolAuthority"]>;
 type CronCreatorAuthorityMaterializer = (
-  ...args: Parameters<CronCreatorAuthorityResolver>
+  options?: Parameters<CronCreatorAuthorityResolver>[0],
 ) => Promise<CronCreatorToolAuthorityMaterialization>;
 
 type CronCreatorAuthorityResolverScope = {

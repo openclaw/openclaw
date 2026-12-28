@@ -1560,14 +1560,6 @@ end
 def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, build_number: nil, destination: nil)
   destination = ios_release_destination(destination)
   gateway_metadata = read_ios_version_metadata
-  if env_present?(release_version.to_s)
-    explicit_gateway = read_ios_version_metadata(release_version: release_version)[:version]
-    if explicit_gateway != gateway_metadata[:version]
-      UI.user_error!(
-        "Explicit iOS gateway version #{explicit_gateway} does not match the root package version #{gateway_metadata[:version]}."
-      )
-    end
-  end
   app = app_store_connect_target_app
   testflight_group = preflight_testflight!(app: app) if destination == "testflight"
   versions = app.get_app_store_versions(
@@ -1575,6 +1567,7 @@ def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, bui
     includes: nil
   )
   uploads = app_store_build_uploads(app_id: app.id)
+  notes_baseline = ios_public_release_notes_baseline(versions)
   input = {
     destination: destination,
     appStoreVersions: versions.map do |version|
@@ -1592,11 +1585,18 @@ def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, bui
       }
     end,
     explicitBuildNumber: env_present?(build_number.to_s) ? build_number.to_s : nil,
+    explicitGatewayVersion: env_present?(release_version.to_s) ? release_version.to_s : nil,
     explicitRevision: env_present?(app_store_revision.to_s) ? app_store_revision.to_s : nil,
     gatewayVersion: gateway_metadata[:version],
-    releaseNotesBaselines: [ios_public_release_notes_baseline(versions)],
+    releaseNotesBaselines: [notes_baseline],
+    savedVersion: testflight_group ? saved_testflight_version : nil,
     sourceClean: release_source_clean?,
-    sourceSha: release_git_sha
+    sourceSha: release_git_sha,
+    testflightBuilds: testflight_group ? testflight_review_facts(
+      app: app,
+      short_versions: uploads.map { |upload| upload.cf_build_short_version_string.to_s },
+      public_version: notes_baseline.fetch(:version)
+    ) : []
   }
 
   stdout = ""

@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { runWithCronCreatorAuthorityCapabilityResolver } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { createPluginMetadataSnapshotFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, vi } from "vitest";
 import { createCronAuthorityCapabilityFixture } from "./codex-app-server.test-fixtures.js";
@@ -11,9 +12,7 @@ import {
 
 const mcpMocks = vi.hoisted(() => ({
   authorityResolvers: [] as Array<
-    Parameters<
-      typeof import("openclaw/plugin-sdk/codex-mcp-projection").runWithCronCreatorAuthorityCapabilityResolver
-    >[0]["resolve"]
+    Parameters<typeof runWithCronCreatorAuthorityCapabilityResolver>[0]["resolve"]
   >,
   captureCalls: [] as Array<{
     storedNames: string[];

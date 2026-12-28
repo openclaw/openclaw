@@ -25,6 +25,7 @@ import {
 } from "../exec-defaults.js";
 import { captureSandboxConfig, resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
+import { getSandboxStart } from "../sandbox/starting-context.js";
 import { readStreamSandboxContext } from "../sandbox/stream-context.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { projectEffectiveExecPolicy } from "../session-permission-exec-mode.js";
@@ -41,6 +42,7 @@ import {
 import type {
   CronCreatorToolAllowlistEntry,
   CronCreatorToolAuthoritySnapshot,
+  CronJobForUpdate,
   CronToolOptions,
   CronToolsAllowCaptureRef,
   GatewayToolCaller,
@@ -181,6 +183,11 @@ export async function prepareCronStreamExecPolicy(input: {
       assertCurrentSource();
       const sandboxContext =
         defaults.effectiveHost === "sandbox" ? opts?.sandboxContext : undefined;
+      const sandboxStart = sandboxContext?.backend && getSandboxStart(sandboxContext.backend);
+      if (sandboxStart) {
+        await sandboxStart(operationSignal);
+        assertCurrentSource();
+      }
       assertCronStreamExecAuthority({
         value: undefined,
         required: true,
@@ -323,6 +330,7 @@ function inheritCronScheduleTimezone(
 async function prepareCronJobUpdateForGateway(
   params: Parameters<typeof updateCronJobFromAgentTool>[0] & {
     creatorAuthorityComplete: boolean;
+    refreshCreatorAuthority: boolean;
   },
 ): Promise<{
   patch: Record<string, unknown>;
@@ -331,12 +339,14 @@ async function prepareCronJobUpdateForGateway(
   streamExecAuthorityRequired: boolean;
 }> {
   params.operationSignal?.throwIfAborted();
-  if (!params.ownerJob) {
-    const initialPlan = planCronJobUpdatePatch({
-      patch: params.patch,
-      creatorToolAllowlist: params.creatorToolAllowlist,
-      creatorAuthorityComplete: params.creatorAuthorityComplete,
-    });
+  const planInput = {
+    patch: params.patch,
+    creatorToolAllowlist: params.creatorToolAllowlist,
+    creatorAuthorityComplete: params.creatorAuthorityComplete,
+    refreshCreatorAuthority: params.refreshCreatorAuthority,
+  };
+  if (!params.refreshCreatorAuthority) {
+    const initialPlan = planCronJobUpdatePatch(planInput);
     if (initialPlan.kind === "ready" && !readCronScheduleWithoutTimezone(initialPlan.patch)) {
       return {
         patch: initialPlan.patch,
@@ -347,8 +357,8 @@ async function prepareCronJobUpdateForGateway(
   }
 
   const existing =
-    params.ownerJob ??
-    (await params.callGateway("cron.get", params.gatewayOpts, { id: params.id }));
+    params.creatorJob ??
+    (await params.callGateway<CronJobForUpdate>("cron.get", params.gatewayOpts, { id: params.id }));
   params.operationSignal?.throwIfAborted();
   const existingRecord = isRecord(existing) ? existing : undefined;
   const expectedConfigRevision = existingRecord?.configRevision;
@@ -370,13 +380,7 @@ async function prepareCronJobUpdateForGateway(
     );
   }
   let resolvedAuthority: CronCreatorToolAuthoritySnapshot | undefined;
-  let finalPlan = planCronJobUpdatePatch({
-    patch: params.patch,
-    reauthorize: params.ownerJob !== undefined,
-    creatorToolAllowlist: params.creatorToolAllowlist,
-    currentJob: existingRecord,
-    creatorAuthorityComplete: params.creatorAuthorityComplete,
-  });
+  let finalPlan = planCronJobUpdatePatch({ ...planInput, currentJob: existingRecord });
   if (finalPlan.kind === "needs-creator-authority") {
     assertCronCreatorAuthorityResolutionAvailable({
       required: true,
@@ -389,7 +393,7 @@ async function prepareCronJobUpdateForGateway(
     }
     resolvedAuthority = await params.resolveCreatorToolAuthority({
       signal: params.operationSignal,
-      ...(finalPlan.visibleToolsOnly ? { visibleToolsOnly: true } : {}),
+      toolScope: finalPlan.toolScope,
     });
     params.operationSignal?.throwIfAborted();
     finalPlan = planCronJobUpdatePatch({
@@ -426,13 +430,13 @@ function isCronJobConfigRevisionConflict(error: unknown): boolean {
 
 export async function updateCronJobFromAgentTool(params: {
   id: string;
-  ownerJob?: Record<string, unknown>;
   expectedConfigRevision?: string;
   patch: Record<string, unknown>;
   assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
+  creatorJob?: CronJobForUpdate;
   withCreatorAuthorityProvenance?: <T>(
     authority: CronCreatorToolAuthoritySnapshot,
     run: () => Promise<T>,
@@ -446,20 +450,16 @@ export async function updateCronJobFromAgentTool(params: {
   ) => Promise<void>;
 }): Promise<unknown> {
   const callerIncludedPayloadPatch = isRecord(params.patch.payload);
-  let creatorAuthorityPromise: Promise<CronCreatorToolAuthoritySnapshot> | undefined;
-  const resolveCreatorToolAuthority: CronToolOptions["resolveCreatorToolAuthority"] =
-    params.resolveCreatorToolAuthority
-      ? (options) => (creatorAuthorityPromise ??= params.resolveCreatorToolAuthority!(options))
-      : undefined;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     params.operationSignal?.throwIfAborted();
     const prepared = await prepareCronJobUpdateForGateway({
       ...params,
+      creatorJob: attempt === 0 ? params.creatorJob : undefined,
+      refreshCreatorAuthority: Boolean(params.creatorJob),
       creatorAuthorityComplete:
         isCronCreatorToolCaptureComplete(params.creatorToolAllowlistCaptureRef) &&
-        resolveCreatorToolAuthority === undefined &&
+        params.resolveCreatorToolAuthority === undefined &&
         params.creatorAuthorityUnavailableReason === undefined,
-      resolveCreatorToolAuthority,
     });
     if (callerIncludedPayloadPatch) {
       (params.assertCommandEdit ?? assertNoCronShellExecution)(prepared.patch);

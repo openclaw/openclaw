@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
-import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -26,6 +25,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
+  propagateTraceState?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -57,7 +57,12 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
-function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, origin: string) {
+function withMcpTrace(
+  url: string | URL,
+  init: RequestInit | undefined,
+  origin: string,
+  includeState: boolean,
+) {
   if (init?.method?.toUpperCase() !== "POST" || new URL(url).origin !== origin) {
     return init;
   }
@@ -65,13 +70,14 @@ function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, or
   if (headers.has("traceparent")) {
     return init;
   }
-  const parent = formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext(), {
-    requireSampledExport: true,
-  });
-  if (!parent) {
+  const trace = captureMcpTrace(includeState, headers.get("mcp-method"));
+  if (!trace) {
     return init;
   }
-  headers.set("traceparent", parent);
+  headers.set("traceparent", trace.traceparent);
+  if (trace.tracestate && !headers.has("tracestate")) {
+    headers.set("tracestate", trace.tracestate);
+  }
   return { ...init, headers };
 }
 
@@ -94,7 +100,9 @@ function buildMcpHttpFetchWithRedirectPolicy(
   ): Promise<Response> {
     const url = input instanceof Request ? input.url : input;
     const requestInit =
-      propagateTraceparent && scopedOrigin ? withMcpTraceparent(url, init, scopedOrigin) : init;
+      propagateTraceparent && scopedOrigin
+        ? withMcpTrace(url, init, scopedOrigin, params.propagateTraceState === true)
+        : init;
     const { fetch } = loadUndiciRuntimeDeps();
     return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
   }

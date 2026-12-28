@@ -278,30 +278,44 @@ describe("cron tool creator cap", () => {
     );
   });
 
-  it("only scopes owner renewals to visible names when every requested tool is covered", () => {
-    const creatorToolAllowlist = capture([
-      gatewayExecAlias(testTool("exec")),
-      testTool("read"),
-      testTool("notes__search"),
-    ]);
-    const renewal = (toolsAllow: string[], enableStream = false) =>
-      planCronJobUpdatePatch({
-        patch: { payload: { toolsAllow }, ...(enableStream ? { enabled: true } : {}) },
-        currentJob: { payload: agentPayload, schedule: { kind: "stream", command: ["events"] } },
-        creatorAuthorityComplete: false,
+  it.each([
+    [["gateway_exec"], "visible"],
+    [["exec", "read"], "visible"],
+    [["read", "calendar__list"], undefined],
+    [["group:fs"], undefined],
+    [["*"], undefined],
+  ] as const)(
+    "limits an owner's fresh grant to visible tools only when they cover %j",
+    (toolsAllow, toolScope) => {
+      const creatorToolAllowlist = capture([gatewayExecAlias(testTool("exec")), testTool("read")]);
+      const plan = planCronJobUpdatePatch({
+        patch: { payload: { toolsAllow } },
+        currentJob: { payload: agentPayload },
         creatorToolAllowlist,
-        reauthorize: true,
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
       });
-    expect(renewal(["read", "gateway_exec"])).toEqual({
-      kind: "needs-creator-authority",
-      visibleToolsOnly: true,
-    });
-    const full = { kind: "needs-creator-authority" };
-    expect(renewal(["read", "notes__search"])).toEqual(full);
-    expect(renewal(["read", "unavailable"])).toEqual(full);
-    expect(renewal(["group:fs"])).toEqual(full);
-    expect(renewal(["*"])).toEqual(full);
-    expect(renewal(["read"], true)).toEqual(full);
+      expect(plan).toEqual({ kind: "needs-creator-authority", toolScope });
+    },
+  );
+
+  it("still resolves stream execution authority when all requested tools are visible", () => {
+    expect(
+      planCronJobUpdatePatch({
+        patch: {
+          schedule: { kind: "stream", command: ["node", "events.mjs"] },
+          payload: { toolsAllow: ["read"] },
+        },
+        currentJob: {
+          enabled: true,
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: agentPayload,
+        },
+        creatorToolAllowlist: ["read"],
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
+      }),
+    ).toStrictEqual({ kind: "needs-creator-authority" });
   });
 
   it("treats an alias-name finite request as already covered by creator authority", () => {

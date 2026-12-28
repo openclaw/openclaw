@@ -20,6 +20,7 @@ import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
 import {
   findTerminalBatchRejection,
   isProvenBatchNotSent,
+  resolveNotSentFailureRecorder,
   rejectQueuedDelivery,
   persistQueuedPostSendState,
   persistQueuedPreSendState,
@@ -435,7 +436,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         if (postSendState === undefined || postSendState === "marked") {
           const recordFailure =
             !partialSendEvidence && partialFailuresAreProvenNotSent
-              ? failDeliveryBeforePlatformSend
+              ? resolveNotSentFailureRecorder(...failedOutcomes.map((outcome) => outcome.error))
               : failDelivery;
           await queueOwner.fail(recordFailure, error).catch((err: unknown) => {
             log.warn(
@@ -555,7 +556,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             deliveredResults.length === 0 &&
             params.deliveryCompletion
           ) {
-            await queueOwner.fail(failDeliveryBeforePlatformSend, formatErrorMessage(err));
+            await queueOwner.fail(resolveNotSentFailureRecorder(err), formatErrorMessage(err));
             queuedPostSendState = "failed";
           } else if (hasPlatformSendEvidence) {
             if (queuedPostSendState !== "failed") {
@@ -632,7 +633,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 }
               } else {
                 const recordFailure = failureIsProvenNotSent
-                  ? failDeliveryBeforePlatformSend
+                  ? resolveNotSentFailureRecorder(err)
                   : failDelivery;
                 try {
                   await queueOwner.fail(recordFailure, formatErrorMessage(err));

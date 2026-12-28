@@ -314,12 +314,12 @@ export function createEngineGestureScenarios(): readonly EngineScenario[] {
         const target = page.locator(thread);
         const box = await bounds(target);
         const text = target
-          .locator(".chat-virtual-row:not([data-prepared-row]) .chat-text")
+          .locator(".chat-virtual-row .chat-text")
           .filter({ visible: true })
           .first();
         const start = await bounds(text);
         const initial = await target
-          .locator(".chat-virtual-row:not([data-prepared-row])")
+          .locator(".chat-virtual-row")
           .evaluateAll((rows) => rows.map((row) => Number(row.getAttribute("data-index"))));
         assert(initial.length > 0 && initial.every(Number.isFinite));
         await page.mouse.move(start.x + 8, start.y + 8);

@@ -8,6 +8,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.takeCodePoints
 import ai.openclaw.app.takeUtf8Bytes
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -457,7 +458,7 @@ internal class WearProxyController(
     val result =
       requestObject("chat.send", sendRoute = params.optionalStringParam("gatewayRoute", 64)) {
         put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
-        put("message", params.stringParam("message", MAX_MESSAGE_CHARS))
+        put("message", params.stringParam("message", WearProtocol.MAX_MESSAGE_CHARS))
         put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
         put("deliver", false)
       }
@@ -502,7 +503,6 @@ internal class WearProxyController(
     const val MAX_HISTORY_CHARS = 2_000
     const val MAX_HISTORY_OFFSET = 100_000
     const val MAX_ATTEMPT_ID_CHARS = 128
-    const val MAX_MESSAGE_CHARS = 4_000
     const val MAX_STATUS_CHARS = 200
     const val MAX_AGENT_COUNT = 32
     const val MAX_AGENT_ID_CHARS = 200
