@@ -368,6 +368,22 @@ describe("session-entry compaction budgeting", () => {
         budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
       });
       expect(entries[cut.firstKeptEntryIndex]?.id).toBe(expected);
+      if (length === 100) {
+        const entryBytes = new Map(
+          entries.map((entry) => [entry.id, Buffer.byteLength(JSON.stringify(entry)) + 1]),
+        );
+        const bytes = entries
+          .slice(1)
+          .reduce((sum, entry) => sum + (entryBytes.get(entry.id) ?? 0), 0);
+        const retained = (maxBytes: number, maxEvents: number) =>
+          findCutPoint(entries, 0, entries.length, 100, {
+            budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
+            storedHistory: { maxBytes, maxEvents, entryBytes, emptyTailEntryId: "checkpoint" },
+          }).firstKeptEntryIndex;
+        expect(retained(bytes, 6)).toBe(2);
+        expect.soft(retained(bytes - 1, 6)).toBe(6);
+        expect.soft(retained(bytes, 5)).toBe(6);
+      }
     },
   );
 
