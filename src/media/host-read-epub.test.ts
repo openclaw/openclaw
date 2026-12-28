@@ -7,6 +7,7 @@ import {
 
 type ZipEntry = {
   name: string;
+  centralName?: string;
   data?: Buffer | string;
   uncompressedSize?: number;
   unixMode?: number;
@@ -27,6 +28,7 @@ function buildZip(
   let centralDirectorySize = 0;
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
+    const centralName = Buffer.from(entry.centralName ?? entry.name, "utf8");
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data ?? "", "utf8");
     const compressedSize = data.length;
     const uncompressedSize = entry.uncompressedSize ?? data.length;
@@ -49,13 +51,13 @@ function buildZip(
     centralHeader.writeUInt16LE(0x800, 8);
     centralHeader.writeUInt32LE(compressedSize, 20);
     centralHeader.writeUInt32LE(uncompressedSize, 24);
-    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt16LE(centralName.length, 28);
     if (entry.unixMode !== undefined) {
       centralHeader.writeUInt32LE((entry.unixMode * 0x10000) >>> 0, 38);
     }
     centralHeader.writeUInt32LE(entryLocalOffset, 42);
-    centralParts.push(centralHeader, name);
-    centralDirectorySize += centralHeader.length + name.length;
+    centralParts.push(centralHeader, centralName);
+    centralDirectorySize += centralHeader.length + centralName.length;
   }
   const comment = Buffer.from(options.comment ?? "", "utf8");
   const eocd = Buffer.alloc(22);
@@ -119,6 +121,18 @@ describe("isAllowedHostReadEpub", () => {
 
   it("rejects a normalized container path alias", async () => {
     const epub = buildZip([{ ...CONTAINER_ENTRY, name: "./META-INF/container.xml" }]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
+  it("rejects a central-directory-only container alias", async () => {
+    const epub = buildZip([{ ...CONTAINER_ENTRY, centralName: "./META-INF/container.xml" }]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
+  it("rejects a local-header-only container alias", async () => {
+    const epub = buildZip([
+      { ...CONTAINER_ENTRY, name: "./META-INF/container.xml", centralName: CONTAINER_ENTRY.name },
+    ]);
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
   });
 
