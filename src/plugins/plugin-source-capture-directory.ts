@@ -97,6 +97,14 @@ function retireInstanceForExit(key: string, instance: Instance): void {
   }
 }
 
+const allocationObservers = new Set<(root: string) => void>();
+export function observeCaptureAllocationForTest(observer: (root: string) => void) {
+  allocationObservers.add(observer);
+  return () => {
+    allocationObservers.delete(observer);
+  };
+}
+
 export function inspectLocalCaptureReferencesForTest(root: string): number {
   return [...instances.values()].find((instance) => instance.root === root)?.references.size ?? 0;
 }
@@ -428,6 +436,9 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       instance.root = canonical;
       instance.token = token;
       ownedRoots.add(canonical);
+      for (const observer of allocationObservers) {
+        observer(canonical);
+      }
       return capture;
     } catch (error) {
       try {

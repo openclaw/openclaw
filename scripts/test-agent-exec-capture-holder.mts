@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "@openclaw/retry";
 import { observeExecCaptureHolder } from "../src/commands/agent-exec-capture-holder-qualification.ts";
 import {
   targetClass,
@@ -28,6 +29,17 @@ async function check() {
     if (targetClass(root, db) !== "ordinary" || !(await fs.lstat(journal)).isFile()) {
       return { status: "missing-staging-pair" };
     }
+    const allocation = observer.waitForAllocationForTest(generation);
+    if (
+      !(await raceWithTimeout(
+        () => allocation,
+        5_000,
+        () => false,
+      ))
+    ) {
+      return { status: "allocation-unconfirmed" };
+    }
+    observer.beforeRemoval();
     let busy;
     let syscall;
     try {

@@ -2,6 +2,7 @@
 # canonical capture root. Restart Manager may return no holders even for a live file.
 $ErrorActionPreference = 'Stop'
 try {
+    [Console]::Error.WriteLine('ocx native-input')
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
     if ($request.mode -in @('identities','leaf-holder')) {
         if ($request.pids.Count -gt 32) { exit 1 }
@@ -31,6 +32,7 @@ try {
     if (![IO.Path]::IsPathFullyQualified($db) -or [IO.Path]::GetFileName($db) -cne 'owner.sqlite' -or
         $journal -cne ($db + '-journal')) { exit 1 }
 
+    [Console]::Error.WriteLine('ocx native-compile')
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -65,19 +67,25 @@ public static class CaptureOwnerQuery {
     private static extern int RmEndSession(uint handle);
     public static ProcessKey[] List(string[] files) {
         uint session;
+        Console.Error.WriteLine("ocx rm-start");
         if (RmStartSession(out session, 0, new StringBuilder(33)) != 0)
             throw new InvalidOperationException();
+        bool listed = false;
         try {
+            Console.Error.WriteLine("ocx rm-register");
             if (RmRegisterResources(session, (uint)files.Length, files, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0)
                 throw new InvalidOperationException();
             var processes = new ProcessInfo[64];
             uint count = (uint)processes.Length, needed, reasons;
+            Console.Error.WriteLine("ocx rm-list");
             if (RmGetList(session, out needed, ref count, processes, out reasons) != 0 || count > 64)
                 throw new InvalidOperationException();
             var keys = new ProcessKey[count];
             for (int i=0; i < count; i++) keys[i] = processes[i].Process;
+            listed = true;
             return keys;
         } finally {
+            if (listed) Console.Error.WriteLine("ocx rm-end");
             if (RmEndSession(session) != 0) throw new InvalidOperationException();
         }
     }
@@ -93,6 +101,7 @@ public static class CaptureOwnerQuery {
         [ordered]@{ pid = $processKey.Pid; born = [string]$processKey.Birth }
     })
     if ($request.mode -eq 'leaf-holder') {
+        [Console]::Error.WriteLine('ocx native-exit')
         [Console]::WriteLine((ConvertTo-Json -InputObject @{known=$known; holders=$owners} -Depth 4 -Compress))
     } else {
         [Console]::WriteLine((ConvertTo-Json -InputObject $owners -Compress))

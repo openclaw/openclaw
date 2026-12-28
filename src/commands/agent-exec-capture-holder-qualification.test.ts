@@ -40,6 +40,9 @@ it("binds one busy leaf to the still-live capture and separates a reused process
     });
     expect(result).toMatchObject({
       status: "leaf-listed",
+      stage: "complete",
+      reason: "none",
+      peer: "present",
       leaf: "database",
       worker: 1,
       broker: 0,
@@ -82,18 +85,61 @@ it("refuses a changed file identity, a missing pair, an outside path and an expi
   });
   const witness = observeExecCaptureHolder(await witnessExecCaptureRoot(root), read);
   try {
-    expect((await witness.inspect(file, Date.now() + 10_000)).status).toBe("unverified");
+    expect(await witness.inspect(file, Date.now() + 10_000)).toMatchObject({
+      status: "unverified",
+      stage: "after-peer",
+      reason: "changed",
+    });
     expect(read).toHaveBeenCalledOnce();
     read.mockClear();
     expect((await witness.inspect(file, Date.now() - 1)).status).toBe("unavailable");
     await fs.unlink(journal);
-    expect((await witness.inspect(file, Date.now() + 10_000)).status).toBe("unverified");
+    expect(await witness.inspect(file, Date.now() + 10_000)).toMatchObject({
+      status: "unverified",
+      stage: "before-peer",
+      reason: "missing",
+    });
     expect(
       (await witness.inspect(path.join(root, "outside.sqlite"), Date.now() + 10_000)).status,
     ).toBe("unverified");
     expect(read).not.toHaveBeenCalled();
   } finally {
     witness.close();
+  }
+});
+
+it("registers a surviving leaf only when its allocator witnessed the pair before removal", async () => {
+  const root = await fs.realpath(dirs.make("exec-owned-token-"));
+  const native = vi.fn(async () => {
+    const worker = { pid: process.pid, born };
+    return { known: [worker], holders: [worker] };
+  });
+  const observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root), native);
+  const token = retainPluginSourceCaptureInstance(root, "state");
+  try {
+    const generation = path.dirname(path.dirname(token.createDirectory()));
+    const db = path.join(generation, "owner.sqlite");
+    expect(await observer.waitForAllocationForTest(generation)).toBe(true);
+    observer.beforeRemoval();
+    const actual = fs.lstat.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation((...args) =>
+      args[0] === db + "-journal"
+        ? Promise.reject(Object.assign(new Error("removed"), { code: "ENOENT" }))
+        : actual(...args),
+    );
+    const observed = await observer.inspect(db, Date.now() + 10_000);
+    expect(observed).toMatchObject({
+      status: "leaf-listed",
+      stage: "complete",
+      peer: "removed",
+      worker: 1,
+      localReferences: 1,
+    });
+    expect(native).toHaveBeenCalledOnce();
+  } finally {
+    observer.close();
+    vi.restoreAllMocks();
+    await token.releaseAsync();
   }
 });
 
@@ -106,11 +152,21 @@ it("bounds a stalled listing and refuses a replaced invocation even with the sam
   await fs.writeFile(file, "");
   await fs.writeFile(file + "-journal", "");
   const original = await witnessExecCaptureRoot(root);
-  const stalled = vi.fn(() => new Promise<unknown>(() => {}));
+  const stalled = vi.fn(
+    (_input: object, _deadline: number, mark: (stage: "rm-register") => void) => {
+      mark("rm-register");
+      return new Promise<unknown>(() => {});
+    },
+  );
   const witness = observeExecCaptureHolder(original, stalled);
   try {
     // The witness reserves its final second for normal worker/supervisor settlement.
-    expect((await witness.inspect(file, Date.now() + 1_300)).status).toBe("unavailable");
+    expect(await witness.inspect(file, Date.now() + 1_300)).toMatchObject({
+      status: "unavailable",
+      stage: "rm-register",
+      reason: "deadline",
+      peer: "present",
+    });
     expect(stalled).toHaveBeenCalledOnce();
     await fs.rename(root, path.join(parent, "prior"));
     await fs.mkdir(dir, { recursive: true });

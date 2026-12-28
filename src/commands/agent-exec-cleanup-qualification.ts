@@ -8,8 +8,37 @@ export const captureTokenLeaves = [
   "owner.sqlite-shm",
 ];
 const labels = ["database", "journal", "wal", "shm"] as const;
+const holderStages = [
+  "scope",
+  "budget",
+  "before-root",
+  "before-leaf",
+  "before-peer",
+  "loader",
+  "fixture-read",
+  "fixture-hash",
+  "native-spawn",
+  "native-input",
+  "native-compile",
+  "rm-start",
+  "rm-register",
+  "rm-list",
+  "rm-end",
+  "native-exit",
+  "native-reply",
+  "after-root",
+  "after-leaf",
+  "after-peer",
+  "complete",
+] as const;
+const stageNames = new Set<string>(holderStages);
+const holderReasons = new Set(["none", "deadline", "missing", "changed", "invalid", "failed"]);
+const holderPeers = new Set(["unknown", "present", "removed"]);
 export type CaptureHolder = {
   status: "leaf-listed" | "leaf-empty" | "unverified" | "unavailable";
+  stage: (typeof holderStages)[number];
+  reason: "none" | "deadline" | "missing" | "changed" | "invalid" | "failed";
+  peer: "unknown" | "present" | "removed";
   leaf: (typeof labels)[number] | "unknown";
   syscall: "unlink" | "rmdir" | "lstat" | "open" | "unknown";
   worker: number;
@@ -25,6 +54,9 @@ export type CaptureHolder = {
 export function unverifiedCaptureHolder(file: string, syscall?: unknown): CaptureHolder {
   return {
     status: "unverified",
+    stage: "scope",
+    reason: "invalid",
+    peer: "unknown",
     leaf: labels[captureTokenLeaves.indexOf(path.basename(file))] ?? "unknown",
     syscall:
       syscall === "unlink" || syscall === "rmdir" || syscall === "lstat" || syscall === "open"
@@ -126,6 +158,9 @@ export function markExecCaptureHolder(holder: CaptureHolder) {
           holder.status,
           holder.leaf,
           holder.syscall,
+          holder.stage,
+          holder.reason,
+          holder.peer,
           ...holderCounts.map((key) => holder[key]),
         ].join("/") +
         "!\n",
@@ -198,14 +233,20 @@ export function observeExecCleanup(nonce: string) {
         const [event, code, target] = values;
         if (
           event === "holder" &&
-          values.length === holderCounts.length + 4 &&
+          values.length === holderCounts.length + 7 &&
           code &&
           holderStatuses.has(code) &&
           target &&
           holderLeaves.has(target) &&
           values[3] &&
           holderSyscalls.has(values[3]) &&
-          values.slice(4).every((v) => /^(?:0|[1-9]\d{0,3})$/u.test(v))
+          values[4] &&
+          stageNames.has(values[4]) &&
+          values[5] &&
+          holderReasons.has(values[5]) &&
+          values[6] &&
+          holderPeers.has(values[6]) &&
+          values.slice(7).every((v) => /^(?:0|[1-9]\d{0,3})$/u.test(v))
         ) {
           if (captureHolder) {
             truncated = true;
@@ -214,7 +255,10 @@ export function observeExecCleanup(nonce: string) {
               ["status", code],
               ["leaf", target],
               ["syscall", values[3]],
-              ...holderCounts.map((key, i) => [key, Number(values[i + 4])]),
+              ["stage", values[4]],
+              ["reason", values[5]],
+              ["peer", values[6]],
+              ...holderCounts.map((key, i) => [key, Number(values[i + 7])]),
             ]) as CaptureHolder;
           }
         } else if (
@@ -235,7 +279,7 @@ export function observeExecCleanup(nonce: string) {
         from = end + 1;
         start = data.indexOf(prefix, from);
       }
-      tail = data.slice(Math.max(from, data.length - 120));
+      tail = data.slice(Math.max(from, data.length - 160));
     },
     receipt() {
       return { events, truncated, ...(captureHolder ? { captureHolder } : {}) };

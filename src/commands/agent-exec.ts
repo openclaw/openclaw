@@ -488,6 +488,7 @@ export async function agentExecCommand(
   if (temporaryStateDir && !cleanupError) {
     let removed = false;
     try {
+      captureWitness?.beforeRemoval();
       await fs.rm(temporaryStateDir, { recursive: true, force: true });
       removed = true;
       markExecCleanup("rm-done");
