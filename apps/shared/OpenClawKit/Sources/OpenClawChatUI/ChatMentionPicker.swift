@@ -93,10 +93,10 @@ extension OpenClawChatViewModel {
         let query = String(text[text.index(after: hash)...])
         let withoutClosedCode = text[..<hash].replacingOccurrences(
             of: #"(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$"# +
-                #"|(?<!`)(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)"#,
+                #"|(?<![`\\])(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)"#,
             with: "",
             options: .regularExpression)
-        if withoutClosedCode.contains("`") { return nil }
+        if withoutClosedCode.range(of: #"(?<!\\)`"#, options: .regularExpression) != nil { return nil }
         if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),
               !query.contains(/^\s|^\d+(?![\p{L}\p{N}_\-])|[.,;:!?)}](?:\s|$)/) else { return nil }
