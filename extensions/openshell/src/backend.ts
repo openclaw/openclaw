@@ -53,6 +53,7 @@ import {
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
   isMirrorWorkdir,
   isOwnedMirrorStage,
+  mirrorPublicationExcludes,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -126,17 +127,8 @@ async function writeOpenShellSkillsPublicationState(
     try {
       await publicationStore.register(storeKey, value);
     } catch {
-      try {
-        await publicationStore.delete(storeKey);
-        await publicationStore.register(storeKey, value);
-      } catch {
-        // A completed publication is authoritative for this runtime, even when
-        // bookkeeping fails. Never promote a failed clear or partial upload.
-        if (value !== "incomplete") {
-          pendingPublishedSkillsWrites.add(key);
-        }
-        openShellSkillsPublicationStates.set(key, value);
-        return;
+      if (value !== "incomplete") {
+        pendingPublishedSkillsWrites.add(key);
       }
     }
   }
@@ -181,8 +173,9 @@ async function hostSkillsPublicationEntries(
   }
   const availableEntries = new Set<string>();
   let hasUnpublished = false;
-  const walk = async (directory: string, relative: string, top: boolean): Promise<void> => {
+  const walk = async (directory: string, relative: string): Promise<void> => {
     signal?.throwIfAborted();
+    const isExcluded = mirrorPublicationExcludes(root, relative);
     const children = await fs.readdir(directory, { encoding: "buffer", withFileTypes: true });
     for (const child of children) {
       signal?.throwIfAborted();
@@ -193,14 +186,13 @@ async function hostSkillsPublicationEntries(
       if (!Buffer.from(name, "utf8").equals(child.name)) {
         continue;
       }
-      const lower = top ? normalizeLowercaseStringOrEmpty(name) : name.toLowerCase();
-      if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
-        continue;
-      }
       const rel = relative ? `${relative}/${name}` : name;
       const full = path.join(directory, name);
       const key = `${child.isDirectory() ? "d" : "f"}:${rel}`;
       try {
+        if (await isExcluded(name)) {
+          continue;
+        }
         if (!guestKeys.has(key)) {
           if (!child.isDirectory() || !(await isOwnedMirrorStage(full))) {
             hasUnpublished = true;
@@ -217,7 +209,7 @@ async function hostSkillsPublicationEntries(
           continue;
         }
         if (stats.isDirectory()) {
-          await walk(full, rel, false);
+          await walk(full, rel);
         }
         availableEntries.add(key);
       } catch (error) {
@@ -229,7 +221,7 @@ async function hostSkillsPublicationEntries(
       }
     }
   };
-  await walk(root, "", true);
+  await walk(root, "");
   return { availableEntries, hasUnpublished };
 }
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
