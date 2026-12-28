@@ -544,12 +544,13 @@ it("reports missing required config with actionable keys", async () => {
   );
 });
 
-it("withholds configured provider credentials when the effective embedding destinations differ", async () => {
+it("keeps configured provider credentials when effective embedding destinations match", async () => {
   const server = await startEmbeddingServer({
+    token: "provider-key",
     respond: () => vectors([1, 2, 3]),
   });
-  const providerBaseUrl = `${server.baseUrl}?tenant=a/`;
-  const remoteBaseUrl = `${server.baseUrl}?tenant=a/#fragment`;
+  const providerBaseUrl = `${server.baseUrl}/?tenant=a/`;
+  const remoteBaseUrl = `${server.baseUrl}?tenant=a/`;
   const { provider } = await createProvider({
     provider: "custom",
     config: {
@@ -572,13 +573,12 @@ it("withholds configured provider credentials when the effective embedding desti
   await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
   expect(server.requests).toHaveLength(1);
   expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a/");
-  expect(server.requests[0]?.headers.authorization).toBeUndefined();
-  expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
+  expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
+  expect(server.requests[0]?.headers["x-provider-route"]).toBe("provider");
 });
 
-it("keeps configured provider credentials when effective embedding destinations match", async () => {
+it("withholds configured provider credentials when the effective embedding destinations differ", async () => {
   const server = await startEmbeddingServer({
-    token: "provider-key",
     respond: () => vectors([1, 2, 3]),
   });
   const providerBaseUrl = `${server.baseUrl}?tenant=a/`;
@@ -604,24 +604,25 @@ it("keeps configured provider credentials when effective embedding destinations 
 
   await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
   expect(server.requests).toHaveLength(1);
-  expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
-  expect(server.requests[0]?.headers["x-provider-route"]).toBe("provider");
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
+  expect(server.requests[0]?.headers.authorization).toBeUndefined();
+  expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
 });
 
-it("strips a qualified saved model using the matched configured provider spelling", async () => {
+it("preserves an explicit qualified model when the configured entry has a different spelling", async () => {
   const server = await startEmbeddingServer({
     token: "provider-key",
     respond: ({ body }) => {
-      expect(body.model).toBe("bge-m3");
+      expect(body.model).toBe("Embedding/bge-m3");
       return vectors([1, 2, 3]);
     },
   });
   const { provider } = await createProvider({
-    provider: "openai-compatible",
+    provider: "embedding",
     config: {
       models: {
         providers: {
-          "OpenAI-Compatible": {
+          Embedding: {
             api: "openai-completions",
             baseUrl: server.baseUrl,
             apiKey: "provider-key",
@@ -630,10 +631,11 @@ it("strips a qualified saved model using the matched configured provider spellin
         },
       },
     },
-    model: "OpenAI-Compatible/bge-m3",
+    model: "Embedding/bge-m3",
   });
 
   await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
   expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings");
   expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
 });

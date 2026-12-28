@@ -30,12 +30,11 @@ export function resolveEmbeddingDestinationKey(
   endpoint = "embeddings",
 ): string | undefined {
   const trimmed = baseUrl?.trim();
-  const normalized = trimmed ? trimmed.replace(/\/+$/u, "") : undefined;
-  if (!normalized) {
+  if (!trimmed) {
     return undefined;
   }
   try {
-    return normalizeEmbeddingDestinationKey(resolveEmbeddingEndpointUrl(normalized, endpoint));
+    return normalizeEmbeddingDestinationKey(resolveEmbeddingEndpointUrl(trimmed, endpoint));
   } catch {
     return undefined;
   }

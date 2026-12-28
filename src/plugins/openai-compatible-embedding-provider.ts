@@ -22,7 +22,6 @@ import type {
   ConfiguredProviderLocalServiceTarget,
 } from "../agents/provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
-import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
@@ -31,7 +30,8 @@ import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
-  OPENAI_COMPATIBLE_MODEL_APIS,
+  resolveConfiguredOpenAICompatibleProvider,
+  type ConfiguredOpenAICompatibleEmbeddingProvider,
 } from "./embedding-provider-config.js";
 import {
   EMBEDDING_DEADLINE_CONTROL,
@@ -64,15 +64,6 @@ type OpenAICompatibleEmbeddingClient = {
   acquireLocalService?: AcquireConfiguredProviderLocalService;
 };
 
-type ConfiguredEmbeddingProvider = Partial<
-  Pick<ModelProviderConfig, "api" | "baseUrl" | "apiKey" | "headers" | "localService" | "request">
->;
-
-type ResolvedConfiguredEmbeddingProvider = {
-  providerId: string;
-  config: ConfiguredEmbeddingProvider;
-};
-
 function normalizeBaseUrl(value: string | undefined): string {
   const baseUrl = value?.trim();
   if (!baseUrl) {
@@ -80,14 +71,18 @@ function normalizeBaseUrl(value: string | undefined): string {
       "openai-compatible embeddings: missing remote.baseUrl. Set it to your OpenAI-compatible embeddings server, for example http://127.0.0.1:11434/v1.",
     );
   }
-  return baseUrl.replace(/\/+$/u, "");
+  try {
+    const url = new URL(baseUrl);
+    if (url.pathname !== "/") {
+      url.pathname = url.pathname.replace(/\/+$/u, "");
+    }
+    return url.toString();
+  } catch {
+    return baseUrl.replace(/\/+$/u, "");
+  }
 }
 
-function normalizeModel(
-  value: string | undefined,
-  providerId: string | undefined,
-  configuredProviderId?: string,
-): string {
+function normalizeModel(value: string | undefined, providerId: string | undefined): string {
   const model = value?.trim();
   if (!model) {
     throw new Error(
@@ -98,8 +93,6 @@ function normalizeModel(
     [
       providerId?.trim(),
       normalizeProviderId(providerId ?? ""),
-      configuredProviderId?.trim(),
-      normalizeProviderId(configuredProviderId ?? ""),
       OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
     ]
       .filter((prefix): prefix is string => Boolean(prefix))
@@ -216,7 +209,7 @@ function sanitizeCacheHeaders(
 async function resolveConfiguredProviderApiKey(params: {
   providerId: string;
   options: EmbeddingProviderCreateOptions;
-  configuredProvider: ConfiguredEmbeddingProvider | undefined;
+  configuredProvider: ConfiguredOpenAICompatibleEmbeddingProvider["config"] | undefined;
 }): Promise<string | undefined> {
   if (params.configuredProvider?.localService) {
     const { resolveManagedLocalProviderAuth } = await import("../agents/model-auth-runtime.js");
@@ -255,42 +248,6 @@ async function resolveConfiguredProviderApiKey(params: {
   const store = await resolveScopedAuthProfileStoreAsync(authParams);
   const auth = await resolveProviderEntryApiKeyAuth({ ...authParams, store });
   return auth ? auth.apiKey : apiKey;
-}
-
-function isOpenAICompatibleProviderConfig(
-  id: string,
-  provider: ConfiguredEmbeddingProvider,
-): boolean {
-  return (
-    normalizeProviderId(id) === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID ||
-    OPENAI_COMPATIBLE_MODEL_APIS.has(normalizeProviderId(provider.api ?? "")) ||
-    (!provider.api && typeof provider.baseUrl === "string" && provider.baseUrl.trim().length > 0)
-  );
-}
-
-function resolveConfiguredProvider(
-  options: EmbeddingProviderCreateOptions,
-): ResolvedConfiguredEmbeddingProvider | undefined {
-  const providers = options.config.models?.providers;
-  if (!providers) {
-    return undefined;
-  }
-  const providerId = options.provider?.trim() || OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID;
-  const normalizedProviderId = normalizeProviderId(providerId);
-  const direct = providers[providerId];
-  if (direct && isOpenAICompatibleProviderConfig(providerId, direct)) {
-    return { providerId, config: direct };
-  }
-  const normalizedEntry = Object.entries(providers).find(
-    ([candidateId]) => normalizeProviderId(candidateId) === normalizedProviderId,
-  );
-  if (!normalizedEntry) {
-    return undefined;
-  }
-  const [configuredProviderId, config] = normalizedEntry;
-  return isOpenAICompatibleProviderConfig(configuredProviderId, config)
-    ? { providerId: configuredProviderId, config }
-    : undefined;
 }
 
 function isLoopbackBaseUrl(baseUrl: string): boolean {
@@ -446,7 +403,10 @@ async function postEmbeddingRequest(params: {
 async function createOpenAICompatibleEmbeddingClient(
   options: EmbeddingProviderCreateOptions,
 ): Promise<OpenAICompatibleEmbeddingClient> {
-  const resolvedProvider = resolveConfiguredProvider(options);
+  const resolvedProvider = resolveConfiguredOpenAICompatibleProvider({
+    config: options.config,
+    provider: options.provider,
+  });
   const configuredProvider = resolvedProvider?.config;
   const providerId =
     resolvedProvider?.providerId ??
@@ -465,7 +425,7 @@ async function createOpenAICompatibleEmbeddingClient(
     providerBaseUrl !== undefined &&
     selectedDestination !== undefined &&
     selectedDestination === resolveEmbeddingDestinationKey(providerBaseUrl);
-  const model = normalizeModel(options.model, options.provider, resolvedProvider?.providerId);
+  const model = normalizeModel(options.model, options.provider);
   const inputType = normalizeOptionalString(options.inputType);
   const queryInputType = normalizeOptionalString(options.queryInputType);
   const documentInputType = normalizeOptionalString(options.documentInputType);

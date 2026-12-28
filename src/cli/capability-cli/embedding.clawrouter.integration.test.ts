@@ -372,7 +372,7 @@ it("does not borrow memory credentials when case-distinct provider entries disag
   }
 });
 
-it("dispatches a qualified saved model without the matched provider prefix", async () => {
+it("uses the saved route spelling for a qualified saved model", async () => {
   const requests: Array<{ url?: string; authorization?: string; body: unknown }> = [];
   const fixture = await reserveTestPortListener({
     offsets: [0],
@@ -412,7 +412,7 @@ it("dispatches a qualified saved model without the matched provider prefix", asy
         },
         models: {
           providers: {
-            Embedding: {
+            embedding: {
               api: "openai-completions",
               baseUrl,
               apiKey: "synthetic-provider-key",

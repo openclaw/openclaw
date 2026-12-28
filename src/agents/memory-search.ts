@@ -10,7 +10,10 @@ import {
   isMemoryMultimodalEnabled,
   normalizeMemoryMultimodalSettings,
 } from "../memory-host-sdk/multimodal.js";
-import { OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID } from "../plugins/embedding-provider-config.js";
+import {
+  OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
+  resolveConfiguredOpenAICompatibleProvider,
+} from "../plugins/embedding-provider-config.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
@@ -117,19 +120,6 @@ function normalizeProviderRoute(provider: string): string {
   return provider.trim().toLowerCase();
 }
 
-function findConfiguredProviderKey(providerId: string, cfg: OpenClawConfig): string | undefined {
-  const providers = cfg.models?.providers;
-  const id = providerId.trim();
-  if (!providers || !id) {
-    return undefined;
-  }
-  if (Object.hasOwn(providers, id)) {
-    return id;
-  }
-  const normalized = normalizeProviderId(id);
-  return Object.keys(providers).find((key) => normalizeProviderId(key) === normalized);
-}
-
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
   if (normalizeProviderRoute(left) === normalizeProviderRoute(right)) {
     return sameConfiguredProviderIdentity(left, right, cfg);
@@ -149,10 +139,14 @@ function sameConfiguredProviderIdentity(left: string, right: string, cfg: OpenCl
   if (normalizeProviderRoute(left) !== normalizeProviderRoute(right)) {
     return false;
   }
-  const leftKey = findConfiguredProviderKey(left, cfg);
-  const rightKey = findConfiguredProviderKey(right, cfg);
-  if (leftKey !== undefined || rightKey !== undefined) {
-    return leftKey !== undefined && leftKey === rightKey;
+  const leftEntry = resolveConfiguredOpenAICompatibleProvider({ config: cfg, provider: left });
+  const rightEntry = resolveConfiguredOpenAICompatibleProvider({ config: cfg, provider: right });
+  if (leftEntry || rightEntry) {
+    return (
+      leftEntry !== undefined &&
+      rightEntry !== undefined &&
+      leftEntry.providerId === rightEntry.providerId
+    );
   }
   return true;
 }
@@ -161,9 +155,10 @@ function resolveConfiguredProviderBaseUrl(
   providerId: string,
   cfg: OpenClawConfig,
 ): string | undefined {
-  const providers = cfg.models?.providers;
-  const key = findConfiguredProviderKey(providerId, cfg);
-  const baseUrl = key ? providers?.[key]?.baseUrl?.trim() : undefined;
+  const baseUrl = resolveConfiguredOpenAICompatibleProvider({
+    config: cfg,
+    provider: providerId,
+  })?.config.baseUrl?.trim();
   return baseUrl || undefined;
 }
 
@@ -456,9 +451,35 @@ export function resolveMemorySearchConfigForProvider(
     overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg)
       ? stripProviderScopedMemoryDefaults(cfg)
       : cfg;
-  return produceMemorySearchConfig(memoryConfig, agentId, {
+  const inheritedModel = produceMemorySearchConfig(memoryConfig, agentId, {
     scopeInheritedCredentialsToDestination: true,
   });
+  if (!inheritedModel) {
+    return null;
+  }
+  return {
+    ...inheritedModel,
+    model: normalizeInheritedEmbeddingModel(inheritedModel.model, inheritedModel.provider),
+  };
+}
+
+function normalizeInheritedEmbeddingModel(model: string, provider: string): string {
+  const trimmed = model.trim();
+  const savedProvider = provider.trim();
+  if (!trimmed || !savedProvider) {
+    return trimmed;
+  }
+  const prefixes = new Set(
+    [savedProvider, normalizeProviderId(savedProvider), OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID]
+      .filter((prefix): prefix is string => Boolean(prefix))
+      .map((prefix) => `${prefix}/`),
+  );
+  for (const prefix of prefixes) {
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length);
+    }
+  }
+  return trimmed;
 }
 
 export function resolveMemorySearchConfig(

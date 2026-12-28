@@ -727,7 +727,7 @@ describe("memory search config", () => {
           provider: "embedding",
           model: "bge-m3",
           remote: {
-            baseUrl: "https://provider.example/v1?tenant=a/",
+            baseUrl: "https://provider.example/v1/?tenant=a",
             apiKey: "shared-owner-key",
             headers: { "X-Default": "on" },
           },
@@ -764,14 +764,14 @@ describe("memory search config", () => {
     });
   });
 
-  it("drops inherited memory credentials when final embedding tenant queries differ", () => {
+  it("keeps inherited memory credentials when a fragment and trailing slash preserve the same tenant query", () => {
     const cfg = asConfig({
       memory: {
         search: {
           provider: "embedding",
           model: "bge-m3",
           remote: {
-            baseUrl: "https://provider.example/v1?tenant=a/#",
+            baseUrl: "https://provider.example/v1?tenant=a/#fragment",
             apiKey: "shared-owner-key",
             headers: { "X-Default": "on" },
           },
@@ -801,10 +801,81 @@ describe("memory search config", () => {
       },
     });
 
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
+      baseUrl: "https://provider.example/v1?tenant=a/",
+      apiKey: "shared-owner-key",
+      headers: { "X-Default": "on" },
+    });
+  });
+
+  it("drops inherited memory credentials when final embedding tenant queries differ", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            baseUrl: "https://provider.example/v1?tenant=a/",
+            apiKey: "shared-owner-key",
+            headers: { "X-Default": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: { baseUrl: "https://provider.example/v1?tenant=a" },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
     const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
-    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=a/");
+    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=a");
     expect(resolved?.remote?.apiKey).toBeUndefined();
     expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
+  it("normalizes an inherited qualified model with the saved route spelling", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "Embedding",
+          model: "Embedding/bge-m3",
+          outputDimensionality: 4,
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
+      provider: "Embedding",
+      model: "bge-m3",
+      outputDimensionality: 4,
+    });
   });
 
   it("does not borrow memory settings for an explicit auto provider when OpenAI is configured as generic", () => {
