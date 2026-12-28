@@ -10,7 +10,6 @@ import {
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
-import { systemServiceUpdateAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
@@ -232,8 +231,7 @@ export async function preflight(params: {
               message = `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
             } else {
               const owner = await resolveServiceAccountName(String(uid)).catch(() => `uid ${uid}`);
-              const manual = `Update from the account that runs OpenClaw, or ask an administrator to give ${user.username} write access.`;
-              message = `'${ancestor}' is owned by ${owner}. ${(await systemServiceUpdateAdvice(env, params.runningRoot)) ?? manual}`;
+              message = `'${ancestor}' is owned by ${owner}. Retry the same update from the account that runs OpenClaw, or ask an administrator to give ${user.username} write access.`;
             }
           }
         }

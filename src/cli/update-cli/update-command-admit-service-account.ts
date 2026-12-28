@@ -139,7 +139,7 @@ export async function unwritablePackageAdvice(
     ? `run npm install -g --prefix ${windows ? `"${prefix}"` : quoteCliArg(prefix)} ${spec} --allow-scripts=openclaw from an account that can write the package${windows ? "" : " (often with sudo)"}`
     : `install ${spec} with ${manager ?? "the package manager that owns the package"} from the account that installed it`;
   const command = (name: string) => formatRecoveryCommand(`openclaw ${name}`, env);
-  return `Stop the Gateway and ${install}. Then, as this account, run ${command("doctor --fix")} and start the Gateway again. If it runs as a service, start it with ${command("gateway install --force")}. Details: ${MANUAL_UPDATE_DOCS}`;
+  return `Stop the Gateway and ${install}. Then, as this account, run ${command("doctor --fix")} and start the Gateway again the way you usually do. If OpenClaw installed its service, use ${command("gateway install --force")}. Details: ${MANUAL_UPDATE_DOCS}`;
 }
 
 async function findSystemServiceAccountMismatch(params: {

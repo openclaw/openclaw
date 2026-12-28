@@ -402,7 +402,9 @@ describe("advice for an unwritable package", () => {
     const advice = await unwritablePackageAdvice(process.env, root, spec);
     expect(advice).toContain(`Stop the Gateway and ${expected ?? npm()}`);
     expect(advice).toContain("run openclaw --profile work doctor --fix");
-    expect(advice).toContain("openclaw --profile work gateway install --force");
+    expect(advice).toContain(
+      "start the Gateway again the way you usually do. If OpenClaw installed its service, use openclaw --profile work gateway install --force.",
+    );
   });
 
   it.each([undefined, "/builds/openclaw.tgz", "github:openclaw/openclaw"])(

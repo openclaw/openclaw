@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import * as serviceAccount from "../cli/update-cli/update-command-admit-service-account.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import * as processExec from "../process/exec.js";
@@ -141,13 +140,12 @@ it.each<{
   code?: string;
   outside?: boolean;
   home?: "root" | "prefix" | "missing";
-  system?: boolean;
   unknown?: boolean;
   symlinks?: boolean;
   missing?: boolean;
   inaccessible?: boolean;
   windows?: boolean;
-  advice: "chown" | "openclaw" | "uid 2000" | "sudo" | "root" | "readonly" | "generic" | "original";
+  advice: "chown" | "openclaw" | "uid 2000" | "root" | "readonly" | "generic" | "original";
 }>([
   { label: "root-owned home prefix", owner: 0, advice: "chown" },
   { label: "EPERM home prefix", owner: 0, code: "EPERM", advice: "chown" },
@@ -161,7 +159,6 @@ it.each<{
     advice: "uid 2000",
   },
   { label: "root-owned system prefix", owner: 0, outside: true, advice: "root" },
-  { label: "system service", owner: 0, outside: true, system: true, advice: "sudo" },
   { label: "root home", owner: 0, home: "root", advice: "root" },
   { label: "prefix equals home", owner: 0, home: "prefix", advice: "root" },
   { label: "missing home", owner: 0, home: "missing", advice: "root" },
@@ -213,11 +210,8 @@ it.each<{
     } else {
       lookup.mockResolvedValue(test.owner === 0 ? "root" : "openclaw");
     }
-    vi.spyOn(serviceAccount, "systemServiceUpdateAdvice").mockResolvedValue(
-      test.system ? "Run: sudo openclaw update" : undefined,
-    );
     const manual =
-      "Update from the account that runs OpenClaw, or ask an administrator to give domain\\update user write access.";
+      "Retry the same update from the account that runs OpenClaw, or ask an administrator to give domain\\update user write access.";
     const access = fs.access.bind(fs);
     const error = Object.assign(new Error("permission denied"), { code: test.code ?? "EACCES" });
     vi.spyOn(fs, "access").mockImplementation(async (file, mode) => {
@@ -240,7 +234,6 @@ it.each<{
       openclaw: `'${resolved}' is owned by openclaw. ${manual}`,
       "uid 2000": `'${resolved}' is owned by uid 2000. ${manual}`,
       root: `'${resolved}' is owned by root. ${manual}`,
-      sudo: `'${resolved}' is owned by root. Run: sudo openclaw update`,
       readonly: `'${resolved}' is on a read-only filesystem.`,
       generic: `'${resolved}' is not writable; check its permissions or read-only filesystem.`,
       original: "permission denied",
