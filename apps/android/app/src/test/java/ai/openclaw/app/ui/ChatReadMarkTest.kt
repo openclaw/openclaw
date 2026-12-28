@@ -239,15 +239,25 @@ class ChatReadMarkTest {
   fun answerInThePreviousChatStaysNewWhenNewChatIsTappedAgain() {
     tapNewChatWithASlowGateway()
     leaveAnUnseenAnswerInTheStartupChat()
-    composeRule.runOnUiThread {
-      model.startNewChat()
-      model.requestHomeDestination(HomeDestination.Chat)
-    }
-    composeRule.waitForIdle()
+    tapNewChatAgain()
     assertNothingMarkedRead()
     creation.complete("""{"ok":true,"key":"$NEW_CHAT"}""")
     awaitSelected(NEW_CHAT)
     assertNothingMarkedRead()
+  }
+
+  @Test
+  fun answerInAPickedChatIsReadWhenNewChatIsTappedAgain() {
+    val picks = listOf(CHAT, runtime.chat.sessionKey.value)
+    tapNewChatWithASlowGateway()
+    picks.forEachIndexed { index, key ->
+      select(key)
+      open(HomeDestination.Connect)
+      tapNewChatAgain()
+      publishUnread(key)
+      composeRule.waitUntil(timeoutMillis = 5_000) { markedRead == picks.take(index + 1) }
+    }
+    assertEquals(true, runtime.chat.isCreatingSession.value)
   }
 
   @Test
@@ -418,6 +428,14 @@ class ChatReadMarkTest {
     }
     composeRule.waitForIdle()
     assertNothingMarkedRead()
+  }
+
+  private fun tapNewChatAgain() {
+    composeRule.runOnUiThread {
+      model.startNewChat()
+      model.requestHomeDestination(HomeDestination.Chat)
+    }
+    composeRule.waitForIdle()
   }
 
   private fun createModel(name: String) = MainViewModel(app, prefs, SavedStateHandle()).also { store.put(name, it) }

@@ -979,6 +979,7 @@ class ChatController internal constructor(
 
   @Volatile private var chatVisible = false
   private var chatBeingLeft: String? = null
+  private var creatingFrom: SessionActionSnapshot? = null
   private var pickedChat: String? = null
 
   // Armed on disconnect so the next health event refetches history and re-adopts
@@ -2544,9 +2545,10 @@ class ChatController internal constructor(
       return false
     }
     if (!_isCreatingSession.compareAndSet(false, true)) {
-      if (!chatVisible) chatBeingLeft = parentKey
+      if (selection == creatingFrom) chatBeingLeft = parentKey
       return false
     }
+    creatingFrom = selection
     chatBeingLeft = parentKey.takeUnless { chatVisible }
     val lease = captureRequestLease(createGatewayScope)
 
