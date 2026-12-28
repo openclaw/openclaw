@@ -539,4 +539,132 @@ describe("memory actor transcript", () => {
       truncated: true,
     });
   });
+  it.each([
+    {
+      label:
+        "keeps a duplicate ACP repost after a timestamped silence marker out of incognito activity",
+      boundary: "silence",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "keeps a duplicate out of activity after a non-display transcript event",
+      boundary: "bookkeeping",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "counts a distinct repost after a non-display transcript event as activity",
+      boundary: "bookkeeping",
+      duplicate: false,
+      advances: true,
+    },
+    {
+      label: "keeps a duplicate ACP repost out of activity after a saved message-tool mirror",
+      boundary: "mirror",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "counts a distinct ACP repost after a private assistant row as activity",
+      boundary: "private-assistant",
+      duplicate: false,
+      advances: true,
+    },
+    {
+      label: "counts a duplicate ACP repost after a displayed compaction as activity",
+      boundary: "compaction",
+      duplicate: true,
+      advances: true,
+    },
+    {
+      label: "counts a distinct ACP repost after a displayed compaction as activity",
+      boundary: "compaction",
+      duplicate: false,
+      advances: true,
+    },
+  ] as const)("$label", async ({ boundary, duplicate, advances }) => {
+    const { metadata, write } = await fixture();
+    const reply = "Report received";
+    const post = async (text: string, eventId: string, now: number) => {
+      const accepted = await write(
+        {
+          message: {
+            role: "assistant",
+            provider: "openclaw",
+            model: "gateway-injected",
+            content: [{ type: "text", text }],
+            timestamp: now,
+          },
+          eventId,
+          now,
+        },
+        { touchSessionEntry: true },
+      );
+      return accepted.receipt.postimage.entry;
+    };
+    await write({
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "acp-runtime",
+        content: [{ type: "text", text: reply }],
+        timestamp: 2,
+      },
+      eventId: "acp-reply",
+      now: 2,
+    });
+    if (boundary === "private-assistant" || boundary === "mirror") {
+      await write({
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Previous assistant row" }],
+          stopReason: "stop",
+          ...(boundary === "mirror"
+            ? { openclawMessageToolMirror: { toolName: "message", toolCallId: "saved-call" } }
+            : { display: false }),
+        },
+        eventId: "acp-hidden-assistant",
+        now: 3,
+      });
+    }
+    if (boundary === "bookkeeping") {
+      committed(
+        await metadata("bookkeeping", {
+          event: JSON.stringify({
+            type: "model_change",
+            id: "acp-bookkeeping",
+            parentId: "acp-reply",
+            timestamp: new Date(3).toISOString(),
+            provider: "synthetic",
+            modelId: "synthetic-model",
+          }),
+        }),
+      );
+    }
+    if (boundary === "compaction") {
+      committed(
+        await metadata("compaction", {
+          event: JSON.stringify({
+            type: "compaction",
+            id: "acp-compaction",
+            parentId: "acp-reply",
+            timestamp: new Date(3).toISOString(),
+            summary: "Compacted earlier turns.",
+            firstKeptEntryId: "acp-reply",
+            tokensBefore: 1200,
+          }),
+        }),
+      );
+    }
+    if (boundary === "silence") {
+      await post("[Tue 2026-12-15 10:00 UTC] NO_REPLY", "acp-silence", 3);
+    }
+    const entry = await post(duplicate ? reply : "Report received again", "acp-repost", 4);
+    if (advances) {
+      expect(entry.lastActivityAt).toBeGreaterThan(0);
+    } else {
+      expect(entry.lastActivityAt).toBeUndefined();
+    }
+  });
 });
