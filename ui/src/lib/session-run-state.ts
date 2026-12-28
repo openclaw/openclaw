@@ -25,10 +25,12 @@ export function sessionRunStartedAt(
   const active = row.activeRunIds;
   const soleRun = active?.length === 1 ? active[0] : undefined;
   const target = runId ?? soleRun;
-  if (!target || !active?.includes(target) || (row.lastRunId ?? soleRun) !== target) {
+  if (!target || !active?.includes(target)) {
     return null;
   }
-  return positiveRunStart(row.startedAt);
+  return row.activeRunStart?.runId === target
+    ? positiveRunStart(row.activeRunStart.startedAt)
+    : null;
 }
 
 export type ChatRunStart = {
@@ -57,7 +59,7 @@ export function gatewayRunStart(
   if (
     saved?.sessionKey === sessionKey &&
     saved.runId === target &&
-    (saved.source === "local" || exact == null)
+    (saved.source === "local" || (saved.source === "snapshot" && exact == null))
   ) {
     return saved;
   }

@@ -12,6 +12,8 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
+import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
@@ -30,16 +32,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function workingTimer(starts: Array<number | null | undefined>, offset = 0) {
+function workingTimer(
+  starts: Array<number | null | undefined>,
+  offset = 0,
+  beforeAck?: () => Promise<void>,
+) {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100_000 + offset);
-  const sessionInfo = {
+  const sessionInfo: GatewaySessionRow = {
     key: "agent:main:main",
     kind: "direct",
     status: "running",
     hasActiveRun: true,
     activeRunIds: ["live"],
     startedAt: 25_000,
-  } satisfies GatewaySessionRow;
+    activeRunStart: { runId: "live", startedAt: 25_000 },
+  };
   const client = createTestGatewayClient(
     makeRequestMock({
       "chat.history": () => {
@@ -47,11 +54,10 @@ function workingTimer(starts: Array<number | null | undefined>, offset = 0) {
         const inFlightRun = startedAt === null ? undefined : { runId: "live", text: "", startedAt };
         return { sessionInfo, messages: [], inFlightRun };
       },
-      "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => ({
-        runId: idempotencyKey,
-        status: "started",
-        messageSeq: 1,
-      }),
+      "chat.send": async ({ idempotencyKey }: { idempotencyKey: string }) => {
+        await beforeAck?.();
+        return { runId: idempotencyKey, status: "started", messageSeq: 1 };
+      },
     }),
   );
   client.toBrowserTimestamp = (ts) => ts + offset;
@@ -82,7 +88,44 @@ it.each([-120_000, 120_000])(
   },
 );
 
-it("keeps the established timer when the same active row publishes a later start", async () => {
+it("recovers 43s from an owned row without a snapshot at -110s browser skew", async () => {
+  const { state, render, clock, sessionInfo } = workingTimer([null], -110_000);
+  clock.mockReturnValue(200_000);
+  sessionInfo.activeRunStart = { runId: "live", startedAt: 267_000 };
+  await loadChatHistory(state);
+  await render("43s");
+});
+
+it.each([
+  { startedAt: 90_000, elapsed: "30s" },
+  { startedAt: 110_000, elapsed: "10s" },
+])("corrects a queued replacement's estimate to $startedAt", async ({ startedAt, elapsed }) => {
+  const { state, render, clock, sessionInfo } = workingTimer([undefined, undefined]);
+  sessionInfo.status = "queued";
+  Reflect.deleteProperty(sessionInfo, "activeRunStart");
+  expect(sessionInfo.startedAt).toBe(25_000);
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  handleChatGatewayEvent(state, {
+    sessionKey: state.sessionKey,
+    runId: "live",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "" }] },
+  });
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  clock.mockReturnValue(105_000);
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  await render("5s");
+
+  clock.mockReturnValue(120_000);
+  sessionInfo.status = "running";
+  sessionInfo.activeRunStart = { runId: "live", startedAt };
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(startedAt);
+  await render(elapsed);
+});
+
+it("keeps the owned timer when only the legacy row start changes", async () => {
   const { state, render, sessionInfo } = workingTimer([]);
   await render("1m 15s");
   state.sessionsResult = sessionsResult([{ ...sessionInfo, startedAt: 95_000 }]);
@@ -103,9 +146,61 @@ it("keeps the local request clock when the first render follows acknowledgment a
   expect(state.chatStreamStartedAt).toBe(25_000);
   clock.mockReturnValue(100_000);
   state.sessionsResult = sessionsResult([
-    { ...sessionInfo, activeRunIds: [runId], startedAt: 95_000 },
+    {
+      ...sessionInfo,
+      activeRunIds: [runId],
+      startedAt: 95_000,
+      activeRunStart: { runId, startedAt: 95_000 },
+    },
   ]);
   await render("1m 15s");
+});
+
+function sendTimer(beforeAck?: () => Promise<void>) {
+  const timer = workingTimer([], 0, beforeAck);
+  const { state } = timer;
+  state.sessionsResult = sessionsResult([
+    { key: state.sessionKey, kind: "direct", sessionId: "current" },
+  ]);
+  state.currentSessionId = "current";
+  state.hello = sessionMutationGatewayHello(["operator.write"]);
+  return timer;
+}
+
+it("keeps a queued follow-up's elapsed time through acknowledgment and a later row", async () => {
+  const gate = Promise.withResolvers<void>();
+  const beforeAck = vi.fn(() => gate.promise);
+  const { state, render, clock, sessionInfo } = sendTimer(beforeAck);
+  clock.mockReturnValue(38_000);
+  const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+  const { createdAt } = item;
+  clock.mockReturnValue(createdAt + 60_000);
+  const delivery = sendQueuedChatMessage(state, item.id, { storageMode: "memory" });
+  let runId: string;
+  try {
+    await vi.waitFor(() => expect(beforeAck).toHaveBeenCalledTimes(1));
+    expect(state.chatQueue).toMatchObject([
+      { createdAt, sendState: "sending", sendRunId: expect.any(String) },
+    ]);
+    runId = expectDefined(state.chatQueue[0]?.sendRunId, "pending follow-up run");
+    clock.mockReturnValue(createdAt + 62_000);
+    await render("1m 2s");
+  } finally {
+    gate.resolve();
+    await delivery;
+  }
+
+  await vi.waitFor(() => expect(state.chatQueue).toHaveLength(0));
+  expect(state.chatRunId).toBe(runId);
+  await render("1m 2s");
+  state.sessionsResult = sessionsResult([
+    {
+      ...sessionInfo,
+      activeRunIds: [runId],
+      activeRunStart: { runId, startedAt: createdAt + 60_000 },
+    },
+  ]);
+  await render("1m 2s");
 });
 
 it.each([

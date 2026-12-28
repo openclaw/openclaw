@@ -21,6 +21,7 @@ import {
   getAgentRunLifecycleGeneration,
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
+import { getRpcSourceStartedAt } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -115,18 +116,21 @@ describe("session event privacy retained boundaries", () => {
         cfg,
       });
       const context = requestContext(cfg);
-      rpcSourceTesting.set(
-        "current-run",
-        await createActiveRpcSourceForTest(
+      const createRun = (runId: string) =>
+        createActiveRpcSourceForTest(
           {},
           {
+            runId,
             sessionKey: key,
             sessionId: "parent-session",
             agentId: "main",
             storeScope: resolveSessionStorePathCore(undefined, { agentId: "main" }),
           },
-        ),
-      );
+        );
+      const currentRun = await createRun("current-run");
+      rpcSourceTesting.set("current-run", currentRun);
+      const startedAt = getRpcSourceStartedAt(currentRun);
+      expect(startedAt).toBeGreaterThan(0);
       subagentRuns.set("row-parity-child", {
         runId: "row-parity-child",
         childSessionKey: childKey,
@@ -175,10 +179,12 @@ describe("session event privacy retained boundaries", () => {
             return result.sessions.find((row) => row.key === key)!;
           }),
         );
+        expect(expected[0]?.lastRunId).toBeUndefined();
         expect(expected[0]).toMatchObject({
           sharingRole: "owner",
           hasActiveRun: true,
           activeRunIds: ["current-run"],
+          activeRunStart: { runId: "current-run", startedAt },
         });
         expect(expected[1]).toMatchObject({ sharingRole: "viewer", hasActiveRun: true });
         expect(expected[0]?.childSessions).toHaveLength(1);

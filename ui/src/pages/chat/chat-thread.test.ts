@@ -664,6 +664,43 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
+  it("starts a fresh clock when the sole active run changes without a timestamp", () => {
+    vi.spyOn(Date, "now").mockReturnValue(80_000);
+    const first = readingIndicator({
+      runWorking: true,
+      soleActiveRunId: "A",
+      gatewayStart: { runId: "A", startedAt: 25_000, source: "row" },
+    });
+    expect(first).toMatchObject({ runId: "A", startedAt: 25_000 });
+    const next = readingIndicator({ runWorking: true, soleActiveRunId: "B" });
+    expect(next).toMatchObject({ runId: "B", startedAt: 80_000, boundaryId: "send:B" });
+    expect(next?.key).not.toBe(first?.key);
+  });
+
+  it.each(["row", "snapshot"] as const)(
+    "keeps the placement attempt clock when a %s start arrives",
+    (source) => {
+      const queued = queuedSend("initial-turn", "Hello", 1_000, "sending", {
+        sendRunId: "run",
+        sendAttempts: 1,
+      });
+      const props = {
+        runWorking: true,
+        initialTurnId: queued.id,
+        queue: [queued],
+        streamStartedAt: 11_000,
+      };
+      const pending = readingIndicator(props);
+      expect(pending).toMatchObject({ runId: "run", startedAt: 11_000 });
+      expect(
+        readingIndicator({
+          ...props,
+          gatewayStart: { runId: "run", startedAt: 71_000, source },
+        }),
+      ).toMatchObject({ key: pending?.key, runId: "run", startedAt: 11_000 });
+    },
+  );
+
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {

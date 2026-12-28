@@ -539,7 +539,12 @@ export async function sendPreparedChatQueueItem(
             host.chatSnapshotStart = {
               sessionKey: host.sessionKey,
               runId,
-              startedAt,
+              startedAt:
+                Number.isFinite(sendingItem.createdAt) &&
+                sendingItem.createdAt > 0 &&
+                sendingItem.createdAt <= startedAt
+                  ? sendingItem.createdAt
+                  : startedAt,
               source: "local",
             };
           }

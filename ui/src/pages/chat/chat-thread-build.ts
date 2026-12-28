@@ -133,6 +133,7 @@ export function buildChatItems(
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
       props.gatewayStart,
+      props.soleActiveRunId,
     );
     return progress;
   };

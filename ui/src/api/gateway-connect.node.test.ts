@@ -71,7 +71,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       kind: "direct" as const,
       hasActiveRun: true,
       activeRunIds: ["live"],
-      startedAt: challenge - 75_000,
+      activeRunStart: { runId: "live", startedAt: challenge - 75_000 },
     };
     const elapsed = () => {
       const start = gatewayRunStart(row.key, null, row, { client });

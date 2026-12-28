@@ -106,7 +106,7 @@ describe("resolveWorkingProgress", () => {
       const row = { runId: "live", startedAt: 25_000, source: "row" as const };
       const prior = progress(null, null, [], [], [], null, row);
       const item = { ...send("send", 95_000, "sending"), sendRunId: undefined, pendingRunId };
-      const pending = progress(null, null, [item], [], [], null, row);
+      const pending = progress(null, null, [item], [], [], null, row, "live");
       expect(pending.key).not.toBe(prior.key);
       expect(pending).toMatchObject({ runId: pendingRunId ?? null, startedAt: 95_000 });
       expect(progress("new", null, [], [], [])).toEqual({ ...pending, runId: "new" });
@@ -129,7 +129,7 @@ describe("resolveWorkingProgress", () => {
         [item],
         [{ runId: "old", ts: 20_000 }],
         [{ runId: "old", __openclawToolStreamReceivedAt: 10_000 }],
-        null,
+        item.id,
         { runId: "old", startedAt: 25_000, source: "row" },
       );
       expect(pending.key).not.toBe(prior.key);

@@ -37,14 +37,27 @@ describe("sessionRunStartedAt", () => {
     hasActiveRun: true,
     activeRunIds: ["live"],
     startedAt: 25_000,
+    activeRunStart: { runId: "live", startedAt: 70_000 },
   } satisfies GatewaySessionRow;
 
-  it("uses only a start belonging to the displayed run", () => {
+  it("uses the owned start with no lastRunId and requires active membership", () => {
+    expect(sessionRunStartedAt(row, null)).toBe(70_000);
+    expect(sessionRunStartedAt(row, "live")).toBe(70_000);
     const runs = { ...row, activeRunIds: ["live", "other"] };
     expect(sessionRunStartedAt(runs, null)).toBeNull();
-    expect(sessionRunStartedAt(runs, "live")).toBeNull();
-    expect(sessionRunStartedAt({ ...runs, lastRunId: "live" }, "live")).toBe(25_000);
-    expect(sessionRunStartedAt({ ...runs, lastRunId: "live" }, "other")).toBeNull();
+    expect(sessionRunStartedAt(runs, "live")).toBe(70_000);
+    expect(sessionRunStartedAt({ ...runs, lastRunId: "other" }, "other")).toBeNull();
+    expect(sessionRunStartedAt({ ...row, activeRunIds: ["other"] }, "live")).toBeNull();
+  });
+
+  it("rejects the previous run's timing while its replacement is queued", () => {
+    const replacement = { ...row, status: "queued" as const, activeRunIds: ["next"] };
+    expect(sessionRunStartedAt(replacement, "next")).toBeNull();
+    expect(sessionRunStartedAt(replacement, null)).toBeNull();
+    Reflect.deleteProperty(replacement, "activeRunStart");
+    expect(sessionRunStartedAt(replacement, "next")).toBeNull();
+    expect(sessionRunStartedAt(replacement, null)).toBeNull();
+    expect(sessionRunStartedAt({ ...replacement, lastRunId: "next" }, "next")).toBeNull();
   });
 
   it("does not revive a retained snapshot from an inactive roster row", () => {
@@ -66,8 +79,11 @@ describe("sessionRunStartedAt", () => {
       sessionRunStartedAt({ ...row, activeRunIds: undefined, lastRunId: "live" }, "live"),
     ).toBeNull();
     expect(sessionRunStartedAt(row, "other")).toBeNull();
-    expect(sessionRunStartedAt({ ...row, lastRunId: "old" }, null)).toBeNull();
+    expect(sessionRunStartedAt({ ...row, lastRunId: "old" }, null)).toBe(70_000);
     expect(sessionRunStartedAt({ ...row, status: "done" }, "live")).toBeNull();
-    expect(sessionRunStartedAt({ ...row, startedAt: 0 }, "live")).toBeNull();
+    for (const startedAt of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const invalid = { ...row, activeRunStart: { runId: "live", startedAt } };
+      expect(sessionRunStartedAt(invalid, "live")).toBeNull();
+    }
   });
 });

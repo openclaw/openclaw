@@ -51,7 +51,7 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress>();
+const workingProgressBySession = new Map<string, WorkingProgress & { hasRowStart: boolean }>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
 
@@ -157,6 +157,7 @@ export function resolveWorkingProgress(
   toolMessages: unknown[],
   placementTurnId: string | null = null,
   gatewayStart?: ChatRunStart,
+  soleActiveRunId?: string,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
@@ -186,7 +187,7 @@ export function resolveWorkingProgress(
   const pending = queuedProgress && (!runId || queuedProgress.queueMode === "interrupt");
   const explicitRunId = pending
     ? queuedRunId
-    : (runId ?? segmentRunId ?? toolRunId ?? gatewayStart?.runId);
+    : (runId ?? soleActiveRunId ?? segmentRunId ?? toolRunId ?? gatewayStart?.runId);
   const start = gatewayStart?.runId === explicitRunId ? gatewayStart : undefined;
   const localSend =
     pending || (queuedRunId && queuedRunId === explicitRunId) ? queuedProgress : undefined;
@@ -200,7 +201,6 @@ export function resolveWorkingProgress(
       : null;
   const candidates = [
     compatibleCached?.startedAt,
-    start?.startedAt,
     streamStartedAt,
     ...visibleSends
       .filter(
@@ -221,11 +221,20 @@ export function resolveWorkingProgress(
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   const submittedAt =
-    localSend && localSend.id !== placementTurnId ? localSend.createdAt : undefined;
+    localSend?.id === placementTurnId && localSend.queueMode !== "interrupt"
+      ? streamStartedAt
+      : localSend?.createdAt;
+  const displayedRunId = explicitRunId ?? compatibleCached?.runId ?? null;
+  // Keep the first row timing stable across reconnect clock recalibration.
+  const hasRowStart =
+    displayedRunId !== null &&
+    compatibleCached?.runId === displayedRunId &&
+    compatibleCached.hasRowStart;
   const startedAt =
     (start?.source === "local" ? start.startedAt : undefined) ??
     submittedAt ??
     (start?.source === "snapshot" ? start.startedAt : undefined) ??
+    (hasRowStart ? compatibleCached.startedAt : start?.startedAt) ??
     (candidates.length > 0 ? Math.min(...candidates) : Date.now());
   const key =
     compatibleCached?.key ??
@@ -233,12 +242,12 @@ export function resolveWorkingProgress(
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
+  const progress = { key, runId: displayedRunId, startedAt };
   setSessionCacheValue(workingProgressBySession, sessionKey, {
-    key,
-    runId: explicitRunId ?? compatibleCached?.runId ?? null,
-    startedAt,
+    ...progress,
+    hasRowStart: hasRowStart || start?.source === "row",
   });
-  return { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
+  return progress;
 }
 
 export function clearWorkingProgress(sessionKey: string): void {
