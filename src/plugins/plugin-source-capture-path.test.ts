@@ -91,6 +91,12 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(unrelated)).toBe(false);
     expect(isCompactPluginSourceBuildPath(unrelated)).toBe(false);
   }
+  expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test("/shared/OPENCLAW-PLUGIN-BUILD-input/entry.jsx")).toBe(
+    false,
+  );
+  expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test("/shared/openclaw-plugin-build-input/entry.JSX")).toBe(
+    false,
+  );
   expect(
     PLUGIN_SOURCE_BUILD_JSX_PATH.test(
       path.win32.join(state, PLUGIN_SOURCE_CAPTURE_PREFIX + "old", "entry.jsx"),

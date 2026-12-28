@@ -12,19 +12,23 @@ import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
 const compactBuildPrefix = "b";
 // Win32 realpath preserves the spelling of pre-existing state directories.
-const stateInstance = String.raw`tmp[/\\]plugin-captures[/\\][0-9a-z]{25}`;
-const compactStateInstance = new RegExp(String.raw`[/\\]${stateInstance}$`, "iu");
+const stateParent = String.raw`tmp[/\\]plugin-captures`.replace(
+  /[a-z]/gu,
+  (letter) => `[${letter}${letter.toUpperCase()}]`,
+);
+const stateInstance = String.raw`${stateParent}[/\\][0-9a-z]{25}`;
+const compactStateInstance = new RegExp(String.raw`[/\\]${stateInstance}$`, "u");
 const tempInstance = String.raw`openclaw-plugin-captures-[0-9a-f]{32}-[a-zA-Z0-9]{6}`;
 const compactPreparationPath = String.raw`[/\\](?:${stateInstance}[/\\]c|${tempInstance}[/\\]captures)[/\\]p[a-zA-Z0-9]{6}`;
-const compactPreparationDirectory = new RegExp(`${compactPreparationPath}$`, "iu");
+const compactPreparationDirectory = new RegExp(`${compactPreparationPath}$`, "u");
 const compactBuildPath = String.raw`${compactPreparationPath}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
-const compactBuildDirectory = new RegExp(String.raw`${compactBuildPath}(?:[/\\]|$)`, "iu");
+const compactBuildDirectory = new RegExp(String.raw`${compactBuildPath}(?:[/\\]|$)`, "u");
 
 // JSX loading and process diagnostics recognize the scoped leaf. A bare short name must
 // never authorize cleanup of an unrelated legacy directory.
 export const PLUGIN_SOURCE_BUILD_JSX_PATH = new RegExp(
   String.raw`(?:${PLUGIN_SOURCE_CAPTURE_PREFIX}[^/\\]+|${compactBuildPath})[/\\].*\.[cm]?[jt]sx$`,
-  "iu",
+  "u",
 );
 
 export function isCompactPluginSourceBuildPath(filename: string): boolean {
