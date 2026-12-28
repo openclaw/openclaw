@@ -83,6 +83,15 @@ export function isTestSupportFileTarget(arg) {
 }
 
 /** @param {string} file */
+export function isLiveTestHarness(file) {
+  return (
+    file === "src/gateway/live-agent-probes.ts" ||
+    /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
+    /^scripts\/(?:lib\/)?(?:[^/]+-)?live-docker[.-]/u.test(file)
+  );
+}
+
+/** @param {string} file */
 export function isConfigurableTimeoutSource(file) {
   return (
     (/^(?:src|packages|extensions|ui\/src|scripts|skills|apps|crates)\/.+\.(?:[cm]?[jt]s|[jt]sx|swift|kt|rs|py|sh|ps1)$/u.test(
@@ -96,6 +105,7 @@ export function isConfigurableTimeoutSource(file) {
       file,
     ) &&
     !isTestOnlyPath(file) &&
+    !isLiveTestHarness(file) &&
     !/(?:^|\/)(?:__tests__|tests?|fixtures|test-utils|e2e)\/|\.(?:generated|fixture|e2e|d)\./u.test(
       file,
     )

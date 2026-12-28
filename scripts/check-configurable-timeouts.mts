@@ -707,7 +707,15 @@ async function shellScanner(resources: DisposableStack) {
         if (!name) {
           continue;
         }
-        yield [name, ...command.childrenForFieldName("argument")].map((node) => {
+        const words = [name, ...command.childrenForFieldName("argument")];
+        if (command.parent?.type === "redirected_statement") {
+          for (const redirect of command.parent.childrenForFieldName("redirect")) {
+            if (redirect.type === "file_redirect") {
+              words.push(...redirect.childrenForFieldName("destination").slice(1));
+            }
+          }
+        }
+        yield words.map((node) => {
           const quoted = /^["']/u.test(node.text) && node.text.at(-1) === node.text[0];
           return {
             value: quoted ? node.text.slice(1, -1) : node.text,
@@ -723,22 +731,46 @@ async function shellScanner(resources: DisposableStack) {
     text: string,
     argv?: { value: string; start: number }[],
     pathOnly = false,
-  ): Set<number> {
-    const argumentsAt = new Set<number>();
+  ): Map<number, string> {
+    const argumentsAt = new Map<number, string>();
     for (const words of argv ? [argv] : commandsIn(text)) {
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
-      let duration = false;
+      let durationAt: number | undefined;
+      let endOptions = false;
       let wrapperOption: RegExp | undefined;
       let shell = false;
       let takesValue: RegExp | undefined;
       let script = false;
       let operand = false;
-      for (const { value, start } of words) {
+      for (const [index, { value, start }] of words.entries()) {
         if (wrapper) {
           if (operand) {
             operand = false;
+            continue;
+          }
+          if (durationAt !== undefined) {
+            if (!endOptions && value.startsWith("-")) {
+              if (value === "--") {
+                endOptions = true;
+              } else if (/^(?:-v*[sk]|--(?:signal|kill-after))$/u.test(value)) {
+                operand = true;
+              } else if (
+                !/^(?:-v+|-v*[sk].+|--(?:signal|kill-after)=.+|--(?:verbose|foreground|preserve-status))$/u.test(
+                  value,
+                )
+              ) {
+                break;
+              }
+              continue;
+            }
+            if (/^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/u.test(value)) {
+              if (words[index + 1] && Number.parseFloat(value) > 0) {
+                argumentsAt.set(durationAt, value);
+              }
+            }
+            durationAt = undefined;
             continue;
           }
           if (
@@ -751,11 +783,6 @@ async function shellScanner(resources: DisposableStack) {
           }
           if (/^(?:-|\w+=)/u.test(value)) {
             operand = wrapperOption?.test(value) ?? false;
-            continue;
-          }
-          if (duration) {
-            duration = false;
-            wrapperOption = undefined;
             continue;
           }
           if (restricted && (value.includes("/") || value === "exec")) {
@@ -772,17 +799,17 @@ async function shellScanner(resources: DisposableStack) {
             break;
           }
           if (executable === "timeout") {
-            argumentsAt.add(start + value.length - executable.length);
-            duration = true;
-            wrapperOption = /^(?:-k|--kill-after|-s|--signal)$/u;
+            durationAt = start + value.length - executable.length;
+            endOptions = false;
+            wrapperOption = undefined;
             continue;
           }
           takesValue = commandOptions.get(executable);
           shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
           wrapper = false;
         } else if (script) {
-          for (const offset of argumentsIn(value)) {
-            argumentsAt.add(start + offset);
+          for (const [offset, duration] of argumentsIn(value)) {
+            argumentsAt.set(start + offset, duration);
           }
           break;
         } else if (value === "--") {
@@ -794,7 +821,7 @@ async function shellScanner(resources: DisposableStack) {
         } else {
           const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
           if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
-            argumentsAt.add(start);
+            argumentsAt.set(start, "");
           }
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
         }
@@ -805,7 +832,7 @@ async function shellScanner(resources: DisposableStack) {
 }
 
 function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shellScanner>>) {
-  const offsets = new Set<number>();
+  const offsets = new Map<number, string>();
   const logicalLines = text.replace(/\\[ \t]*\r?\n(?:[ \t]*(?:#[^\n]*)?\r?\n)*/gu, (continuation) =>
     " ".repeat(continuation.length),
   );
@@ -894,8 +921,8 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
                 );
           const needsPath = command.length ? command[0]!.includes("/") : shebang !== undefined;
           if (mode && !(shellForm === "path" && needsPath)) {
-            for (const offset of scan(body, undefined, mode === "path")) {
-              offsets.add(bodyStart + offset);
+            for (const [offset, duration] of scan(body, undefined, mode === "path")) {
+              offsets.set(bodyStart + offset, duration);
             }
           }
         }
@@ -921,14 +948,14 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     if (!argv && !shellForm) {
       continue;
     }
-    for (const offset of scan(body, argv, !argv && shellForm === "path")) {
-      offsets.add(start + offset);
+    for (const [offset, duration] of scan(body, argv, !argv && shellForm === "path")) {
+      offsets.set(start + offset, duration);
     }
   }
   return offsets;
 }
 
-async function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>) {
+async function nativeTimeouts(file: string, text: string, shellArguments?: Map<number, string>) {
   const hits: TimeoutHit[] = [];
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
@@ -955,16 +982,24 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
           ")\\s*([0-9][0-9_.]*)(?=\\s*(?:$|[),;{}]))",
         "gu",
       )
-    : fixed;
+    : shellArguments
+      ? new RegExp(fixed.source + "|\\btimeout\\b", "gu")
+      : fixed;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
     const commentLine = /^\s*(?:#|\/\/|\*)/u.test(line);
     for (const hit of line.matchAll(candidates)) {
-      if (!(Number.parseFloat((hit[1] ?? hit[2] ?? hit[3]!).replaceAll("_", "")) > 0)) {
+      const at = lineStart + hit.index;
+      const duration = shellArguments?.get(at);
+      if (duration) {
+        hits.push({ label: "timeout " + duration, line: index + 1, advisory: false });
         continue;
       }
-      const at = lineStart + hit.index;
+      const literal = hit[1] ?? hit[2] ?? hit[3];
+      if (!literal || !(Number.parseFloat(literal.replaceAll("_", "")) > 0)) {
+        continue;
+      }
       memberAssignment.lastIndex = at;
       const operand =
         code !== undefined && memberAssignment.test(code)
@@ -1480,6 +1515,7 @@ function fixedTimeouts(
   }
   const reassigned = new Set<ts.Node>();
   const replacedGlobals = new Set<string | undefined>();
+  const replacedSignalImports = new Set<string>();
   function replacedGlobal(name: string) {
     return replacedGlobals.has(name) || replacedGlobals.has(undefined);
   }
@@ -1561,6 +1597,9 @@ function fixedTimeouts(
     value?: ts.Expression,
   ) {
     if (key === undefined || key === "bind") {
+      if (globalBuiltin(owner, "fetch")) {
+        replacedGlobals.add("fetch.bind");
+      }
       const member = memberOrigin(owner);
       if (member && (member.name === "abort" || member.name === "destroy")) {
         markChangedMember(member.owner, member.name + ".bind");
@@ -1576,12 +1615,21 @@ function fixedTimeouts(
     if ((key === undefined || key === "withResolvers") && globalPromise(reference(owner).value)) {
       replacedGlobals.add("Promise.withResolvers");
     }
+    if ((!key || key === "timeout" || key === "any") && globalBuiltin(owner, "AbortSignal")) {
+      for (const member of key ? [key] : ["timeout", "any"]) {
+        replacedGlobals.add("AbortSignal." + member);
+      }
+    }
+    const { value: target, binding } = reference(owner);
+    const origin = binding && imports.get(binding);
+    if (origin && !origin.method) {
+      replacedSignalImports.add(moduleId(origin.module) + "." + (key ?? "*"));
+    }
     if (!ts.isIdentifier(owner)) {
       return;
     }
     const object = resolveObjectInitializer(owner);
     if (key === undefined || key === "clearTimeout" || key === "setTimeout") {
-      const { value: target, binding } = reference(owner);
       const clock =
         unboundName(target, "globalThis") ||
         unboundName(target, "window") ||
@@ -1596,9 +1644,11 @@ function fixedTimeouts(
         }
       }
     }
-    if (key === undefined || key === "Promise" || key === "AbortController" || key === "Error") {
-      const target = reference(owner).value;
-      if (unboundName(target, "globalThis") || unboundName(target, "global")) {
+    if (
+      key === undefined ||
+      ["fetch", "AbortSignal", "Promise", "AbortController", "Error"].includes(key)
+    ) {
+      if (globalObject(target)) {
         replacedGlobals.add(key);
       }
     }
@@ -2075,6 +2125,11 @@ function fixedTimeouts(
     }
     return { value };
   }
+  function moduleId(module: string) {
+    return module.startsWith(".")
+      ? posix.join(posix.dirname(file), module)
+      : module.replace(/^node:/u, "");
+  }
   function importedMember(node: ts.Expression, initialized = false) {
     const receiver = ts.isPropertyAccessExpression(node) ? node.expression : node;
     const binding = ts.isIdentifier(receiver) && reference(receiver, true, initialized).binding;
@@ -2089,10 +2144,7 @@ function fixedTimeouts(
     const member = ts.isPropertyAccessExpression(node)
       ? node.name.text
       : (origin.method ?? "default");
-    const module = origin.module.startsWith(".")
-      ? posix.join(posix.dirname(file), origin.module)
-      : origin.module.replace(/^node:/u, "");
-    return module + "." + member;
+    return moduleId(origin.module) + "." + member;
   }
   function requestAlias(node: ts.Expression) {
     if (!ts.isIdentifier(node)) {
@@ -2232,6 +2284,19 @@ function fixedTimeouts(
       ts.isIdentifier(node) &&
       node.text === name &&
       !checker.getSymbolAtLocation(node)?.declarations?.length
+    );
+  }
+  function globalObject(node: ts.Expression) {
+    return ["globalThis", "global", "window"].some((name) => unboundName(node, name));
+  }
+  function globalBuiltin(expression: ts.Expression, name: string) {
+    const { value } = reference(expression);
+    return (
+      !replacedGlobal(name) &&
+      (unboundName(value, name) ||
+        (ts.isPropertyAccessExpression(value) &&
+          value.name.text === name &&
+          globalObject(reference(value.expression).value)))
     );
   }
   function globalPromise(node: ts.Expression) {
@@ -3118,6 +3183,96 @@ function fixedTimeouts(
     }
     return [];
   }
+  function signalMethod(callee: ts.Expression) {
+    const member = memberOrigin(callee);
+    return member &&
+      (member.name === "timeout" || member.name === "any") &&
+      globalBuiltin(member.owner, "AbortSignal") &&
+      !replacedGlobal("AbortSignal." + member.name)
+      ? member.name
+      : undefined;
+  }
+  const consumedSignals = new Set<ts.CallExpression>();
+  function consumeSignal(expression: ts.Expression, seen = new Set<ts.Expression>()) {
+    const value = reference(expression).value;
+    if (!ts.isCallExpression(value) || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    const method = signalMethod(value.expression);
+    if (method === "timeout") {
+      consumedSignals.add(value);
+    } else if (method === "any") {
+      const list = value.arguments[0] && unwrapExpression(value.arguments[0]);
+      if (list && ts.isArrayLiteralExpression(list)) {
+        for (const element of list.elements) {
+          consumeSignal(element, seen);
+        }
+      }
+    }
+  }
+  function nativeFetch(expression: ts.Expression) {
+    const { value } = reference(expression, true, true);
+    if (globalBuiltin(value, "fetch")) {
+      return true;
+    }
+    return (
+      ts.isCallExpression(value) &&
+      !(value.flags & ts.NodeFlags.OptionalChain) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      value.expression.name.text === "bind" &&
+      !replacedGlobal("fetch.bind") &&
+      globalBuiltin(value.expression.expression, "fetch") &&
+      value.arguments.length === 1 &&
+      globalObject(reference(value.arguments[0]!).value)
+    );
+  }
+  function signalOptionSlot(node: ts.CallExpression | ts.NewExpression, knownApi: string) {
+    const args = node.arguments;
+    if (!args || args.some(ts.isSpreadElement)) {
+      return undefined;
+    }
+    const api = knownApi || optionMember(reference(node.expression).value)?.api || "";
+    if (
+      api &&
+      (replacedSignalImports.has(api) ||
+        replacedSignalImports.has(api.slice(0, api.lastIndexOf(".") + 1) + "*"))
+    ) {
+      return undefined;
+    }
+    if (isNodeRequest(node, api)) {
+      return "request";
+    }
+    if (!ts.isCallExpression(node)) {
+      return undefined;
+    }
+    if (
+      nativeFetch(node.expression) ||
+      api === "undici.fetch" ||
+      (api.endsWith(".fetchWithTimeout") &&
+        directDeadlineArguments.has(api) &&
+        (!args[3] || nativeFetch(args[3])))
+    ) {
+      return 1;
+    }
+    if (
+      api === "src/gateway/call.js.callGateway" ||
+      api === "child_process.exec" ||
+      (api.startsWith("axios.") && api !== "axios.create")
+    ) {
+      const slots = transportOptionSlots.find(([matches]) => matches.test(api))?.[1];
+      if (slots?.length === 1) {
+        return slots[0];
+      }
+    }
+    if (/^axios\.(?:default|request)$/u.test(api)) {
+      return args[0] && ts.isStringLiteral(boundValue(args[0])) ? 1 : 0;
+    }
+    if (/^child_process\.(?:spawn|execFile)$/u.test(api)) {
+      return args[1] && ts.isArrayLiteralExpression(boundValue(args[1])) ? 2 : 1;
+    }
+    return undefined;
+  }
   function collectWrites(node: ts.Node): void {
     if (ts.isVariableDeclarationList(node) && (ts.NodeFlags.AwaitUsing & ~node.flags) === 0) {
       asyncDisposals.add(blockOf(node));
@@ -3178,6 +3333,7 @@ function fixedTimeouts(
       const api = optionMember(node.expression)?.api ?? "";
       let slots = optionSlots(node, api);
       const request = isNodeRequest(node, api);
+      const signalSlot = signalOptionSlot(node, api);
       const keys =
         api === "src/gateway/call.js.callGateway"
           ? ["timeoutMs"]
@@ -3186,6 +3342,7 @@ function fixedTimeouts(
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         const fields = slots === "overload" || slots.includes(position) ? keys : [];
+        const usesSignal = signalSlot === "request" ? fields.length > 0 : position === signalSlot;
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
         const object = collectOptions(
@@ -3193,7 +3350,7 @@ function fixedTimeouts(
           claimed,
           new Set(),
           {
-            possible: request && fields.length ? [...fields, "signal"] : fields,
+            possible: usesSignal ? [...fields, "signal"] : fields,
             blocking: (key) => fields.includes(key),
             candidates,
           },
@@ -3206,12 +3363,15 @@ function fixedTimeouts(
           }
           slots = [];
         }
-        const signal = request && fields.length ? claimed.get("signal") : undefined;
+        const signal = usesSignal ? claimed.get("signal") : undefined;
         if (signal?.value && !signal.optional) {
-          const part = memberOrigin(signal.value);
-          const controller = part?.name === "signal" && abortController(part.owner);
-          if (controller && !changedMember(controller, "signal")) {
-            requestControllers.set(node, controller);
+          consumeSignal(signal.value);
+          if (request) {
+            const part = memberOrigin(signal.value);
+            const controller = part?.name === "signal" && abortController(part.owner);
+            if (controller && !changedMember(controller, "signal")) {
+              requestControllers.set(node, controller);
+            }
           }
         }
         for (const [candidate, key] of candidates) {
@@ -3305,14 +3465,8 @@ function fixedTimeouts(
           ) === "timers/promises.setTimeout")
       ) {
         checkArgument(0, true, "timers/promises.setTimeout");
-      } else if (
-        callee === "AbortSignal.timeout" &&
-        ts.isPropertyAccessExpression(node.expression)
-      ) {
-        checkArgument(
-          0,
-          Boolean(checker.getSymbolAtLocation(node.expression.expression)?.declarations?.length),
-        );
+      } else if (callee === "AbortSignal.timeout" || signalMethod(node.expression) === "timeout") {
+        checkArgument(0, !consumedSignals.has(node), "AbortSignal.timeout");
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "waitForTimeout" &&

@@ -71,16 +71,18 @@ it.each([
     "test becomes production",
     "src/tasks/job.test.ts",
     "src/tasks/job.ts",
-    "AbortSignal.timeout(5000)",
-    "AbortSignal.timeout(5000)",
+    "AbortSignal.timeout(5000)\nfetch(url, {signal: AbortSignal.timeout(6000)});",
+    "AbortSignal.timeout(5000)\nfetch(url, {signal: AbortSignal.timeout(6000)});",
+    ["2 fixed AbortSignal.timeout: 6000"],
     ["1 fixed AbortSignal.timeout: 5000"],
   ],
   [
     "JSX becomes an expression",
     "src/tasks/job.tsx",
     "src/tasks/job.ts",
-    "const value = <Result>request; AbortSignal.timeout(5000);",
-    "const value = <Result>request; AbortSignal.timeout(5000);",
+    "const value = <Result>request; AbortSignal.timeout(5000);\nfetch(url, {signal: AbortSignal.timeout(6000)});",
+    "const value = <Result>request; AbortSignal.timeout(5000);\nfetch(url, {signal: AbortSignal.timeout(6000)});",
+    ["2 fixed AbortSignal.timeout: 6000"],
     ["1 fixed AbortSignal.timeout: 5000"],
   ],
   [
@@ -109,7 +111,7 @@ it.each([
   ],
 ] as const)(
   "compares a detected rename at its original and current paths: %s",
-  async (_scenario, previous, file, before, after, expected) => {
+  async (_scenario, previous, file, before, after, expected, advice: readonly string[] = []) => {
     const { root, write, git } = timeoutFixture();
     write(previous, before);
     git("add", ".");
@@ -126,7 +128,7 @@ it.each([
     expect(
       await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => warnings.push(message)),
     ).toEqual(expected.map((hit) => file + ":" + hit));
-    expect(warnings).toEqual([]);
+    expect(warnings).toEqual(advice.map((hit) => file + ":" + hit));
   },
 );
 
@@ -231,7 +233,11 @@ it("checks registered deadline consumers even without a timeout keyword", async 
   git("add", ".");
   git("commit", "-m", "base");
 
-  write("src/drain.js", existing + "\nexport const signal = AbortSignal.timeout(250);");
+  write(
+    "src/drain.js",
+    existing +
+      "\nexport const signal = AbortSignal.timeout(250);\nfetch(url, {signal: AbortSignal.timeout(300)});",
+  );
   write(
     "src/watch.ts",
     [
@@ -264,13 +270,159 @@ it("checks registered deadline consumers even without a timeout keyword", async 
   expect
     .soft(findings)
     .toEqual([
-      "src/drain.js:3 fixed AbortSignal.timeout: 250",
+      "src/drain.js:4 fixed AbortSignal.timeout: 300",
       "apps/android/Fetch.kt:2 fixed timeMillis = 850",
       "src/watch.ts:2 fixed settlesWithin: 5000",
     ]);
   expect(advisories).toEqual([
+    "src/drain.js:3 fixed AbortSignal.timeout: 250",
     "apps/android/Metrics.kt:1 fixed timeMillis = 750",
     "src/metrics.js:2 fixed settlesWithin: 6000",
+  ]);
+});
+
+it("blocks fixed signals only in the final signal slot of a known operation", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const limit = "AbortSignal.timeout(5000)";
+  const cases = [
+    ["unused", "record(signal);", false],
+    ["unknown", "client.fetch(url, {signal});", false],
+    ["fetch", "fetch(url, {signal});", true],
+    ["fetch-alias", "const send=globalThis.fetch, opts={signal}; send(url, opts);", true],
+    ["bound-fetch", "const send=globalThis.fetch.bind(globalThis); send(url,{signal});", true],
+    ["bound-window", "const send=window.fetch.bind(window); send(url,{signal});", true],
+    ["opaque-bound", "const send=client.fetch.bind(client); send(url,{signal});", false],
+    [
+      "overridden-bind",
+      "fetch.bind=choose; const send=fetch.bind(globalThis); send(url,{signal});",
+      false,
+    ],
+    ["prebound-input", "const send=fetch.bind(globalThis, url); send(data,{signal});", false],
+    ["fetch-payload", "fetch({signal}, {body: signal}, {signal});", false],
+    ["spread-args", "fetch(...args, {signal});", false],
+    ["shadow", "function run(fetch) { fetch(url, {signal}); }", false],
+    ["replaced", "globalThis.fetch=record; fetch(url,{signal});", false],
+    [
+      "shadow-producer",
+      "function run(AbortSignal){ fetch(url,{signal: AbortSignal.timeout(5000)}); }",
+      false,
+    ],
+    ["factory-write", "AbortSignal.timeout=sample; fetch(url,{signal});", false],
+    ["controller-swap", "globalThis.AbortSignal=shim; fetch(url,{signal});", false],
+    ["serialized", "fetch(url, structuredClone({signal}));", false],
+    ["any", "const joined=AbortSignal.any([caller, signal]); fetch(url,{signal:joined});", true],
+    ["other-any", "fetch(url,{signal:other.any([signal])});", false],
+    ["any-write", "AbortSignal.any=choose; fetch(url,{signal:AbortSignal.any([signal])});", false],
+    ["spread-last", "fetch(url, {signal, ...options});", false],
+    ["spread-first", "fetch(url, {...options, signal});", true],
+    ["overwritten", "const opts={signal}; opts.signal=caller; fetch(url,opts);", false],
+    ["assigned", "const opts={signal:caller}; opts.signal=signal; fetch(url,opts);", true],
+    ["reset", "let active=signal; active=caller; fetch(url,{signal:active});", false],
+    ["unrelated", "fetch(url, {headers:{signal}, other:signal});", false],
+    ["http", 'import {get as send} from "node:https"; send(url, {signal});', true],
+    ["http-handler", 'import http from "node:http"; http.request(url, {}, {signal});', false],
+    [
+      "undici-alias",
+      'import * as client from "undici"; const send=client.fetch; send(url,{signal});',
+      true,
+    ],
+    [
+      "undici-replaced",
+      'import * as client from "undici"; client.fetch=log; client.fetch(url,{signal});',
+      false,
+    ],
+    [
+      "undici-defined",
+      'import * as client from "undici"; Object.defineProperty(client,"fetch",{value:log}); client.fetch(url,{signal});',
+      false,
+    ],
+    ["axios", 'import axios from "axios"; axios.post(url, data, {signal});', true],
+    ["axios-payload", 'import axios from "axios"; axios.post(url, {signal});', false],
+    ["axios-defaults", 'import axios from "axios"; axios.create({signal});', false],
+    ["child", 'import {spawn} from "node:child_process"; spawn(cmd, [], {signal});', true],
+    [
+      "sync-child",
+      'import {spawnSync} from "node:child_process"; spawnSync(cmd, [], {signal});',
+      false,
+    ],
+    [
+      "sdk",
+      'import {fetchWithTimeout as send} from "openclaw/plugin-sdk/text-utility-runtime"; send(url, {signal}, configured);',
+      true,
+    ],
+    [
+      "sdk-lookalike",
+      'import {fetchWithTimeout as send} from "./metrics.js"; send(url, {signal}, configured);',
+      false,
+    ],
+  ] as const;
+  for (const [name, body] of cases) {
+    write(`src/${name}.ts`, body.includes(limit) ? body : `const signal=${limit}; ${body}`);
+  }
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocks: boolean) =>
+    cases
+      .filter((row) => row[2] === blocks)
+      .map(([name]) => `src/${name}.ts:1 fixed AbortSignal.timeout: 5000`)
+      .toSorted();
+  expect.soft(findings.toSorted()).toEqual(expected(true));
+  expect(warnings.toSorted()).toEqual(expected(false));
+});
+
+it("compares staged and working signal debt by severity, amount and occurrence", async () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "src/probe.ts";
+  const existing =
+    "const first=AbortSignal.timeout(5000), next=AbortSignal.timeout(5000);\nfetch(url,{signal:first});";
+  write(file, existing);
+  git("add", ".");
+  git("commit", "-m", "base");
+  write(file, existing + "\nfetch(url,{signal:next});");
+  git("add", file);
+  write(file, existing.replace("signal:first", "signal:next") + "\nfetch(other,{signal:next});");
+  const warnings: string[] = [];
+  const warn = (message: string) => warnings.push(message);
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--staged"], warn))
+    .toEqual([`${file}:1 fixed AbortSignal.timeout: 5000`]);
+  expect.soft(await findNewFixedTimeouts(root, ["--base", "HEAD"], warn)).toEqual([]);
+  expect(warnings).toEqual([]);
+});
+
+it("reads the actual positive duration operand of shell timeout", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["timeout 30 curl url", ["30"]],
+    ["timeout '30s' curl url", ["30s"]],
+    ['env -- /usr/bin/timeout -s TERM --kill-after 9s -- "1.5m" curl url', ["1.5m"]],
+    ["timeout -k2s --signal=TERM .5h curl url", [".5h"]],
+    ["2>log timeout 2>err -s 2 3>trace -- 0.5s 4>out curl url", ["0.5s"]],
+    ["timeout 1d timeout -k 3 2s worker", ["1d", "2s"]],
+    ["sh -c 'timeout --kill-after=4s 0.5s worker'", ["0.5s"]],
+    ["timeout 0.0s worker; timeout -k 8 0 worker", []],
+    ['timeout -s 9 -k 5s "$budget" curl url', []],
+    ['timeout >30s "$budget" worker', []],
+    ["printf '%s' 'timeout 30s curl url'; command -v timeout 3d", []],
+    ["timeout --version 20 worker; timeout --help 15 worker", []],
+    ["timeout 30s; timeout 12ms worker", []],
+  ] as const;
+  write("scripts/probe.sh", cases.map(([line]) => line).join("\n"));
+  write(
+    "Dockerfile",
+    'RUN timeout -s TERM 30s curl url\nRUN ["timeout","-k","30s","1m","worker"]\nRUN echo "timeout 20s worker"',
+  );
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+  expect(findings).toEqual([
+    "Dockerfile:1 fixed timeout 30s",
+    "Dockerfile:2 fixed timeout 1m",
+    ...cases.flatMap(([, values], i) =>
+      values.map((value) => `scripts/probe.sh:${i + 1} fixed timeout ${value}`),
+    ),
   ]);
 });
 
@@ -3175,7 +3327,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   write("src/client.ts", old + "request({ timeoutMs: 20 });");
   write(
     "extensions/example/index.ts",
-    "const LIMIT = 5 * 1_000;\nAbortSignal.timeout(\n LIMIT\n);",
+    "const LIMIT = 5 * 1_000;\nAbortSignal.timeout(\n LIMIT\n);\nfetch(url, {signal: AbortSignal.timeout(LIMIT)});",
   );
   write(
     "packages/example/src/request.ts",
@@ -3202,11 +3354,17 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     'setTimeout(() => refresh("abort"), 9000); // AbortSignal.timeout(30)',
   );
   write("ui/src/request.ts", "request({ timeoutMs: configured, timeout: 0 });");
-  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([
-    "extensions/example/index.ts:3 fixed AbortSignal.timeout: 5 * 1000",
+  const stagedAdvice: string[] = [];
+  expect(
+    await findNewFixedTimeouts(root, ["--staged"], (message) => stagedAdvice.push(message)),
+  ).toEqual([
+    "extensions/example/index.ts:5 fixed AbortSignal.timeout: 5 * 1000",
     "packages/example/src/request.ts:1 fixed setTimeout: 9000",
     "src/client.ts:2 fixed timeoutMs: 20",
     "ui/src/request.ts:1 fixed timeoutMs: 3000",
+  ]);
+  expect(stagedAdvice).toEqual([
+    "extensions/example/index.ts:3 fixed AbortSignal.timeout: 5 * 1000",
   ]);
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(

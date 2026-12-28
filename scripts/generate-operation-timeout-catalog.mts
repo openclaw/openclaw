@@ -4,7 +4,7 @@ import { posix } from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type Scope } from "@babel/traverse";
 import * as t from "@babel/types";
-import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
+import { isLiveTestHarness, isTestOnlyPath } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const OUTPUT = "docs/reference/operation-timeouts.json";
@@ -44,14 +44,6 @@ const KEYED_CALL =
   /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
 const runtime = "runtime-dependent";
 const delegated = "set by caller or enclosing policy";
-
-function isLiveTestHarness(file: string) {
-  return (
-    file === "src/gateway/live-agent-probes.ts" ||
-    /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
-    /^scripts\/(?:lib\/)?(?:[^/]+-)?live-docker[.-]/u.test(file)
-  );
-}
 
 function eligible(file: string) {
   if (file === CHANNEL_SCHEMAS) {
