@@ -298,14 +298,16 @@ describe("runCliAgent spawn path", () => {
     const pending = executePreparedCliRun(context, undefined, {
       promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
     });
-    let settled = false;
+    const state = { settled: false };
     void pending.finally(() => {
-      settled = true;
+      state.settled = true;
     });
     const deadline = Date.now() + 30_000;
-    while (!settled && Date.now() < deadline) {
+    while (!state.settled && Date.now() < deadline) {
       await vi.advanceTimersByTimeAsync(500);
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
     }
     await expect(pending).resolves.toMatchObject({ text: "ok" });
     expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
