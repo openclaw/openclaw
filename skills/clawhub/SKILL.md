@@ -31,13 +31,14 @@ Use the target Gateway host and profile for previews, updates and handoffs.
 Preserve settings and get approval for new capabilities.
 
 For requested updates, keep [skills](#manage-installed-skills) in their original
-scope. Preview plugins with `openclaw plugins update <id> --dry-run`. If it would
-apply an update, have the operator stop that Gateway, rerun without `--dry-run`,
-then restart it. Ask before changing a pin. For skipped sources, check the
-package's updater and use the [exact handoff](#exact-handoff) if it reinstalls.
+scope. Check the plugin's saved spec with `openclaw plugins inspect <id> --json`
+and preview with `openclaw plugins update <id> --dry-run`. Ask before changing
+or removing a pin. For an applicable update, have the operator stop that Gateway,
+rerun without `--dry-run`, then restart it. For skipped sources, check the updater.
 
-Use the same handoff for specific releases, external install-only references,
-and shared skill installs. Otherwise, offer a card with `message` for the user
+Use the [exact handoff](#exact-handoff) for every reinstall (direct or through
+an updater), specific releases, external install-only references and shared
+skill installs. For other installs, offer a card with `message` for the user
 to review and install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
@@ -79,9 +80,9 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 ### Exact handoff
 
-Have the operator privately confirm the CLI and Gateway registries match for
-ClawHub. Give them the command to review and run with the verified source,
-publisher, package, version and scope.
+For ClawHub, first have the operator privately confirm the CLI and Gateway
+both use the registry verified for this package. Give them the command to
+review and run with the verified source, publisher, package, version and scope.
 
 Warn that `--force` can discard local edits. For approved replacements, include
 `--force` and, for plugins, `--no-enable` to preserve enablement.
@@ -90,10 +91,8 @@ Warn that `--force` can discard local edits. For approved replacements, include
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
 - For shared skills, use `--global` for both commands. Pin the verified release
   on reinstall: `openclaw skills install @owner/my-skill --version 1.2.3 --global --force`.
-- For an install-only source, keep the entire reference, e.g.
-  `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
-  substitute a native skill. Use the requesting agent ID for both commands,
-  or `--global` instead of `--agent` only for an explicitly shared install.
+- Keep the full external reference and target scope, e.g.
+  `openclaw skills install skills-sh:owner/repo/slug --agent research`.
 - For a pinned plugin, use the requested package and release:
   `openclaw plugins install clawhub:@scope/name@1.2.3`.
 
@@ -146,12 +145,12 @@ for review and give the user the [Template review and Add instructions](https://
 
 ## Manage installed skills
 
-Use `--agent` with the target agent's ID for workspace updates. For shared
-skills, use `--global` instead for both verification and updates.
+Use the same `--agent` for workspace checks and updates. For shared skills,
+use `--global` instead for verification and updates.
 
 ```bash
-openclaw skills list
-openclaw skills check
+openclaw skills list --agent research
+openclaw skills check --agent research
 openclaw skills update @owner/my-skill --agent research
 openclaw skills update --all --agent research
 ```
