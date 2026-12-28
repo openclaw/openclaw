@@ -1,7 +1,6 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { beginClipboardCopy } from "../../lib/clipboard.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import { CodeModeRoleNotice, type QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
@@ -251,7 +250,7 @@ export function InviteForm(props: {
                 </div>
                 <Show when={latest(copied) === false}>
                   <p class="ocid-access__hint" role="status">
-                    {t("common.copyFailed")}
+                    {roleText("copyFailed")}
                   </p>
                 </Show>
                 <p class="ocid-access__hint">

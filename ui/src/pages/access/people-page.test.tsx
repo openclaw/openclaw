@@ -95,7 +95,9 @@ describe("Access page", () => {
     try {
       const copy = container.querySelector<HTMLButtonElement>(".ocid-access__link-copy button")!;
       copy.click();
-      await vi.waitFor(() => expect(container.textContent).toContain("Couldn’t copy"));
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain("Couldn’t copy. Select the text and copy it."),
+      );
       expect(copy.textContent).not.toContain("Copied");
       copy.click();
       await vi.waitFor(() => expect(copy.textContent).toBe("Copied"));
