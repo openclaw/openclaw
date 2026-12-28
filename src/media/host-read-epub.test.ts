@@ -5,7 +5,12 @@ import {
   isAllowedHostReadEpub,
 } from "./host-read-epub.js";
 
-type ZipEntry = { name: string; data?: Buffer | string; uncompressedSize?: number };
+type ZipEntry = {
+  name: string;
+  data?: Buffer | string;
+  uncompressedSize?: number;
+  unixMode?: number;
+};
 
 function buildZip(
   entries: ZipEntry[],
@@ -45,6 +50,9 @@ function buildZip(
     centralHeader.writeUInt32LE(compressedSize, 20);
     centralHeader.writeUInt32LE(uncompressedSize, 24);
     centralHeader.writeUInt16LE(name.length, 28);
+    if (entry.unixMode !== undefined) {
+      centralHeader.writeUInt32LE((entry.unixMode * 0x10000) >>> 0, 38);
+    }
     centralHeader.writeUInt32LE(entryLocalOffset, 42);
     centralParts.push(centralHeader, name);
     centralDirectorySize += centralHeader.length + name.length;
@@ -96,6 +104,11 @@ describe("isAllowedHostReadEpub", () => {
 
   it("rejects conflicting local and central compressed sizes", async () => {
     const epub = buildZip([CONTAINER_ENTRY], { localCompressedSizeOverride: 1 });
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
+  it("rejects a symbolic-link container entry", async () => {
+    const epub = buildZip([{ ...CONTAINER_ENTRY, unixMode: 0o120777 }]);
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
   });
 

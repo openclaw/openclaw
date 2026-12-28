@@ -151,7 +151,7 @@ export async function assertHostReadMediaAllowed(params: {
   buffer?: Buffer;
   trustedGeneratedHtmlPath?: HostReadHtmlTrust;
   explicitHtmlPublication?: boolean;
-}): void {
+}): Promise<void> {
   const declaredMime = normalizeMimeType(mimeTypeFromFilePath(params.filePath));
   const normalizedMime = normalizeMimeType(params.contentType);
   if (declaredMime && HOST_READ_DECLARED_TEXT_MIMES.has(declaredMime)) {
