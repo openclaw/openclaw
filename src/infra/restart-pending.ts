@@ -23,18 +23,22 @@ export function isGatewayUpdatePreparing(): boolean {
 
 export const pendingGatewayRestart: {
   timer: ReturnType<typeof setTimeout> | null;
-  readonly deferralPolls: Set<ReturnType<typeof setInterval>>;
+  readonly deferralPolls: Map<NodeJS.Timeout, () => boolean>;
   signalAdmission: GatewayRestartSignalAdmissionLease | null;
 } = {
   timer: null,
-  deferralPolls: new Set(),
+  deferralPolls: new Map(),
   signalAdmission: null,
 };
 
-export function hasPendingGatewayRestart(): boolean {
-  return (
-    pendingGatewayRestart.timer !== null ||
-    pendingGatewayRestart.deferralPolls.size > 0 ||
-    pendingGatewayRestart.signalAdmission !== null
-  );
+export function hasPendingGatewayRestart(options?: { includeWorkDeferrals?: boolean }): boolean {
+  if (pendingGatewayRestart.timer !== null || pendingGatewayRestart.signalAdmission !== null) {
+    return true;
+  }
+  for (const isWaitingForWork of pendingGatewayRestart.deferralPolls.values()) {
+    if (options?.includeWorkDeferrals !== false || !isWaitingForWork()) {
+      return true;
+    }
+  }
+  return false;
 }
