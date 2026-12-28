@@ -174,6 +174,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       // A write hook must run once per message, after the lookup for one that is already saved.
       const grouped =
         params.checkpoint &&
+        !state.retryingSingleton &&
         bytes <= MAX_GROUPED_CHAT_BYTES &&
         (params.skipBeforeMessageWriteHooks ||
           !getGlobalHookRunner()?.hasHooks("before_message_write"));

@@ -81,6 +81,7 @@ const transcriptRace = vi.hoisted(() => ({
   publish: vi.fn(),
   beforeBatch: vi.fn<(keys: readonly string[]) => Promise<void>>().mockResolvedValue(undefined),
   beforeAppend: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  beforeGroup: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
@@ -100,6 +101,7 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
     appendCodexSessionTranscriptMirrorBatch: async (
       params: Parameters<typeof actual.appendCodexSessionTranscriptMirrorBatch>[0],
     ) => {
+      await transcriptRace.beforeGroup();
       await transcriptRace.beforeBatch(
         params.messages.map((message) => (isRecord(message) ? String(message.idempotencyKey) : "")),
       );
@@ -146,6 +148,7 @@ afterEach(() => {
   transcriptRace.publish.mockReset();
   transcriptRace.beforeBatch.mockReset().mockResolvedValue(undefined);
   transcriptRace.beforeAppend.mockReset().mockResolvedValue(undefined);
+  transcriptRace.beforeGroup.mockReset().mockResolvedValue(undefined);
 });
 
 it("publishes each committed assistant before a later mirror append can stall", async () => {
@@ -341,6 +344,17 @@ it("keeps a split through worker recovery and advances past the rejected item on
     warn.mockRestore();
   }
 }, 30_000);
+
+it("saves a checkpoint alone after its shared save ran out of memory", async () => {
+  const target = await createTarget("checkpoint-shared-memory");
+  const params = { ...(await createParams()), ...target, sessionTarget: target };
+  const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
+  transcriptRace.beforeGroup.mockRejectedValue(workerOutOfMemory());
+  checkpoint.enqueue({ read: () => assistant("small", 1, "turn-1:small") });
+  await checkpoint.flush(true);
+  expect(transcriptRace.beforeGroup).toHaveBeenCalledOnce();
+  expect(await readMirrorMessages(target)).toHaveLength(1);
+});
 
 it("uses the recovered batch limit for every remaining checkpoint item", async () => {
   const target = await createTarget("checkpoint-split-siblings");
