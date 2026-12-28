@@ -543,6 +543,10 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
       for (const warning of result.warnings ?? []) {
         warn(warning);
       }
+      if (result.plugin.update) {
+        runtime.log(terminalText`${result.plugin.update.message}`);
+        return { ok: true };
+      }
       runtime.log(
         installRequest.source === "local" && installRequest.link
           ? `Linked plugin path: ${displayPath(installRequest.path)}`

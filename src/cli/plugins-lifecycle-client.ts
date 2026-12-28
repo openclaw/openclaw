@@ -62,6 +62,7 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
           callGateway<T>({
             method,
             params: dispatchParams,
+            caps: ["plugin-update-status"],
             // Older Gateways reject unknown plugins.list params; ask only when advertised.
             onHelloOk: (hello) => {
               if (

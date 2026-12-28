@@ -393,7 +393,11 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         },
       );
 
-      const createDrainBudgetHarness = async (mode: "hybrid" | "off", turnHandover = false) => {
+      const createDrainBudgetHarness = async (
+        mode: "hybrid" | "off",
+        turnHandover = false,
+        waitUntilIdle = false,
+      ) => {
         let config: OpenClawConfig = {
           ...codexConfig("read-only"),
           gateway: { reload: { mode } },
@@ -445,11 +449,13 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               );
             }
             if (handsOver ? instance.pinnedWorkCount : instance.retainedWorkCount) {
+              const cause = new PluginAdmittedWorkDeferredError("busy", [instance]);
+              cause.waitUntilIdle = waitUntilIdle;
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
                 { ...codexRuntime("held"), phase: "drain", committed: false },
                 {
-                  cause: new PluginAdmittedWorkDeferredError("busy", [instance]),
+                  cause,
                   retryAfterDrain: true,
                 },
               );
@@ -518,10 +524,14 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         },
       );
 
-      it.each([true, false])(
-        "retries an installed update under overlapping turns only when the plugin hands them over: %s",
-        async (turnHandover) => {
-          const test = await createDrainBudgetHarness("hybrid", turnHandover);
+      it.each([
+        [true, false],
+        [false, false],
+        [true, true],
+      ])(
+        "retries under overlapping turns with handover %s and idle-only replacement %s",
+        async (turnHandover, waitUntilIdle) => {
+          const test = await createDrainBudgetHarness("hybrid", turnHandover, waitUntilIdle);
           const { harness } = test;
           let releaseCurrent = test.releaseTurn;
           try {
@@ -535,7 +545,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             releaseCurrent();
             releaseCurrent = releaseNext;
             await flushReload(harness.reloader, 1_000);
-            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + (turnHandover ? 1 : 0));
+            expect(harness.onHotReload).toHaveBeenCalledTimes(
+              attempts + (turnHandover && !waitUntilIdle ? 1 : 0),
+            );
             releaseCurrent();
             await flushReload(harness.reloader, 1_000);
             expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);

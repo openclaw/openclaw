@@ -138,7 +138,10 @@ export function makeContextParams(
           pluginIds: [],
         })),
         getConfigReloaderHotReloadStatus: vi.fn(() => undefined),
-        pluginRuntimeGeneration: { getReloadStatus: () => undefined },
+        pluginRuntimeGeneration: {
+          getReloadStatus: () => undefined,
+          getPluginUpdate: () => undefined,
+        },
       },
       unavailableGatewayMethods: new Set(),
       ...overrides,

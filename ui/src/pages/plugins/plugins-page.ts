@@ -332,6 +332,20 @@ export function createPluginsPage(options: {
         state.catalogDetail?.preview?.catalog.imageUrl,
       ),
   );
+  createEffect(
+    () => read().result?.plugins.some((plugin) => plugin.update?.status === "waiting"),
+    (waiting) => {
+      if (!waiting) {
+        return undefined;
+      }
+      const timer = window.setInterval(() => {
+        if (active && gateway.connected && !loading() && !document.hidden) {
+          void refreshCatalog();
+        }
+      }, 5000);
+      return () => window.clearInterval(timer);
+    },
+  );
   onSettled(() => {
     const stopKeydown = listen(document, "keydown", handleDocumentKeydown, true);
     return () => {

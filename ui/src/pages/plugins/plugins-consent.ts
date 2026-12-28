@@ -409,7 +409,9 @@ export function createPluginsConsent(host: {
           host.setMessage(installIdentity, null);
         }
         host.setMessage(installedPluginKey, pluginMutationWarnings(result, refreshError));
-        await host.onMutationSuccess?.(result, installIdentity);
+        if (!result.plugin.update) {
+          await host.onMutationSuccess?.(result, installIdentity);
+        }
         await host.refreshCatalogAfterMutation(client);
       },
       {

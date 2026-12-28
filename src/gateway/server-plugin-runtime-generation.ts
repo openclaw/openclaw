@@ -8,6 +8,10 @@ export function createGatewayPluginRuntimeGeneration(params: {
   getServices: () => PluginServicesHandle | null;
   setServices: (services: PluginServicesHandle | null) => void;
 }) {
+  const updates = new Map<
+    string,
+    { status: "waiting" | "failed"; installedVersion: string; runningVersion: string }
+  >();
   let reloadStatus: GatewayPluginReloadStatus | undefined;
   const blocked = new Set<{
     pluginId: string;
@@ -37,6 +41,21 @@ export function createGatewayPluginRuntimeGeneration(params: {
           );
         }
       }
+    },
+    updates,
+    getPluginUpdate: (id: string) => {
+      const update = updates.get(id);
+      if (!update) {
+        return undefined;
+      }
+      const reason =
+        update.status === "waiting"
+          ? "Waiting for active work or cleanup to finish"
+          : "Update failed to start. Check the plugin before retrying";
+      return {
+        ...update,
+        message: `${id}: ${reason}. Installed: ${update.installedVersion}. Running: ${update.runningVersion}.`,
+      };
     },
     getReloadStatus: () => reloadStatus,
     currentServices: params.getServices,

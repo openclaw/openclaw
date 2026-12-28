@@ -23,6 +23,7 @@ import {
 } from "../../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../../plugins/install-source-plan.js";
 import { createInstalledPluginOwnershipResolver } from "../../plugins/installed-plugin-package-ownership.js";
+import { projectPluginRuntimeFailure } from "../../plugins/lifecycle.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
 import { installManagedPlugin } from "../../plugins/management-mutations.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
@@ -307,6 +308,13 @@ export const handlePluginsCommand: CommandHandler = defineAuthorizedTextCommand(
           });
         } catch (error) {
           const forceFlag = pluginsCommand.force ? " --force" : "";
+          const pending = projectPluginRuntimeFailure(error);
+          if (pending.persistence && pending.retryActivation) {
+            const update = context?.getPluginUpdate?.(pending.persistence.pluginId);
+            if (update?.status === "waiting") {
+              return commandReply(stripAnsi(update.message));
+            }
+          }
           const consentError = formatPluginCommandCapabilityConsentError(
             error,
             `/plugins install ${pluginsCommand.spec}${forceFlag}`,
@@ -376,7 +384,11 @@ export const handlePluginsCommand: CommandHandler = defineAuthorizedTextCommand(
             });
           },
         );
-        return commandReply(text);
+        const resolve =
+          readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx) ??
+          getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+        const update = pluginsCommand.name && resolve?.()?.getPluginUpdate?.(pluginsCommand.name);
+        return commandReply(update ? `${text}\n${stripAnsi(update.message)}` : text);
       }
 
       const report = buildPluginRegistrySnapshotReport(reportParams);

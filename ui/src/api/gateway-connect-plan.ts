@@ -300,6 +300,7 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           ...(refreshRole ? [CONTROL_UI_ROLE_REFRESH_CAP] : []),
           "agent-kind",
+          "plugin-update-status",
           "approvals",
           "approval-review-evidence",
           "template-greeting-pending",

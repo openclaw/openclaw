@@ -140,6 +140,13 @@ function InstalledRows(
                       {plugin().description || t("pluginsPage.optionalCapability")}
                     </span>
                   </a>
+                  <Show when={plugin().update}>
+                    {(update) => (
+                      <span role="status" class="settings-row__desc oc-settings-row-description">
+                        {update().message}
+                      </span>
+                    )}
+                  </Show>
                   {renderPluginCompatibilityNotices(plugin().compatibilityNotices)}
                 </div>
                 <div class="settings-row__control oc-settings-row-control">

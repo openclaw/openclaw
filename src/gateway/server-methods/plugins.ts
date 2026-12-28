@@ -124,7 +124,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.list": defineValidatedGatewayHandler(
     "plugins.list",
     validatePluginsListParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
@@ -147,6 +147,9 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           ...catalog,
           generation: getPluginRegistryVersion(registry),
           plugins: catalog.plugins.map((plugin) => {
+            const update =
+              client?.connect?.caps?.includes("plugin-update-status") &&
+              context.getPluginUpdate?.(plugin.id);
             const record = records.get(plugin.id);
             const runtimeVersion =
               params.runtimeVersion === true && record?.status === "loaded"
@@ -156,6 +159,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             const failure = failures.get(plugin.id);
             const error = failure ? `${failure.serviceId}: ${failure.error}` : record?.error;
             return Object.assign({}, plugin, {
+              ...(update ? { update } : {}),
               compatibilityNotices: buildPluginSdkDeprecationNotices(plugin.id),
               catalogId: pluginCatalogId(plugin),
               runtime: {

@@ -114,6 +114,7 @@ export function reportConfigReloadFailure(params: {
     }
   }
   const handsOver = (instance: PluginInstanceHandle) =>
+    !deferred.waitUntilIdle &&
     pluginHandsOverTurns(instance.owner?.record) &&
     (heldRetries.get(instance) ?? 0) < MAX_HELD_RETRIES;
   const observation = new AbortController();

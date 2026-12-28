@@ -16,9 +16,13 @@ openclaw plugins install <package>                           # from ClawHub
 openclaw plugins install discord                             # official plugin id
 ```
 
-If the Gateway is running, the plugin starts working when the command completes. Otherwise it loads at
-the next start. If the plugin installs but does not activate, fix the reported problem and run
-`openclaw plugins reload <id>`.
+When you install a new version on a running Gateway, a busy plugin keeps serving until its work
+finishes. **Waiting** means the update is saved. Check the installed and running versions on the
+Plugins page or with `openclaw plugins inspect <id> --runtime`. The newest saved update applies
+automatically. Disabling the plugin cancels activation. A Gateway restart loads the saved version.
+
+If activation fails, the Gateway tries to restart the previous version. It can be briefly unavailable
+and repeat startup actions. Check its status before retrying with `openclaw plugins reload <id>`.
 
 <Warning>
 A plugin runs code on your Gateway host. Install only what you trust, and prefer a fixed version.

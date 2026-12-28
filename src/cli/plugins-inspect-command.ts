@@ -97,7 +97,12 @@ export async function runPluginsInspectCommand(
       process.stderr.write(terminalText`Warning: Gateway status unavailable: ${String(error)}\n`);
     }
   }
-  const gatewayRuntime = new Map(gatewayPlugins.map((plugin) => [plugin.id, plugin.runtime]));
+  const gatewayRuntime = new Map(
+    gatewayPlugins.map((plugin) => [
+      plugin.id,
+      plugin.update ? { ...plugin.runtime, update: plugin.update } : plugin.runtime,
+    ]),
+  );
   const reportParams = { config: cfg, metadataSnapshot, ...loggerParams };
   const runtimeReportParams = {
     ...reportParams,
@@ -135,7 +140,7 @@ export async function runPluginsInspectCommand(
             ? terminalText`${inspect.plugin.id}`
             : "",
         Status: formatPluginStatus(inspect.plugin, runtimeInspect),
-        Gateway: gatewayRuntime.get(inspect.plugin.id)?.state ?? "unavailable",
+        Gateway: terminalText`${gatewayPlugins.find((p) => p.id === inspect.plugin.id)?.update?.message ?? gatewayRuntime.get(inspect.plugin.id)?.state ?? "unavailable"}`,
         Shape: terminalText`${inspect.shape}`,
         Capabilities:
           inspect.capabilities.length > 0
@@ -260,6 +265,10 @@ export async function runPluginsInspectCommand(
         `${theme.muted(runtimeInspect ? "CLI status:" : "Status:")} ${formatPluginStatus(inspect.plugin, runtimeInspect)}`,
       );
       if (runtimeInspect) {
+        const update = gatewayPlugins.find((p) => p.id === inspect.plugin.id)?.update;
+        if (update) {
+          lines.push(terminalText`${update.message}`);
+        }
         lines.push(
           `${theme.muted("Gateway status:")} ${gatewayRuntime.get(inspect.plugin.id)?.state ?? "unavailable"}`,
         );

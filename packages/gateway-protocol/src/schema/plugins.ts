@@ -237,6 +237,14 @@ export const PluginRuntimeStatusSchema = closedObject({
 });
 
 export const PluginCatalogEntrySchema = closedObject({
+  update: Type.Optional(
+    closedObject({
+      status: stringLiteralUnion(["waiting", "failed"]),
+      installedVersion: NonEmptyString,
+      runningVersion: NonEmptyString,
+      message: NonEmptyString,
+    }),
+  ),
   id: NonEmptyString,
   name: NonEmptyString,
   packageName: Type.Optional(NonEmptyString),

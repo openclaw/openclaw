@@ -168,7 +168,7 @@ type GatewayRequestContextRuntime = Pick<
     > & {
       pluginRuntimeGeneration: Pick<
         GatewayCoreRuntime["kernel"]["pluginRuntimeGeneration"],
-        "getReloadStatus"
+        "getReloadStatus" | "getPluginUpdate"
       >;
     };
     workerEnvironmentStartup:
@@ -615,6 +615,7 @@ export function createGatewayRequestContext(
     getEventLoopHealth: runtime.readinessEventLoopHealth.snapshot,
     getConfigReloaderHotReloadStatus: runtime.kernel.getConfigReloaderHotReloadStatus,
     getPluginReloadStatus: runtime.kernel.pluginRuntimeGeneration.getReloadStatus,
+    getPluginUpdate: runtime.kernel.pluginRuntimeGeneration.getPluginUpdate,
     startChannel: runtime.startChannel,
     stopChannel: runtime.stopChannel,
     markChannelLoggedOut: runtime.markChannelLoggedOut,

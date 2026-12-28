@@ -22,6 +22,7 @@ import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
 import { pluginInstallRequiresLocalHost } from "../../plugins/install-source-plan.js";
 import {
   capturePluginRuntimeApplications,
+  projectPluginRuntimeFailure,
   type PluginLifecycleRuntimeApply,
   type PluginRuntimeApplication,
 } from "../../plugins/lifecycle.js";
@@ -32,6 +33,7 @@ import {
   reloadManagedPlugin,
   setManagedPluginEnabled,
 } from "../../plugins/management-mutations.js";
+import { listManagedPlugins } from "../../plugins/management-service.js";
 import { uninstallManagedPlugin } from "../../plugins/management-uninstall.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -191,6 +193,30 @@ function lifecycleHandler<T>(
         }
       }
     } catch (error) {
+      const pending = projectPluginRuntimeFailure(error, captured?.application);
+      if (
+        pending.persistence &&
+        pending.retryActivation &&
+        client?.connect?.caps?.includes("plugin-update-status")
+      ) {
+        const id = pending.persistence.pluginId;
+        const update = context.getPluginUpdate?.(id);
+        if (update?.status === "waiting") {
+          const catalog = await listManagedPlugins({
+            config: context.getRuntimeConfig(),
+            cachedCatalogOnly: true,
+          });
+          const plugin = catalog.plugins.find((p) => p.id === id);
+          if (plugin) {
+            respond(true, {
+              ok: true,
+              restartRequired: false,
+              plugin: { ...plugin, catalogId: pluginCatalogId(plugin), update },
+            });
+            return;
+          }
+        }
+      }
       respond(
         false,
         undefined,
