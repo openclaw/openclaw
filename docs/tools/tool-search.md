@@ -26,7 +26,7 @@ doesn't change permissions, global selectors or limits. Code Mode still takes pr
 
 Other runtimes:
 
-- **Codex harness** uses its own code mode, tool search, and deferred tools, independent of `tools.toolSearch`.
+- **Codex harness** uses its own code mode, tool search, and deferred tools. In a [restricted turn](/plugins/codex-harness/restricted-turns), where those are off, OpenClaw offers these controls for configured MCP tools when their schemas exceed 8 KiB. `tools.toolSearch: false` keeps them direct.
 - **Claude CLI** uses Claude's native `ToolSearch` for deferred MCP tools. Only the enabled/disabled setting applies. See [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 - **Native ACP agents** that receive OpenClaw tools over the `openclaw` MCP server get the controls in `tools` mode. See [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 

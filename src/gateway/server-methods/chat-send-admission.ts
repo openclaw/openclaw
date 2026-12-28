@@ -34,6 +34,7 @@ import {
   hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { hasEarlierTurnInput } from "../../sessions/session-controller.mailbox-source.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
@@ -256,6 +257,9 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   const reservedInput = admittedRunAbort.entry?.input;
+  if (reservedInput && progressRefresh) {
+    reservedInput.progressCardRefresh = true;
+  }
   if (
     reservedInput &&
     p.queueMode === "steer" &&
@@ -458,6 +462,7 @@ export async function admitChatSend(
         const idleForInput =
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
+          !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
@@ -592,6 +597,9 @@ export async function admitChatSend(
       admittedRunAbort.registered
     ) {
       interruptedActiveRun = preparedInterrupt.interrupt();
+    }
+    if (p.queueMode === "interrupt" || !replyTargets?.target) {
+      handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
     const pendingReservationAtFailure = reservation.clear();

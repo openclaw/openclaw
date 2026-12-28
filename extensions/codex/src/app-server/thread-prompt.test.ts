@@ -285,12 +285,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
           expect(instructions).not.toContain(name);
         }
       } else {
-        expect(instructions).toContain("ALL_TOOLS");
-        if (!enabled) {
-          expect(instructions).toContain("argument declaration");
-          expect(instructions).toContain("image(");
-          expect(instructions).not.toContain("text(await tools[");
-        }
+        expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
         expect(instructions).toContain(large ? "svc0" : "openclaw.dashboard");
       }
       if (large) {

@@ -48,7 +48,6 @@ import { bindDispatchRepeatArguments } from "./tool-search-repeat-arguments.js";
 import { disposeToolSearchSchedule } from "./tool-search-scheduling.js";
 import {
   createToolSearchSelectionMatcher,
-  exceedsDirectMcpSchemaBudget,
   type ToolSearchSelection,
 } from "./tool-search-selection.js";
 import type {
@@ -257,6 +256,8 @@ export function isDirectVisibleCatalogTool(
   );
 }
 
+const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
+
 export function selectDirectMcpToolNames(
   tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
@@ -282,8 +283,13 @@ export function selectDirectMcpToolNames(
       mcpTools.filter((tool) => pinnedToolNames.has(tool.name)).map((tool) => tool.name),
     );
   }
-  if (exceedsDirectMcpSchemaBudget(mcpTools)) {
-    return new Set();
+  let bytes = 0;
+  for (const tool of mcpTools) {
+    const { name, description, parameters } = tool;
+    bytes += Buffer.byteLength(JSON.stringify({ name, description, parameters }), "utf8");
+    if (bytes > MAX_DIRECT_MCP_SCHEMA_BYTES) {
+      return new Set();
+    }
   }
   return new Set(mcpTools.map((tool) => tool.name));
 }

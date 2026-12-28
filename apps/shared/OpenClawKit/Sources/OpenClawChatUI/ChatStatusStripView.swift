@@ -22,8 +22,10 @@ struct ChatStatusStripView: View {
     @State private var lastShown: OpenClawChatStatus?
 
     var body: some View {
-        let current = self.strip.current ?? self.lastShown
-        let status = self.showsCompactStatus || current?.isWide == true ? current : nil
+        let (current, draftPill) = self.viewModel.composerStatuses
+        let restoredDraft = current?.id == OpenClawChatStatus.restoredDraftID ? current : draftPill
+        let visible = current ?? self.lastShown
+        let status = self.showsCompactStatus || visible?.isWide == true ? visible : nil
         let failure = self.viewModel.replyFailure
         let authRun = self.viewModel.healthOK && failure?.needsSignIn == true ? failure?.latest.runID : nil
         let recovery = self.recovery(for: failure)
@@ -45,7 +47,7 @@ struct ChatStatusStripView: View {
                     .transition(self.reduceMotion ? ChatStatusStripFace.swap : .opacity)
             }
         }
-        .opacity(self.strip.current == nil ? 0 : 1)
+        .opacity(current == nil ? 0 : 1)
         .frame(maxWidth: .infinity)
         // The effort bar floats between the strip and the composer while it is open.
         .offset(y: self.panels?.panel == .effort && status != nil
@@ -78,7 +80,10 @@ struct ChatStatusStripView: View {
         .onChange(of: self.strip.current.map(Announcement.init)) { _, announcement in
             announcement?.post()
         }
-        .onChange(of: self.strip.current, initial: true) { _, current in
+        .onChange(of: restoredDraft.map(Announcement.init), initial: true) { _, announcement in
+            announcement?.post()
+        }
+        .onChange(of: current, initial: true) { _, current in
             guard current == nil else {
                 self.lastShown = current
                 return
@@ -88,7 +93,7 @@ struct ChatStatusStripView: View {
             // inside the fade made the transcript above jump up and settle back.
             Task {
                 try? await Task.sleep(for: ChatStatusStripMetrics.fadeOut)
-                guard self.strip.current == nil else { return }
+                guard self.viewModel.composerStatuses.strip == nil else { return }
                 withTransaction(Transaction(animation: nil)) { self.lastShown = nil }
             }
         }
@@ -153,37 +158,58 @@ struct ChatStatusStripView: View {
 
 struct ChatStatusStripFace: View {
     let status: OpenClawChatStatus
+    var hasActivityRow = false
     var hasDetails = false
     var showsDetails: Binding<Bool> = .constant(false)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openClawChatComposerPanels) private var panels
     @State private var isPerforming = false
 
     var body: some View {
+        if self.status.id == OpenClawChatStatus.restoredDraftID, let panels {
+            Button(action: panels.focusRestoredDraft) {
+                self.face.contentShape(Capsule()).accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: self.status.text))
+            .accessibilityHint(Text(String(localized: "Places the cursor at the end of the draft.")))
+            .accessibilityIdentifier(self.status.id)
+        } else {
+            self.face
+        }
+    }
+
+    private var face: some View {
         let status = self.status
-        HStack(spacing: 10) {
-            ZStack {
-                self.mark(status)
-                    .id(Self.markID(status))
-                    .transition(Self.swap)
+        return HStack(spacing: 10) {
+            if !self.dynamicTypeSize.isAccessibilitySize || status.tone == .progress {
+                ZStack {
+                    self.mark(status)
+                        .id(Self.markID(status))
+                        .transition(Self.swap)
+                }
             }
-            // One sentence at a time: the old one is gone before the new one is readable, while the
-            // capsule's width changes underneath.
-            ZStack(alignment: .leading) {
-                self.sentence(status)
-                    .id(status.text)
-                    .transition(Self.swap)
-            }
-            .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
-            .foregroundStyle(OpenClawChatTheme.assistantText)
-            // Room above and below wrapped lines; one line still fits the 44 pt the action sets.
-            .padding(.vertical, 10)
-            // Full width: the sentence takes the row up to the action, which keeps its own width.
-            .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
-            .layoutPriority(1)
-            .modifier(StripSentence(status: status, hasDetails: self.hasDetails, showsDetails: self.showsDetails))
-            if let action = status.action {
-                self.actionButton(action)
-                    .transition(Self.swap)
+            if let action = status.action, self.dynamicTypeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        self.message(status)
+                        self.actionButton(action)
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 0) {
+                        self.message(status)
+                        self.actionButton(action)
+                            .padding(.leading, -8)
+                            .padding(.bottom, 8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                self.message(status)
+                if let action = status.action {
+                    self.actionButton(action)
+                        .transition(Self.swap)
+                }
             }
         }
         .padding(.leading, ChatStatusStripMetrics.inset)
@@ -191,12 +217,37 @@ struct ChatStatusStripFace: View {
         .padding(.trailing, status.isWide ? ChatStatusStripMetrics.inset - 8 : ChatStatusStripMetrics.inset)
         .frame(minHeight: ChatStatusStripMetrics.height)
         .frame(maxWidth: status.isWide ? .infinity : nil)
+        .fixedSize(
+            horizontal: false,
+            vertical: self.dynamicTypeSize > .large || status.id == OpenClawChatStatus.restoredDraftID)
         // While the capsule widens, the arriving action already sits at its final place; the capsule's own
         // edge hides it until it gets there.
         .clipShape(RoundedRectangle(cornerRadius: ChatStatusStripMetrics.radius, style: .continuous))
         .modifier(CleanChatComposerSurface(cornerRadius: ChatStatusStripMetrics.radius))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-status-strip")
+    }
+
+    private var compactDraft: Bool {
+        self.status.id == OpenClawChatStatus.restoredDraftID && !self.hasActivityRow && self.dynamicTypeSize <= .large
+    }
+
+    private func message(_ status: OpenClawChatStatus) -> some View {
+        // One sentence at a time: the old one is gone before the new one is readable, while the
+        // capsule's width changes underneath.
+        ZStack(alignment: .leading) {
+            self.sentence(status)
+                .id(status.text)
+                .transition(Self.swap)
+        }
+        .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+        .foregroundStyle(OpenClawChatTheme.assistantText)
+        // Room above and below wrapped lines; one line still fits the 44 pt the action sets.
+        .padding(.vertical, self.compactDraft ? 3 : 10)
+        // Full width: the sentence takes the row up to the action, which keeps its own width.
+        .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
+        .layoutPriority(1)
+        .modifier(StripSentence(status: status, hasDetails: self.hasDetails, showsDetails: self.showsDetails))
     }
 
     /// The sentence on one line when it fits. When it does not, a name inside it (a host) shortens at its
@@ -233,6 +284,13 @@ struct ChatStatusStripFace: View {
                 Text(verbatim: compact)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if status.id == OpenClawChatStatus.restoredDraftID {
+            let reason = Text(verbatim: status.text).fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                reason
+                ScrollView { reason }
+            }
+            .frame(maxHeight: ChatStatusStripMetrics.height * 5)
         } else {
             Text(verbatim: status.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -315,8 +373,7 @@ struct ChatStatusStripFace: View {
             // Busy keeps the label's box: the spinner takes its place, the strip does not resize.
             Text(verbatim: action.title)
                 .font(OpenClawChatTypography.body(size: 15, weight: .bold, relativeTo: .subheadline))
-                // The action keeps its one line; the sentence wraps instead.
-                .fixedSize()
+                .fixedSize(horizontal: !self.dynamicTypeSize.isAccessibilitySize, vertical: true)
                 .foregroundStyle(.primary)
                 .opacity(self.isPerforming ? 0 : 1)
                 .overlay {
@@ -331,7 +388,7 @@ struct ChatStatusStripFace: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: !self.dynamicTypeSize.isAccessibilitySize, vertical: true)
         .disabled(self.isPerforming)
         .accessibilityIdentifier("chat-status-strip-action")
     }

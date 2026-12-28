@@ -2,12 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/archive-compression.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import * as maintenanceLease from "../state/openclaw-agent-db-maintenance-lease.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -25,7 +25,6 @@ import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
 import {
-  cleanupMediaPersistenceFixtures,
   createEvent as makeEvent,
   createLegacyDatabaseFixture,
   PREVIOUS_VERSION,
@@ -39,11 +38,9 @@ import {
 } from "./state-migrations.messages.js";
 import { createUpdateFailureFact } from "./update-failure-facts.js";
 
-const tempDirs: string[] = [];
+const tempDirs = useAgentDatabaseDirectories();
 
-afterEach(() => cleanupMediaPersistenceFixtures(tempDirs));
-
-const mediaEnv = (prefix: string) => ({ OPENCLAW_STATE_DIR: makeTempDir(tempDirs, prefix) });
+const mediaEnv = (prefix: string) => ({ OPENCLAW_STATE_DIR: tempDirs.make(prefix) });
 type EventOptions = Parameters<typeof makeEvent>[0];
 function event(message: EventOptions["message"], options: Partial<EventOptions> = {}) {
   return makeEvent({ id: "event-1", parentId: null, timestamp: 1000, message, ...options });
@@ -734,7 +731,7 @@ it("preserves an archive replaced before its atomic media repair", async () => {
   expect(fs.readFileSync(archivePath, "utf8")).toBe("replacement\n");
 });
 function createArchiveFixture(bytes: Uint8Array, compressed = false) {
-  const stateDir = fs.realpathSync(makeTempDir(tempDirs, "media-persistence-archive-"));
+  const stateDir = fs.realpathSync(tempDirs.make("media-persistence-archive-"));
   const env = { OPENCLAW_STATE_DIR: stateDir };
   openOpenClawAgentDatabase({ agentId: "main", env });
   closeOpenClawAgentDatabasesForTest();

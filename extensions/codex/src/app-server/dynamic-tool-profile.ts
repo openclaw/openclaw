@@ -74,32 +74,21 @@ function shouldDisableCodexToolSearchForModel(modelId: string | undefined): bool
   return modelId?.trim().toLowerCase().split("/").at(-1) === "gpt-5.4-nano";
 }
 
-export type CodexDynamicToolPlacement =
-  | CodexDynamicToolsLoading
-  | { deferredNames: ReadonlySet<string> };
-
 export function resolveCodexDynamicToolsLoadingForRuntime(
   config: Pick<CodexPluginConfig, "codexDynamicToolsLoading">,
   modelId: string | undefined,
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
-    searchableMcpTools?: readonly { name: string }[];
   } = {},
-): CodexDynamicToolPlacement {
-  if (
-    resolveCodexDynamicToolsLoading(config) === "direct" ||
-    shouldDisableCodexToolSearchForModel(modelId) ||
-    options.connectionClass === "remote"
-  ) {
-    return "direct";
-  }
-  if (options.nativeToolSurfaceEnabled === false) {
-    return options.searchableMcpTools
-      ? { deferredNames: new Set(options.searchableMcpTools.map((tool) => tool.name)) }
-      : "direct";
-  }
-  return "searchable";
+): CodexDynamicToolsLoading {
+  const loading = resolveCodexDynamicToolsLoading(config);
+  return loading === "searchable" &&
+    (options.nativeToolSurfaceEnabled === false ||
+      shouldDisableCodexToolSearchForModel(modelId) ||
+      options.connectionClass === "remote")
+    ? "direct"
+    : loading;
 }
 
 export function codexDynamicToolExclusions(

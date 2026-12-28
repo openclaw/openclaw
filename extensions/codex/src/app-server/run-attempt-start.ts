@@ -84,7 +84,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
-      attemptClientFactory: attemptTools.startupClientFactory ?? attemptClientFactory,
+      attemptClientFactory,
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,

@@ -193,6 +193,26 @@ function nodeStats(
 }
 
 describe("Systems workspace", () => {
+  it.each([
+    { includeGateway: false, expected: "—", online: 1 },
+    { includeGateway: true, expected: "≥4", online: 2 },
+  ])(
+    "reports only known cores for $online online machines without full telemetry",
+    async ({ includeGateway, expected, online }) => {
+      const laptop = environment("node:laptop", "node", "Laptop");
+      const { controller } = harness(
+        async () => (includeGateway ? [host, laptop] : [laptop]),
+        () => [{ nodeId: "laptop", connected: true, paired: true }],
+      );
+      const { page, sidebar } = await mount(controller);
+      const row = sidebar.querySelector<HTMLButtonElement>(".systems-machine--overview")!;
+      await waitForSolid(() => {
+        expect(text(row, ".systems-machine__meta")).toBe(`${online} online · ${expected} cores`);
+        expect(page.querySelectorAll(".systems-band__stats dd")[1]?.textContent).toBe(expected);
+      });
+    },
+  );
+
   it("opens on the command center with fleet totals, machine cards and offline devices", async () => {
     const laptop = environment("node:laptop", "node", "Laptop");
     const { controller } = harness(
@@ -246,6 +266,7 @@ describe("Systems workspace", () => {
     const { page, sidebar } = await mount(controller);
     await waitForContent(page, ".systems-fleet", "Cedar");
     expect(text(page, ".systems-band__stats dd")).toBe("1of 2");
+    expect(page.querySelectorAll(".systems-band__stats dd")[1]?.textContent).toBe("4");
     sidebarButton(sidebar, "Cedar")!.click();
     await waitForContent(page, "h1", "Cedar");
     expect(page.textContent).toContain("Connects when a command runs");

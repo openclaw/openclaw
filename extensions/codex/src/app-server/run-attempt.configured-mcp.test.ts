@@ -5,20 +5,13 @@ import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-r
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import * as runner from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
 import * as attemptContext from "./attempt-context.js";
 import { createCronAuthorityCapabilityFixture } from "./codex-app-server.test-fixtures.js";
 import * as dynamicTools from "./dynamic-tools.js";
-import * as managed from "./managed-binary.js";
-import {
-  flattenCodexDynamicToolFunctions,
-  type CodexDynamicToolSpec,
-  type CodexThreadStartParams,
-} from "./protocol.js";
+import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 import {
   assistantMessage,
-  createCodexRuntimePlanFixture,
   createParams,
   createTestParams,
   createStartedThreadHarness,
@@ -31,7 +24,6 @@ import {
   registerCodexTestSessionIdentity,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
-import * as shared from "./shared-client.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 
 const { admitLocalOperatorCronAuthority, configureFakeMcp, mcpMocks, setupConfiguredMcpTestHooks } =
@@ -51,12 +43,7 @@ async function startMcpAttempt(
   options?: Parameters<typeof runCodexAppServerAttempt>[1],
 ) {
   const harness = createStartedThreadHarness();
-  const runOptions = { ...options };
-  if (params.oneShotCliRun) {
-    vi.spyOn(shared, "createIsolatedCodexAppServerClient").mockResolvedValue(harness.client);
-    runOptions.clientFactory = shared.createIsolatedCodexAppServerClient;
-  }
-  const run = runCodexAppServerAttempt(params, runOptions);
+  const run = runCodexAppServerAttempt(params, options);
   await harness.waitForMethod("turn/start");
   return {
     harness,
@@ -73,115 +60,78 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
-  it.each([
-    { large: true, primary: true, fallback: true, cli: true, deferred: true },
-    { large: true, primary: true, fallback: true, gateway: true, deferred: false },
-    { large: true, primary: true, fallback: true, saved: false, deferred: false },
-    { large: true, primary: "failed", saved: true, fallback: true, deferred: true },
-    { large: true, primary: "failed", saved: true, fallback: false, deferred: false },
-    { large: false, primary: true, fallback: true, deferred: false },
-    { large: true, primary: false, fallback: true, deferred: false },
-    { large: true, primary: true, fallback: false, deferred: false },
-  ])(
-    "limits MCP discovery to large allowed catalogs with support on every candidate (%j)",
-    async ({ large, primary, fallback, saved, cli, gateway, deferred }) => {
-      const params = createMcpParams(["fake__show", "session_status"]);
-      params.oneShotCliRun = cli;
-      if (gateway) {
-        mcpMocks.requesterCollisionTool = true;
-        params.toolsAllow?.push("fake__show_2");
-        params.config = {
-          ...params.config,
-          tools: { gatewayPolicy: { allow: ["fake__show_2", "session_status"] } },
-        };
-      }
-      if (saved !== undefined) {
-        registerCodexTestSessionIdentity(
-          params.sessionFile,
-          params.sessionId,
-          "agent:main:session-1",
-        );
-        await writeCodexAppServerBinding(params.sessionFile, {
-          threadId: "thread-existing",
-          cwd: params.workspaceDir,
-          model: params.modelId,
-          modelProvider: "openai",
-          restrictedThreadConfigFingerprint: "previous",
-          dynamicToolsContainDeferred: saved,
-          mcpServersFingerprint: "configured-mcp-test-fixture",
-        });
-      }
-      if (large) {
-        mcpMocks.staticToolDescription = "Warehouse record. ".repeat(cli ? 450 : 500);
-      }
-      params.provider = "openai";
-      params.resolvedApiKey = "synthetic-key";
-      params.runtimePlan = createCodexRuntimePlanFixture();
-      params.runtimePlan.auth = {
-        providerForAuth: "openai",
-        authProfileProviderForAuth: "openai",
-        modelRoute: {
-          provider: "openai",
-          modelId: params.modelId,
-          api: "openai-responses",
-          baseUrl: "https://api.openai.com/v1",
-          authRequirement: "api-key",
-          requestTransportOverrides: "none",
+  async function startLargeCatalogAttempt() {
+    const params = createMcpParams(["fake__show", "session_status"]);
+    mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+    const attempt = await startMcpAttempt(params);
+    const dispatch = (callId: string, id: string) =>
+      attempt.harness.handleServerRequest({
+        id: `request-${callId}`,
+        method: "item/tool/call",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId,
+          namespace: null,
+          tool: "dispatch_action",
+          arguments: { id, args: {} },
         },
+      });
+    return { ...attempt, dispatch };
+  }
+
+  it("moves a large MCP catalog behind Tool Search in a restricted turn", async () => {
+    const { harness, finish, dispatch } = await startLargeCatalogAttempt();
+    try {
+      const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
+        dynamicTools?: CodexDynamicToolSpec[];
       };
-      vi.spyOn(managed, "resolveManagedCodexAppServerStartOptions").mockImplementation(
-        async (start) => ({
-          ...start,
-          command: "primary",
-          managedFallbackCommandPaths: ["fallback"],
-        }),
+      const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
+      const names = tools.map((tool) => tool.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "tool_search",
+          "tool_describe",
+          "dispatch_action",
+          "session_status",
+        ]),
       );
-      vi.spyOn(managed, "resolveManagedCodexNativeCommand").mockImplementation(
-        (command) => command,
+      expect(names).not.toContain("fake__show");
+      expect(tools.find((tool) => tool.name === "tool_search")?.description).toContain(
+        "fake__show",
       );
-      vi.spyOn(runner, "runUtf8CommandWithTimeout").mockImplementation(async ([command]) => ({
-        stdout: JSON.stringify({
-          models: [
-            {
-              slug: params.modelId,
-              tool_mode: "code_mode_only",
-              supports_search_tool: command === "primary" ? primary : fallback,
-            },
-          ],
-        }),
-        stderr: "",
-        code: command === "primary" && primary === "failed" ? 2 : 0,
-        signal: null,
-        killed: false,
-        termination: "exit" as const,
-      }));
-      const { harness, finish } = await startMcpAttempt(params);
-      try {
-        const start = harness.requests.find(({ method }) => method === "thread/start")
-          ?.params as CodexThreadStartParams;
-        const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
-        const name = gateway ? "fake__show_2" : "fake__show";
-        const tool = tools.find((entry) => entry.name === name);
-        expect(tool).toBeDefined();
-        expect(tool?.deferLoading === true).toBe(deferred);
-        if (gateway) {
-          expect(tools.some((entry) => entry.name === "fake__show")).toBe(false);
-        }
-        if (cli) {
-          expect(shared.createIsolatedCodexAppServerClient).toHaveBeenCalledOnce();
-        }
-        expect(start.dynamicTools).toContainEqual(
-          expect.objectContaining({ name: "session_status" }),
-        );
-        expect(start.config?.["features.shell_tool"]).toBe(false);
-      } finally {
-        await finish();
+
+      const result = await dispatch("call-fake-show", "fake__show");
+      expect(result).toMatchObject({ success: true });
+      expect(JSON.stringify(result)).toContain("initial-result");
+      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
+
+  it("refuses retried old MCP tool names without calling the server", async () => {
+    const { finish, dispatch } = await startLargeCatalogAttempt();
+    try {
+      for (const [callId, id] of [
+        ["call-old-1", "fake__show_legacy"],
+        ["call-old-2", "fake__show_legacy"],
+        ["call-old-3", "show"],
+      ]) {
+        const result = await dispatch(callId!, id!);
+        expect(result).toMatchObject({ success: false });
+        expect(JSON.stringify(result)).toContain("Unknown tool id");
       }
-      if (cli) {
-        expect(harness.client.getCloseError()).toBeDefined();
-      }
-    },
-  );
+      expect(mcpMocks.staticToolExecutes[0]).not.toHaveBeenCalled();
+
+      await expect(dispatch("call-fake-show", "fake__show")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
 
   it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
     const params = createMcpParams();
@@ -635,9 +585,8 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
     expect(harness.requests.map((request) => request.method)).not.toContain("mcpServerStatus/list");
     expect(mcpMocks.captureCalls).toHaveLength(1);
-    expect(mcpMocks.captureCalls[0]!.storedNames).toEqual(
-      expect.arrayContaining(["fake__show", "fake__show_2"]),
-    );
+    expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show_2");
     expect(new Set(mcpMocks.captureCalls[0]!.storedNames).size).toBe(
       mcpMocks.captureCalls[0]!.storedNames.length,
     );
@@ -803,6 +752,53 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     },
   );
 
+  it("excludes requester tools from both visible and inherited automation grants", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.requesterCollisionTool = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      const advertised = flattenCodexDynamicToolFunctions(threadStart?.dynamicTools);
+      expect(advertised.map((tool) => tool.name)).toContain("fake__show_2");
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      for (const snapshot of [await resolve({ toolScope: "visible" }), await resolve()]) {
+        const names = snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+        expect(names).toContain("fake__show");
+        expect(names).not.toContain("fake__show_2");
+      }
+    } finally {
+      await finish();
+    }
+  });
+
+  it("keeps prompt-only configured tools in chat and out of scheduled authority", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.useRealStaticMcp = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      expect(flattenCodexDynamicToolFunctions(threadStart?.dynamicTools)).toContainEqual(
+        expect.objectContaining({ name: "fake__show" }),
+      );
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      await expect(resolve()).rejects.toThrow("fake/show: requires interactive Codex approval");
+      expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+      const visible = await resolve({ toolScope: "visible" });
+      const names = visible.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+      expect(names).not.toContain("fake__show");
+    } finally {
+      await finish();
+    }
+  });
+
   it("preserves advertised configured MCP names when capturing automation authority", async () => {
     const params = createMcpAuthorityParams();
     params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
@@ -819,6 +815,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
         .filter((name) => name.startsWith("fake__"))
         .toSorted();
       expect(advertisedMcpNames).toContain("fake__show");
+      expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
 
       const authority = await mcpMocks.authorityResolvers[0]!();
       const inheritedMcpNames = authority.tools
@@ -831,21 +828,39 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
-  it("offers explicit finite tools when inherited configured MCP discovery is incomplete", async () => {
-    const params = createMcpAuthorityParams(true);
-    admitLocalOperatorCronAuthority(params);
-    mcpMocks.staticDiagnosticNotice =
-      "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
-
-    const { finish } = await startMcpAttempt(params);
-
-    await expect(mcpMocks.authorityResolvers[0]!()).rejects.toThrow(
-      "provide an explicit finite toolsAllow list containing only currently visible tools",
-    );
-    expect(mcpMocks.dispose).toHaveBeenCalledOnce();
-
-    await finish();
-  });
+  it.each(["visible", "inherited"] as const)(
+    "isolates visible tools from failed MCP discovery when %s tools are requested first",
+    async (first) => {
+      const params = createMcpAuthorityParams(true);
+      admitLocalOperatorCronAuthority(params);
+      mcpMocks.staticDiagnosticNotice =
+        "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
+      const { finish } = await startMcpAttempt(params);
+      try {
+        const resolve = mcpMocks.authorityResolvers[0]!;
+        const visible = async () => {
+          const snapshot = await resolve({ toolScope: "visible" });
+          expect(snapshot.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+          expect(
+            snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)).toSorted(),
+          ).toEqual(mcpMocks.captureCalls[0]!.storedNames);
+        };
+        if (first === "visible") {
+          await visible();
+          expect(mcpMocks.staticCalls).toHaveLength(0);
+        }
+        await expect(resolve()).rejects.toThrow(
+          "provide an explicit finite toolsAllow list containing only currently visible tools",
+        );
+        await visible();
+        expect(mcpMocks.staticCalls).toHaveLength(1);
+        expect(mcpMocks.dispose).toHaveBeenCalledOnce();
+        expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      } finally {
+        await finish();
+      }
+    },
+  );
 
   it("rematerializes after one cron operation aborts pending materialization", async () => {
     const params = createMcpAuthorityParams(true);

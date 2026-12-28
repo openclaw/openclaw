@@ -98,6 +98,23 @@ afterEach(async () => {
   await Promise.allSettled(receipts);
 });
 
+it("declines an over-budget owner lookup without confusing physical sessions", () => {
+  const a = unboundTarget("/stores/a.sqlite");
+  const first = reserve(a);
+  const second = reserve(unboundTarget("/stores/b.sqlite"));
+  let declined: boolean;
+  let foundOwner: boolean;
+  try {
+    declined = findEntry(key, a, 1) === undefined;
+    foundOwner = findEntry(key, a, 2) === first.mailbox.owner;
+  } finally {
+    retireInput(first);
+    retireInput(second);
+  }
+  expect(declined).toBe(true);
+  expect(foundOwner).toBe(true);
+});
+
 it("treats equal active identities in two stores as busy and mutates only the selected owner", async () => {
   const a = target("/stores/a.sqlite");
   const b = target("/stores/b.sqlite");

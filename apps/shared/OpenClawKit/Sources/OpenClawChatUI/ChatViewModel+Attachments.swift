@@ -4,7 +4,7 @@ import Foundation
 import OpenClawKit
 import UniformTypeIdentifiers
 
-private enum ChatAttachmentReadError: Error {
+enum ChatAttachmentReadError: Error {
     case tooLarge
     case unreadable
 }
@@ -12,7 +12,7 @@ private enum ChatAttachmentReadError: Error {
 extension OpenClawChatViewModel {
     static let maxAttachmentBytes = 5_000_000
     /// Bound memory for resize input independently of the encoded upload budget.
-    private static let maxImageSourceBytes = 64 * 1024 * 1024
+    nonisolated static let maxImageSourceBytes = 64 * 1024 * 1024
 
     public func addAttachments(urls: [URL]) {
         self.addAttachments(urls: urls, for: nil)
@@ -266,8 +266,9 @@ extension OpenClawChatViewModel {
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
         guard incomplete || self.attachments.count < (editorAttachments?.count ?? 0) else { return }
-        self.composerNoticesBySession[self.visibleComposerKey] = String(
+        let notice = String(
             localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
+        self.composerNoticesBySession[self.visibleComposerKey] = .missingAttachment(notice)
     }
 
     /// What the composer shows: everything except what a send took at its tap.
@@ -754,23 +755,31 @@ extension OpenClawChatViewModel {
 
     private nonisolated static func readAttachmentData(from url: URL, maximumBytes: Int) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            guard url.isFileURL else { throw ChatAttachmentReadError.unreadable }
-            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values.isRegularFile == true else { throw ChatAttachmentReadError.unreadable }
-            if let fileSize = values.fileSize, fileSize > maximumBytes {
-                throw ChatAttachmentReadError.tooLarge
-            }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            // A file can grow after the metadata check; enforce the source
-            // budget on the bytes actually read, before resizing or encoding.
-            let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
-            if data.count > maximumBytes {
-                throw ChatAttachmentReadError.tooLarge
-            }
-            guard !data.isEmpty else { throw ChatAttachmentReadError.unreadable }
-            return data
+            try self.readBoundedData(from: url, maximumBytes: maximumBytes)
         }.value
+    }
+
+    nonisolated static func readImageSource(from url: URL) throws -> Data {
+        try self.readBoundedData(from: url, maximumBytes: self.maxImageSourceBytes)
+    }
+
+    private nonisolated static func readBoundedData(from url: URL, maximumBytes: Int) throws -> Data {
+        guard url.isFileURL else { throw ChatAttachmentReadError.unreadable }
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard values.isRegularFile == true else { throw ChatAttachmentReadError.unreadable }
+        if let fileSize = values.fileSize, fileSize > maximumBytes {
+            throw ChatAttachmentReadError.tooLarge
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // A file can grow after the metadata check; enforce the source
+        // budget on the bytes actually read, before resizing or encoding.
+        let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        if data.count > maximumBytes {
+            throw ChatAttachmentReadError.tooLarge
+        }
+        guard !data.isEmpty else { throw ChatAttachmentReadError.unreadable }
+        return data
     }
 
     private nonisolated static func videoPreview(url: URL) async

@@ -325,9 +325,10 @@ openclaw workboard dispatch [--board <id>] [--json]
 id prefix.
 
 <Warning>
-`list`, `create`, `show`, and `move` access local plugin state directly. Stop the Gateway before `create`, `move`, or data-only dispatch; while it
-runs, use the Control UI or Gateway RPC for changes. Any of these commands can upgrade the local database, so run
-the first one after an update with the Gateway stopped. A connection error does not prove that the Gateway stopped.
+After an update, let the Gateway finish activation or rollback. Stop it before the first local command: even `list` can upgrade the database.
+Stop it before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While running, use the Control UI or RPC.
+
+Before downgrading, [restore a matching backup](/cli/update/repair-and-recovery#downgrade). An older writer can leave new session links invisible.
 </Warning>
 
 See [Workboard CLI](/cli/workboard) for full flags and JSON output.

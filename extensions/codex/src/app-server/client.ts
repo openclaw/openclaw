@@ -164,7 +164,6 @@ export class CodexAppServerClient {
   private nextId = 1;
   private initialized = false;
   private modelCatalogRevision = 0;
-  private customModelCatalogObserved = false;
   private closed = false;
   private transportExited = false;
   private nativeExecutionObserved = false;
@@ -306,10 +305,6 @@ export class CodexAppServerClient {
     return this.modelCatalogRevision;
   }
 
-  get hasObservedCustomModelCatalog(): boolean {
-    return this.customModelCatalogObserved;
-  }
-
   getTransportPid(): number | undefined {
     return this.child.pid;
   }
@@ -358,7 +353,7 @@ export class CodexAppServerClient {
     for (let retry = 0; ; retry += 1) {
       const remainingTimeoutMs = remainingCodexRequestTime(method, options.signal, deadline);
       try {
-        const result = await this.requestOnce<T>(
+        return await this.requestOnce<T>(
           method,
           params,
           {
@@ -368,15 +363,6 @@ export class CodexAppServerClient {
           retry + 1,
           deadline,
         );
-        if (
-          method === "config/read" &&
-          isJsonObject(result) &&
-          isJsonObject(result.config) &&
-          result.config.model_catalog_json != null
-        ) {
-          this.customModelCatalogObserved = true;
-        }
-        return result;
       } catch (error) {
         if (
           !isCodexAppServerOverloadError(error) ||
@@ -478,6 +464,10 @@ export class CodexAppServerClient {
       },
     );
     return result;
+  }
+
+  get maxFrameBytes() {
+    return this.child.maxFrameBytes;
   }
 
   notify(method: string, params?: JsonValue): void {
