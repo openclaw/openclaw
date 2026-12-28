@@ -2,7 +2,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { createUpdateHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
+import {
+  createUpdateHeldFormerDatabaseMatcher,
+  readArchivedSessionKeys,
+} from "../config/sessions/held-former-database.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
@@ -117,6 +120,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
+  const liveKeys = new Set<string>();
   for (const { target, databaseOptions } of targets) {
     const operation = await runDoctorAgentDatabaseOperationAsync({
       agentId: target.agentId,
@@ -135,10 +139,17 @@ export async function repairReservedIncognitoSessionKeys(params: {
     } else if (operation.value.found) {
       for (const key of operation.value.value) {
         occupiedKeys.add(key);
+        liveKeys.add(key);
       }
     }
   }
-  const reservedKeys = new Set([...occupiedKeys].filter(isIncognitoSessionKey));
+  const archivedKeys = readArchivedSessionKeys(params.env).keys;
+  // A key held only by an archive keeps its name, so saved references still match that history.
+  const reservedKeys = new Set(
+    [...occupiedKeys].filter(
+      (key) => isIncognitoSessionKey(key) && (liveKeys.has(key) || !archivedKeys.has(key)),
+    ),
+  );
   const pendingKeys = new Set(reservedKeys);
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);

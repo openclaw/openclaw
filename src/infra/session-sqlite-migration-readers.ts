@@ -13,7 +13,10 @@ import {
 } from "../agents/sessions/session-manager-codec.js";
 import type { FileEntry } from "../agents/sessions/session-manager-types.js";
 import { extractGeneratedTranscriptSessionId } from "../config/sessions/generated-transcript-session-id.js";
-import { createUpdateHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
+import {
+  createProtectedFormerOwnerResolver,
+  createUpdateHeldFormerDatabaseMatcher,
+} from "../config/sessions/held-former-database.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import {
   getSessionKysely,
@@ -599,6 +602,7 @@ export function projectExistingAgentDatabaseTargets(
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
   const isHeldFormer = createUpdateHeldFormerDatabaseMatcher(cfg, env);
+  const protectedOwner = createProtectedFormerOwnerResolver(cfg, env);
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -618,7 +622,8 @@ export function projectExistingAgentDatabaseTargets(
     if (isHeldFormer(sqlitePath)) {
       return [];
     }
-    return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
+    const agentId = protectedOwner(sqlitePath) ?? target.agentId;
+    return [{ agentId, sqlitePath, storePath: target.storePath }];
   });
 }
 

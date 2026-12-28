@@ -577,7 +577,8 @@ async function importSiblingSessionList(
   if (!fs.existsSync(path.dirname(storePath)) || !fs.existsSync(candidate.path)) {
     return;
   }
-  const { runDoctorSessionSqlite } = await import("./doctor-session-sqlite.js");
+  const { hasRetainedDoctorSessionSources, runDoctorSessionSqlite } =
+    await import("./doctor-session-sqlite.js");
   const report = await runDoctorSessionSqlite({
     cfg,
     env,
@@ -589,7 +590,30 @@ async function importSiblingSessionList(
       filterRecords: true,
     },
   });
-  const issues = report.targets.flatMap((target) => target.issues);
+  let issues = report.targets.flatMap((target) => target.issues);
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  if (maintenance && hasRetainedDoctorSessionSources(report)) {
+    // Plugin state still needs these originals; its own migration step settles them.
+    const authority = { assertCurrent: () => maintenance.assertAdmission() };
+    const { runPostSessionPluginDoctorStateRepairs } =
+      await import("../infra/state-migrations.plugin-doctor.js");
+    const { settleRetainedDoctorSessionSources } = await import("./doctor-session-sqlite.js");
+    const repair = await runPostSessionPluginDoctorStateRepairs({
+      config: cfg,
+      env,
+      maintenanceAuthority: authority,
+      beforeCompletion: async (completedPluginIds, assertCurrent) => {
+        await settleRetainedDoctorSessionSources(
+          report,
+          completedPluginIds,
+          authority,
+          assertCurrent,
+        );
+      },
+    });
+    warnings.push(...repair.warnings);
+    issues = issues.filter((issue) => issue.code !== "plugin_migration_source_retained");
+  }
   const unsettled = listNames(path.dirname(storePath)).some(
     (name) => name === path.basename(storePath) || isPrimarySessionTranscriptFileName(name),
   );

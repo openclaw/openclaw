@@ -1,5 +1,7 @@
 import type { AgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { createHeldFormerDatabaseMatcher } from "./held-former-database.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import {
   prepareSessionStoreTargetInventory,
@@ -63,18 +65,25 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
       : request,
     undefined,
     options.registeredDatabases,
-  ).withRead(
-    async (inventory) =>
-      inventory.agents.flatMap(({ result, retained }) => {
-        if (!result.available) {
-          return [];
-        }
-        return maintenance
-          ? result.targets.filter((target) => maintenance.include(target, retained))
-          : result.targets;
-      }),
-    options.assertCurrent,
-  );
+  ).withRead(async (inventory) => {
+    const isHeldFormer = createHeldFormerDatabaseMatcher(
+      cfg,
+      options.env ?? process.env,
+      options.registeredDatabases,
+    );
+    return inventory.agents.flatMap(({ result, retained }) => {
+      if (!result.available) {
+        return [];
+      }
+      const targets = result.targets.filter(
+        (target) =>
+          !isHeldFormer(resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path),
+      );
+      return maintenance
+        ? targets.filter((target) => maintenance.include(target, retained))
+        : targets;
+    });
+  }, options.assertCurrent);
 }
 
 export async function listKnownSessionStoreAgentIdsAsync(

@@ -7,7 +7,9 @@ import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combi
 import {
   createHeldFormerDatabaseMatcher,
   createUpdateHeldFormerDatabaseMatcher,
-  hasArchivedSessionKey,
+  createProtectedFormerOwnerResolver,
+  createUpdateHeldFormerDatabaseMatcher,
+  readArchivedSessionKeys,
 } from "../config/sessions/held-former-database.js";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
@@ -1019,12 +1021,47 @@ it("keeps a restored session list of an archived database out of discovery", asy
   });
 });
 
+it("keeps the registered owner for a former database in a protected folder", async () => {
+  await withFormerStore(async ({ former }) => {
+    const workspace = path.join(path.dirname(former), "ws");
+    fs.mkdirSync(workspace);
+    const owner = createProtectedFormerOwnerResolver(config({ scribe: { workspace } }), {
+      ...process.env,
+    });
+    expect(owner(former)).toBe("scribe");
+  });
+});
+
+it("keeps an archived store out of ordinary imports but not an empty archive folder", async () => {
+  await withFormerStore(async ({ former }) => {
+    const empty = path.join(path.dirname(path.dirname(former)), "database-archive");
+    const absent = `${former}.absent`;
+    fs.mkdirSync(empty);
+    expect(
+      createUpdateHeldFormerDatabaseMatcher(config({ scribe: {} }), { ...process.env })(absent),
+    ).toBe(false);
+    fs.rmdirSync(empty);
+    await repair();
+    expect(
+      createUpdateHeldFormerDatabaseMatcher(config({ scribe: {} }), { ...process.env })(former),
+    ).toBe(true);
+  });
+});
+
 it("remembers that an archived database holds main chats", async () => {
   await withFormerStore(async ({ former }) => {
     seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:main:archived" });
     await repair();
-    expect(hasArchivedSessionKey({ ...process.env }, "main")).toBe(true);
-    expect(hasArchivedSessionKey({ ...process.env }, "other")).toBe(false);
+    expect(
+      [...readArchivedSessionKeys({ ...process.env }).keys].some((key) =>
+        key.startsWith("agent:main:"),
+      ),
+    ).toBe(true);
+    expect(
+      [...readArchivedSessionKeys({ ...process.env }).keys].some((key) =>
+        key.startsWith("agent:other:"),
+      ),
+    ).toBe(false);
   });
 });
 

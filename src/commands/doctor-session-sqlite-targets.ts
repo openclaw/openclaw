@@ -7,6 +7,7 @@ import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
   createHeldFormerDatabaseMatcher,
+  createProtectedFormerOwnerResolver,
   createUpdateHeldFormerDatabaseMatcher,
 } from "../config/sessions/held-former-database.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
@@ -38,6 +39,7 @@ import {
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolveUserPath } from "../utils.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
 import type {
   DoctorSessionSqliteMode,
@@ -67,9 +69,20 @@ export async function prepareDoctorSessionSqliteTargets(
     }
   }
   const owned = params.ownedTarget;
+  // An archived selector names a folder owner that normal target validation rejects.
+  const restoresArchive =
+    params.mode === "restore" &&
+    params.store !== undefined &&
+    (await import("./doctor-former-agent-database.js"))
+      .listArchivedFormerStoreTargets(params.env)
+      .some(
+        (target) => target.storePath === resolveArchivedStoreSelector(params.store!, params.env),
+      );
   const resolved = owned
     ? { targets: [owned], knownTargets: [owned] }
-    : resolveDoctorSessionSqliteTargets(params);
+    : restoresArchive
+      ? { targets: [], knownTargets: [] }
+      : resolveDoctorSessionSqliteTargets(params);
   const isHeldFormer = (
     params.invocationPurpose === "startup"
       ? createHeldFormerDatabaseMatcher
@@ -79,6 +92,15 @@ export async function prepareDoctorSessionSqliteTargets(
     (target) =>
       !isHeldFormer(resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path),
   );
+  if (!owned) {
+    const protectedOwner = createProtectedFormerOwnerResolver(params.cfg, params.env);
+    resolved.targets = resolved.targets.map((target) => {
+      const agentId = protectedOwner(
+        resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path,
+      );
+      return agentId ? Object.assign({}, target, { agentId }) : target;
+    });
+  }
   if (isDestructiveDoctorSessionSqliteMode(params.mode)) {
     assertDoctorSessionSqliteTargetsNotAliased({ ...params, ...resolved });
   }
@@ -99,6 +121,13 @@ export async function prepareDoctorSessionSqliteTargets(
     await repairEntryStates(resolved.targets);
   }
   return { ...resolved, repairEntryStates };
+}
+
+export function resolveArchivedStoreSelector(store: string, env: NodeJS.ProcessEnv): string {
+  return path.resolve(
+    resolveStateDir(env),
+    store.startsWith("~") ? resolveUserPath(store, env) : store,
+  );
 }
 
 export function assertDoctorSessionSqliteTargetsNotAliased(
