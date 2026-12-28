@@ -14,7 +14,6 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -90,15 +89,6 @@ const RecordingApiKeyNotice = lazy(() => import("./chat-read-aloud-status.tsx"),
 const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-view.tsx"), {
   export: "PluginInlineView",
 });
-
-function showMessageContext(message: unknown, hidePageContext = false) {
-  const context = readMessageWorkContext(message);
-  if (!context || !hidePageContext) {
-    return Boolean(context);
-  }
-  const detail = context.snapshot.detail;
-  return Boolean(detail?.cardId?.trim() || detail?.cardIds?.trim() || detail?.questionId?.trim());
-}
 
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
@@ -240,11 +230,10 @@ export function GroupedMessage(props: {
                       {t("chat.queue.states.waitingToSend")}
                     </span>
                   </Show>
-                  <Show
-                    when={showMessageContext(state().message, props.options.hideAttachedContext)}
-                  >
-                    <MessageWorkContext message={state().message} />
-                  </Show>
+                  <MessageWorkContext
+                    message={state().message}
+                    referencesOnly={props.options.hideAttachedContext}
+                  />
                 </>
               );
             }}

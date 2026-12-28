@@ -540,6 +540,8 @@
   ):hover,
 .chat-group:has(
   > .chat-group-messages > .chat-bubble:last-child:hover,
+  > .chat-group-messages > .chat-bubble:hover + .chat-context-attachment:last-child,
+  > .chat-group-messages > .chat-context-attachment:last-child:hover,
   > .chat-group-messages > .chat-message--reply:last-child > .chat-bubble:hover,
   > .chat-group-messages > .chat-agent-run-body:hover
 ),
@@ -550,6 +552,9 @@
 .chat-group:has(
   > .chat-group-messages
     > .chat-bubble:last-child:is(:focus-within, .chat-bubble--actions-revealed),
+  > .chat-group-messages
+    > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed)
+    + .chat-context-attachment:last-child,
   > .chat-group-messages
     > .chat-message--reply:last-child
     > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed),
@@ -1891,6 +1896,10 @@ button.chat-reply-attribution__target:disabled {
     }
 
     .chat-group-messages > .chat-bubble:hover + .chat-message-footer,
+    .chat-group-messages
+      > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
+      + .chat-context-attachment
+      + .chat-message-footer,
     .chat-group-messages > .chat-message--reply:has(> .chat-bubble:hover) + .chat-message-footer,
     .chat-message-footer:hover,
     .chat-group-messages

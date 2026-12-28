@@ -35,7 +35,12 @@ suite.define(() => {
   it("keeps deliberate card and question references visible in Home without exposing the page", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const references = [
-        { page: "board", title: "Merge this change?", detail: { cardId: "a", questionId: "q" } },
+        {
+          ...snapshot,
+          page: "board",
+          title: "Merge this change?",
+          detail: { cardId: "a", questionId: "q" },
+        },
         { page: "board", title: "Release checklist", detail: { cardIds: "a b" } },
         snapshot,
       ];
@@ -57,6 +62,12 @@ suite.define(() => {
         "Merge this change?",
         "Release checklist",
       ]);
+      const technical = page.locator(".chat-context-attachment pre").first();
+      expect(JSON.parse((await technical.textContent())!)).toEqual({
+        page: "board",
+        title: "Merge this change?",
+        detail: { cardId: "a", questionId: "q" },
+      });
     });
   });
 
