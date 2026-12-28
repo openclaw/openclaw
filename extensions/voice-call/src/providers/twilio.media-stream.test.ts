@@ -43,7 +43,7 @@ async function withStreamingProvider(
     beforeSend: ReturnType<typeof vi.fn<(frame: StreamFrame) => void>>;
     synthesize: ReturnType<typeof vi.fn<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
     result: Awaited<ReturnType<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
-    play: (text: string) => Promise<void>;
+    play: (text: string) => ReturnType<TwilioProvider["playTts"]>;
     marks: () => Array<Extract<StreamFrame, { event: "mark" }>>;
     speech: () => Buffer[];
     acknowledge: (index: number) => void;
@@ -52,7 +52,7 @@ async function withStreamingProvider(
   const provider = createProvider();
   const connected = createDeferred<void>();
   const messages: StreamFrame[] = [];
-  const playbacks: Promise<void>[] = [];
+  const playbacks: ReturnType<TwilioProvider["playTts"]>[] = [];
   const beforeSend = vi.fn<(frame: StreamFrame) => void>();
   const result = {
     success: true,
@@ -365,7 +365,7 @@ describe("TwilioProvider", () => {
           voice: "default",
           locale: "en-US",
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ interrupted: true });
 
       expect(Date.now()).toBe(startedAt);
       expect(sendAudio).toHaveBeenCalledTimes(2);
@@ -467,7 +467,10 @@ describe("TwilioProvider", () => {
       try {
         await vi.waitFor(() => expect(f.synthesize).toHaveBeenCalledTimes(1));
         f.provider.clearTtsQueue("CA-stream", "barge-in");
-        await Promise.all([cancelled, queued]);
+        expect(await Promise.all([cancelled, queued])).toEqual([
+          { interrupted: true },
+          { interrupted: true },
+        ]);
         expect(f.speech()).toEqual([]);
         expect(f.marks()).toEqual([]);
         const next = f.play("play next");
