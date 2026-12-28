@@ -13,6 +13,7 @@ import type { ComposerSuggestionTarget, EmojiMenuState } from "./chat-composer-e
 import {
   createSessionReferences,
   findSessionTarget,
+  sessionPickEnd,
   type SessionReferenceSource,
 } from "./chat-composer-session-references.ts";
 
@@ -214,8 +215,14 @@ export function createComposerEmojiEngine(
 
   function selection(target: HTMLTextAreaElement, draft: EmojiMenuState, index = draft.index) {
     const token = find(target.value, target.selectionStart);
-    const replacement = draft.items[index]?.replacement;
-    return token && replacement && sameToken(token, draft.target) ? { token, replacement } : null;
+    const item = draft.items[index];
+    if (!token || !item?.replacement || !sameToken(token, draft.target)) {
+      return null;
+    }
+    const end = token.session
+      ? sessionPickEnd(target.value, token.end, token.query, item.name)
+      : token.end;
+    return { token: { ...token, end }, replacement: item.replacement };
   }
 
   function select(target: HTMLTextAreaElement, index: number) {

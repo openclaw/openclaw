@@ -53,6 +53,14 @@ export function findSessionTarget(value: string, caret: number) {
     : { start, end: caret, query, session: true };
 }
 
+export function sessionPickEnd(value: string, end: number, query: string, title: string) {
+  const restOfWord = /^[\p{L}\p{N}_-]+/u.exec(value.slice(end))?.[0] ?? "";
+  const continuesTitle = normalizeSessionSearchText(title).includes(
+    normalizeSessionSearchText(query + restOfWord),
+  );
+  return query && continuesTitle ? end + restOfWord.length : end;
+}
+
 export function createSessionReferences(
   source: () => SessionReferenceSource | undefined,
   publish: (items: ComposerSuggestion[]) => void,

@@ -3,6 +3,7 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import {
   createSessionReferences,
   findSessionTarget,
+  sessionPickEnd,
   type SessionReferenceSource,
 } from "./chat-composer-session-references.ts";
 
@@ -82,6 +83,20 @@ describe("findSessionTarget", () => {
       });
     },
   );
+});
+
+describe("sessionPickEnd", () => {
+  it.each([
+    ["see #rele|ase now", " now"],
+    ["see #release|-checklist", ""],
+    ["compare #rel|and why", "and why"],
+    ["compare #|release", "release"],
+  ])("replaces only what continues the title in %j", (marked, rest) => {
+    const end = marked.indexOf("|");
+    const value = marked.replace("|", "");
+    const query = value.slice(value.indexOf("#") + 1, end);
+    expect(value.slice(sessionPickEnd(value, end, query, "Release checklist"))).toBe(rest);
+  });
 });
 
 describe("createSessionReferences", () => {
