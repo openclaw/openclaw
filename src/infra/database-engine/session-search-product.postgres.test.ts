@@ -443,6 +443,19 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+
+    const report = "경비정산";
+    await append(
+      "late-report",
+      "late-report-hit",
+      `${report} ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`,
+    );
+    await append(
+      "apart-report",
+      "apart-report-hit",
+      `${report} ${"x ".repeat(16_380)}status still degraded`,
+    );
+    expect(await hitIds(`${report.normalize("NFD")} status=degraded`)).toEqual(["late-report-hit"]);
   });
 
   it("previews the source phrase after PostgreSQL runs out of word positions", async () => {

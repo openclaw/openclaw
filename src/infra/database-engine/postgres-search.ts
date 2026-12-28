@@ -161,7 +161,18 @@ export function bindPostgresSearch(
     source: RawBuilder<unknown>,
     query: TextQuery,
     searchText: SearchText,
-  ) => {
+  ): RawBuilder<boolean> => {
+    if (query.kind === "all" && query.clauses.some((clause) => clause.kind === "any")) {
+      const groups = query.clauses.map((clause) =>
+        completePhraseMatch(
+          vector,
+          source,
+          clause.kind === "any" ? clause : { kind: "all", clauses: [clause] },
+          searchText,
+        ),
+      );
+      return /* kysely-allow-raw: Each alternative group keeps its own positional recheck. */ sql<boolean>`(${sql.join(groups, sql` AND `)})`;
+    }
     const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
     const clauses = checkedPhrases(query);
     if ((textSearchVersion !== 2 && textSearchVersion !== 3) || !clauses.length) {
@@ -266,8 +277,20 @@ export function bindPostgresSearch(
             const coverOptions = `StartSel='@', StopSel='@', MinWords=1, MaxWords=${words}, MaxFragments=0`;
             const split = foldSource(sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`);
             const searchText = searchTextFor(textSearchVersion, index);
+            const prepared = query && prepareQuery(query);
             const clauses =
-              index === text.transcript && query ? checkedPhrases(prepareQuery(query)) : [];
+              index === text.transcript && prepared
+                ? checkedPhrases(
+                    prepared.kind === "all"
+                      ? {
+                          kind: "all",
+                          clauses: prepared.clauses.flatMap((clause) =>
+                            clause.kind === "any" ? clause.clauses : [clause],
+                          ),
+                        }
+                      : prepared,
+                  )
+                : [];
             const recovered = clauses.length
               ? sql`CASE WHEN octet_length(normalized) >= 16383 AND NOT
                   (to_tsvector(${sql.lit(config)}::regconfig, fragment) @@ ${tsquery({ kind: "any", clauses }, config, searchText)}) THEN (

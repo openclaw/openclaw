@@ -11,6 +11,7 @@ import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-e
 import { jsonOrderedArray } from "../../infra/database-engine/json-values.js";
 import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
+import type { TextQuery } from "../../infra/database-engine/text-contract.js";
 import { hasFullTextWordTokens } from "../../infra/database-engine/text-tokens.worker.js";
 import {
   executeSqliteQuerySync,
@@ -57,6 +58,26 @@ import type {
 } from "./session-transcript-search.types.js";
 
 const MAX_CJK_INDEX_LOOKUPS = 4;
+
+type SearchPhrase = Extract<TextQuery, { kind: "phrase" }>;
+
+function searchSpellings(text: string): string[] {
+  const composed = text.normalize("NFC");
+  return composed === text ? [text] : [text, composed];
+}
+
+function phraseSpellings(phrase: SearchPhrase): SearchPhrase[] {
+  return searchSpellings(phrase.text).map((text) => ({
+    kind: "phrase",
+    text,
+    prefix: phrase.prefix,
+  }));
+}
+
+function matchEitherSpelling(phrase: SearchPhrase): TextQuery {
+  const spellings = phraseSpellings(phrase);
+  return spellings.length === 1 ? phrase : { kind: "any", clauses: spellings };
+}
 
 export function searchSessionTranscriptsReadOnlySync(
   params: SessionTranscriptSearchParams,
@@ -124,66 +145,6 @@ export async function searchSessionTranscriptsFiltered(
 }
 
 function* readSessionTranscriptSearch(
-  database: OpenClawAgentReadOnlyDatabase,
-  params: SessionTranscriptSearchParams,
-  filtered: boolean,
-): Generator<string[], SessionTranscriptSearchReadResult, boolean[]> {
-  const composed = params.query.normalize("NFC");
-  if (composed === params.query) {
-    return yield* readSessionTranscriptSpelling(database, params, filtered);
-  }
-  const results: SessionTranscriptSearchReadResult[] = [];
-  for (const query of [params.query, composed]) {
-    results.push(yield* readSessionTranscriptSpelling(database, { ...params, query }, filtered));
-  }
-  return mergeSessionTranscriptSpellings(results, params);
-}
-
-function mergeSessionTranscriptSpellings(
-  results: SessionTranscriptSearchReadResult[],
-  params: SessionTranscriptSearchParams,
-): SessionTranscriptSearchReadResult {
-  const limit = sessionTranscriptSearchLimit(params.limit);
-  const recent = params.order === "recent";
-  const byMessage = new Map<string, SessionTranscriptSearchResult["hits"][number]>();
-  for (const hit of results.flatMap((result) => result.hits)) {
-    const key = `${hit.sessionId}\u0000${hit.messageId}`;
-    const seen = byMessage.get(key);
-    if (!seen || hit.score > seen.score) {
-      byMessage.set(key, hit);
-    }
-  }
-  const ordered = [...byMessage.values()].toSorted(
-    recent ? (left, right) => right.timestamp - left.timestamp : compareSessionTranscriptSearchHits,
-  );
-  const pageHits =
-    params.recentWindow === true && !recent
-      ? takeSessionSpreadSearchHits(ordered, limit, (hit) => hit.sessionKey)
-      : ordered.slice(0, limit);
-  const metadataSessionKeys = results.some((result) => result.metadataSessionKeys)
-    ? new Set(results.flatMap((result) => result.metadataSessionKeys ?? []))
-    : undefined;
-  if (metadataSessionKeys) {
-    for (const hit of ordered) {
-      if (!pageHits.includes(hit)) {
-        metadataSessionKeys.add(hit.sessionKey);
-      }
-    }
-  }
-  const archivedTranscriptsExcluded = Math.max(
-    0,
-    ...results.map((result) => result.archivedTranscriptsExcluded ?? 0),
-  );
-  return {
-    found: results.some((result) => result.found),
-    hits: pageHits,
-    truncated: ordered.length > limit || results.some((result) => result.truncated),
-    ...(metadataSessionKeys && { metadataSessionKeys: [...metadataSessionKeys] }),
-    ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
-  };
-}
-
-function* readSessionTranscriptSpelling(
   database: OpenClawAgentReadOnlyDatabase,
   params: SessionTranscriptSearchParams,
   filtered: boolean,
@@ -337,11 +298,19 @@ function* readSessionTranscriptSpelling(
           database.db,
           literalQuery.clauses.map((clause) => clause.text).join(" "),
         ));
-    const ranking = fullText.rank(textIndex, literalQuery);
+    const spelledQuery = literalQuery.clauses.some((clause) => phraseSpellings(clause).length > 1)
+      ? { kind: "all" as const, clauses: literalQuery.clauses.map(matchEitherSpelling) }
+      : literalQuery;
+    const ranking = fullText.rank(textIndex, spelledQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
-    const needles = substringTerms.map((term) =>
-      postgres ? term.toLowerCase() : term.replace(/[A-ZＡ-Ｚ]/g, (letter) => letter.toLowerCase()),
+    const termNeedles = substringTerms.map((term) =>
+      searchSpellings(term).map((spelling) =>
+        postgres
+          ? spelling.toLowerCase()
+          : spelling.replace(/[A-ZＡ-Ｚ]/g, (letter) => letter.toLowerCase()),
+      ),
     );
+    const needles = termNeedles.flat();
     const loweredText = expression.fn<string>("lower", ["text"]);
     let foldedText = loweredText;
     const hasFullWidth = !postgres && needles.some((needle) => /[ａ-ｚ]/.test(needle));
@@ -354,37 +323,70 @@ function* readSessionTranscriptSpelling(
         ]);
       }
     }
-    const substringPositions = needles.map((needle) =>
-      engineStringPosition(database.db, foldedText, expression.val(needle)),
+    const found = (positions: Expression<number | null>[]) =>
+      positions.length === 1
+        ? expression(positions[0]!, ">", 0)
+        : expression.or(positions.map((position) => expression(position, ">", 0)));
+    const termPositions = termNeedles.map((group) =>
+      group.map((needle) => engineStringPosition(database.db, foldedText, expression.val(needle))),
     );
-    let substringMatches = substringPositions;
+    const focusPositions = termPositions[0] ?? [];
+    const [typedFocus, composedFocus] = focusPositions;
+    const substringFocus =
+      typedFocus && composedFocus
+        ? expression
+            .case()
+            .when(
+              expression.and([
+                expression(composedFocus, ">", 0),
+                expression.or([
+                  expression(typedFocus, "=", 0),
+                  expression(composedFocus, "<", typedFocus),
+                ]),
+              ]),
+            )
+            .then(composedFocus)
+            .else(typedFocus)
+            .end()
+        : typedFocus;
+    let substringMatches = termPositions.map(found);
     if (hasFullWidth) {
       const patterns: string[] = [];
-      substringMatches = needles.flatMap((needle) => {
-        if (/[ａ-ｚ]/.test(needle)) {
-          patterns.push(
+      substringMatches = termNeedles.flatMap((group) => {
+        if (group.some((needle) => /[ａ-ｚ]/.test(needle))) {
+          const alternatives = group.map((needle) =>
             Array.from(needle, (letter) =>
               /[a-zａ-ｚ]/.test(letter)
                 ? `[${letter}${letter.toUpperCase()}]`
                 : escapeRegExp(letter),
             ).join(""),
           );
+          patterns.push(
+            alternatives.length === 1 ? alternatives[0]! : `(?:${alternatives.join("|")})`,
+          );
           return [];
         }
-        return [engineStringPosition(database.db, loweredText, expression.val(needle))];
+        return [
+          found(
+            group.map((needle) =>
+              engineStringPosition(database.db, loweredText, expression.val(needle)),
+            ),
+          ),
+        ];
       });
       substringMatches.push(
-        expression.fn<number>("openclaw_transcript_match", [
-          expression.ref("text"),
-          expression.val(JSON.stringify(patterns)),
-        ]),
+        expression(
+          expression.fn<number>("openclaw_transcript_match", [
+            expression.ref("text"),
+            expression.val(JSON.stringify(patterns)),
+          ]),
+          ">",
+          0,
+        ),
       );
     }
-    const indexedMatch = useFts ? [fullText.match(textIndex, literalQuery)] : [];
-    const match = expression.and([
-      ...indexedMatch,
-      ...substringMatches.map((position) => expression(position, ">", 0)),
-    ]);
+    const indexedMatch = useFts ? [fullText.match(textIndex, spelledQuery)] : [];
+    const match = expression.and([...indexedMatch, ...substringMatches]);
     const recent = params.order === "recent";
     const timestampColumn = expression.ref("session_transcript_fts.timestamp");
     const orderedTimestamp = expression.fn.coalesce(
@@ -461,7 +463,7 @@ function* readSessionTranscriptSpelling(
         textIndex,
         "text",
         SESSION_SEARCH_SNIPPET_TOKENS,
-        literalQuery,
+        spelledQuery,
         undefined,
         markers,
       );
@@ -470,7 +472,7 @@ function* readSessionTranscriptSpelling(
         ? fullText.postgresLocatedSnippet?.(
             textIndex,
             nativeSnippet(),
-            { kind: "any", clauses: literalQuery.clauses },
+            { kind: "any", clauses: literalQuery.clauses.flatMap(phraseSpellings) },
             SESSION_SEARCH_SNIPPET_TOKENS,
           )
         : undefined;
@@ -509,7 +511,7 @@ function* readSessionTranscriptSpelling(
       snippet,
       snippetFocus,
       snippetLine.as("snippet_line"),
-      (substringPositions[0] ?? sql.lit(null)).as("substring_focus"),
+      (substringFocus ?? sql.lit(null)).as("substring_focus"),
       substringTerms.length ? text.as("substring_text") : sql.lit(null).as("substring_text"),
       substringTerms.length && params.includeMatchLines
         ? foldedText.as("folded_text")
@@ -548,9 +550,22 @@ function* readSessionTranscriptSpelling(
         }
       }
       if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
-        const literal = boundSessionTranscriptSearchSnippet(row.substring_text, {
-          scalarPosition: row.substring_focus,
-          term: substringTerms[0]!,
+        const focusText = row.substring_text;
+        const focusPosition = row.substring_focus;
+        const [typed, composed] = searchSpellings(substringTerms[0]!);
+        const focusStart =
+          composed === undefined
+            ? 0
+            : Array.from(focusText)
+                .slice(0, focusPosition - 1)
+                .join("").length;
+        const literal = boundSessionTranscriptSearchSnippet(focusText, {
+          scalarPosition: focusPosition,
+          term:
+            composed !== undefined &&
+            focusText.slice(focusStart).toLowerCase().startsWith(composed.toLowerCase())
+              ? composed
+              : typed!,
         });
         const lines = new Set(preview.matchLines);
         if (typeof row.folded_text === "string") {
@@ -716,7 +731,9 @@ function* readSessionTranscriptSpelling(
           for (let i = 0; i < lookups; i++) {
             const indexed = fullText.match(
               textIndex,
-              i === lookups - 1 ? { kind: "any", clauses: clauses.slice(i) } : clauses[i]!,
+              i === lookups - 1
+                ? { kind: "any", clauses: clauses.slice(i).map(matchEitherSpelling) }
+                : matchEitherSpelling(clauses[i]!),
             );
             windowIds.push(...newestIds([...indexedMatch, indexed, older], perLookup));
           }
