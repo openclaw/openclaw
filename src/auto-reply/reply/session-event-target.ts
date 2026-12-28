@@ -195,30 +195,54 @@ function hasCurrentInteractionRequester(context: BuiltChannelInboundEventContext
 
 export async function allowsExecReport(
   cfg: ReturnType<typeof getSessionEventRuntimeConfig>,
+  agentId: string,
   sessionKey: string,
   entry: SessionEntry | undefined,
 ) {
-  const [{ resolveSendPolicy }, { resolveSourceReplyDeliveryMode }] = await Promise.all([
+  if (
+    !entry ||
+    entry.incognito ||
+    entry.archivedAt !== undefined ||
+    isCronSessionKey(sessionKey) ||
+    isSubagentSessionKey(sessionKey) ||
+    isDashboardSessionKey(sessionKey) ||
+    resolveSessionDispatchKind(sessionKey, entry) !== "agent"
+  ) {
+    return false;
+  }
+  const [{ resolveSendPolicy }, { resolveVisibleRepliesPolicy }] = await Promise.all([
     import("../../sessions/send-policy.js"),
-    import("./source-reply-delivery-mode.js"),
+    import("./dispatch-from-config.harness-defaults.js"),
   ]);
-  return (
-    entry &&
-    !entry.incognito &&
-    entry.archivedAt === undefined &&
-    !isCronSessionKey(sessionKey) &&
-    !isSubagentSessionKey(sessionKey) &&
-    !isDashboardSessionKey(sessionKey) &&
-    resolveSessionDispatchKind(sessionKey, entry) === "agent" &&
-    resolveSendPolicy({ cfg, entry, sessionKey, chatType: entry.chatType }) === "allow" &&
-    resolveSourceReplyDeliveryMode({
+  const route = resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry });
+  if (
+    resolveSendPolicy({
       cfg,
+      entry,
+      sessionKey,
+      channel: route.channel,
+      chatType: route.chatType,
+    }) !== "allow"
+  ) {
+    return false;
+  }
+  const { configuredVisibleReplies, harnessDefaultVisibleReplies } =
+    await resolveVisibleRepliesPolicy({
+      cfg,
+      entry,
+      sessionKey,
+      sessionAgentId: agentId,
+      chatType: route.chatType,
       ctx: {
-        ChatType: resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry })
-          .chatType,
+        SessionKey: sessionKey,
+        ChatType: route.chatType,
+        OriginatingChannel: route.channel,
+        OriginatingTo: route.to,
+        AccountId: route.accountId,
+        CommandAuthorized: false,
       },
-    }) === "automatic"
-  );
+    });
+  return (configuredVisibleReplies ?? harnessDefaultVisibleReplies) !== "message_tool";
 }
 
 export async function captureSessionEventTargetForHost(
@@ -411,7 +435,8 @@ export async function captureSessionEventTargetForHost(
       callerRun.privateParentCompletion &&
       resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
     const reportAllowed =
-      (privateParent || options.replyOnExit) && (await allowsExecReport(cfg, sessionKey, entry));
+      (privateParent || options.replyOnExit) &&
+      (await allowsExecReport(cfg, agentId, sessionKey, entry));
     assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,

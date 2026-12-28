@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as harness from "../../agents/harness/selection-decision.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
@@ -563,8 +564,12 @@ describe("delivery-queue recovery", () => {
     "moved",
     "unavailable",
     "confirmed",
+    "confirmed-replaced",
+    "harness",
   ])("recovers a queued final with sender binding %s", async (scenario) => {
     const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
+    const direct = scenario === "harness";
+    const confirmed = scenario === "confirmed" || scenario === "confirmed-replaced";
     let bot = "original";
     const plugin = createChannelTestPluginBase({
       id: "telegram",
@@ -581,7 +586,9 @@ describe("delivery-queue recovery", () => {
     const expectedRouteKey = scenario === "legacy" ? undefined : key;
     const chat = chatRef({
       agentId: "main",
-      sessionKey: "agent:main:telegram:group:-100001:topic:42",
+      sessionKey: direct
+        ? "agent:main:telegram:direct:1001"
+        : "agent:main:telegram:group:-100001:topic:42",
       storePath: path.join(tmpDir(), "bound-sessions.json"),
     });
     const env = resolveDeliveryQueueStateEnv(tmpDir());
@@ -591,7 +598,7 @@ describe("delivery-queue recovery", () => {
         {
           sessionId: "group",
           updatedAt: Date.now(),
-          chatType: "group",
+          chatType: direct ? "direct" : "group",
           sendPolicy,
           delivery: normalizeSessionDeliveryState({ context: { ...route, threadId } }),
         },
@@ -609,16 +616,20 @@ describe("delivery-queue recovery", () => {
       await save("43");
     }
     const [saved] = await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir());
-    if (scenario === "replacement" || scenario === "legacy") {
+    if (scenario === "replacement" || scenario === "legacy" || scenario === "confirmed-replaced") {
       bot = "different";
     }
     if (scenario === "unavailable") {
       await enqueue({ to: "+2" });
     }
-    if (scenario === "confirmed") {
+    if (confirmed) {
       await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
       await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
       reconcileAs(reconciledSent("accepted"));
+    }
+    using defaults = vi.spyOn(harness, "resolveAgentHarnessDeliveryDefaults");
+    if (direct) {
+      defaults.mockReturnValue({ visibleReplies: "message_tool" });
     }
     using reads = vi.spyOn(sessionReads, "readSessionEntryReadOnlyInWorker");
     if (scenario === "unavailable") {
@@ -626,6 +637,7 @@ describe("delivery-queue recovery", () => {
     }
     const result = await recoverPendingDeliveries({
       cfg: {
+        plugins: { enabled: false },
         agents: { entries: { main: {} } },
         messages: {
           groupChat: {
@@ -647,11 +659,14 @@ describe("delivery-queue recovery", () => {
       expect(result).toEqual(RECOVERY_SUMMARY.recoveredWithDeferred);
       return;
     }
-    if (scenario === "confirmed") {
+    if (confirmed) {
       expect(deliver).not.toHaveBeenCalled();
       expect(result).toEqual(RECOVERY_SUMMARY.recovered);
       expect(await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).toHaveLength(0);
       return;
+    }
+    if (direct) {
+      expect(defaults).toHaveBeenCalled();
     }
     const allowed = scenario === "unchanged" || scenario === "legacy";
     expect(deliver).toHaveBeenCalledTimes(allowed ? 1 : 0);

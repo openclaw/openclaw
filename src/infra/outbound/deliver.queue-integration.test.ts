@@ -31,7 +31,7 @@ import {
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   captureDeliveryQueueStateContext,
@@ -64,7 +64,11 @@ import {
   createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
 } from "./delivery-queue.test-helpers.js";
-import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
+import {
+  acceptedPreparedOutboundEntries,
+  createUnmodifiedPreparedOutboundBatch,
+} from "./prepared-batch.js";
+import { outboundRouteBinding } from "./route-binding.js";
 
 let deliverOutboundPayloads: typeof import("./deliver.js").deliverOutboundPayloads;
 
@@ -119,6 +123,37 @@ describe("durable outbound queue delivery", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
+  it("checks the prepared Slack thread before handing off a bound answer", async () => {
+    const sendText = vi.fn(async () => ({ channel: "slack", messageId: "delivered" }));
+    const plugin = createOutboundTestPlugin({
+      id: "slack",
+      outbound: { deliveryMode: "direct", sendText },
+    });
+    plugin.threading = {
+      resolveReplyTransport: ({ threadId }) => ({ threadId: null, replyToId: String(threadId) }),
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "slack", source: "test", plugin }]));
+    const route = {
+      channel: "slack",
+      to: "channel:C123",
+      accountId: "default",
+      threadId: "10.000",
+    };
+    const send = (replyToId: string) =>
+      deliverOutboundPayloads({
+        ...route,
+        cfg: {},
+        threadId: null,
+        replyToId: route.threadId,
+        expectedRouteKey: outboundRouteBinding({}, route),
+        payloads: [{ text: "answer" }],
+        preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "answer", replyToId }]),
+      });
+    await send("10.000");
+    expect(sendText).toHaveBeenCalledOnce();
+    await expect(send("11.000")).rejects.toThrow("original conversation");
+    expect(sendText).toHaveBeenCalledOnce();
+  });
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {
     const deliveryIntentId = "permanent-matrix-active-producer";
     await enqueueDeliveryOnce(

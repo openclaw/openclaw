@@ -1142,10 +1142,6 @@ async function processQueuedRecovery(
     },
     {
       agentId: entry.session?.agentId,
-      expectedRouteKey: entry.expectedRouteKey,
-      threadId: entry.threadId,
-      replyToId:
-        entry.effectiveReplyToId !== undefined ? entry.effectiveReplyToId : entry.reply?.replyToId,
       assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
     },
   );

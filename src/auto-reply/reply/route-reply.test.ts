@@ -6,12 +6,14 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { isRetryableDeliveryNotSentError } from "../../infra/delivery-recovery.shared.js";
-import { prepareDeferredDeliveryAdmission } from "../../infra/outbound/deferred-delivery-admission.js";
 import {
   OutboundDeliveryError,
   type OutboundPayloadDeliveryOutcome,
 } from "../../infra/outbound/deliver-types.js";
-import { outboundRouteBinding } from "../../infra/outbound/route-binding.js";
+import {
+  outboundRouteBinding,
+  matchesBoundReplyRoute,
+} from "../../infra/outbound/route-binding.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
@@ -251,21 +253,17 @@ describe("routeReply", () => {
     const sent = lastDelivery();
     expect(sent.replyToId).toBe("10.000");
     expect(sent.threadId).toBeNull();
-    const check = async (replyToId: string) =>
-      (
-        await prepareDeferredDeliveryAdmission(
-          {
-            cfg: {},
-            channel: route.channel,
-            to: route.to,
-            accountId: route.accountId,
-            phase: "live",
-          },
-          { expectedRouteKey: sent.expectedRouteKey, threadId: sent.threadId, replyToId },
-        )
-      )();
-    expect((await check("10.000")).status).toBe("allowed");
-    expect((await check("11.000")).status).toBe("permanent_rejection");
+    expect(sent.expectedRouteKey).toBe(expectedRouteKey);
+    const matches = (replyToId: string) =>
+      matchesBoundReplyRoute({
+        ...route,
+        cfg: {},
+        threadId: sent.threadId,
+        replyToId,
+        expectedRouteKey,
+      });
+    expect(matches("10.000")).toBe(true);
+    expect(matches("11.000")).toBe(false);
   });
 
   it("uses the policy session's direct conversation type over a group routing hint", async () => {

@@ -42,3 +42,31 @@ export function outboundRouteBinding(
   }
   return JSON.stringify(binding);
 }
+
+export function matchesBoundReplyRoute(params: {
+  cfg: OpenClawConfig;
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string | number | null;
+  replyToId?: string | null;
+  expectedRouteKey: string;
+}): boolean {
+  const { cfg, channel, to, accountId, replyToId, expectedRouteKey } = params;
+  let threadId = params.threadId ?? undefined;
+  if (replyToId) {
+    const thread = getLoadedChannelPluginForRead(channel)?.threading?.resolveReplyTransport?.({
+      cfg,
+      accountId,
+      to,
+      threadId: replyToId,
+    });
+    if (thread?.threadId === null && thread.replyToId === replyToId) {
+      threadId = replyToId;
+    }
+  }
+  return (
+    Boolean(expectedRouteKey) &&
+    outboundRouteBinding(cfg, { channel, to, accountId, threadId }) === expectedRouteKey
+  );
+}

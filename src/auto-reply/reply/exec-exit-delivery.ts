@@ -146,7 +146,7 @@ export async function checkExecReportRoute(
     !route?.channel ||
     !route.accountId ||
     outboundRouteBinding(cfg, route) !== key ||
-    !(await allowsExecReport(cfg, sessionKey, entry))
+    !(await allowsExecReport(cfg, agentId, sessionKey, entry))
   ) {
     return false;
   }
