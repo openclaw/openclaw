@@ -29,6 +29,7 @@ type LiveAppend = {
   first: number;
   end: number;
   releaseEnd?: number;
+  verifyEnd?: () => number;
   buffered?: boolean;
   possibleEnd?: number;
   snapshotsSeen?: number;
@@ -128,37 +129,53 @@ export function updateAssistantTextPrefix(
       arrivals.push(next);
     }
     let live: LiveAppend | undefined;
+    let first: LiveAppend | undefined;
     let offset = 0;
     for (let i = arrivals.length - 1; i >= 0; i--) {
       const part = arrivals[i];
       const start = liveRange[offset];
       const latestStart = liveRange[offset + 1];
-      let end = liveRange[offset + 2];
+      const end = liveRange[offset + 2];
       const latestEnd = liveRange[offset + 3];
       offset += 2;
-      if (!part || start === undefined || start !== latestStart || end === undefined) {
+      if (
+        !part ||
+        start === undefined ||
+        start !== latestStart ||
+        end === undefined ||
+        latestEnd === undefined
+      ) {
         break;
       }
-      if (independentEnd && latestEnd !== undefined && latestEnd > start) {
-        const sourceStart = part.previous?.end ?? times.firstTextLength;
-        end = Math.min(latestEnd, independentEnd(part.releaseEnd ?? part.end, start, sourceStart));
-        if (end <= start) {
-          markBuffered(event);
-          assistantEventTimes.set(event, {
-            ...replayTiming(times),
-            pendingOutput: undefined,
-          });
-          return;
-        }
+      if (latestEnd <= start) {
+        continue;
       }
-      if (end > start) {
-        live = {
-          first: part.first,
-          buffered: part.buffered,
-          snapshotsSeen: part.snapshotsSeen,
-          end,
-          possibleEnd: latestEnd,
-        };
+      const sourceStart = part.previous?.end ?? times.firstTextLength;
+      const verify = () => {
+        const boundary = part.verifyEnd?.() ?? part.releaseEnd ?? part.end;
+        if (boundary <= sourceStart) {
+          return 0;
+        }
+        return independentEnd ? independentEnd(boundary, start, sourceStart) : end;
+      };
+      const verified = first ? undefined : verify();
+      if (verified !== undefined && verified <= start) {
+        markBuffered(event);
+        assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
+        return;
+      }
+      live = {
+        first: part.first,
+        buffered: part.buffered,
+        snapshotsSeen: part.snapshotsSeen,
+        end: verified === undefined ? end : Math.min(latestEnd, verified),
+        possibleEnd: latestEnd,
+        releaseEnd: part.releaseEnd === undefined ? undefined : (verified ?? liveRange[offset + 2]),
+        verifyEnd: first ? verify : undefined,
+        previous: live,
+      };
+      first ??= live;
+      if (first.releaseEnd === undefined) {
         break;
       }
     }
@@ -166,8 +183,8 @@ export function updateAssistantTextPrefix(
       markBuffered(event);
       assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
     } else {
-      if (length === 0 && live) {
-        if (live.buffered) {
+      if (length === 0 && first) {
+        if (first.buffered) {
           markBuffered(event);
         } else {
           delete event.buffered;
@@ -175,7 +192,7 @@ export function updateAssistantTextPrefix(
       }
       assistantEventTimes.set(event, {
         ...times,
-        first: length === 0 && live ? live.first : times.first,
+        first: length === 0 && first ? first.first : times.first,
         pendingOutput: length ? times.pendingOutput : undefined,
         firstTextLength: length,
         liveAppend: live,

@@ -2502,6 +2502,15 @@ it.each(
         "regex replace",
         "dependent",
         "erase release",
+        "stacked replace",
+        "stacked input replace",
+        "stacked empty",
+        "stacked delete",
+        "stacked delete both",
+        "stacked longer queue",
+        "stacked dependent",
+        "stacked inner lookahead",
+        "stacked inner retained",
       ].map((mode) => ({
         parser,
         prefix,
@@ -2518,26 +2527,51 @@ it.each(
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
+    const stacked = mode.startsWith("stacked ");
+    const innerDependent = mode === "stacked inner lookahead";
+    const innerRetained = mode === "stacked inner retained";
+    const replacement = innerDependent
+      ? "Z>"
+      : innerRetained
+        ? suffix.slice(0, 1) + "changed>"
+        : "tag>";
+    const release = prefix + (stacked ? "tag>" : suffix);
+    const inner = stacked
+      ? wrapStreamFnTextTransforms({
+          streamFn: () => source,
+          ...(mode === "stacked input replace" ? { input: [{ from: "before", to: "after" }] } : {}),
+          output:
+            innerDependent || innerRetained
+              ? [{ from: new RegExp(suffix + "(?=!)", "u"), to: replacement }]
+              : mode === "stacked empty"
+                ? [{ from: prefix + suffix, to: "" }]
+                : [{ from: suffix, to: "tag>" }],
+        })
+      : () => source;
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({
-        streamFn: () => source,
+        streamFn: inner,
         output: [
-          mode === "replace"
-            ? { from: prefix + suffix, to: "X" }
-            : mode === "regex replace"
-              ? { from: /^<[^>]+>/u, to: "X" }
-              : mode === "dependent"
-                ? { from: /^<[^>]+>(?=!)/u, to: "X" }
-                : mode === "erase release"
-                  ? { from: /^<[^>]+>$/u, to: "" }
-                  : { from: mode === "keep" ? "absent" : prefix, to: "" },
+          mode === "stacked empty"
+            ? { from: /^$/u, to: "empty" }
+            : mode === "replace" || mode === "stacked replace" || mode === "stacked input replace"
+              ? { from: release, to: "X" }
+              : mode === "regex replace"
+                ? { from: /^<[^>]+>/u, to: "X" }
+                : mode.endsWith("dependent")
+                  ? { from: /^<[^>]+>(?=!)/u, to: "X" }
+                  : mode === "erase release"
+                    ? { from: /^<[^>]+>$/u, to: "" }
+                    : { from: mode === "keep" ? "absent" : prefix, to: "" },
           ...(mode === "two splits"
             ? [
                 { from: "<", to: "" },
                 { from: "draft>", to: "" },
               ]
             : []),
-          ...(mode === "delete both" ? [{ from: suffix, to: "" }] : []),
+          ...(mode.endsWith("delete both") || mode === "stacked longer queue"
+            ? [{ from: stacked ? "tag>" : suffix, to: "" }]
+            : []),
           ...(mode === "previous" ? [{ from: "DRAFT", to: "" }] : []),
         ],
       }),
@@ -2588,6 +2622,13 @@ it.each(
       if (schedule === "immediate") {
         expect(await readDelta()).toBe(true);
       }
+      if (mode === "stacked longer queue") {
+        clock.mockReturnValue(start + 80);
+        yield makeCompletionsChunk({ content: "ok" });
+        if (schedule === "immediate") {
+          expect(await readDelta()).toBe(true);
+        }
+      }
       clock.mockReturnValue(start + 90);
       yield makeCompletionsChunk({ content: "!" });
       clock.mockReturnValue(start + 100);
@@ -2601,39 +2642,58 @@ it.each(
     finalizeTransportStream({ stream: source, output: message, terminalAt });
     while (await readDelta()) {}
     const replacing = mode.endsWith("replace");
-    const dependent = mode === "dependent";
+    const dependent = mode.endsWith("dependent");
     const erased = mode === "erase release";
-    const part =
-      replacing || dependent
-        ? "X"
-        : mode === "keep" || erased
-          ? prefix + suffix
-          : mode === "delete both"
-            ? ""
-            : suffix;
+    const longer = mode === "stacked longer queue";
+    const empty = mode === "stacked empty";
+    const part = empty
+      ? ""
+      : longer
+        ? "ok"
+        : replacing || dependent
+          ? "X"
+          : mode === "keep" || erased
+            ? prefix + suffix
+            : mode.endsWith("delete both")
+              ? ""
+              : stacked
+                ? replacement
+                : suffix;
     expect(received).toEqual(
       schedule === "queued"
         ? [part + "!"]
         : [
             ...(mode === "previous" || mode === "two splits" ? [""] : []),
-            erased ? "" : dependent ? prefix + suffix : part,
+            ...(longer ? [""] : []),
+            innerDependent || innerRetained ? suffix : erased ? "" : dependent ? release : part,
             "!",
           ],
     );
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: part + "!" }]);
-    const first = erased
-      ? schedule === "queued"
+    const first =
+      innerDependent && schedule === "queued"
         ? undefined
-        : 90
-      : replacing || dependent || mode === "keep" || mode === "replay"
-        ? undefined
-        : mode === "delete both"
+        : empty
           ? 90
-          : 70;
+          : longer
+            ? 80
+            : erased
+              ? schedule === "queued"
+                ? undefined
+                : 90
+              : replacing || dependent || mode === "keep" || mode === "replay"
+                ? undefined
+                : mode.endsWith("delete both")
+                  ? 90
+                  : 70;
     expect(await exportedTiming()).toEqual({
       first,
       bound:
-        (dependent || erased) && schedule === "queued" ? 90 : first === undefined ? 70 : undefined,
+        (dependent || erased || innerDependent) && schedule === "queued"
+          ? 90
+          : first === undefined
+            ? 70
+            : undefined,
       generation: first === undefined ? undefined : 100 - first,
     });
   },
