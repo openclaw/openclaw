@@ -417,7 +417,7 @@ export const CorrectAgentInput = Type.Object(
         {
           additionalProperties: false,
           description:
-            "Conversation Scribe only: exact source and last processed message time from a complete read. Use only a self-contained userExcerpt correction.",
+            "Conversation Scribe only: exact source and last processed message time from a complete read. Use a self-contained userExcerpt quotation and a clean fact body.",
         },
       ),
     ),

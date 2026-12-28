@@ -104,7 +104,7 @@ const conversationScribe = (context: FeatureInvocationContext) =>
   context.source === "tool" && context.tool.toolBindings?.knowledge_scribe === "conversations";
 const scribeCorrectionOnly = () =>
   new Error(
-    "Conversation Scribes retire claims only through knowledge_correct with verified historical userExcerpt evidence.",
+    "Conversation Scribes retire claims only through knowledge_correct with history, a verified userExcerpt and a clean fact body.",
   );
 const chatOnly = () =>
   new Error("Knowledge changes must be requested through chat and agent tools.");
@@ -781,6 +781,8 @@ export function createKnowledgeService(
           (!history ||
             input.replacement.kind !== "claim" ||
             !input.replacement.userExcerpt ||
+            typeof input.replacement.body !== "string" ||
+            !input.replacement.body.trim() ||
             Object.keys(input.replacement).some(
               (key) => key !== "kind" && key !== "userExcerpt" && key !== "body",
             ))
