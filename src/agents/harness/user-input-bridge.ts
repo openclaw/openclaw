@@ -60,14 +60,26 @@ export function formatAgentHarnessUserInputPrompt(
   const lines = [options.intro ?? "Agent needs input:"];
   questions.forEach((question, index) => {
     const prefix = questions.length > 1 ? `Question ${index + 1}: ` : "";
-    const heading = `${prefix}${formatText(question.header)}\n${formatQuestionText(question, formatText)}`;
-    lines.push("", heading);
+    lines.push(
+      "",
+      `${prefix}${formatText(question.header)}`,
+      formatQuestionText(question, formatText),
+    );
     if (question.isSecret) {
       lines.push(
         options.secretWarning ?? "This channel may show your reply to other participants.",
       );
     }
-    lines.push(...formatNumberedOptions(question, formatText, heading));
+    if (question.options?.length && hasNumberedList(question)) {
+      lines.push("", "Options:");
+    }
+    question.options?.forEach((option, optionIndex) => {
+      lines.push(
+        `${optionIndex + 1}. ${formatText(option.label)}${
+          option.description ? ` - ${formatText(option.description)}` : ""
+        }`,
+      );
+    });
     if (question.isOther) {
       lines.push(options.otherLabel ?? "Other: reply with your own answer.");
     }
@@ -75,21 +87,8 @@ export function formatAgentHarnessUserInputPrompt(
   return lines.join("\n");
 }
 
-function formatNumberedOptions(
-  question: AgentHarnessUserInputQuestion,
-  formatText: (text: string) => string,
-  precedingText: string,
-): string[] {
-  const options = (question.options ?? []).map(
-    (option, index) =>
-      `${index + 1}. ${formatText(option.label)}${
-        option.description ? ` - ${formatText(option.description)}` : ""
-      }`,
-  );
-  // Markdown continues a numbered list across blank lines, which would renumber the options.
-  return options.length > 0 && /^[ \t]*\d+\.[ \t]/mu.test(precedingText)
-    ? ["", "Options:", ...options]
-    : options;
+function hasNumberedList(question: AgentHarnessUserInputQuestion): boolean {
+  return /^[ \t]*\d+\.[ \t]/m.test(`${question.header}\n${question.question}`);
 }
 
 function formatQuestionText(
@@ -133,20 +132,26 @@ function buildAgentHarnessQuestionPresentation(params: {
   if (!question || question.multiSelect || question.isSecret || options.length === 0) {
     return undefined;
   }
-  const prompt = formatQuestionText(question, formatText);
-  const message = params.message;
-  const promptText =
-    message && message !== question.question ? `${formatText(message)}\n\n${prompt}` : prompt;
   const optionGuidance = [
-    ...formatNumberedOptions(question, formatText, promptText),
+    ...(hasNumberedList(question) ? ["Options:"] : []),
+    ...options.map(
+      (option, optionIndex) =>
+        `${optionIndex + 1}. ${formatText(option.label)}${
+          option.description ? ` - ${formatText(option.description)}` : ""
+        }`,
+    ),
     "",
     questionReplyGuidance(params.questions),
-  ]
-    .join("\n")
-    .trimStart();
+  ].join("\n");
+  const prompt = formatQuestionText(question, formatText);
+  const message = params.message;
   return {
     blocks: [
-      { type: "text", text: promptText },
+      {
+        type: "text",
+        text:
+          message && message !== question.question ? `${formatText(message)}\n\n${prompt}` : prompt,
+      },
       { type: "text", text: optionGuidance },
       {
         type: "buttons",
@@ -283,26 +288,100 @@ function readUserInputAnswers(
     return { answers };
   }
 
-  const lines = inputText.split(/\r?\n/).map((line) => line.trim());
-  const named = lines.map((line) => readNamedLine(questions, line));
-  const namedQuestions = new Set(named.map((line) => line?.index));
-  const replies = lines.flatMap((line, index): ReplyLine[] => {
-    const reply = named[index] ?? readOptionLine(questions, line, index);
-    if (reply) {
-      return [reply];
-    }
-    const numbered = readNumberedLine(questions, line, index, namedQuestions);
-    return numbered.length > 0 ? numbered : [{ index, rank: 5, value: line }];
-  });
+  const numbered = readNumberedReply(questions, inputText);
+  if (numbered) {
+    questions.forEach((question, index) => {
+      const answer = numbered[index];
+      answers[question.id] = { answers: answer ? readAnswer(answer, question) : [] };
+    });
+    return { answers };
+  }
+
+  const keyed = parseKeyedAnswers(inputText);
+  const fallbackLines = inputText.split(/\r?\n/).map((line) => line.trim());
   questions.forEach((question, index) => {
-    const own = replies.filter((reply) => reply.index === index);
-    const rank = Math.min(...own.map((reply) => reply.rank));
-    const answer = own.findLast((reply) => reply.rank === rank)?.value;
+    const key =
+      keyed.get(question.id.toLowerCase()) ??
+      keyed.get(question.header.toLowerCase()) ??
+      keyed.get(question.question.toLowerCase()) ??
+      keyed.get(String(index + 1));
+    const answer = key ?? fallbackLines[index] ?? "";
     answers[question.id] = {
       answers: answer ? readAnswer(answer, question) : [],
     };
   });
   return { answers };
+}
+
+function readNumberedReply(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  inputText: string,
+): string[] | undefined {
+  const names = questions.flatMap(({ id, header, question }) => [id, header, question]);
+  const labels = questions.flatMap(({ options }) => options?.map(({ label }) => label) ?? []);
+  if (
+    names.some((name) => /^\s*\d+(?:\.\s|\s*$)/.test(name)) ||
+    labels.some((label) => /^\s*\d+\.\s/.test(label))
+  ) {
+    return undefined;
+  }
+
+  const lines: Array<{ labeled: boolean; target: number; text: string }> = [];
+  for (const line of inputText.split(/\r?\n/).filter((entry) => entry.trim())) {
+    const match = line.trim().match(/^(?:question (\d+)[:.]\s*|(\d+)\.\s+)(.+)$/i);
+    const target = Number(match?.[1] ?? match?.[2]) - 1;
+    if (!match?.[3] || !questions[target]) {
+      return undefined;
+    }
+    lines.push({ labeled: match[1] !== undefined, target, text: match[3] });
+  }
+  const headings = new Set(names.map((name) => name.toLowerCase()));
+  if (lines.every(({ labeled, target }) => labeled && headings.has(`question ${target + 1}`))) {
+    return undefined;
+  }
+
+  const answers = questions.map(() => "");
+  const copiesOptions = lines.every(
+    ({ labeled, target, text }, position) =>
+      !labeled && hasOption(questions[position], text, target),
+  );
+  if (!copiesOptions) {
+    for (const { target, text } of lines) {
+      answers[target] = text;
+    }
+    return answers;
+  }
+  const answersNumbers = lines.every(({ target, text }) => hasOption(questions[target], text));
+  lines.forEach(({ target }, position) => {
+    answers[position] = String(target + 1);
+  });
+  for (const [position, { target }] of lines.entries()) {
+    if (answersNumbers && target !== position) {
+      answers[position] = "";
+      answers[target] = "";
+    }
+  }
+  return answers;
+}
+
+function hasOption(
+  question: AgentHarnessUserInputQuestion | undefined,
+  text: string,
+  index?: number,
+): boolean {
+  const options = question?.options?.filter(
+    (_, position) => index === undefined || position === index,
+  );
+  if (!question || !options) {
+    return false;
+  }
+  return (
+    matchRecommendedOption(text, { ...question, options }) !== undefined ||
+    options.some(
+      ({ label, description }) =>
+        `${label} - ${description ?? ""}`.toLowerCase() === text.toLowerCase(),
+    )
+  );
 }
 
 function normalizeAgentHarnessUserInputAnswers(
@@ -359,37 +438,19 @@ function normalizeAgentHarnessUserInputOption(
 }
 
 function readAskUserAnswer(answer: string, question: AgentHarnessUserInputQuestion): string[] {
-  const declared = matchDeclaredOptions(answer, question);
-  if (declared) {
-    return declared;
-  }
-  const value = normalizeAgentHarnessUserInputAnswer(answer, question);
-  return value ? [value] : [];
-}
-
-function matchDeclaredOptions(
-  answer: string,
-  question: AgentHarnessUserInputQuestion,
-): string[] | undefined {
-  const exact = normalizeAgentHarnessUserInputOption(answer, question);
-  if (exact) {
-    return [exact];
-  }
-  if (question.multiSelect) {
+  const matchOption = (text: string) =>
+    normalizeAgentHarnessUserInputOption(text, question) ?? matchRecommendedOption(text, question);
+  if (question.multiSelect && !normalizeAgentHarnessUserInputOption(answer, question)) {
     const picked = answer
       .split(/[,;\n]/u)
       .filter((part) => part.trim())
-      .map(
-        (part) =>
-          normalizeAgentHarnessUserInputOption(part, question) ??
-          matchRecommendedOption(part, question),
-      );
+      .map(matchOption);
     if (picked.every((option) => option !== undefined)) {
       return [...new Set(picked)];
     }
   }
-  const recommended = matchRecommendedOption(answer, question);
-  return recommended ? [recommended] : undefined;
+  const value = matchOption(answer) ?? normalizeAgentHarnessUserInputAnswer(answer, question);
+  return value ? [value] : [];
 }
 
 function matchRecommendedOption(
@@ -402,105 +463,18 @@ function matchRecommendedOption(
   )?.label;
 }
 
-// Each reply line answers at most one question. The lowest rank wins: id, header, question text,
-// declared option, question number, position.
-type ReplyLine = { index: number; rank: number; value: string };
-
-function readNamedLine(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  line: string,
-): ReplyLine | undefined {
-  const match = line.match(/^([^:=-]+?)\s*[:=-]\s*(.+)$/);
-  const name = findNamedQuestion(questions, match?.[1]);
-  return name && match?.[2] ? { ...name, value: match[2] } : undefined;
-}
-
-function findNamedQuestion(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  name: string | undefined,
-): Pick<ReplyLine, "index" | "rank"> | undefined {
-  const key = name?.toLowerCase();
-  for (const [rank, field] of (["id", "header", "question"] as const).entries()) {
-    const index = questions.findIndex((question) => question[field].toLowerCase() === key);
-    if (index >= 0) {
-      return { index, rank };
+function parseKeyedAnswers(inputText: string): Map<string, string> {
+  const answers = new Map<string, string>();
+  for (const line of inputText.split(/\r?\n/)) {
+    const match = line.match(/^\s*([^:=-]+?)\s*[:=-]\s*(.+?)\s*$/);
+    if (!match) {
+      continue;
+    }
+    const key = match[1]?.trim().toLowerCase();
+    const value = match[2]?.trim();
+    if (key && value) {
+      answers.set(key, value);
     }
   }
-  return undefined;
-}
-
-function readOptionLine(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  line: string,
-  index: number,
-): ReplyLine | undefined {
-  const question = questions[index];
-  return question && matchDeclaredOptions(line, question)
-    ? { index, rank: 3, value: line }
-    : undefined;
-}
-
-function readNumberedLine(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  line: string,
-  position: number,
-  namedQuestions: ReadonlySet<number | undefined>,
-): ReplyLine[] {
-  const match = line.match(/^(question\s+)?(\d+)(\.(?=\s|$)|\s*[:=-])\s*(.*)$/i);
-  if (!match) {
-    return [];
-  }
-  const [, label = "", number = "", separator, value = ""] = match;
-  const named = findNamedQuestion(questions, `${label}${number}`)?.index;
-  const target = named ?? questions.findIndex((_, index) => String(index + 1) === number);
-  if (!label && named === undefined && separator === ".") {
-    return readDottedLine(questions, { number, value, position, target });
-  }
-  // "2-day" may be plain text, so a bare "2:" or "2-" yields to a line that names the question.
-  if (target < 0 || (!label && separator !== "." && (!value || namedQuestions.has(target)))) {
-    return [];
-  }
-  return [{ index: target, rank: 4, value }];
-}
-
-// "2. Deny" can be an answer to question 2 or a copy of option 2 as the prompt shows it.
-function readDottedLine(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  line: { number: string; value: string; position: number; target: number },
-): ReplyLine[] {
-  const { number, value, position, target } = line;
-  const shown = questions.flatMap((candidate, index) =>
-    showsOption(candidate, number, value) ? [index] : [],
-  );
-  const question = questions[target];
-  const answersTarget =
-    shown.includes(target) || Boolean(question && matchDeclaredOptions(value, question));
-  if (shown.includes(position) && (position === target || !answersTarget)) {
-    return [{ index: position, rank: 4, value: number }];
-  }
-  if (target < 0) {
-    return [];
-  }
-  const conflicts =
-    position === target
-      ? []
-      : shown.filter((index) => index !== target && (index === position || !answersTarget));
-  if (conflicts.length > 0) {
-    // Empty values also clear earlier answers, so the prompt stays open instead of guessing.
-    return [target, ...conflicts].map((index) => ({ index, rank: 4, value: "" }));
-  }
-  return [{ index: target, rank: 4, value: shown.includes(target) ? number : value }];
-}
-
-function showsOption(
-  question: AgentHarnessUserInputQuestion,
-  number: string,
-  text: string,
-): boolean {
-  const option = question.options?.[Number(number) - 1];
-  return (
-    option !== undefined &&
-    (matchRecommendedOption(text, { ...question, options: [option] }) !== undefined ||
-      text.toLowerCase() === `${option.label} - ${option.description ?? ""}`.toLowerCase())
-  );
+  return answers;
 }

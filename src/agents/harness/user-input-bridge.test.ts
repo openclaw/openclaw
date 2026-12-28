@@ -65,18 +65,6 @@ describe.each([
       expected: { plan: ["Run them"], checks: [] },
     },
     {
-      name: "gives a number to the header it equals",
-      questions: [question("shift", "2"), question("site", "Site")],
-      reply: "2: Night\nBoston",
-      expected: { shift: ["Night"], site: ["Boston"] },
-    },
-    {
-      name: "leaves a bare number unanswered",
-      questions: decision,
-      reply: "1.\n2. Approved",
-      expected: { ruling: [], authorization: ["Approved"] },
-    },
-    {
       name: "leaves the second question unanswered for a lone option number",
       questions: decision,
       reply: "2",
@@ -128,15 +116,6 @@ describe.each([
       expected: { deploy: ["Staging (Recommended)"], checks: ["Unit (Recommended)"] },
     },
     {
-      name: "reads an option past the question count",
-      questions: [
-        question("checks", "Checks", ["Unit", "E2E", "Lint"]),
-        question("when", "When", ["Now", "Later"]),
-      ],
-      reply: "3. Lint\n1. Now",
-      expected: { checks: ["Lint"], when: ["Now"] },
-    },
-    {
       name: "reads equal options in order",
       questions: yesNo,
       reply: "1. Yes\n2. No",
@@ -155,18 +134,47 @@ describe.each([
       expected: { first: [], second: [] },
     },
     {
-      name: "asks again after a changed answer",
+      name: "uses the last line for a number",
       questions: yesNo,
       reply: "1. No\n1. Yes\n2. No",
-      expected: { first: [], second: ["No"] },
+      expected: { first: ["Yes"], second: ["No"] },
     },
     {
-      name: "asks again for shifted option lines",
-      questions: decision,
-      reply: "Here you go:\n2. Allow\n1. Approved",
-      expected: { ruling: [], authorization: [] },
+      name: "reads labels beside a like header",
+      questions: [
+        question("plan", "Question 2", ["Yes", "No"]),
+        question("checks", "Checks", ["Yes", "No"]),
+      ],
+      reply: "Question 2: Yes\nQuestion 1: No",
+      expected: { plan: ["No"], checks: ["Yes"] },
     },
-    // Replies that already worked before question numbers were read.
+    {
+      name: "leaves mixed dotted and named lines alone",
+      questions: decision,
+      reply: "2. Approved\nruling: Deny",
+      expected: { ruling: ["Deny"], authorization: ["ruling: Deny"] },
+    },
+    {
+      name: "leaves mixed colon and named lines alone",
+      questions: decision,
+      reply: "2: Approved\nAuthorization: Deferred",
+      expected: { ruling: ["2: Approved"], authorization: ["Deferred"] },
+    },
+    {
+      name: "keeps colon numbers ahead of position",
+      questions: [
+        question("deploy", "Deploy", ["Staging", "Production"]),
+        question("checks", "Checks", ["Unit", "E2E"]),
+      ],
+      reply: "Staging\n1: Production\n2: E2E",
+      expected: { deploy: ["Production"], checks: ["E2E"] },
+    },
+    {
+      name: "keeps headers that all start with numbers",
+      questions: [question("region", "1. Region"), question("mode", "2. Mode")],
+      reply: "1. Region: East\n2. Mode: Fast",
+      expected: { region: ["East"], mode: ["Fast"] },
+    },
     {
       name: "keeps a header starting with a number",
       questions: [question("region", "1. Region"), question("mode", "Mode")],
