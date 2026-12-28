@@ -1209,6 +1209,65 @@ it.each([
   },
 );
 
+it("reserves a selected legacy helper before an earlier-sorting ordinary copy", async () => {
+  const f = await createFixture();
+  const document = path.join(f.skill, "SKILL.md");
+  const declaration = await fs.readFile(document, "utf8");
+  await fs.writeFile(
+    document,
+    "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
+  );
+  await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const [legacy] = await f.sync();
+  const legacyHelper = path.join(path.dirname(legacy!.readPath), "helper.py");
+
+  await fs.writeFile(document, declaration);
+  await fs.rm(path.join(f.skill, "helper.py"));
+  const ordinary = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(ordinary, { recursive: true });
+  const ordinaryDocument =
+    "---\nname: archive-tools\ndescription: Ordinary workspace helper\n---\n";
+  await fs.writeFile(path.join(ordinary, "SKILL.md"), ordinaryDocument);
+  await f.publish();
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const selected = ["archive-tools", "demo"];
+
+  // Normal workspace preflight has no backend yet. Both helpers are selected,
+  // and discovery places the ordinary basename collision before the legacy slot.
+  const preflight = await f.sync(selected);
+  expect(preflight.map((row) => row.skillName)).toEqual(["archive-tools"]);
+  expect(preflight[0]!.readPath).not.toBe(legacy!.readPath);
+  expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+  expect(await fs.readFile(preflight[0]!.readPath, "utf8")).toBe(ordinaryDocument);
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const current = await f.sync(selected);
+  expect(current.map((row) => row.skillName).toSorted()).toEqual(selected);
+  const replacement = current.find((row) => row.skillName === "demo")!;
+  expect(replacement.readPath).not.toBe(legacy!.readPath);
+  expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(replacement.readPath, "utf8")).toContain("Packaged helper");
+});
+
 it("keeps verified siblings usable when a published helper generation is incomplete", async () => {
   const f = await createFixture();
   const sibling = path.join(f.packageRoot, "skills", "sibling");

@@ -377,17 +377,16 @@ export async function syncWorkspaceSkills(params: {
       );
     }
 
-    // A narrower first-upgrade turn must not erase a legacy path still used by
-    // another context. Classify only previously copied slots; this preserves bytes,
-    // never selects an omitted helper or admits its runtime.
+    // Reserve prior legacy slots before any ordinary copy is allocated, including
+    // selected helpers whose preflight cannot admit a runtime yet. Classification
+    // preserves bytes; it never selects an omitted helper or admits its runtime.
     const knownRuntimeDestinations = new Set(
       [...generations, ...legacyRetirements].map((selection) => selection.destination),
     );
-    const omittedLegacyEntries = (discovery?.entries ?? []).filter((entry) => {
+    const legacyEntries = (discovery?.entries ?? []).filter((entry) => {
       const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
       const destination = manifest?.destinations[identity];
       return (
-        !entries.includes(entry) &&
         entry.metadata?.sandboxRuntime === "node" &&
         globallyAllowed({ identity, skillName: entry.skill.name }) &&
         typeof destination === "string" &&
@@ -395,6 +394,7 @@ export async function syncWorkspaceSkills(params: {
         !knownRuntimeDestinations.has(destination)
       );
     });
+    const omittedLegacyEntries = legacyEntries.filter((entry) => !entries.includes(entry));
     const preparedSources = discovery
       ? await prepareBundledSandboxSkillSources([...entries, ...omittedLegacyEntries], {
           directory: targetSkillsDir,
@@ -443,7 +443,7 @@ export async function syncWorkspaceSkills(params: {
       [...preparedSources].filter(([entry]) => entries.includes(entry)),
     );
     const preservedLegacyDestinations = new Map<string, string>();
-    for (const entry of omittedLegacyEntries) {
+    for (const entry of legacyEntries) {
       const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
       const destination = manifest?.destinations[identity];
       if (preparedSources.has(entry) && typeof destination === "string") {
