@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isMissingPathError } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { readSqliteDatabaseAdmissionIdentity } from "../infra/sqlite-worker-identity.js";
@@ -11,6 +12,8 @@ import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-pa
 
 const relocation =
   "OpenClaw could not verify earlier capture storage inside this plugin. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
+
+const generationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 export function retainedPluginGenerationOutputs(
   receipts: readonly PluginSourceAdmissionReceipt[],
@@ -32,57 +35,61 @@ export function retainedPluginGenerationOutputs(
       }
     }
   }
-  if (!candidates.size) {
-    return undefined;
-  }
-  const owned: Array<[string, PluginNativeNamespaceFact]> = [];
-  const managedParents = new Set<string>();
-  for (const [root, fact] of candidates) {
-    // Reclamation is normal. A missing directory grants no exclusion. A
-    // substituted directory or junction must never inherit the old receipt.
-    const dir = fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
-    if (!dir) {
-      continue;
-    }
-    const physicalParent = fs.realpathSync.native(resolvePluginSourceCapturesDirectory(stateDir));
-    const ordinaryParent = resolvePluginSourceCapturesDirectory(fs.realpathSync.native(stateDir));
-    if (
-      !fact.redirectedGeneration &&
-      (path.relative(physicalParent, path.dirname(root)) ||
-        !path.relative(physicalParent, ordinaryParent))
-    ) {
-      continue;
-    }
-    assertGeneration(root, fact, physicalParent, entries);
-    owned.push([root, fact]);
-    managedParents.add(physicalParent);
-  }
+  const recorded = [...candidates];
+  const configured = resolvePluginSourceCapturesDirectory(stateDir);
   return (file: string) => {
-    const match = owned.find(([root]) => isPathInside(root, file));
-    if (!match) {
-      // Replacing an installed receipt can leave its previous output awaiting
-      // startup reclamation. An ambiguous subtree is neither input nor exempt.
+    // A selective entry may never visit its sibling's recorded native output.
+    // Verify storage only at the resource actually reached by either walker.
+    const match = recorded.find(([root]) => isPathInside(root, file));
+    if (match) {
+      const [root, fact] = match;
+      const physicalParent = fs.realpathSync.native(configured);
       if (
-        managedParents.has(path.dirname(file)) &&
-        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(path.basename(file)) &&
-        fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() &&
-        fs.lstatSync(path.join(file, "native"), { throwIfNoEntry: false })?.isDirectory() &&
-        fs
-          .lstatSync(path.join(file, SQLITE_STAGING_TOKEN_FILES[0]), { throwIfNoEntry: false })
-          ?.isFile()
+        !fact.redirectedGeneration &&
+        (path.relative(physicalParent, path.dirname(root)) ||
+          !path.relative(
+            physicalParent,
+            resolvePluginSourceCapturesDirectory(fs.realpathSync.native(stateDir)),
+          ))
       ) {
+        return false;
+      }
+      assertGeneration(root, fact, physicalParent, entries);
+      return true;
+    }
+    // Interrupted state capture may predate publication and today's allocator
+    // may use TEMP. Shape prompts a parent check, never an output exemption.
+    const parts = path.relative(boundary, file).split(path.sep);
+    for (let i = 0; i < parts.length; i++) {
+      if (!generationId.test(parts[i]!)) {
+        continue;
+      }
+      const root = path.join(boundary, ...parts.slice(0, i + 1));
+      if (
+        !fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory() ||
+        !fs
+          .lstatSync(path.join(root, SQLITE_STAGING_TOKEN_FILES[0]), { throwIfNoEntry: false })
+          ?.isFile() ||
+        !["native", "captures"].some((name) =>
+          fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
+        )
+      ) {
+        continue;
+      }
+      let physical: string;
+      try {
+        physical = fs.realpathSync.native(configured);
+      } catch (cause) {
+        if (isMissingPathError(cause)) {
+          continue;
+        }
+        throw new Error(relocation, { cause });
+      }
+      if (!path.relative(physical, path.dirname(root))) {
         throw new Error(relocation);
       }
-      return false;
     }
-    // A source scan and its later consistency check may straddle a replacement.
-    assertGeneration(
-      match[0],
-      match[1],
-      fs.realpathSync.native(resolvePluginSourceCapturesDirectory(stateDir)),
-      entries,
-    );
-    return true;
+    return false;
   };
 }
 

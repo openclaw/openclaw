@@ -4,6 +4,10 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  capturePluginSourceSnapshot,
+  createPluginGenerationArtifact,
+} from "./plugin-generation-capture.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import {
   nativeAdmissionStateFor,
@@ -18,6 +22,7 @@ import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-direc
 
 it.each([
   "verified",
+  "selective sibling",
   "older receipt",
   "replaced directory",
   "replaced token",
@@ -110,6 +115,35 @@ it.each([
     const prior = Object.values(record.sourceAdmissions!)[0]!;
     const persisted = prior.nativeNamespaces[first.capturedRoot]!;
     expect(persisted.redirectedGeneration?.root).toBe(previousGeneration);
+    if (mode === "selective sibling") {
+      const selected = path.join(root, "setup.js");
+      fs.writeFileSync(selected, "export const setup = true;\n");
+      const original = fs.lstatSync;
+      const blocked = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+        if (args[0] === priorToken) {
+          throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+        }
+        return Reflect.apply(original, fs, args);
+      });
+      try {
+        await using resources = new AsyncDisposableStack();
+        const cache = resources.use(createPluginCache());
+        const artifact = withPluginSourceCaptureStorage(
+          { stateDir: fixture.stateDir, placement: "state" },
+          () =>
+            withPluginCache(cache, () => {
+              preparePluginNativeAdmissions(index, cache);
+              return createPluginGenerationArtifact(root, selected);
+            }),
+        );
+        resources.defer(() => artifact.disposeAsync());
+        expect(fs.readFileSync(artifact.resolve(selected), "utf8")).toContain("export const setup");
+        expect(blocked.mock.calls.some(([file]) => file === priorToken)).toBe(false);
+      } finally {
+        blocked.mockRestore();
+      }
+      return;
+    }
     let declared: string | undefined;
     let restoreObservation: (() => void) | undefined;
     switch (mode) {
@@ -207,5 +241,101 @@ it.each([
         (member) => member.source === path.join(root, "vendor-data", "notice.txt"),
       ),
     ).toBe(true);
+  });
+});
+
+it.each([
+  ["source", "state", "full"],
+  ["source", "temporary", "full"],
+  ["native", "temporary", "full"],
+  ["source", "temporary", "direct"],
+  ["source", "temporary", "sibling"],
+] as const)(
+  "handles unpublished %s capture from a %s %s walk",
+  async (kind, placement, selection) => {
+    await withOpenClawTestState({ label: "unpublished-generation" }, async (fixture) => {
+      await using resources = new AsyncDisposableStack();
+      const root = fixture.path("package");
+      const vendor = path.join(root, "vendor-data");
+      fs.mkdirSync(vendor, { recursive: true });
+      const earlierState = fixture.path("earlier-state");
+      for (const stateDir of [earlierState, fixture.stateDir]) {
+        fs.mkdirSync(path.join(stateDir, "tmp"), { recursive: true });
+        fs.symlinkSync(vendor, path.join(stateDir, "tmp", "plugin-captures"), "junction");
+      }
+      const selected = path.join(root, "index.js");
+      fs.writeFileSync(selected, "export const plugin = true;\n");
+      fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
+      const notice = path.join(vendor, "notice.txt");
+      fs.writeFileSync(notice, "operator companion");
+      const earlier = retainPluginSourceCaptureInstance(earlierState, "state");
+      resources.defer(() => earlier.releaseAsync());
+      const output =
+        kind === "source"
+          ? earlier.createDirectory("partial-")
+          : earlier.createNativeDirectory().directory;
+      const token = path.join(earlier.managedRoot!, "owner.sqlite");
+      const member = path.join(output, "previous.js");
+      fs.writeFileSync(member, "export const old = true;\n");
+      expect(fs.lstatSync(token).isFile()).toBe(true);
+      const cache = resources.use(createPluginCache());
+      const read = () => {
+        const artifact = withPluginSourceCaptureStorage(
+          { stateDir: fixture.stateDir, placement },
+          () =>
+            withPluginCache(cache, () =>
+              selection === "full"
+                ? capturePluginSourceSnapshot(root)
+                : createPluginGenerationArtifact(root, selection === "direct" ? member : selected),
+            ),
+        );
+        resources.defer(() => artifact.disposeAsync());
+        return artifact;
+      };
+      if (selection === "sibling") {
+        const original = fs.realpathSync.native;
+        const observe = vi
+          .spyOn(fs.realpathSync, "native")
+          .mockImplementation((...args) => Reflect.apply(original, fs.realpathSync, args));
+        try {
+          const artifact = read();
+          expect(fs.readFileSync(artifact.resolve(selected), "utf8")).toContain(
+            "export const plugin",
+          );
+          expect(
+            observe.mock.calls.some(
+              ([file]) => file === path.join(fixture.stateDir, "tmp", "plugin-captures"),
+            ),
+          ).toBe(false);
+        } finally {
+          observe.mockRestore();
+        }
+      } else {
+        expect(read).toThrow("Reinstall the plugin from a clean source directory");
+      }
+      expect(fs.readFileSync(notice, "utf8")).toBe("operator companion");
+      expect(fs.readFileSync(member, "utf8")).toContain("export const old");
+      expect(fs.lstatSync(token).isFile()).toBe(true);
+    });
+  },
+);
+
+it("preserves a similar-looking package directory outside the configured capture parent", async () => {
+  await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
+    await using resources = new AsyncDisposableStack();
+    const root = fixture.path("package");
+    const ordinary = path.join(root, "37c7ca9f-1e39-4a14-ab73-9c354bc4fd4a");
+    fs.mkdirSync(path.join(ordinary, "captures"), { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
+    fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
+    const member = path.join(ordinary, "owner.sqlite");
+    fs.writeFileSync(member, "operator fixture data");
+    const cache = resources.use(createPluginCache());
+    const artifact = withPluginSourceCaptureStorage(
+      { stateDir: fixture.stateDir, placement: "state" },
+      () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
+    );
+    resources.defer(() => artifact.disposeAsync());
+    expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
   });
 });

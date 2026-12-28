@@ -254,8 +254,7 @@ export function createPluginNativeAdmission(
         size = outputRoots.size;
       }
       return (
-        eligible.some((output) => isPathInside(output, physicalPath)) ||
-        retained?.(physicalPath) === true
+        eligible.some((output) => isPathInside(output, physicalPath)) || retained(physicalPath)
       );
     };
   };
