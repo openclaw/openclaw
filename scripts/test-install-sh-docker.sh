@@ -354,21 +354,6 @@ if [[ -z "$FROZEN_PAYLOAD_DIR" ]]; then
   node "$HARNESS_ROOT/scripts/build-installers.mjs" "$UPDATE_DIR/installers" "$ROOT_DIR"
 fi
 
-allocate_host_port() {
-  node -e '
-    const net = require("node:net");
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        process.exit(1);
-      }
-      process.stdout.write(String(address.port));
-      server.close();
-    });
-  '
-}
-
 ensure_local_update_dist_import_closure() {
   if node "$HARNESS_ROOT/scripts/check-package-dist-imports.mjs" "$ROOT_DIR"; then
     return 0
@@ -498,25 +483,44 @@ prepare_npm_cache() {
 }
 
 start_update_server() {
-  if [[ -z "$UPDATE_PORT" ]]; then
-    UPDATE_PORT="$(allocate_host_port)"
-  fi
-  BASELINE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${BASELINE_TGZ_FILE}"
-  FRESH_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
-  UPDATE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
-  echo "==> Serve baseline tgz: $BASELINE_TAG_URL"
-  echo "==> Serve latest tgz: $FRESH_TAG_URL"
-  (
-    cd "$UPDATE_DIR"
-    exec python3 -m http.server "$UPDATE_PORT" --bind 0.0.0.0
-  ) >"$UPDATE_SERVER_LOG" 2>&1 &
+  local port_file="${UPDATE_DIR}/http.port" attempt
+  node --input-type=module - "$UPDATE_DIR" "${UPDATE_PORT:-0}" "$port_file" \
+    "$HARNESS_ROOT/scripts/lib/static-directory-server.mjs" "$BASELINE_TGZ_FILE" "$UPDATE_TGZ_FILE" \
+    >"$UPDATE_SERVER_LOG" 2>&1 <<'NODE' &
+import { linkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const [directory, port, portFile, serverModule, baseline, candidate] = process.argv.slice(2);
+const { createStaticDirectoryServer } = await import(pathToFileURL(serverModule).href);
+// Keep manifests, installers and server diagnostics outside the HTTP root.
+const root = path.join(directory, "tarballs");
+mkdirSync(root);
+mkdirSync(path.join(root, "baseline"));
+for (const [file, prefix] of [[baseline, "baseline/"], [candidate, ""]]) {
+  const source = path.join(directory, file);
+  if (file !== prefix + path.basename(file) || !file.endsWith(".tgz") || !lstatSync(source).isFile()) {
+    throw new Error("Expected a regular smoke tarball");
+  }
+  linkSync(source, path.join(root, file));
+}
+const server = await createStaticDirectoryServer(root);
+server.listen(Number(port), "0.0.0.0", () => writeFileSync(portFile, `${server.address().port}\n`));
+NODE
   UPDATE_SERVER_PID=$!
-  sleep 1
-  if ! kill -0 "$UPDATE_SERVER_PID" >/dev/null 2>&1; then
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -s "$port_file" ]] && kill -0 "$UPDATE_SERVER_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ ! -s "$port_file" ]] || ! IFS= read -r UPDATE_PORT <"$port_file" || ! kill -0 "$UPDATE_SERVER_PID" 2>/dev/null; then
     echo "ERROR: failed to start update tgz server" >&2
     tail -n 50 "$UPDATE_SERVER_LOG" >&2 || true
     exit 1
   fi
+  BASELINE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${BASELINE_TGZ_FILE}"
+  FRESH_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
+  UPDATE_TAG_URL="$FRESH_TAG_URL"
+  echo "==> Serve baseline tgz: $BASELINE_TAG_URL"
+  echo "==> Serve latest tgz: $FRESH_TAG_URL"
 }
 
 if [[ "$RUN_UPDATE_GROUP" == "1" ]]; then
