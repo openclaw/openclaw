@@ -445,9 +445,11 @@ export function planCronJobMutation(
           throw new TypeError("Make this automation standalone separately from other edits.");
         }
         applyStandaloneCronJob(nextJob, { cronConfig, defaultAgentId });
+        nextJob.ownerProfileId = options.makeStandalone.ownerProfileId;
         const source =
           options.operatorSource && decodeGatewayOperatorRecoverySource(options.operatorSource);
         if (
+          previousJob.ownerProfileId !== options.makeStandalone.storedOwnerProfileId ||
           !options.operatorSourceCaptured ||
           source?.kind !== "gateway" ||
           source.snapshot.participationCeiling ||
@@ -625,7 +627,9 @@ export function planCronJobMutation(
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
-      previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
+      !options.makeStandalone &&
+      previousJob !== undefined &&
+      nextJob.ownerProfileId !== previousJob.ownerProfileId;
     if (!options.requireOwnerReauthorization && !changedOwner) {
       // An unchanged requirement lets the owner edit a blocked job. Changing
       // the script owner or target conversation requires fresh evidence.

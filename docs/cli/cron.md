@@ -125,10 +125,10 @@ openclaw automations add "0 7 * * *" "Summarize overnight updates." \
   --name "Morning brief" --standalone --tools read --no-deliver
 
 openclaw automations get <jobId>
-openclaw automations edit <jobId> --standalone
+openclaw automations edit <jobId> --standalone --expected-config-revision <configRevision>
 ```
 
-Sign in as the job's owner. Review its prompt or script, allowed tools, paths, and delivery before detaching. This authorizes execution under your account in the agent's workspace, without the conversation's workspace, memory, or grants. Paths in the prompt or script are not rewritten.
+Sign in as the job's owner. Review the prompt or script, allowed tools, paths, and delivery in the output of `get`. Pass the `configRevision` from that same output. If the job changes, review it again before retrying. This authorizes execution under your account in the agent's workspace, without the conversation's workspace, memory, or grants. Paths in the prompt or script are not rewritten.
 
 Use a time-based script or agent turn and choose no delivery, a webhook, or an explicit external channel, account (`--account`), and recipient. For new jobs, omit `--session-key`. Detach an existing `current` or `isolated` job separately from other edits, between runs. Its ID, run history, schedule, delivery, and enabled state stay the same. A paused job stays paused until you run `openclaw automations enable <jobId>`.
 

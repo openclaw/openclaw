@@ -106,7 +106,6 @@ const enCron = {
         "Archiving the chat will no longer pause this automation. It will run under your account in the agent’s workspace, without the chat’s memory or permissions.",
       standaloneDetails:
         "Check the prompt or script, file paths, and delivery first. The schedule and history stay the same. Paused automations stay paused.",
-      standaloneSaved: "This automation now runs independently of the chat.",
       remove: "Delete",
       removeConfirmTitle: "Delete “{name}”?",
       removeConfirmMessage:

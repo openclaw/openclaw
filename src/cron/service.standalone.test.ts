@@ -50,6 +50,8 @@ const source: NonNullable<CronStoredJob["operatorSource"]>["source"] = {
 };
 const createdActor = { type: "human", source: "profile", id: "profile-1" } as const;
 
+const makeStandalone = { storedOwnerProfileId: createdActor.id, ownerProfileId: createdActor.id };
+
 const agentTurn = {
   kind: "agentTurn",
   message: "Write the report",
@@ -133,7 +135,7 @@ it.each([
       id,
       {},
       {
-        makeStandalone: true,
+        makeStandalone,
         operatorSource: source,
         operatorSourceCaptured: true,
         operatorSourceExecutionRevision: revision,
@@ -198,7 +200,7 @@ it("leaves a linked job untouched when detachment has no matching owner authoriz
         id,
         {},
         {
-          makeStandalone: true,
+          makeStandalone,
           operatorSource,
           operatorSourceCaptured: true,
           operatorSourceExecutionRevision,
@@ -212,7 +214,7 @@ it("leaves a linked job untouched when detachment has no matching owner authoriz
 it("refuses to detach an implicit chat announcement", async () => {
   const { service, id, read } = await createLinkedJob({ mode: "announce", channel: "last" }, true);
   const previous = await read();
-  await expect(service.update(id, {}, { makeStandalone: true })).rejects.toThrow(
+  await expect(service.update(id, {}, { makeStandalone })).rejects.toThrow(
     "explicit external channel and destination",
   );
   expect(await read()).toEqual(previous);

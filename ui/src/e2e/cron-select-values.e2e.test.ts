@@ -84,10 +84,8 @@ suite.define(() => {
         patch: {},
         standalone: true,
       });
-      await page
-        .getByText("This automation now runs independently of the chat.", { exact: true })
-        .first()
-        .waitFor();
+      await confirm.waitFor({ state: "detached" });
+      await page.getByRole("heading", { name: job.name, exact: true }).waitFor();
       await more.click();
       await page.getByRole("menuitem", { name: "Clone" }).waitFor();
       expect(await action.count()).toBe(0);

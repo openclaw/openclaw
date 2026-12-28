@@ -25,7 +25,7 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
       "--standalone",
       create
         ? "Run as your signed-in account without a parent conversation"
-        : "Detach from the parent conversation and authorize with your account (use alone)",
+        : "Detach from the parent conversation and authorize with your account (requires --expected-config-revision)",
     )
     .option(
       "--wake <mode>",

@@ -48,6 +48,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   linkCanonicalOpenClawIdUserProfile,
+  mergeCanonicalUserProfiles,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -818,6 +819,29 @@ it("creates and detaches standalone automations only under the signed-in ownerâ€
         expect(stored?.sourceConversation).toBeUndefined();
         expect(stored?.sessionKey).toBeUndefined();
         await expect(rpc("cron.get", { id })).resolves.not.toHaveProperty("canMakeStandalone");
+        const { profileId: retired } = await signedIn("standalone-retired");
+        const legacy = await cron.add(
+          { ...jobInput, sessionKey: parent.sessionKey, sessionTarget: "current" },
+          {
+            createdActor: { type: "human", source: "profile", id: retired },
+            sourceConversation: parent,
+          },
+        );
+        await mergeCanonicalUserProfiles(retired, profileId);
+        const merged = await rpc("cron.get", { id: legacy.id });
+        expect(merged).toMatchObject({ canMakeStandalone: true });
+        const conversion = {
+          ...detach,
+          id: legacy.id,
+          expectedConfigRevision: merged.configRevision,
+        };
+        await expect(rpc("cron.update", conversion, other)).rejects.toThrow(/owner/);
+        await rpc("cron.update", conversion);
+        expect(await cron.readJob(legacy.id)).toMatchObject({
+          originalConversation: parent,
+          ownerProfileId: profileId,
+          operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+        });
       } finally {
         device.release();
         cron.stop();

@@ -864,10 +864,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         return;
       }
       const selected = cron.cronEditingJob;
-      const saved = await presentation.runTask((current) => makeCronStandalone(current, selected));
-      if (saved && presentation.isCurrent(view) && cron.cronEditingJob?.id === job.id) {
-        showToast({ severity: "success", message: t("cron.actions.standaloneSaved") });
-      }
+      await presentation.runTask((current) => makeCronStandalone(current, selected));
     },
     onRemove: (job: CronJob) => {
       const view = presentation.capture();

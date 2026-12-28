@@ -232,9 +232,13 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const standalone = candidate.standalone;
-    if (standalone) {
+    const standalone =
+      candidate.standalone && currentJob.ownerProfileId && human.profileId
+        ? { storedOwnerProfileId: currentJob.ownerProfileId, ownerProfileId: human.profileId }
+        : undefined;
+    if (candidate.standalone) {
       if (
+        !standalone ||
         callerScope ||
         !client?.internal?.authenticatedOperator ||
         !human.directWriter ||
@@ -455,9 +459,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       });
       if (standalone) {
         applyStandaloneCronJob(nextJob, { cronConfig: cfg.cron, defaultAgentId });
+        nextJob.ownerProfileId = standalone.ownerProfileId;
         await assertStandaloneDeliveryUnchanged(cfg, jobToUpdate, nextJob, defaultAgentId);
       }
       if (
+        !standalone &&
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
       ) {
@@ -470,7 +476,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
-        takingOwnership || standalone,
+        takingOwnership || Boolean(standalone),
       );
       if (
         !callerScope &&
@@ -713,7 +719,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             captureIndependentOperatorSource:
-              standalone ||
+              Boolean(standalone) ||
               takingOwnership ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
@@ -728,7 +734,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (standalone) {
           if (
             operatorCapture.operatorSource?.kind !== "gateway" ||
-            operatorCapture.operatorSource.snapshot.profileId !== currentJob.ownerProfileId ||
+            operatorCapture.operatorSource.snapshot.profileId !== standalone.ownerProfileId ||
             !operatorScopeSatisfied(
               "operator.write",
               operatorCapture.operatorSource.snapshot.scopes,
@@ -799,7 +805,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
     const updateOptions: CronUpdateOptions = {
       editorProfileId,
-      ...(standalone ? { makeStandalone: true } : {}),
+      makeStandalone: standalone,
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),

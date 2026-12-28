@@ -2,6 +2,7 @@ import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAddOptions } from "../service/job-options.types.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
+import type { CronUpdateOptions } from "../service/state.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
@@ -28,7 +29,7 @@ type CronJobMutationOptions = Pick<
 > & {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
-  makeStandalone?: boolean;
+  makeStandalone?: CronUpdateOptions["makeStandalone"];
   watchedCommandExited?: true;
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;

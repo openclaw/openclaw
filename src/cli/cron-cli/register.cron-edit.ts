@@ -135,6 +135,7 @@ export function registerCronEditCommand(cron: Command) {
         "--failure-alert-account-id <id>",
         "Account ID for failure alert channel (multi-account setups)",
       )
+      .option("--expected-config-revision <revision>", "Reviewed configRevision for --standalone")
       .action(async (idArg, opts: CronEditOptions) => {
         try {
           const id = requireCronJobId(idArg);
@@ -608,12 +609,14 @@ export function registerCronEditCommand(cron: Command) {
             if (Object.keys(patch).length) {
               throw new CronCliError("Use --standalone by itself. Save other edits separately.");
             }
-            await readExistingCronJob();
+            expectedConfigRevision = readNonBlankString(opts.expectedConfigRevision);
             if (!expectedConfigRevision) {
               throw new CronCliError(
-                "The Gateway did not return a job revision. Update the Gateway first.",
+                "Review the automation with 'openclaw automations get <id>' and pass its configRevision with --expected-config-revision.",
               );
             }
+          } else if (opts.expectedConfigRevision !== undefined) {
+            throw new CronCliError("Use --expected-config-revision only with --standalone.");
           }
           const { warning, ...res } = await callGatewayFromCli("cron.update", opts, {
             id,

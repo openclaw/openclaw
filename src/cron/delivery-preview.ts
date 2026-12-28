@@ -26,6 +26,11 @@ import {
   type DeliveryTargetResolution,
   type CronDeliverySourceGeneration,
 } from "./isolated-agent/delivery-target.js";
+import { resolveFailureAlert } from "./service/failure-alerts.js";
+import {
+  cronNotificationJob,
+  resolveCronFailureAlertSessionRoute,
+} from "./service/notification-intents.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
@@ -202,34 +207,74 @@ export async function assertStandaloneDeliveryUnchanged(
   standalone: CronStoredJob,
   defaultAgentId?: string,
 ) {
-  const delivery = previous.delivery;
-  if (delivery?.mode !== "announce") {
-    return;
-  }
-  const resolve = (job: CronStoredJob) =>
-    resolveDeliveryTarget(
+  const failureRoute = (job: CronStoredJob) =>
+    resolveFailureAlert({ deps: { cronConfig: cfg.cron, defaultAgentId } }, job);
+  const resolve = (job: CronStoredJob, alert?: ReturnType<typeof failureRoute>) => {
+    const agentId = resolveCronJobEffectiveAgentId(job, defaultAgentId);
+    if (alert !== undefined) {
+      if (alert?.mode !== "announce") {
+        return undefined;
+      }
+      const session = resolveCronFailureAlertSessionRoute(cronNotificationJob(job), agentId, alert);
+      return resolveDeliveryTarget(
+        cfg,
+        agentId,
+        {
+          ...alert,
+          sessionTarget: job.sessionTarget,
+          sessionKey: session.sessionKey,
+          sourceConversation: session.sourceConversation,
+        },
+        {
+          dryRun: true,
+          boundConversationKey: session.conversationKey,
+          inheritSessionThread: alert.alternateRoute ? false : undefined,
+        },
+      );
+    }
+    if (job.delivery?.mode !== "announce") {
+      return undefined;
+    }
+    return resolveDeliveryTarget(
       cfg,
-      resolveCronJobEffectiveAgentId(job, defaultAgentId),
+      agentId,
       {
-        ...delivery,
+        ...job.delivery,
         sessionTarget: job.sessionTarget,
         sessionKey: resolveCronDeliverySessionKey(job),
         sourceConversation: job.sourceConversation,
       },
       { dryRun: true },
     );
-  const [before, after] = await Promise.all([resolve(previous), resolve(standalone)]);
-  if (
-    !before.ok ||
-    !after.ok ||
-    before.channel !== after.channel ||
-    before.to !== after.to ||
-    before.accountId !== after.accountId ||
-    before.threadId !== after.threadId
-  ) {
-    throw new TypeError(
-      "The destination could change without this conversation. Specify the delivery account, recipient, and any thread before detaching.",
-    );
+  };
+  const compare = async (
+    beforeAlert?: ReturnType<typeof failureRoute>,
+    afterAlert?: ReturnType<typeof failureRoute>,
+  ) => {
+    const [before, after] = await Promise.all([
+      resolve(previous, beforeAlert),
+      resolve(standalone, afterAlert),
+    ]);
+    if (!before && !after) {
+      return;
+    }
+    if (
+      !before?.ok ||
+      !after?.ok ||
+      before.channel !== after.channel ||
+      before.to !== after.to ||
+      before.accountId !== after.accountId ||
+      before.threadId !== after.threadId
+    ) {
+      throw new TypeError(
+        "The destination could change without this conversation. Specify the delivery account, recipient, and any thread before detaching.",
+      );
+    }
+  };
+  await compare();
+  const afterAlert = failureRoute(standalone);
+  if (afterAlert?.mode === "announce") {
+    await compare(failureRoute(previous), afterAlert);
   }
 }
 

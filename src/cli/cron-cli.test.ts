@@ -856,12 +856,14 @@ it("asks for standalone creation and detaches the exact stored revision without 
     delivery: { mode: "none" },
   });
   resetGatewayMock();
-  callGatewayFromCli.mockResolvedValueOnce({
-    ...createCronJob("job-1", "Existing"),
-    configRevision: "reviewed",
-  });
-  await parse([...EDIT, "--standalone"]);
-  expect(rpcParams("cron.get")).toEqual({ id: "job-1" });
+  await expectCronCommandExit([...EDIT, "--standalone"]);
+  expectRuntimeErrorContaining("--expected-config-revision");
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+  await parse([...EDIT, "--standalone", "--expected-config-revision", "reviewed"]);
+  expect(callGatewayFromCli.mock.calls.map(([method]) => method)).toEqual([
+    "cron.update",
+    "cron.status",
+  ]);
   expect(rpcParams("cron.update")).toEqual({
     id: "job-1",
     patch: {},
