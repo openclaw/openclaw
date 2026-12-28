@@ -1068,8 +1068,8 @@ function other(lineageCompletion: typeof lineageWriter) {
     for (const disconnected of [
       replaceFixture(
         wrapper,
-        '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<',
-        '"" "${pr_bootstrap_revision:-}" <<',
+        '"$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}"',
+        '"" "${pr_bootstrap_revision:-}"',
       ),
       replaceFixture(wrapper, "pathToFileURL(process.argv[6])", "pathToFileURL(process.argv[5])"),
       replaceFixture(wrapper, "const { claimCreatedAnchor,", "// const { claimCreatedAnchor,"),
