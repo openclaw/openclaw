@@ -47,6 +47,14 @@ class SnapshotColumn {
   at(index) {
     return this.pages[Math.floor(index / pageSize)]?.[index % pageSize];
   }
+
+  unsignedAt(index) {
+    const value = this.at(index);
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error("Invalid numeric heap snapshot field");
+    }
+    return value;
+  }
 }
 
 // V8 puts the large columns in top-level arrays. Parse batches of whole elements
@@ -167,32 +175,33 @@ function summarize({ snapshot, nodes, edges, strings }) {
     throw new Error("Incomplete heap snapshot tables");
   }
   const kind = (node) =>
-    meta.node_types[nodeFields.type][nodes.at(node * nodeWidth + nodeFields.type)];
-  const name = (node) => strings.at(nodes.at(node * nodeWidth + nodeFields.name));
+    meta.node_types[nodeFields.type][nodes.unsignedAt(node * nodeWidth + nodeFields.type)];
+  const name = (node) => strings.at(nodes.unsignedAt(node * nodeWidth + nodeFields.name));
   const edgeKind = (edge) => {
-    const type = meta.edge_types[edgeFields.type][edges.at(edge * edgeWidth + edgeFields.type)];
+    const type =
+      meta.edge_types[edgeFields.type][edges.unsignedAt(edge * edgeWidth + edgeFields.type)];
     if (typeof type !== "string") {
       throw new Error("Unknown heap snapshot edge type");
     }
     return type;
   };
   const target = (edge) => {
-    const node = edges.at(edge * edgeWidth + edgeFields.to_node) / nodeWidth;
-    if (!Number.isInteger(node) || node < 0 || node >= count) {
+    const node = edges.unsignedAt(edge * edgeWidth + edgeFields.to_node) / nodeWidth;
+    if (!Number.isInteger(node) || node >= count) {
       throw new Error("Invalid heap snapshot edge target");
     }
     return node;
   };
-  const label = (edge) => strings.at(edges.at(edge * edgeWidth + edgeFields.name_or_index));
+  const label = (edge) => strings.at(edges.unsignedAt(edge * edgeWidth + edgeFields.name_or_index));
   const starts = new Uint32Array(count + 1);
   let shallowBytes = 0;
   for (let node = 0; node < count; node++) {
-    const outgoing = nodes.at(node * nodeWidth + nodeFields.edge_count);
-    if (!Number.isSafeInteger(outgoing) || outgoing < 0 || outgoing > edgeCount - starts[node]) {
+    const outgoing = nodes.unsignedAt(node * nodeWidth + nodeFields.edge_count);
+    if (outgoing > edgeCount - starts[node]) {
       throw new Error("Invalid outgoing edge count");
     }
     starts[node + 1] = starts[node] + outgoing;
-    shallowBytes += nodes.at(node * nodeWidth + nodeFields.self_size);
+    shallowBytes += nodes.unsignedAt(node * nodeWidth + nodeFields.self_size);
   }
   if (starts[count] !== edgeCount) {
     throw new Error("Heap snapshot edge count mismatch");
@@ -233,14 +242,15 @@ function summarize({ snapshot, nodes, edges, strings }) {
       }
     }
     const validate = fields.get("validate");
-    if (fields.has("toolCallId") && kind(validate) === "closure") {
+    if (validate !== undefined && fields.has("toolCallId") && kind(validate) === "closure") {
       if (name(validate) === "rejectClosedToolExecutionValidation") {
         closedValidationScopes++;
       } else {
         liveValidatorStores++;
       }
     }
-    if (fields.has("runId") && kind(fields.get("continuation")) === "object") {
+    const continuation = fields.get("continuation");
+    if (continuation !== undefined && fields.has("runId") && kind(continuation) === "object") {
       attemptsWithContinuation++;
     }
     if (fields.has("requestId") && fields.has("onRateLimitWait")) {
