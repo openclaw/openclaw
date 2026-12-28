@@ -44,13 +44,15 @@ describe("argv-invocation", () => {
     await check(["agent", "exec", "--message-file", "--", "-h"], false);
     await check(["agent", "exec", "--message-file", "--help", "--help"], false);
     await check(["agent", "exec", "--help"], false);
-    for (const tail of [
-      ["--message-file", "--", "--json"],
-      ["--message-file", "--json"],
+    for (const args of [
+      ["exec", "--message-file", "--", "--json"],
+      ["exec", "--message-file", "--json"],
+      ["--json", "exec", "review"],
+      ["-m", "--json", "exec", "review"],
     ]) {
-      const argv = ["node", "openclaw", "agent", "exec", ...tail];
+      const argv = ["node", "openclaw", "agent", ...args];
       await root.parseAsync(argv);
-      expect(getAgentExecOutputMode(argv) === "json").toBe(leaf.opts().json);
+      expect(getAgentExecOutputMode(argv) === "json").toBe(leaf.opts().json || parent.opts().json);
     }
     const local = ["node", "openclaw", "agent", "exec", "review"];
     const delegated = ["node", "openclaw", "--container", "selected", "agent", "exec", "review"];

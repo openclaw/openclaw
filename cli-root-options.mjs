@@ -193,14 +193,20 @@ export function getAgentSubcommand(argv) {
 }
 
 export function getAgentExecOutputMode(argv) {
-  const tail = getCommandArgsWithRootOptions(argv, {
-    ...AGENT_PARENT_OPTIONS,
-    commandPath: ["agent", "exec"],
-  });
+  let mode = "text";
+  const tail = parseCommandArgsWithRootOptions(
+    argv,
+    { ...AGENT_PARENT_OPTIONS, commandPath: ["agent", "exec"] },
+    true,
+    (option) => {
+      if (option === "--json") {
+        mode = "json";
+      }
+    },
+  );
   if (!tail) {
     return undefined;
   }
-  let mode = "text";
   for (let index = 0; index < tail.length; index++) {
     const token = tail[index];
     if (token === FLAG_TERMINATOR) {
@@ -236,7 +242,7 @@ export function isLocalAgentExecCommandArgv(argv, env = process.env) {
 
 export function scanCliRootOptions(argv, visit) {
   if (argv.length < 2) {
-    return { ok: true, argv };
+    return { ok: true, argv: argv.slice() };
   }
 
   const out = argv.slice(0, 2);
@@ -308,7 +314,7 @@ export function getCommandArgsWithRootOptions(argv, options) {
   return parseCommandArgsWithRootOptions(argv, options, true);
 }
 
-function parseCommandArgsWithRootOptions(argv, options, returnTail) {
+function parseCommandArgsWithRootOptions(argv, options, returnTail, onCommandOption) {
   const args = argv.slice(2);
   const booleanFlags = new Set(options.booleanFlags ?? []);
   const valueFlags = new Set(options.valueFlags ?? []);
@@ -348,6 +354,7 @@ function parseCommandArgsWithRootOptions(argv, options, returnTail) {
       if (optionConsumed === 0 || commandIndex === 0) {
         return null;
       }
+      onCommandOption?.(arg);
       index += optionConsumed - 1;
       continue;
     }

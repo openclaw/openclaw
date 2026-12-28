@@ -91,6 +91,22 @@ it("renders one machine failure when a real child closes before accepting the co
     expect(await runStandaloneAgentExec([...argv, "--message-file", "--", "--json"])).toBe(1);
     expect(stdout).toHaveBeenCalledTimes(1);
     stdout.mockClear();
+    expect(
+      await runStandaloneAgentExec([process.execPath, entry, "agent", "--json", "exec", "review"]),
+    ).toBe(1);
+    expect(stdout).toHaveBeenCalledTimes(1);
+    stdout.mockClear();
+    expect(
+      await runStandaloneAgentExec([
+        process.execPath,
+        entry,
+        "agent",
+        "-m",
+        "--json",
+        "exec",
+        "review",
+      ]),
+    ).toBe(1);
     expect(await runStandaloneAgentExec([...argv, "--message-file", "--json"])).toBe(1);
     expect(await runStandaloneAgentExec(argv)).toBe(1);
     expect(stdout).not.toHaveBeenCalled();
