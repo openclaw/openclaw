@@ -76,12 +76,15 @@ function expectLifecycle(operation: string, options: Record<string, unknown>) {
   );
 }
 const timeoutError = "--timeout must be a positive integer (milliseconds).";
+const activeKeyError = "--active-key must not be blank";
 const key = "agent:work:main";
 const request = "eyJzZXNzaW9uS2V5IjoiYWdlbnQ6bWFpbjp0ZWxlZ3JhbTpkaXJlY3Q6b3duZXIifQ";
 
 beforeEach(() => vi.clearAllMocks());
 
 it.each([
+  ["sessions cleanup --enforce --active-key= --json", mocks.cleanup, activeKeyError],
+  ["sessions cleanup --enforce --active-key=\t", mocks.cleanup, activeKeyError],
   [
     "sessions --active 5 cleanup",
     mocks.cleanup,
