@@ -247,9 +247,14 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
       timeoutMs: 30_000,
       signal: getAsyncWorkSignal(),
     });
+    if (!Array.isArray(payload?.providers)) {
+      throwExpectedCliError(
+        "Gateway returned an invalid tts.providers response (expected a providers array). Check the Gateway logs and retry.",
+      );
+    }
     return {
       ...payload,
-      providers: (payload.providers ?? []).map((provider) => {
+      providers: payload.providers.map((provider) => {
         const id = typeof provider.id === "string" ? provider.id : "";
         return Object.assign(
           {
