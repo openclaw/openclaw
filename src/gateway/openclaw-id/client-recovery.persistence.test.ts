@@ -3080,10 +3080,10 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
       cleanup.resolve();
       await vi.waitFor(() => expect(service.stopUnconfirmed()).toBe(true));
       const respond = vi.fn();
-      const params = { action: "status" };
+      const query = { action: "status" };
       await openclawIdHandlers["openclawId.reset"]!({
-        req: { id: "status", type: "req", method: "openclawId.reset", params },
-        params,
+        req: { id: "status", type: "req", method: "openclawId.reset", params: query },
+        params: query,
         client: { connect: gatewayConnect(["operator.admin"]), internal: { isLocalClient: true } },
         isWebchatConnect: () => false,
         respond,
