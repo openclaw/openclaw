@@ -149,6 +149,11 @@ export async function resolveSideForkPreparedRuntimeAuth(
   const { agentDir, config: cfg, workspaceDir } = params.preparedModelRuntime;
   return resolvePreparedRuntimeAuthAttempts({
     attempts: params.preparation.attempts,
+    authAliasLookupParams: {
+      config: cfg,
+      workspaceDir,
+      metadataSnapshot: params.preparedModelRuntime.metadataSnapshot,
+    },
     store: params.authProfileStore,
     modelId: params.modelId,
     model: params.model,

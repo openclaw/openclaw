@@ -213,6 +213,32 @@ it.each<PlanCase>([
   ],
   [
     {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(
+        publicVersion,
+        version("next", "WAITING_FOR_REVIEW", "2026.7.40"),
+        version("old", "PENDING_DEVELOPER_RELEASE", "1.0"),
+      ),
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.40", decision: "resume-testflight" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(publicVersion),
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+    },
+    {
+      appStoreVersion: "2026.7.50",
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+    },
+  ],
+  [
+    {
       gatewayVersion: "2026.7.5",
       ...store(publicVersion),
       testflightBuilds: [beta("2026.7.31", "IN_BETA_TESTING")],
@@ -233,6 +259,14 @@ it.each<InvalidPlanCase>([
       destination: "testflight",
       appStoreVersions: [version("store", "PREPARE_FOR_SUBMISSION")],
       buildUploads: [upload("4", "2026.7.22", "COMPLETE")],
+    },
+    "Multiple unreleased TestFlight revisions",
+  ],
+  [
+    {
+      destination: "testflight",
+      appStoreVersions: [version("store", "PREPARE_FOR_SUBMISSION")],
+      buildUploads: [upload("4", "2026.7.22", "PROCESSING")],
     },
     "Multiple unreleased TestFlight revisions",
   ],
@@ -273,6 +307,17 @@ it.each<InvalidPlanCase>([
   [
     { ...store(legacy), gatewayVersion: "2026.6.11" },
     "must be greater than latest released version 2026.7.2",
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.4",
+      savedVersion: "2026.7.40",
+      ...store(publicVersion, version("next", "PENDING_DEVELOPER_RELEASE", "2026.7.50")),
+      buildUploads: [upload("2", "2026.7.40", "COMPLETE")],
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    "must be greater than latest closed version 2026.7.50",
   ],
   [
     {

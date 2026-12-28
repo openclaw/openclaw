@@ -729,6 +729,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
+          replyOnExit: params.replyOnExit === true,
           timeoutSec,
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,

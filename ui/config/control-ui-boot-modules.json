@@ -1060,7 +1060,6 @@
   "ui/src/plugins/control-ui-distribution.ts",
   "ui/src/plugins/control-ui-properties.ts",
   "ui/src/plugins/control-ui-runtime.ts",
-  "ui/src/plugins/control-ui-scope.ts",
   "ui/src/plugins/control-ui-view.solid.tsx",
   "ui/src/plugins/navigation-sections.ts",
   "ui/src/sidebar-entries.ts",

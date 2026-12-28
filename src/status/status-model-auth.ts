@@ -1,22 +1,25 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
 import {
   describeIneligibleProviderAuth,
   INELIGIBLE_PROVIDER_AUTH_LABELS,
   isStoredCredentialCompatibleWithAuthProvider,
 } from "../agents/auth-profiles/order.js";
+import { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import {
   describeQuotaReserveState,
   listQuotaReserveProfileIds,
   readQuotaReserveState,
 } from "../agents/auth-profiles/quota-reserve.js";
+import { createEmptyAuthProfileStore } from "../agents/auth-profiles/runtime-snapshot-owner.js";
 import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   CliExecutionAuthProfileError,
   readCliExecutionAuthSelection,
 } from "../agents/cli-execution-auth.js";
-import { resolveModelAuthLabelAsync } from "../agents/model-auth-label.js";
+import { resolveModelAuthDisplayAsync } from "../agents/model-auth-label.js";
 import { prepareModelCatalogDecisions } from "../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { getPreparedModelRuntimeAuthStore } from "../agents/prepared-model-runtime-auth.js";
@@ -29,6 +32,8 @@ import {
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
+import { shouldUseCodexSyntheticUsageForRuntime } from "./codex-synthetic-usage.js";
 import { formatModelEndpointUrl } from "./status-model-endpoint.js";
 
 type StatusModelContext = {
@@ -43,9 +48,39 @@ type StatusModelContext = {
 
 type StatusModelAuth = {
   authLabel?: string;
-  requiredAuthProfileId?: string;
+  authProfileId?: string;
+  nativeCodexHome?: boolean;
   unavailableReason?: string;
 };
+
+// A session pin identifies the account, but only the current participant can authorize its use.
+export async function withStatusUsageAccount<T>(
+  authProfileId: string | undefined,
+  requesterProfileId: string | undefined,
+  load: (store?: AuthProfileStore) => Promise<T>,
+): Promise<T | undefined> {
+  if (!authProfileId || !isUserModelAuthProfileId(authProfileId)) {
+    return load();
+  }
+  if (!requesterProfileId) {
+    return undefined;
+  }
+  const account = await prepareUserModelAccountAuthority({
+    profileId: requesterProfileId,
+    authProfileId,
+  });
+  if (!account?.isCurrent()) {
+    return undefined;
+  }
+  return withPersonalAuthProfileStore(authProfileId, async (owner) => {
+    const store = await owner.read();
+    if (!account.isCurrent() || store.profiles[authProfileId]?.provider !== account.provider) {
+      return undefined;
+    }
+    const usage = await load(store);
+    return account.isCurrent() ? usage : undefined;
+  });
+}
 
 async function resolveClaudeCliStatusAuth(
   params: StatusModelContext,
@@ -75,7 +110,7 @@ async function resolveClaudeCliStatusAuth(
       },
     });
     if (selection?.kind !== "stored") {
-      return { authLabel: "native (claude-cli)", requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID };
+      return { authLabel: "native (claude-cli)", authProfileId: CLAUDE_CLI_PROFILE_ID };
     }
     const { profileId } = selection;
     const mode = store.profiles[profileId]?.type;
@@ -84,7 +119,7 @@ async function resolveClaudeCliStatusAuth(
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
     return {
       authLabel: `${mode === "api_key" ? "api-key" : (mode ?? "unknown")} (${label})`,
-      requiredAuthProfileId: profileId,
+      authProfileId: profileId,
     };
   } catch (error) {
     if (!(error instanceof CliExecutionAuthProfileError)) {
@@ -114,10 +149,34 @@ function listSkippedQuotaReserves(params: {
   });
 }
 
+export function resolveCodexStatusUsage(
+  { cfg, sessionEntry }: Pick<StatusModelContext, "cfg" | "sessionEntry">,
+  provider: string,
+  effectiveHarness: string | undefined,
+) {
+  const appServer = cfg.plugins?.entries?.codex?.config?.appServer;
+  const userHome = isRecord(appServer) && appServer.homeScope === "user";
+  // A user home belongs to the current runtime. Only a managed home can follow a profile
+  // through automatic fallback to OpenClaw.
+  const usesCodex = shouldUseCodexSyntheticUsageForRuntime({
+    provider,
+    effectiveHarness,
+    sessionHarnessId:
+      userHome || sessionEntry?.agentRuntimeOverrideSource === "user"
+        ? undefined
+        : sessionEntry?.agentHarnessId,
+  });
+  return usesCodex ? (userHome ? "native" : "profile") : undefined;
+}
+
 export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
-  const preparation =
+  const pinnedProfileId =
+    resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
+      ? sessionEntry?.authProfileOverride
+      : undefined;
+  const prepare = (nativeHome: boolean) =>
     owner && authStore
       ? prepareModelCatalogDecisions({
           cfg: owner.config,
@@ -126,19 +185,19 @@ export function createStatusModelResolver(params: StatusModelContext) {
           workspaceDir: owner.workspaceDir,
           snapshot: owner.modelCatalog,
           metadataSnapshot: owner.metadataSnapshot,
-          preparedAuthStore: authStore,
+          // The user home chooses its own endpoint. Even an unpinned host profile can
+          // otherwise select a different route before the native credential is evaluated.
+          preparedAuthStore: nativeHome ? createEmptyAuthProfileStore() : authStore,
           preparedRuntimeAuthModes: owner.authModes,
           pluginRegistry: owner.pluginRegistry,
           observationConfig: owner.observationConfig,
           isCurrent: owner.isCurrent,
-          preferredProfileId: sessionEntry?.authProfileOverride,
-          pinnedProfileId:
-            sessionEntry?.authProfileOverrideSource === "user"
-              ? sessionEntry.authProfileOverride
-              : undefined,
-          profileProvider: sessionEntry?.providerOverride ?? sessionEntry?.modelProvider,
+          preferredProfileId: nativeHome ? undefined : sessionEntry?.authProfileOverride,
+          pinnedProfileId: nativeHome ? undefined : pinnedProfileId,
         })
       : undefined;
+  let preparation: ReturnType<typeof prepare>;
+  let nativePreparation: ReturnType<typeof prepare>;
   const resolveModelAuth = async (selection: {
     provider: string;
     model: string;
@@ -146,10 +205,22 @@ export function createStatusModelResolver(params: StatusModelContext) {
     acceptedProviderIds: readonly string[];
     authLabelOverride?: string;
   }): Promise<StatusModelAuth & { endpoint?: string }> => {
-    const decisions = await preparation;
     const { provider, model, runtimeId } = selection;
     if (!provider || !model) {
       return {};
+    }
+    const nativeHome = resolveCodexStatusUsage(params, provider, runtimeId) === "native";
+    const decisions = await (nativeHome
+      ? (nativePreparation ??= prepare(true))
+      : (preparation ??= prepare(false)));
+    let nativeAuth: StatusModelAuth | undefined;
+    if (nativeHome) {
+      const native = owner?.authModes?.codex;
+      const mode = typeof native === "object" ? native.mode : "native";
+      nativeAuth = {
+        authLabel: `${mode === "api_key" ? "api-key" : mode} (codex)`,
+        nativeCodexHome: true,
+      };
     }
     const usesHostAuth =
       !owner ||
@@ -157,7 +228,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
       runtimeId === "openclaw" ||
       runtimeId === "auto" ||
       provider === runtimeId;
-    const hasAuthOverride = Object.hasOwn(selection, "authLabelOverride");
+    const hasAuthOverride = !nativeHome && Object.hasOwn(selection, "authLabelOverride");
     const cli =
       provider === "claude-cli"
         ? await resolveClaudeCliStatusAuth(
@@ -166,21 +237,22 @@ export function createStatusModelResolver(params: StatusModelContext) {
             model,
           )
         : undefined;
-    const auth: StatusModelAuth = cli ?? {
-      authLabel:
-        !hasAuthOverride && usesHostAuth
-          ? await resolveModelAuthLabelAsync({
-              provider,
-              acceptedProviderIds: selection.acceptedProviderIds,
-              cfg: params.cfg,
-              sessionEntry,
-              agentDir: params.agentDir,
-              workspaceDir: params.workspaceDir,
-              includeExternalProfiles: false,
-              authStore,
-            })
-          : "unknown",
-    };
+    const auth: StatusModelAuth =
+      nativeAuth ??
+      cli ??
+      (!hasAuthOverride && usesHostAuth
+        ? await resolveModelAuthDisplayAsync({
+            provider,
+            acceptedProviderIds: selection.acceptedProviderIds,
+            cfg: params.cfg,
+            sessionEntry,
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            includeExternalProfiles: false,
+            requirePinnedProfile: true,
+            authStore,
+          })
+        : { authLabel: "unknown" });
     if (hasAuthOverride) {
       auth.authLabel = selection.authLabelOverride;
     }
@@ -204,14 +276,14 @@ export function createStatusModelResolver(params: StatusModelContext) {
       return auth;
     }
     if (evaluation.availability !== true) {
+      if (nativeHome) {
+        return auth;
+      }
       const unavailable = describeIneligibleProviderAuth({
         cfg: params.cfg,
         store: authStore,
         provider,
-        requiredAuthProfileId:
-          sessionEntry?.authProfileOverrideSource === "user"
-            ? sessionEntry.authProfileOverride
-            : undefined,
+        requiredAuthProfileId: pinnedProfileId,
       });
       return unavailable
         ? { ...auth, unavailableReason: INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode] }
@@ -223,11 +295,16 @@ export function createStatusModelResolver(params: StatusModelContext) {
     const endpoint = evaluation.selectedRoute?.baseUrl
       ? formatModelEndpointUrl(evaluation.selectedRoute.baseUrl)
       : undefined;
+    const mode =
+      evaluation.selectedAuthMode === "api_key" ? "api-key" : evaluation.selectedAuthMode;
+    if (nativeHome) {
+      return evaluation.runtimeAuth
+        ? { authLabel: `${mode ?? "native"} (codex)`, nativeCodexHome: true, endpoint }
+        : auth;
+    }
     if (hasAuthOverride || cli || (usesHostAuth && !evaluation.selectedCredential)) {
       return { ...auth, endpoint };
     }
-    const mode =
-      evaluation.selectedAuthMode === "api_key" ? "api-key" : evaluation.selectedAuthMode;
     const profileId = evaluation.selectedProfileId;
     const label = profileId
       ? isUserModelAuthProfileId(profileId)
@@ -243,13 +320,14 @@ export function createStatusModelResolver(params: StatusModelContext) {
     return {
       authLabel:
         (mode ?? (evaluation.runtimeAuth ? "native" : "unknown")) + (label ? ` (${label})` : ""),
+      authProfileId: profileId,
       endpoint,
     };
   };
   return async (selection: Parameters<typeof resolveModelAuth>[0]) => {
     const auth = await resolveModelAuth(selection);
     const { authLabel } = auth;
-    if (!authStore || !authLabel) {
+    if (!authStore || !authLabel || auth.nativeCodexHome) {
       return auth;
     }
     const skipped = listSkippedQuotaReserves({

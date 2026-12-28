@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import SwiftUI
 import Testing
 import UIKit
@@ -31,6 +32,33 @@ struct RootSidebarShellInvalidationTests {
         var body: some View {
             let _ = self.counter.sidebar += 1
             Text(verbatim: "sidebar")
+        }
+    }
+
+    private final class CoverLog {
+        var covered: [Bool] = []
+        var environment: [Bool] = []
+    }
+
+    private struct CoverReader: View {
+        @OpenClawChatObscured private var isObscured
+        let log: CoverLog
+
+        var body: some View {
+            Color.clear.onChange(of: self.isObscured, initial: true) { _, isObscured in
+                self.log.covered.append(isObscured)
+            }
+        }
+    }
+
+    private struct EnvironmentProbe: View {
+        @Environment(\.openClawChatIsObscured) private var isObscured
+        let log: CoverLog
+
+        var body: some View {
+            Color.clear.onChange(of: self.isObscured, initial: true) { _, isObscured in
+                self.log.environment.append(isObscured)
+            }
         }
     }
 
@@ -91,6 +119,40 @@ struct RootSidebarShellInvalidationTests {
         #expect(counter.sidebar == initialSidebar)
     }
 
+    @Test func `covering the chat updates its readers without changing the environment`() {
+        let log = CoverLog()
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let host = UIHostingController(rootView: ZStack {
+            CoverReader(log: log)
+            EnvironmentProbe(log: log)
+        }
+        .modifier(RootSidebarObscuredEnvironment(
+            presentation: presentation, isDrawerLayout: true, isRootCovered: false)))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        func render() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        render()
+        #expect(log.covered.last == false)
+
+        for isCovered in [true, false, true, false] {
+            presentation.isSettledPresented = isCovered
+            render()
+            #expect(log.covered.last == isCovered)
+        }
+
+        #expect(log.environment == [false])
+    }
+
     private final class Positions {
         var leading: [CGFloat] = []
     }
@@ -122,7 +184,8 @@ struct RootSidebarShellInvalidationTests {
         }
         host.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(positions.leading.last == 316)
+        // Beside the iPhone Duo's vertical bar, the covered card keeps a sliver under the bar.
+        #expect(try (316 - RootSideRail.coveredCardOverlap...316).contains(#require(positions.leading.last)))
 
         presentation.isPresented = false
         try await Task.sleep(for: .seconds(1))

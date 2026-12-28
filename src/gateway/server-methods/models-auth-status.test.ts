@@ -660,6 +660,39 @@ describe("models.authStatus", () => {
     expect(studio?.configuredForProvider).toBeUndefined();
   });
 
+  it("preserves stored provider identity when an endpoint alias uses another provider", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    setPreparedProfiles({
+      "arcee:a": { type: "api_key", provider: "arcee", key: "synthetic-direct" },
+      "openrouter:b": { type: "api_key", provider: "openrouter", key: "synthetic-b" },
+      "openrouter:c": { type: "api_key", provider: "openrouter", key: "synthetic-c" },
+    });
+    setPreparedMetadataSnapshot(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "arcee",
+            providerAuthAliases: {
+              arcee: { provider: "openrouter", baseUrls: ["https://openrouter.ai/api/v1"] },
+            },
+          },
+        ],
+      }),
+    );
+    await useRealHealth();
+    const status = await readAuthStatus();
+    expect(status.providers.find((provider) => provider.provider === "arcee")).toMatchObject({
+      authProvider: "openrouter",
+      profiles: [{ profileId: "arcee:a", provider: "arcee" }],
+    });
+    expect(status.providers.find((provider) => provider.provider === "openrouter")).toMatchObject({
+      authProvider: "openrouter",
+      profiles: [{ profileId: "openrouter:b" }, { profileId: "openrouter:c" }],
+    });
+  });
+
   it("locks alias priority to the configured credential", async () => {
     const boundProfileId = "minimax:cn";
     const config = {
