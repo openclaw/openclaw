@@ -1,7 +1,7 @@
 // oxfmt-ignore
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -11,6 +11,7 @@ import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-i
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
 import {
   claimAgentRunDelegatedAuthority,
+  hasLiveAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
@@ -34,7 +35,10 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
-import { callInProcessGatewayTool } from "../../tools/in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  callInProcessGatewayTool,
+} from "../../tools/in-process-gateway.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
@@ -287,6 +291,209 @@ describe("recursive spawn production boundary", () => {
     } finally {
       child.finish();
       failures.push(...(await closeBoundGateway(next, fresh.runtime, freshRunId)));
+      throwBoundFailures(failures);
+    }
+  });
+
+  it("retains a pinned worker follow-up only while its accepted child is live", async () => {
+    const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
+    const { executeWorkerSessionSend } =
+      await import("../../../gateway/worker-environments/worker-session-tool-send.js");
+    const { resolveWorkerSessionToolTarget, resolveWorkerSessionToolSource } =
+      await import("../../../gateway/worker-environments/worker-session-tool-topology.js");
+    const { createWorkerConnectionIdentity } =
+      await import("../../../gateway/worker-environments/connection-identity.test-support.js");
+    const { advancePlacementFixtureToActive } =
+      await import("../../../gateway/worker-environments/placement-test-fixtures.js");
+    const { createWorkerSessionPlacementStore } =
+      await import("../../../gateway/worker-environments/placement-store.js");
+    const { openOpenClawStateDatabase } = await import("../../../state/openclaw-state-db.js");
+    const { reserveTaskLaunch, prepareLaunchTurn } = await import("./subagent-launch-budget.js");
+    await boundSpawnFixture.configure((cfg) => ({
+      ...cfg,
+      agents: {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          subagents: { maxLaunchesPerTask: 2, maxSpawnDepth: 5 },
+        },
+      },
+    }));
+    const parentKey = "agent:main:dashboard:placed-parent";
+    const childKey = "agent:main:dashboard:placed-child";
+    const bound = await createSpawnBoundaryParent({
+      stateDir: boundSpawnFixture.stateDir(),
+      parentSessionKey: parentKey,
+      parentRunId,
+    });
+    const { runtime, context } = await createBoundGateway(bound);
+    const parent = {
+      agentId: "main",
+      storePath: bound.storePath,
+      sessionKey: parentKey,
+      sessionId: "parent-session",
+    };
+    const child = { ...parent, sessionKey: childKey, sessionId: "placed-child" };
+    const followup = "worker-session-send:followup";
+    const held = holdModelRun(bound, "child result");
+    const failures: unknown[] = [];
+    const readParent = () => readSession(bound, parentKey);
+    const task = () =>
+      readParent()?.subagentTaskLaunches?.find((row) => row.taskId === parentRunId);
+    const pressure = async (batch: number) => {
+      for (let i = 0; i < 32; i++) {
+        await prepareLaunchTurn({ ...parent, runId: `new-${batch}-${i}`, userTurn: true });
+      }
+    };
+    const nested = (requestId: string) =>
+      reserveTaskLaunch({
+        ...child,
+        entry: readSession(bound, childKey),
+        limit: 2,
+        turnId: followup,
+        requestId,
+      });
+    try {
+      const first = await reserveTaskLaunch({
+        ...parent,
+        entry: readParent(),
+        limit: 2,
+        turnId: parentRunId,
+        requestId: "initial",
+      });
+      if ("error" in first) {
+        throw new Error(first.error);
+      }
+      first.dispatch();
+      await upsertSessionEntryCore(child, {
+        sessionId: child.sessionId,
+        updatedAt: Date.now(),
+        parentSessionKey: parentKey,
+        parentSessionId: parent.sessionId,
+        spawnedBy: parentKey,
+        spawnDepth: 1,
+      });
+      const { createSessionRowProjection } =
+        await import("../../../gateway/session-row-projection.js");
+      const { bindSessionRowProjection } =
+        await import("../../../gateway/session-row-projection-access.js");
+      const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
+      onTestFinished(() => projection.dispose());
+      bindSessionRowProjection(context, () => projection);
+      const database = openOpenClawStateDatabase();
+      const placements = createWorkerSessionPlacementStore({ database });
+      const identity = {
+        agentId: parent.agentId,
+        sessionId: parent.sessionId,
+        sessionKey: parentKey,
+      };
+      const active = await advancePlacementFixtureToActive(placements, database, {
+        ...identity,
+        executionMode: "worker-turn",
+      });
+      const claim = await placements.claimTurn({
+        ...identity,
+        claimId: "send-claim",
+        runId: parentRunId,
+        owner: {
+          kind: "worker",
+          environmentId: active.environmentId,
+          ownerEpoch: active.activeOwnerEpoch,
+        },
+      });
+      try {
+        await placements.authorizeWorkerTurnTools(claim, ["sessions_send"]);
+        const source = await resolveWorkerSessionToolSource({
+          identity: createWorkerConnectionIdentity(claim),
+          placements,
+        });
+        const target = await resolveWorkerSessionToolTarget({
+          source,
+          requestedSessionKey: childKey,
+        });
+        const caller = createAdmittedGatewayToolCallerIdentity({
+          ...identity,
+          admittedRunContext: bound.admitted,
+        });
+        const sent = await withPluginRuntimeGatewayRequestScope(
+          {
+            context,
+            resolveGatewayContext: bound.resolveGatewayContext,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(caller, () =>
+              executeWorkerSessionSend({
+                source,
+                target,
+                request: {
+                  sessionKey: childKey,
+                  toolCallId: "send",
+                  message: "continue",
+                  timeoutSeconds: 0,
+                },
+                idempotencyKey: followup,
+                assertSource: () => {
+                  bound.admission.assertSourceCurrent();
+                  if (!placements.isWorkerTurnToolAuthorized(claim, "sessions_send")) {
+                    throw new Error("worker turn ended");
+                  }
+                },
+                callGateway: callAgentToolGatewayRequest,
+              }),
+            ),
+        );
+        expect(sent.details).not.toHaveProperty("error");
+        expect(sent.details).toMatchObject({
+          status: "accepted",
+          runId: followup,
+          delivery: { status: "skipped" },
+        });
+        await waitForEmbeddedRun(bound, followup, held.started);
+      } finally {
+        await placements.closeWorkerTurnToolState(claim);
+        await placements.releaseTurn(claim);
+      }
+      bound.admission.close();
+      bound.parent.cleanup();
+      expect(getRpcSource(parentRunId)).toBeUndefined();
+      expect(hasLiveAgentRunContext(parentRunId)).toBe(false);
+      const live = expectDefined(getRpcSource(followup), "admitted worker follow-up");
+      expect(subagentRuns.has(followup)).toBe(false);
+      expect(readSession(bound, childKey)?.subagentLaunchTurns).toContainEqual(
+        expect.objectContaining({ runId: followup, origin: first.origin }),
+      );
+      expect(task()?.requests).toHaveLength(1);
+      using clock = vi.spyOn(Date, "now");
+      const afterExpiry = Date.now() + DEDUPE_TTL_MS + 1;
+      clock.mockReturnValue(afterExpiry);
+      await pressure(1);
+      expect(getRpcSource(followup)).toBe(live);
+      const next = await nested("grandchild");
+      if ("error" in next) {
+        throw new Error(next.error);
+      }
+      expect(next.origin).toEqual(first.origin);
+      next.dispatch();
+      expect(task()?.requests).toHaveLength(2);
+      expect(await nested("over")).toEqual({
+        error: expect.stringContaining("maxLaunchesPerTask (2/2)"),
+      });
+      held.finish();
+      await live.input.settlement.promise;
+      expect(getRpcSource(followup)).toBeUndefined();
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      expect(subagentRuns.has(followup)).toBe(false);
+      clock.mockReturnValue(afterExpiry + DEDUPE_TTL_MS + 1);
+      await pressure(2);
+      expect(readParent()?.subagentTaskLaunches).toHaveLength(32);
+      expect(task()).toBeUndefined();
+      expect(await nested("late")).toEqual({ error: expect.stringContaining("could not verify") });
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      held.finish();
+      failures.push(...(await closeBoundGateway(bound, runtime, followup)));
       throwBoundFailures(failures);
     }
   });

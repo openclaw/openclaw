@@ -21,6 +21,7 @@ import type {
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -357,6 +358,15 @@ export async function prepareAgentRunDispatch(
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
+      }
+      const entry: InternalSessionEntry | undefined = params.sessionEntry;
+      if (
+        params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
+        entry?.sessionId === params.getAdmittedSessionId()
+      ) {
+        activeRunAbort.entry.adapter.subagentLaunchOrigin = entry.subagentLaunchTurns?.find(
+          (turn) => turn.runId === params.runId,
+        )?.origin;
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),

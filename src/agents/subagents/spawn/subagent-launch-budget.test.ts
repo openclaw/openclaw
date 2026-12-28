@@ -322,6 +322,42 @@ it("prepares an internal resume at full link capacity without granting it a new 
   });
 });
 
+it("funds the first delegated launch from an unspent verified local resume", async () => {
+  const child = {
+    agentId: "main",
+    sessionKey: "agent:main:subagent:idle-peer",
+    sessionId: "peer-child",
+  };
+  for (const scope of [parent, child]) {
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  }
+  await prepareTurn("resuming", "peer-input", async () => {
+    const owner = await prepareLaunchTurn({ ...parent, runId: "resuming" });
+    assert(owner);
+    await bindLaunchTurn(owner, { ...child, runId: "forwarded" });
+  });
+  const launchChild = async (requestId: string) =>
+    reserveTaskLaunch({
+      ...child,
+      entry: await read(child),
+      turnId: "forwarded",
+      limit: 1,
+      requestId,
+    });
+  const first = await launchChild("first");
+  expect(first).toMatchObject({ origin: { ...parent, taskId: "peer-input" } });
+  assert("origin" in first);
+  first.dispatch();
+  await prepareTurn("retry", "peer-input");
+  expect(await launchChild("second")).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+  });
+  expect((await read(child)).subagentTaskLaunches).toBeUndefined();
+  expect(
+    (await read(parent)).subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+  ).toEqual([["peer-input", 1]]);
+});
+
 it("retains a spent budget through a resume that starts no children", async () => {
   const entry = { sessionId: parent.sessionId, updatedAt: 1 };
   await replaceSessionEntry(parent, entry);
@@ -541,6 +577,11 @@ it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
       ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask") });
     } else {
       expect(outcome).toContain(sender === "expired" ? "could not verify" : "maxLaunchesPerTask");
+    }
+    if (sender === "expired") {
+      expect(await launch(parent, "top", "missing")).toEqual({
+        error: expect.stringContaining("could not verify"),
+      });
     }
     expect(await launch(child, "new-user", "nested")).toHaveProperty("origin");
   },
