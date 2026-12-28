@@ -33,7 +33,7 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
-import { flush } from "../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   getChatAttachmentDataUrl,
@@ -68,6 +68,7 @@ import {
   retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
+import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { chatQueueRetryPositions } from "./chat-send-presentation.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -1129,6 +1130,40 @@ it.each([
   },
 );
 
+function submitComposerSteer(
+  host: ChatHost,
+  onOutboxAdmitted?: ChatSendSubmitOptions["onOutboxAdmitted"],
+) {
+  let submitted: ReturnType<typeof handleSendChat> | undefined;
+  const { container } = renderComposerFixture({
+    canAbort: true,
+    onAbort: vi.fn(),
+    sendShortcut: "enter",
+    followUpMode: "queue",
+    draft: host.chatMessage,
+    getDraft: () => host.chatMessage,
+    getAttachments: () => host.chatAttachments,
+    onSend: (followUpMode, event) => {
+      expect(followUpMode).toBe("steer");
+      expect(event).toBeInstanceOf(KeyboardEvent);
+      expect(submitted).toBeUndefined();
+      submitted = handleSendChat(host, undefined, { followUpMode, onOutboxAdmitted }, event);
+      return submitted;
+    },
+  });
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  const input = expectDefined(container.querySelector("textarea"), "composer");
+  const enter = new KeyboardEvent("keydown", {
+    key: "Enter",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  expect(input.dispatchEvent(enter)).toBe(false);
+  return expectDefined(submitted, "submitted Steer");
+}
+
 it.for(["PDF then Ask", "PDF then composer", "text then Ask", "PDF verified by Ask"] as const)(
   "hands off a rendered Steer before the next Steer without waiting for an ack: %s",
   async (scenario, { signal }) => {
@@ -1161,41 +1196,8 @@ it.for(["PDF then Ask", "PDF then composer", "text then Ask", "PDF verified by A
       ack.resolve();
       await Promise.all(submitted);
     });
-    const steer = (second = false) => {
-      const { container } = renderComposerFixture({
-        canAbort: true,
-        onAbort: vi.fn(),
-        sendShortcut: "enter",
-        followUpMode: "queue",
-        draft: host.chatMessage,
-        getDraft: () => host.chatMessage,
-        getAttachments: () => host.chatAttachments,
-        onSend: (followUpMode, event) => {
-          expect(followUpMode).toBe("steer");
-          expect(event).toBeInstanceOf(KeyboardEvent);
-          const pending = handleSendChat(
-            host,
-            undefined,
-            { followUpMode, onOutboxAdmitted: second ? onOutboxAdmitted : undefined },
-            event,
-          );
-          submitted.push(pending);
-          return pending;
-        },
-      });
-      document.body.append(container);
-      onTestFinished(() => container.remove());
-      const input = expectDefined(container.querySelector("textarea"), "composer");
-      const enter = new KeyboardEvent("keydown", {
-        key: "Enter",
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-      });
-      expect(input.dispatchEvent(enter)).toBe(false);
-    };
-    steer();
-    const first = expectDefined(submitted[0], "first Steer");
+    const first = submitComposerSteer(host);
+    submitted.push(first);
     if (gate) {
       await enteredBeforeSettling(gate.entered.promise, first);
       if (scenario === "PDF verified by Ask") {
@@ -1209,7 +1211,7 @@ it.for(["PDF then Ask", "PDF then composer", "text then Ask", "PDF verified by A
     host.chatAttachments = [];
     if (scenario === "PDF then composer") {
       handleChatDraftChange(host, answer);
-      steer(true);
+      submitted.push(submitComposerSteer(host, onOutboxAdmitted));
     } else {
       submitted.push(
         handleSendChat(host, answer, {
@@ -1290,7 +1292,7 @@ it("keeps a Steer recoverable when its own save is unconfirmed ahead of a PDF", 
   expect(host.chatMessage).toBe("Newer draft");
 });
 
-it.for(["Steer", "Resume only", "unverified Steer"] as const)(
+it.for(["Steer", "Resume only", "unverified Steer", "earlier Steer"] as const)(
   "prioritizes only a verified explicit Steer over a resumed PDF: %s",
   async (action, { signal }) => {
     const { host, attachments, dataUrls, wire, send } = stopFileFixture("First PDF");
@@ -1301,7 +1303,8 @@ it.for(["Steer", "Resume only", "unverified Steer"] as const)(
     const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     const gate = holdPayloadWrite();
     host.chatAttachments = [attachments[1]!];
-    const first = handleSendChat(host);
+    const earlierSteer = action === "earlier Steer";
+    const first = earlierSteer ? submitComposerSteer(host) : handleSendChat(host);
     onTestFinished(async () => {
       gate.release.resolve();
       await first;
@@ -1317,11 +1320,16 @@ it.for(["Steer", "Resume only", "unverified Steer"] as const)(
     await stop();
     expect([...(parkedChatQueueRows(host) ?? [])]).toEqual([pdf.id, text.id]);
     host.chatRunId = null;
-    send.mockImplementationOnce((params) => ({
+    const started = (params: unknown) => ({
       runId: requireRecord(params, "correction").idempotencyKey,
       status: "started",
       messageSeq: 1,
-    }));
+    });
+    if (earlierSteer) {
+      send.mockImplementation(started);
+    } else {
+      send.mockImplementationOnce(started);
+    }
     expect(await withinTest(handleSendChat(host, "Fresh correction"), signal)).toBe(true);
     expect(wire()).toMatchObject([{ message: "Fresh correction" }]);
     expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
@@ -1331,7 +1339,31 @@ it.for(["Steer", "Resume only", "unverified Steer"] as const)(
     expect(parkedChatQueueRows(host)).toBeUndefined();
     expect(wire()).toHaveLength(1);
     expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
-    if (action !== "Resume only") {
+    if (earlierSteer) {
+      expect(pdf.queueMode).toBe("steer");
+      expect(text.queueMode).toBeUndefined();
+      let steering: Promise<void> | undefined;
+      const { container } = renderComposerFixture({
+        canAbort: true,
+        onAbort: vi.fn(),
+        queue: host.chatQueue,
+        draft: host.chatMessage,
+        onQueueSteer: (id) => {
+          expect(id).toBe(text.id);
+          steering = steerQueuedChatMessage(host, id);
+        },
+      });
+      document.body.append(container);
+      onTestFinished(() => container.remove());
+      const button = await waitForSolid(() =>
+        within(container).getByRole("button", { name: "Steer queued message" }),
+      );
+      button.click();
+      await withinTest(expectDefined(steering, "queued Steer"), signal);
+      await drain();
+      expect(wire().slice(1)).toEqual([]);
+      expect(stored()[0]?.queueMode).toBe("steer");
+    } else if (action !== "Resume only") {
       const recover =
         action === "unverified Steer" ? interruptQueueReadback(host, text.text) : undefined;
       await withinTest(steerQueuedChatMessage(host, text.id), signal);
@@ -1356,9 +1388,20 @@ it.for(["Steer", "Resume only", "unverified Steer"] as const)(
       expect(stored()).toMatchObject([{ id: text.id, sendRunId: text.sendRunId, sendAttempts: 0 }]);
     }
     expect(host.chatMessage).toBe("Keep drafting");
-    host.chatRunId = null;
+    if (!earlierSteer) {
+      host.chatRunId = null;
+    }
     gate.release.resolve();
     expect(await withinTest(first, signal)).toBe(true);
+    if (earlierSteer) {
+      expect(
+        wire()
+          .slice(1)
+          .map(({ queueMode }) => queueMode),
+      ).toEqual(["steer", "steer"]);
+      expect(wire()[2]?.attachments).toBeUndefined();
+      expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
+    }
     await drain();
     const file = {
       message: "First PDF",

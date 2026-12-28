@@ -30,6 +30,10 @@ export type Reservation = {
   resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
 };
 
+function blocksSteer(entry: Reservation): boolean {
+  return Boolean(entry.verify) || entry.row?.queueMode === "steer";
+}
+
 export class ChatOutboxAdmissions {
   private readonly requests = new Set<{
     host: Composer;
@@ -82,11 +86,16 @@ export class ChatOutboxAdmissions {
     const { id } = item;
     const steered =
       explicitSteer && item.queueMode === "steer" && sameQueuedDeliveryVersion(item, explicitSteer);
-    for (const { resumed, row, verify } of this.reservations) {
+    for (const entry of this.reservations) {
+      const { resumed, row, verify } = entry;
       if (verify && row?.id === id && verify() !== "admitted") {
         return "unverified" as const;
       }
-      if (!steered && resumed && (resumed.order.get(id) ?? -1) > resumed.index) {
+      if (
+        resumed &&
+        (resumed.order.get(id) ?? -1) > resumed.index &&
+        (!steered || blocksSteer(entry))
+      ) {
         return resumed;
       }
     }
@@ -171,9 +180,7 @@ export class ChatOutboxAdmissions {
     this.reservations.add(entry);
     return Object.assign(entry, {
       waitForPredecessors(steer: boolean) {
-        const waiting = steer
-          ? earlier.filter((prior) => prior.verify || prior.row?.queueMode === "steer")
-          : earlier;
+        const waiting = steer ? earlier.filter(blocksSteer) : earlier;
         return waiting.length
           ? Promise.all(waiting.map((prior) => prior.settled.promise))
           : undefined;
