@@ -55,6 +55,134 @@ const message = (id, text, extra = {}) => ({
   ...extra,
 });
 
+const pending = (id) => message(id, "", { sending_state: { _: "messageSendingStatePending" } });
+const success = (oldId, finalId) => ({
+  _: "updateMessageSendSucceeded",
+  old_message_id: oldId,
+  message: message(finalId, ""),
+});
+
+test("settles early and out-of-order album updates without consuming the recorder's reply", async (t) => {
+  const options = fixture(t);
+  const album = { type: "send", atMs: 0, text: "", photos: ["first", "second", "third"] };
+  const next = {
+    type: "send",
+    atMs: 0,
+    text: "next",
+    replyToPrevious: true,
+    awaitReply: { text: "answer", requireQuote: true },
+  };
+  const targets = [];
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [album, next],
+    async send(action, target) {
+      targets.push(target);
+      assert.equal(options.client.listenerCount("update"), 2);
+      if (action === album) {
+        options.client.emit("update", success(13, baseId + 2));
+        options.client.emit("update", {
+          _: "updateNewMessage",
+          message: message(baseId + 10, "between"),
+        });
+        const otherChat = success(11, baseId + 20);
+        otherChat.message.chat_id = chatId + 1;
+        options.client.emit("update", otherChat);
+        setImmediate().then(() => options.client.emit("update", success(11, baseId)));
+        return { _: "messages", messages: [pending(11), message(baseId + 1, ""), pending(13)] };
+      }
+      options.client.emit("update", {
+        _: "updateNewMessage",
+        message: message(baseId + 4, "answer", {
+          reply_to: { _: "messageReplyToMessage", chat_id: chatId, message_id: baseId + 3 },
+        }),
+      });
+      options.client.emit("update", success(14, baseId + 3));
+      return pending(14);
+    },
+  });
+  assert.deepEqual(targets, [undefined, baseId + 2]);
+  assert.deepEqual(result.sentMessageIds, [baseId, baseId + 1, baseId + 2, baseId + 3]);
+  assert.deepEqual(
+    result.timeline.map((e) => e.kind),
+    ["action", "action", "message", "message", "action"],
+  );
+  assert.deepEqual(result.sutRevisionTexts, ["between", "answer"]);
+  const receipt = json(join(options.root, "1"));
+  assert.equal(receipt.sentMessageId, baseId + 3);
+  assert.equal(receipt.replyToMessageId, baseId + 3);
+  assert.equal(options.client.listenerCount("update"), 0);
+});
+
+test("a failed or incomplete album has no completed IDs and stops later actions", async (t) => {
+  for (const mode of ["failed", "incomplete", "non-displayable"]) {
+    const options = fixture(t);
+    let calls = 0;
+    const result = await recordSelectedChat({
+      ...options,
+      actions: [
+        { type: "send", atMs: 0, photos: ["a", "b"] },
+        { type: "send", atMs: 0, text: "later" },
+      ],
+      async send() {
+        calls++;
+        options.client.emit("update", success(15, baseId));
+        options.client.emit("update", {
+          _: "updateMessageSendFailed",
+          old_message_id: 16,
+          message: message(17, ""),
+          error: { code: mode === "non-displayable" ? 406 : 400, message: "synthetic failure" },
+        });
+        return {
+          _: "messages",
+          messages: mode === "incomplete" ? [pending(15)] : [pending(15), pending(16)],
+        };
+      },
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(result.sentMessageIds, []);
+    const expected = {
+      failed: "synthetic failure",
+      incomplete: "Telegram did not return every requested message",
+      "non-displayable": "Telegram message send failed",
+    };
+    assert.equal(result.actionError, expected[mode]);
+    assert.equal(json(join(options.root, "action-failure.json")).status, "failed");
+    assert.equal(existsSync(join(options.root, "0")), false);
+    assert.equal(options.client.listenerCount("update"), 0);
+  }
+});
+
+test("releases confirmation and recorder listeners after interruption or recording timeout", async (t) => {
+  for (const interrupt of [true, false]) {
+    const options = fixture(t);
+    const controller = new AbortController();
+    let calls = 0;
+    const run = recordSelectedChat({
+      ...options,
+      signal: controller.signal,
+      seconds: interrupt ? 30 : 0.025,
+      actions: [{ type: "send", atMs: 0, text: "sample" }],
+      async send() {
+        calls++;
+        if (interrupt) setImmediate().then(() => controller.abort());
+        return pending(17);
+      },
+    });
+    if (interrupt) {
+      await assert.rejects(run, { name: "AbortError" });
+      assert.equal(existsSync(options.outputPath), false);
+    } else {
+      const summary = await run;
+      assert.equal(summary.actionError, "Timed out waiting for Telegram message send confirmation");
+      assert.deepEqual(summary.sentMessageIds, []);
+    }
+    assert.equal(calls, 1);
+    assert.equal(existsSync(join(options.root, "0")), false);
+    assert.equal(options.client.listenerCount("update"), 0);
+  }
+});
+
 test("records every album receipt and waits for a fresh, quoted reply before publishing its barrier", async (t) => {
   const options = fixture(t);
   const album = { type: "send", atMs: 0, text: "album", photos: ["a.png", "b.png"] };
@@ -79,7 +207,8 @@ test("records every album receipt and waits for a fresh, quoted reply before pub
       });
       assert.equal(existsSync(join(options.root, "1")), false);
       sent.push(replyTo);
-      if (action === album) return [message(baseId, ""), message(baseId + 1, "")];
+      if (action === album)
+        return { _: "messages", messages: [message(baseId, ""), message(baseId + 1, "")] };
       const reply = { _: "messageReplyToMessage", message_id: baseId + 2, chat_id: chatId };
       for (const candidate of [
         message(baseId + 3, "answer"),
@@ -100,15 +229,13 @@ test("records every album receipt and waits for a fresh, quoted reply before pub
           },
         },
       });
-      return [
-        message(baseId + 2, "question", {
-          reply_to: {
-            _: "messageReplyToMessage",
-            message_id: replyTo,
-            chat_id: chatId,
-          },
-        }),
-      ];
+      return message(baseId + 2, "question", {
+        reply_to: {
+          _: "messageReplyToMessage",
+          message_id: replyTo,
+          chat_id: chatId,
+        },
+      });
     },
   });
   assert.deepEqual(sent, [undefined, baseId + 1]);
@@ -154,7 +281,7 @@ test("interruption preserves delivered events and leaves the confirmation and co
         _: "updateNewMessage",
         message: message(baseId + 1, "unrelated"),
       });
-      return [message(baseId, "question")];
+      return message(baseId, "question");
     },
   });
   await setImmediate();
@@ -192,7 +319,7 @@ test("reports a missing reply after a confirmed send and leaves the success barr
   const result = await recordSelectedChat({
     ...options,
     actions: [{ type: "send", atMs: 0, text: "question", awaitReply: { text: "answer" } }],
-    send: async () => [message(baseId, "question")],
+    send: async () => message(baseId, "question"),
   });
   assert.equal(result.recordingComplete, true);
   assert.match(result.actionError, /No matching visible reply/u);

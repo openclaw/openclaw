@@ -120,7 +120,82 @@ async function untilAborted(promise, signal) {
 
 class ScenarioError extends Error {}
 
+async function confirmedMessages({ client, chatId, count, send, clock, deadline, signal }) {
+  // tdl gives each iterator its own queue. Subscribe before dispatch so an
+  // early confirmation cannot be missed or consume a normal recorder update.
+  const updates = client.iterUpdates();
+  const timeout = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  const expired = new Error("Timed out waiting for Telegram message send confirmation");
+  let timer;
+  function arm(expires) {
+    clearTimeout(timer);
+    stop.throwIfAborted();
+    const remaining = expires - clock();
+    if (remaining <= 0) throw expired;
+    timer = setTimeout(() => timeout.abort(expired), remaining);
+  }
+  try {
+    arm(deadline);
+    const response = await untilAborted(send(stop), stop);
+    const messages = response?._ === "messages" ? response.messages : [response];
+    if (
+      !Array.isArray(messages) ||
+      messages.length !== count ||
+      messages.some(
+        (m) =>
+          m?._ !== "message" || m.chat_id !== chatId || !Number.isSafeInteger(m.id) || m.id <= 0,
+      ) ||
+      new Set(messages.map((m) => m.id)).size !== count
+    )
+      throw new Error("Telegram did not return every requested message");
+
+    const pending = new Set(messages.filter((m) => m.sending_state).map((m) => m.id));
+    const received = new Map();
+    const confirmed = [];
+    // Keep the submitted order even if later album members settle first.
+    for (const message of messages) {
+      let final = message;
+      if (message.sending_state?._ === "messageSendingStateFailed") {
+        throw new Error(sendFailure(message.sending_state.error));
+      }
+      if (message.sending_state) {
+        const expires = Math.min(deadline, clock() + 30_000);
+        arm(expires);
+        while (!received.has(message.id)) {
+          if (clock() >= expires) throw expired;
+          const { done, value } = await untilAborted(updates.next(), stop);
+          if (clock() >= expires) throw expired;
+          if (done) throw new Error("TDLib closed before confirming the send");
+          if (
+            (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
+            value.message.chat_id === chatId &&
+            pending.delete(value.old_message_id)
+          )
+            received.set(value.old_message_id, value);
+        }
+        const update = received.get(message.id);
+        if (update._ === "updateMessageSendFailed") throw new Error(sendFailure(update.error));
+        final = update.message;
+      }
+      confirmed.push(final);
+    }
+    stop.throwIfAborted();
+    if (clock() >= deadline) throw expired;
+    return confirmed;
+  } finally {
+    clearTimeout(timer);
+    await updates.return();
+  }
+}
+
+function sendFailure(error) {
+  // TDLib forbids displaying the message for error 406.
+  return (error?.code !== 406 && error?.message) || "Telegram message send failed";
+}
+
 class TelegramRecorder {
+  #client;
   #updates;
   #pending;
   #fd;
@@ -132,6 +207,7 @@ class TelegramRecorder {
   events = [];
 
   constructor({ client, chatId, sutUserId, recordPath, clock = Date.now }) {
+    this.#client = client;
     this.#chatId = chatId;
     this.#sut = sutUserId;
     this.#clock = clock;
@@ -281,13 +357,21 @@ class TelegramRecorder {
     }
   }
 
-  // send() belongs to the trusted driver. The recorder accepts only final TDLib
-  // message receipts. A sendMessage response can still contain a temporary ID.
+  // Only the trusted driver issues the request. Action and barrier artifacts
+  // must identify its confirmed messages, never its temporary pending IDs.
   async observeSend({ index, action, send, replyTo, barrierDir, deadline, signal, previousIds }) {
     const prior = new Set([...this.#known.keys(), ...previousIds]);
     let messages;
     try {
-      messages = await untilAborted(send(), signal);
+      messages = await confirmedMessages({
+        client: this.#client,
+        chatId: this.#chatId,
+        count: action.photos?.length ?? 1,
+        send,
+        clock: this.#clock,
+        deadline,
+        signal,
+      });
     } catch (error) {
       signal?.throwIfAborted();
       const failure = this.#append(
@@ -298,12 +382,12 @@ class TelegramRecorder {
           actionIndex: index,
           status: "failed",
           sendOutcome: "unknown",
-          error: error.message,
+          error: sendFailure(error),
         },
         null,
       );
       if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
-      throw new ScenarioError(error.message, { cause: error });
+      throw new ScenarioError(failure.error, { cause: error });
     }
     signal?.throwIfAborted();
     const sent = messages.map(toTdJson);
@@ -501,7 +585,7 @@ export async function recordSelectedChat({
         await recorder.observeSend({
           index,
           action,
-          send: () => send(action, replyTo, { signal, deadline }),
+          send: (sendSignal) => send(action, replyTo, { signal: sendSignal, deadline }),
           replyTo,
           barrierDir,
           deadline,
