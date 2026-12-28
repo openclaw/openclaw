@@ -246,12 +246,15 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
         defer { model.detachTransport() }
         let text = String(repeating: "The river path stays open after rain. ", count: 40)
-        model.replaceMessages((0..<60).map { index in
-            OpenClawChatMessage(
-                role: index.isMultiple(of: 2) ? "user" : "assistant",
-                content: [.init(type: "text", text: "\(index) \(text)")],
-                timestamp: Double(index))
-        })
+        func messages(_ range: Range<Int>) -> [OpenClawChatMessage] {
+            range.map { index in
+                OpenClawChatMessage(
+                    role: index.isMultiple(of: 2) ? "user" : "assistant",
+                    content: [.init(type: "text", text: "\(index) \(text)")],
+                    timestamp: Double(index))
+            }
+        }
+        model.replaceMessages(messages(0..<60))
         let cover = OpenClawChatCover()
         let host = UIHostingController(rootView: OpenClawChatView(
             viewModel: model, loadsOnAppear: false, showsComposer: false)
@@ -286,16 +289,23 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         model.olderHistoryCanPublish = { !isTouched }
         cover.isCovered = false
         try await settle()
-        XCTAssertLessThan(rows(list), 12)
+        let listed = rows(list)
+        XCTAssertLessThan(listed, 12)
+        model.replaceMessages(model.messages + messages(60..<64))
+        try await settle()
+        XCTAssertEqual(rows(list), listed + 4)
+        model.replaceMessages(Array(model.messages.prefix(62 - listed)))
+        try await settle()
+        XCTAssertEqual(rows(list), 2)
 
         isTouched = false
         try await settle()
-        XCTAssertGreaterThanOrEqual(rows(list), 60)
+        XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
         XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
 
         cover.isCovered = true
         try await settle()
-        XCTAssertGreaterThanOrEqual(rows(list), 60)
+        XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
     }
 
     func testMountedReaderReleasesSupersededReplies() async throws {

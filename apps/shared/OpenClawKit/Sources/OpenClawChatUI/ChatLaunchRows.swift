@@ -30,6 +30,16 @@ extension ChatAssistantListCell {
     }
 }
 
+extension ChatScrollFollowState {
+    func newestRows(of cells: [ChatAssistantListCell], isHeld: Bool) -> ArraySlice<ChatAssistantListCell> {
+        let held = isHeld ? cells.firstIndex { $0.id == self.firstListedRow } : nil
+        let rows = held.map { cells[$0...] }
+            ?? cells.latest(filling: self.readingPosition.viewportHeight ?? ChatLaunchRows.height)
+        self.firstListedRow = rows.first?.id
+        return rows
+    }
+}
+
 struct ChatFullListing: ViewModifier {
     @OpenClawChatObscured private var isObscured
     let viewModel: OpenClawChatViewModel

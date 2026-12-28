@@ -123,6 +123,7 @@ final class ChatScrollFollowState {
     #if os(iOS)
     var isKeyboardTransitioning = false
     var fullyListedSession: OpenClawChatSessionTarget?
+    @ObservationIgnored var firstListedRow: ChatAssistantListCell.ID?
     #endif
 
     init() {

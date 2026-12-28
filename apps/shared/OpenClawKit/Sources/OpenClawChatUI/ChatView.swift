@@ -1004,7 +1004,7 @@ extension OpenClawChatView {
         let shown = if self.viewModel.showsLatestRowsOnly {
             cells.latest(filling: ChatLaunchRows.height)
         } else if self.scroll.fullyListedSession != self.viewModel.currentSessionTarget, !self.isSearchPresented {
-            cells.latest(filling: self.scroll.readingPosition.viewportHeight ?? ChatLaunchRows.height)
+            self.scroll.newestRows(of: cells, isHeld: self.viewModel.olderHistoryCanPublish?() == false)
         } else {
             cells[...]
         }
