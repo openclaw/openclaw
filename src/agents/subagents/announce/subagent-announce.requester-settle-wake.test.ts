@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
+import {
   createMainThreadStallMonitor,
   getMainThreadTaskName,
 } from "../../../infra/main-thread-stall.js";
@@ -105,18 +109,36 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   }
   return params.onBeforeDispatch();
 }
+function enableLaunchLimit() {
+  const cfg = getRuntimeConfigSnapshot() ?? {};
+  setRuntimeConfigSnapshot({
+    ...cfg,
+    agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } },
+  });
+  return cfg;
+}
+
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
-  it.each(["connected", "frozen", "shared", "unset"] as const)(
-    "keeps independent launch budgets apart in %s wakes without dropping results",
-    async (kind) => {
-      const merged = kind === "shared" || kind === "unset";
+  it.each([
+    ["connected", "enabled"],
+    ["connected", "removed"],
+    ["frozen", "enabled"],
+    ["frozen", "removed"],
+    ["shared", "enabled"],
+    ["shared", "removed"],
+    ["shared", "unset"],
+  ] as const)(
+    "settles each result once across %s wakes with the launch limit %s",
+    async (kind, limit) => {
+      const original = limit === "unset" ? undefined : enableLaunchLimit();
+      const merged = kind === "shared";
       const keys = ["run-a", "run-b"];
       const children = setChildren(
         keys.map((runId, i) =>
           makeSettledChild({
             runId,
             launchOrigin:
-              kind === "unset"
+              limit === "unset"
                 ? undefined
                 : {
                     agentId: "main",
@@ -141,9 +163,13 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
         ),
       );
       const [older, newer] = [children[0]!, children[1]!];
+      const saved = children.map((row) => row.launchOrigin);
+      if (limit === "removed" && original) {
+        setRuntimeConfigSnapshot(original);
+      }
       const first = await expectWake({ settledEntry: newer });
-      expect(first.launchOrigin).toEqual(newer.launchOrigin);
-      if (kind !== "unset") {
+      if (limit === "enabled") {
+        expect(first.launchOrigin).toEqual(newer.launchOrigin);
         expect(first.settleWakeSourceSessionKeys).toEqual([newer.childSessionKey]);
         expect(older.requesterSettleWake).toBeDefined();
         expect(newer.requesterSettleWake).toBeUndefined();
@@ -152,8 +178,18 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
           launchOrigin: older.launchOrigin,
           settleWakeSourceSessionKeys: [older.childSessionKey],
         });
+      } else {
+        expect(older.requesterSettleWake).toBeUndefined();
+        expect(first.launchOrigin).toBeUndefined();
+        if (!merged) {
+          expect(first.settleWakeSourceSessionKeys).toEqual(
+            children.map((row) => row.childSessionKey),
+          );
+        }
       }
-      expect(deliverSpy).toHaveBeenCalledTimes(kind === "unset" ? 1 : 2);
+      expect(await wake({ settledEntry: older })).toBe(false);
+      expect(deliverSpy).toHaveBeenCalledTimes(limit === "enabled" ? 2 : 1);
+      expect(children.map((row) => row.launchOrigin)).toEqual(saved);
       expect(
         completeBatchSpy.mock.calls
           .flatMap((call) => call[0])
@@ -163,6 +199,7 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
   );
 
   it("carries the original launch budget into the requester wake", async () => {
+    enableLaunchLimit();
     const launchOrigin = {
       agentId: "main",
       sessionKey: "agent:main:main",
