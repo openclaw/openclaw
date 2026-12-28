@@ -791,6 +791,8 @@ it.skipIf(process.platform === "win32")(
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
+      type TraceEvent = { event: string; sid?: string; argv?: string[]; name?: string };
+      let describeTrace = () => "";
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
@@ -799,14 +801,53 @@ it.skipIf(process.platform === "win32")(
         });
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(cwd, args));
-        const commands = (await fs.readFile(trace, "utf8"))
+        const events = (await fs.readFile(trace, "utf8"))
           .trim()
           .split("\n")
-          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .map((line) => JSON.parse(line) as TraceEvent);
+        const commands = events
           .filter(({ event }) => event === "start")
           .map(({ argv }) => argv ?? []);
         const show = commands.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
+        describeTrace = () => {
+          const owners = new Map<string, number>();
+          const starts = events.flatMap((record, index) => {
+            if (record.event !== "start") {
+              return [];
+            }
+            const lineage = record.sid?.split("/") ?? [];
+            const parent = lineage.length > 1 ? lineage.slice(0, -1).join("/") : undefined;
+            for (const sid of [record.sid, lineage[0], parent]) {
+              if (sid && !owners.has(sid)) {
+                owners.set(sid, owners.size + 1);
+              }
+            }
+            const commandName = events
+              .slice(index + 1)
+              .find(
+                (event) => event.sid === record.sid && ["cmd_name", "start"].includes(event.event),
+              )?.name;
+            const probe = record.argv?.indexOf("--get-regexp") ?? -1;
+            return [
+              {
+                owner: owners.get(record.sid ?? "") ?? null,
+                root: owners.get(lineage[0] ?? "") ?? null,
+                parent: owners.get(parent ?? "") ?? null,
+                command:
+                  ["config", "show", "fetch"].find((command) => command === commandName) ?? "other",
+                probe:
+                  probe < 0
+                    ? undefined
+                    : record.argv?.[probe + 1] ===
+                        "^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$"
+                      ? "blobless-probe"
+                      : "other-regexp",
+              },
+            ];
+          });
+          return `Trace2 starts: ${JSON.stringify(starts)}`;
+        };
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
           probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
@@ -816,7 +857,9 @@ it.skipIf(process.platform === "win32")(
         settings: ["core.packedGitLimit=256m", "core.packedGitWindowSize=32m"],
         probes: 1,
       };
-      expect(await traceShow("missing", patch)).toEqual(bounded);
+      const missing = await traceShow("missing", patch);
+      const diagnostic = missing.probes === bounded.probes ? undefined : describeTrace();
+      expect(missing, diagnostic).toEqual(bounded);
       expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
         bounded,
       );
