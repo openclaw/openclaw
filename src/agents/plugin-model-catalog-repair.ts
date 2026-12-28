@@ -1,5 +1,4 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { copyModelOutputLimit } from "../config/model-provider-rows.js";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
 
 export const PLUGIN_MODEL_CATALOG_GENERATED_BY = "openclaw-plugin-model-catalog-v1";
@@ -42,7 +41,10 @@ export function repairPluginModelCatalogTransportMetadata(
   };
 }
 
-export function repairPluginModelCatalogDocument(parsed: unknown) {
+export function repairPluginModelCatalogDocument(
+  parsed: unknown,
+  onModelCopy?: (source: object, target: object) => void,
+) {
   if (!isGeneratedPluginModelCatalog(parsed) || !isRecord(parsed.providers)) {
     return {
       catalog: parsed,
@@ -76,7 +78,7 @@ export function repairPluginModelCatalogDocument(parsed: unknown) {
       const completed = modelRecord ? normalizeModelCostForCatalog(modelRecord) : model;
       if (completed !== model) {
         if (modelRecord && isRecord(completed)) {
-          copyModelOutputLimit(modelRecord, completed);
+          onModelCopy?.(modelRecord, completed);
         }
         completedCostModelCount += 1;
         providerChanged = true;

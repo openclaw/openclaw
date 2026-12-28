@@ -553,7 +553,7 @@ export class ModelRegistry {
           : cloneModelCatalogSource(options.parsed);
       const parsed =
         options.parsed !== undefined && options.requireGeneratedCatalog
-          ? repairPluginModelCatalogDocument(document).catalog
+          ? repairPluginModelCatalogDocument(document, copyModelOutputLimit).catalog
           : document;
       if (options.requireGeneratedCatalog === true && !isGeneratedPluginModelCatalog(parsed)) {
         return emptyCustomModelsResult();
