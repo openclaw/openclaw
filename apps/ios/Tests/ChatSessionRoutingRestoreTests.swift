@@ -1135,6 +1135,153 @@ struct ChatSessionRoutingRestoreTests {
         #expect(commands.first?.deliverySessionKey == "agent:bravo:reopened")
     }
 
+    @Test(arguments: ["profile", "users.self", "renewal", "restart", "unbound", "replacement", "default"])
+    @MainActor func `bare sidebar focus never changes delivery agent across identity transitions`(
+        transition: String) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let original = fixture.model
+        let gatewayID = fixture.gatewayID
+        let other = gatewayID + "-other"
+        let restart = transition == "restart"
+        let bound = transition != "unbound"
+        let startsKnown = !["profile", "users.self", "unbound", "replacement"].contains(transition)
+        let agent = transition == "default" ? "alpha" : "bravo"
+        let key = "Reopened"
+        let cache = fixture.databases.store(gatewayID: gatewayID)
+        let app = restart ? NodeAppModel() : original
+        defer {
+            original.chatPresentation.viewModel?.detachTransport()
+            app.chatPresentation.viewModel?.detachTransport()
+            if restart { app.voiceWake.stop() }
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        if bound { _ = fixture.connectionLocalPairing(tokenless: false) }
+        try await fixture.connectRoster { agent }
+        original.apply(.connected(.init(profileID: startsKnown ? "owner" : nil)), to: .operator, route: nil)
+        await original.refreshGatewayOverviewIfConnected()
+        try #require(original.gatewayDefaultAgentId == "alpha")
+        try #require(original.chatDeliveryAgentId == agent)
+        original.apply(.dropped, to: .operator, route: nil)
+        await original.operatorSession.disconnect()
+
+        let entry = OpenClawChatSessionEntry(key: key, agentId: agent)
+        await cache.storeSessions([entry], agentID: agent)
+        let row = try #require(await cache.loadSessions(agentID: agent).first { $0.key == key })
+        original.openChat(sessionKey: key, preview: row)
+        original.chatPresentation.sync(appModel: original)
+        await original.chatPresentation.viewModel?.bootstrapTask?.value
+        try #require(original.chatPresentation.viewModel?.activeAgentId == agent)
+        try #require(original.chatSessionKey == key)
+
+        if transition == "renewal" {
+            let previous = try #require(original.sidebarCredentialBinding)
+            _ = fixture.connectionLocalPairing(tokenless: false)
+            try #require(original.sidebarCredentialBinding != previous)
+        }
+        if bound {
+            let late = transition == "users.self"
+            try await fixture.connectRoster(recoveredProfile: late ? "owner" : nil) { agent }
+            original.apply(.connected(.init(profileID: late ? nil : "owner")), to: .operator, route: nil)
+            await original.refreshGatewayOverviewIfConnected()
+            try #require(original.sidebarProfileID == "owner")
+            try #require(original.chatDeliveryAgentId == agent)
+            original.apply(.dropped, to: .operator, route: nil)
+            await original.operatorSession.disconnect()
+        }
+
+        _ = try await fixture.seed("other-main", gatewayID: other)
+        original.prepareForGatewayConnect(stableID: other)
+        await original.restoreChatSessionRoutingIdentityIfNeeded()
+        if restart {
+            original.chatPresentation.viewModel?.detachTransport()
+            app.prepareForGatewayConnect(stableID: other)
+            await app.restoreChatSessionRoutingIdentityIfNeeded()
+        }
+        app.chatPresentation.sync(appModel: app)
+        try #require(app.chatPresentation.viewModel?.sessionKey == "other-main")
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.chatPresentation.sync(appModel: app)
+        if transition == "replacement" {
+            let old = try #require(app.chatPresentation.viewModel)
+            app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+            app.chatPresentation.sync(appModel: app)
+            #expect(!app.allowsChatSubmission(in: old))
+            #expect(app.chatSessionKey == "main")
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == nil)
+            #expect(await cache.loadCommands().isEmpty)
+            return
+        }
+        if restart || !bound {
+            // A key alone is not proof of which row was tapped. Reopen from the verified list.
+            #expect(app.chatSessionKey == app.mainSessionKey)
+            #expect(app.chatPresentation.viewModel?.sessionKey == app.mainSessionKey)
+            #expect(await cache.loadCommands().isEmpty)
+            try #require(app.chatDeliveryAgentId == agent)
+            app.openChat(sessionKey: row.key, preview: row)
+            app.chatPresentation.sync(appModel: app)
+        }
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.pendingCachedSelection?.task.value
+        await chat.bootstrapTask?.value
+        #expect(app.selectedAgentId == nil)
+        #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID) == nil)
+        #expect(app.chatSessionKey == key)
+        #expect(chat.sessionKey == key)
+        #expect(app.chatDeliveryAgentId == agent)
+        #expect(chat.activeAgentId == agent)
+        try #require(app.allowsChatSubmission(in: chat))
+        chat.input = "Reply after \(transition)"
+        await chat.send()?.value
+        let commands = await cache.loadCommands()
+        #expect(commands.map(\.status) == [.queued])
+        #expect(commands.first?.sessionKey == key)
+        #expect(commands.first?.agentID == agent)
+        #expect(commands.first?.deliverySessionKey == "agent:\(agent):\(key)")
+        app.focusChatSession(nil)
+        #expect(app.chatDeliveryAgentId == agent)
+        #expect(app.chatSessionKey == (agent == "alpha" ? "main" : "agent:bravo:main"))
+    }
+
+    @Test @MainActor func `an unverified row cannot become a legacy bare link after a switch`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let other = gatewayID + "-other"
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            fixture.close()
+        }
+        _ = try await fixture.seed("home")
+        _ = try await fixture.seed("other-home", gatewayID: other)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.openChat(sessionKey: "agent:bravo:saved")
+        let row = OpenClawChatSessionEntry(key: "reopened", agentId: "bravo")
+        app.openChat(sessionKey: row.key, preview: row)
+        app.focusChatSession(row.key)
+        try #require(app.chatDeliveryAgentId == "bravo")
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == nil)
+        app.prepareForGatewayConnect(stableID: other)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.chatPresentation.sync(appModel: app)
+        #expect(app.chatSessionKey == "home")
+        #expect(app.chatPresentation.viewModel?.sessionKey == "home")
+        #expect(await fixture.databases.store(gatewayID: gatewayID).loadCommands().isEmpty)
+
+        app.focusChatSession("legacy")
+        app.prepareForGatewayConnect(stableID: other)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(app.chatSessionKey == "legacy")
+        #expect(app.chatDeliveryAgentId == "main")
+    }
+
     @Test(arguments: ["owner", "replacement"], ["reopened", "agent:bravo:reopened"])
     @MainActor func `tokenless reconnect checks a later users self before restoring preferences`(
         recovered: String, key: String) async throws

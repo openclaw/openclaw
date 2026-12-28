@@ -615,8 +615,8 @@ final class NodeAppModel {
     private struct BareRowFocus {
         let sessionKey: String
         let agentID: String
-        let profileID: String?
-        let binding: String?
+        var profileID: String?
+        var binding: String?
     }
 
     @ObservationIgnored private var bareRowFocus: [GatewayStableIdentifier.Key: BareRowFocus] = [:]
@@ -1364,6 +1364,11 @@ final class NodeAppModel {
                         profileID: liveProfile,
                         credentialBinding: currentBinding,
                         homeAgentID: nil))
+                if let focus = self.bareRowFocus[gatewayKey],
+                   focus.profileID == liveProfile, focus.binding == owner.credentialBinding
+                {
+                    self.bareRowFocus[gatewayKey]?.binding = currentBinding
+                }
                 self.discardAgentRoster(preservingRoute: true)
             } catch {
                 self.retireSelectableAgentRoster(gatewayID: gatewayID)
@@ -1380,12 +1385,8 @@ final class NodeAppModel {
         }
         // A tokenless pairing may defer the saved key until the live profile is known.
         defer {
-            if self.explicitChatFocus == nil, let focus = self.bareRowFocus[gatewayKey],
-               focus.binding == currentBinding, focus.profileID == owner.profileID,
-               self.focusedChatSessionKey?.utf8.elementsEqual(focus.sessionKey.utf8) == true
-            {
-                self.explicitChatFocus = (self.chatViewModelOwnerID, focus.agentID)
-            }
+            self.restoreBareRowFocus(
+                gatewayKey: gatewayKey, profileID: owner.profileID, binding: currentBinding, identity: state.identity)
         }
         if self.lastKnownSelectableAgents != nil {
             if case let .connectionLocal(_, binding, home) = roster {
@@ -1422,6 +1423,27 @@ final class NodeAppModel {
         let displayed = self.displayAgents
         self.reconnectRoster = ids.map { id in
             displayed.first { $0.id == id } ?? AgentSummary(id: id, name: nil)
+        }
+    }
+
+    private func restoreBareRowFocus(
+        gatewayKey: GatewayStableIdentifier.Key,
+        profileID: String?,
+        binding: String?,
+        identity: OpenClawChatSessionRoutingIdentity?)
+    {
+        guard self.explicitChatFocus == nil, let key = self.focusedChatSessionKey,
+              Self.isBareConversation(key, mainKey: identity?.mainSessionKey) else { return }
+        if let focus = self.bareRowFocus[gatewayKey], focus.binding == binding, focus.profileID == profileID,
+           key.utf8.elementsEqual(focus.sessionKey.utf8)
+        {
+            self.explicitChatFocus = (self.chatViewModelOwnerID, focus.agentID)
+        } else {
+            // A saved key outlives the tapped row on relaunch. Neither a selectable
+            // roster nor a cached list identifies which agent's copy was tapped.
+            self.focusedChatSessionKey = nil
+            self.bareRowFocus[gatewayKey] = nil
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayKey.rawValue, sessionKey: nil)
         }
     }
 
@@ -1731,7 +1753,7 @@ final class NodeAppModel {
             for key in self.pendingRosterRetirements {
                 self.persistRosterRetirement(key)
             }
-            if self.operatorConnected { self.restoreSelectableAgentRoster() }
+            if self.operatorConnected || self.focusedChatSessionKey != nil { self.restoreSelectableAgentRoster() }
         }
         return databases
     }
@@ -2681,7 +2703,13 @@ final class NodeAppModel {
                 }
                 try databases.saveSessionRoutingState(
                     gatewayID: sourceGatewayID, identity: routingIdentity, roster: roster)
-                self.pendingRosterRetirements.remove(GatewayStableIdentifier.Key(sourceGatewayID))
+                let gatewayKey = GatewayStableIdentifier.Key(sourceGatewayID)
+                if case let .confirmed(profileID, binding, _) = roster,
+                   let focus = self.bareRowFocus[gatewayKey], focus.binding == binding, focus.profileID == nil
+                {
+                    self.bareRowFocus[gatewayKey]?.profileID = profileID
+                }
+                self.pendingRosterRetirements.remove(gatewayKey)
             } catch {
                 self.retireSelectableAgentRoster(gatewayID: sourceGatewayID)
                 self.gatewayAgentRosterLoadFailed = true
@@ -4299,25 +4327,7 @@ extension NodeAppModel {
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
-        let sourceAgentID = self.chatDeliveryAgentId
-        let focusChanged = self.focusChatSession(sessionKey)
-        if let preview, preview.key.utf8.elementsEqual(self.chatSessionKey.utf8),
-           let sourceAgentID, Self.trimmedOrNil(preview.agentId)?.lowercased() == sourceAgentID,
-           !self.isHomeChat, !preview.key.lowercased().hasPrefix("agent:"), preview.key.lowercased() != "unknown"
-        {
-            self.explicitChatFocus?.rowAgentID = sourceAgentID
-            if let gatewayID = self.chatTranscriptCacheGatewayID,
-               let owner = try? self.clientDatabases?.loadSessionRoutingState(gatewayID: gatewayID).roster?.owner,
-               owner.credentialBinding != nil || owner.profileID != nil,
-               owner.credentialBinding == self.sidebarCredentialBinding
-            {
-                self.bareRowFocus[GatewayStableIdentifier.Key(gatewayID)] = BareRowFocus(
-                    sessionKey: preview.key,
-                    agentID: sourceAgentID,
-                    profileID: owner.profileID,
-                    binding: owner.credentialBinding)
-            }
-        }
+        let focusChanged = self.focusChatSession(sessionKey, preview: preview)
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -4417,6 +4427,12 @@ extension NodeAppModel {
         return agentID
     }
 
+    private static func isBareConversation(_ key: String, mainKey: String?) -> Bool {
+        let key = OpenClawChatSessionKey.comparisonKey(key)
+        return !key.hasPrefix("agent:") && key != "unknown" && key != "global" &&
+            key != "main" && key != mainKey?.lowercased()
+    }
+
     private var isHomeChat: Bool {
         guard let focus = self.focusedChatSessionKey else { return true }
         let key = OpenClawChatSessionKey.comparisonKey(focus)
@@ -4436,6 +4452,9 @@ extension NodeAppModel {
     func allowsChatSubmission(in chat: OpenClawChatViewModel) -> Bool {
         if chat.ownsNewChatDraft { return self.isSelectableChatDraft(sessionKey: chat.sessionKey) }
         guard chat.sessionKey == self.chatSessionKey else { return false }
+        if let agentID = self.explicitChatFocus?.rowAgentID, !self.isHomeChat {
+            return chat.currentSessionTarget.agentID?.lowercased() == agentID
+        }
         guard self.isHomeChat else { return true }
         let target = chat.currentSessionTarget
         let owner = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
@@ -4546,7 +4565,8 @@ extension NodeAppModel {
     }
 
     @discardableResult
-    func focusChatSession(_ sessionKey: String?) -> Bool {
+    func focusChatSession(_ sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) -> Bool {
+        let sourceAgentID = preview == nil ? nil : self.chatDeliveryAgentId
         let previousSessionKey = self.chatSessionKey
         let nextSessionKey = Self.trimmedOrNil(sessionKey)
         // Talk can temporarily target a Watch-selected chat. Wake still belongs
@@ -4566,15 +4586,39 @@ extension NodeAppModel {
         } else {
             self.focusedChatSessionKey = nil
         }
+        if let preview, let nextSessionKey, preview.key.utf8.elementsEqual(nextSessionKey.utf8),
+           let sourceAgentID, Self.trimmedOrNil(preview.agentId)?.lowercased() == sourceAgentID,
+           Self.isBareConversation(nextSessionKey, mainKey: self.mainSessionBaseKey)
+        {
+            self.explicitChatFocus?.rowAgentID = sourceAgentID
+        }
         if let stableID = self.connectedGatewayID {
-            if self.explicitChatFocus?.rowAgentID == nil {
-                self.bareRowFocus[GatewayStableIdentifier.Key(stableID)] = nil
-            }
-            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(
-                stableID: stableID, sessionKey: self.focusedChatSessionKey)
+            self.saveChatFocus(stableID: stableID)
         }
         self.synchronizeTalkSessionKey()
         return changed
+    }
+
+    private func saveChatFocus(stableID: String) {
+        let key = GatewayStableIdentifier.Key(stableID)
+        if let agentID = self.explicitChatFocus?.rowAgentID, let sessionKey = self.focusedChatSessionKey {
+            // Never persist a row as a bare link if it cannot be tied to this pairing.
+            guard let owner = try? self.clientDatabases?.loadSessionRoutingState(gatewayID: stableID).roster?.owner,
+                  owner.credentialBinding != nil || owner.profileID != nil,
+                  owner.credentialBinding == self.sidebarCredentialBinding,
+                  owner.profileID == nil || self.sidebarProfileID == nil || owner.profileID == self.sidebarProfileID
+            else {
+                self.bareRowFocus[key] = nil
+                GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+                return
+            }
+            self.bareRowFocus[key] = BareRowFocus(
+                sessionKey: sessionKey, agentID: agentID, profileID: owner.profileID, binding: owner.credentialBinding)
+        } else {
+            self.bareRowFocus[key] = nil
+        }
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(
+            stableID: stableID, sessionKey: self.focusedChatSessionKey)
     }
 
     /// Session changes invalidate queued PTT admission before Talk cancels any
