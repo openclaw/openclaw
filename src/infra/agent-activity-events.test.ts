@@ -189,6 +189,44 @@ test("keeps the matched command outcome on saved dispatchers without duplicating
   ]);
 });
 
+test.each([
+  { details: { status: "approval-pending" }, status: "blocked" },
+  { details: { status: "approval-unavailable" }, status: "blocked" },
+  { details: { status: "skipped", deniedReason: "steering" }, status: "skipped" },
+  { details: { status: "skipped", deniedReason: "other" }, status: "blocked" },
+])("keeps $details on a linked dispatch with or without its start", ({ details, status }) => {
+  const name = "dispatch_action";
+  const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+  const args = { id: target.id, args: { command: "check report" } };
+  const start = call("start", "command", {}, name, args);
+  const output = "draft".repeat(4_000);
+  const message = {
+    role: "toolResult" as const,
+    toolName: name,
+    toolCallId: "command",
+    timestamp: 10,
+    isError: details.status === "approval-unavailable",
+    content: [{ type: "text" as const, text: "draft" }],
+    details: { tool: target, result: { details: { ...details, output } } },
+  };
+  const compact = capToolResultForPersistence(message, 2_000);
+  expect(JSON.stringify(compact)).not.toContain(output);
+  const other = call("other", "command", {}, name, { ...args, id: "mcp:tracker:exec" });
+  const expected = { toolCallId: "command", name: "exec", status };
+  for (const saved of [message, compact]) {
+    const receipt = { messageId: "receipt", message: saved };
+    expect(projectAgentHistoryActivity([receipt])[0]?.items).toMatchObject([expected]);
+    const paired = projectAgentHistoryActivity([start, receipt]);
+    expect(paired.map((row) => row.items)).toMatchObject([
+      [{ ...expected, meta: "check report" }],
+      [{ ...expected, meta: "check report" }],
+    ]);
+    expect(projectAgentHistoryActivity([other, receipt])[1]?.items).toMatchObject([
+      { toolCallId: "command", status: message.isError ? "failed" : "completed" },
+    ]);
+  }
+});
+
 test("keeps the command outcome but not oversized output on cold history and quiet polls", () => {
   const output = "draft".repeat(7_000);
   for (const [name, exitCode, exitReason, status] of [

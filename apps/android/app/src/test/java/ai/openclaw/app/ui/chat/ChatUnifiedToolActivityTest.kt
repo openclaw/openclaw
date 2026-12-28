@@ -595,6 +595,34 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf("output"), rows.single().tools.map { it.activity.result })
   }
 
+  @Test fun exactEmptyReceiptClearsTheLiveResultBeforeTheUnrelatedQuestion() {
+    val next = user.copy(id = "next", runId = "next-run", timestampMs = 4)
+    val args = Json.parseToJsonElement("""{"command":"check report"}""").jsonObject
+    val observed = second.copy(originalScope = next.id, args = args, result = "stale", isError = true, isComplete = true)
+    val empty = ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("exec", "tool", null, null, false))
+
+    fun page(run: String): ChatTimeline {
+      val receipt = ChatMessage("receipt", "toolresult", listOf(empty), 3, runId = run)
+      return timeline(listOf(receipt, next), listOf(observed), runs = 0)
+    }
+
+    fun command(frame: ChatTimeline) =
+      frame.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity
+
+    assertEquals("stale", command(page("another-run")).result)
+    val matched = page("run")
+    val tool = command(matched)
+    assertEquals("check report", completedCommandText(tool))
+    assertNull(tool.result)
+    assertFalse(tool.hasFailedOutcome)
+    assertEquals(listOf("run:exec", "next"), displayOrder(matched))
+  }
+
   @Test fun resultAloneSettlesTheOriginalCallWithoutMovingTheNextRunsTools() {
     val next = user.copy(id = "next", runId = "next-run")
     val older = second.copy(originalScope = "root", result = "live", isComplete = true)

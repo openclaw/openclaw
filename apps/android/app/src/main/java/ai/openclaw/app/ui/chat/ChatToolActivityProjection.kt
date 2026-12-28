@@ -137,19 +137,15 @@ internal fun PreparedChatHistory.projectToolActivity(
 
     val matches = durable.filter { it.toolScope == recorded }.flatMap { it.tools.filter(::matchesCall) }
     val single = matches.singleOrNull()
+    val key = single?.identity ?: call.presentationKey()
+    val empty = if (matches.isEmpty()) emptyResults[recorded]?.singleOrNull(::matchesCall) else null
+    val saved = empty?.activity ?: matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
     val scope =
       when {
-        recorded == "root" && qualifiedKey != null && single?.savedResult != null && single.key == qualifiedKey -> recorded
+        recorded == "root" && qualifiedKey != null && (single ?: empty)?.key == qualifiedKey && saved != null -> recorded
         original == toolScope || original in anchors || durable.any { it.toolScope == original } -> original
         original == "root" && rootAnchor != null && qualifiedKey != null -> original
         else -> return@forEach
-      }
-    val key = single?.identity ?: call.presentationKey()
-    val saved =
-      if (matches.isEmpty()) {
-        emptyResults[recorded]?.singleOrNull(::matchesCall)?.activity
-      } else {
-        matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
       }
     val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name ?: saved?.activity?.name)
     val commandFailed = call.exitedNonzero && displayCall.name.lowercase() in setOf("exec", "bash", "process")

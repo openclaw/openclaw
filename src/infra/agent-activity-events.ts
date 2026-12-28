@@ -172,28 +172,27 @@ export function projectStandaloneToolActivity(
       ? projectAgentToolActivity({ ...tool, presentationName: catalog.name })
       : activity;
   }
-  if (resultOnly) {
-    const details = asOptionalRecord(asOptionalRecord(target.result)?.details);
-    return projectAgentToolActivity({
-      ...tool,
-      name: target.name,
-      result: target.result,
-      status: activity.status ?? "unknown",
-      ...(target.name === "process" && isProcessPollResultDetails(details)
-        ? { nativeOperation: "process.poll" as const }
-        : {}),
-    });
-  }
-  const invocation = readActivityDispatch(tool.name, tool.args);
+  const invocation = resultOnly ? undefined : readActivityDispatch(tool.name, tool.args);
   if (
-    activity.status !== "completed" ||
-    !invocation ||
-    activity.name !== target.name ||
-    (invocation.id !== target.id && invocation.id !== target.name)
+    !resultOnly &&
+    (!invocation ||
+      activity.name !== target.name ||
+      (invocation.id !== target.id && invocation.id !== target.name))
   ) {
     return activity;
   }
-  return projectAgentActivityItem(activity, { args: invocation.args, result: target.result });
+  const details = asOptionalRecord(asOptionalRecord(target.result)?.details);
+  return projectAgentToolActivity({
+    ...tool,
+    name: target.name,
+    presentationName: target.name,
+    args: invocation?.args,
+    result: target.result,
+    status: activity.status ?? "unknown",
+    ...(resultOnly && target.name === "process" && isProcessPollResultDetails(details)
+      ? { nativeOperation: "process.poll" as const }
+      : {}),
+  });
 }
 
 export type AgentHistoryActivity = { messageId: string; items: AgentActivityItem[] };

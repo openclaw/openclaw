@@ -97,6 +97,14 @@ export function compactCommandResultDetails(
   const tool = dispatched
     ? { id: dispatched.id, name: dispatched.name, source: "openclaw" }
     : undefined;
+  if (
+    tool &&
+    (status === "approval-pending" || status === "approval-unavailable" || status === "skipped")
+  ) {
+    const steering = status === "skipped" && details?.deniedReason === "steering";
+    const outcome = steering ? { status, deniedReason: "steering" } : { status };
+    return { tool, result: { details: outcome } };
+  }
   if (!poll && !(status === "completed" && exited) && !(dispatched && status === "failed")) {
     return tool ? { tool } : undefined;
   }

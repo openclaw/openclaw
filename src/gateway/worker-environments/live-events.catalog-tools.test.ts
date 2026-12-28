@@ -105,6 +105,30 @@ it("shows the matched core command outcome on the dispatcher while its worker ch
   }
 });
 
+it("keeps an approval-pending command blocked on the visible worker dispatcher", async () => {
+  const dispatcher = { name: "dispatch_action", toolCallId: "check" };
+  const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+  const args = { id: target.id, args: { command: "check report" } };
+  const details = { status: "approval-pending", approvalId: "approval-1", approvalSlug: "draft" };
+  const result = { details: { tool: target, result: { details } } };
+  await ack(1, tool({ phase: "start", ...dispatcher, args }));
+  await ack(2, tool({ phase: "result", ...dispatcher, result, isError: false }));
+  expect(receiver.events.slice(-2)).toMatchObject([
+    { stream: "tool", data: { toolCallId: "check", isError: false } },
+    {
+      stream: "item",
+      data: {
+        toolCallId: "check",
+        name: "exec",
+        status: "blocked",
+        approvalId: "approval-1",
+        approvalSlug: "draft",
+        summary: "Awaiting approval before command can run.",
+      },
+    },
+  ]);
+});
+
 it("publishes catalog tool calls that their parent call does not display", async () => {
   const result = { content: [{ type: "text", text: "ok" }] };
   const dispatcher = { name: "dispatch_action", toolCallId: "call" };
