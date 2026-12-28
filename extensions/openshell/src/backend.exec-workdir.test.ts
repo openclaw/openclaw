@@ -768,12 +768,16 @@ it("keeps the last settled skills publication through failed staging and upload"
   const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
   let failSkillsUpload = true;
   let failWorkspaceUpload = false;
+  let failZetaUpload = false;
   cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
     if (failSkillsUpload && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
       throw new Error("skills upload failed");
     }
     if (failWorkspaceUpload && args.some((arg) => arg.endsWith("workspace-note.txt"))) {
       throw new Error("workspace upload failed");
+    }
+    if (failZetaUpload && args.some((arg) => arg.endsWith("zeta.txt"))) {
+      throw new Error("zeta upload failed");
     }
     return cliResult();
   });
@@ -862,6 +866,26 @@ it("keeps the last settled skills publication through failed staging and upload"
     await expect(
       attachedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+    await writeFiles(skillsWorkspaceDir, { "zeta.txt": "zeta" });
+    failZetaUpload = true;
+    await expect(prepare(backend)).rejects.toThrow("zeta upload failed");
+    failZetaUpload = false;
+    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
+      "publication is incomplete",
+    );
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).rejects.toThrow("publication is incomplete");
+    await expect(
+      attachedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).rejects.toThrow("publication is incomplete");
+    await withExec(backend);
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([
+      { name: "skills", isDirectory: true, isFile: false },
+      { name: "zeta.txt", isDirectory: false, isFile: true },
+    ]);
   } finally {
     cliMocks.runOpenShellCli.mockImplementation(
       defaultCliImplementation ?? (async () => cliResult()),

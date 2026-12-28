@@ -209,6 +209,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
     const target = this.resolveCopySourceTarget(params);
+    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
+      throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+    }
     if (this.mirrorClearOnlyPublicationRootFor(target.containerPath)) {
       return [normalizeMirrorContainerPath(target.containerPath)];
     }
@@ -415,6 +418,34 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     } catch {
       return "empty";
     }
+  }
+
+  private mirrorMaterializedSkillsRemotePath(): string {
+    return normalizeMirrorContainerPath(
+      resolveRemoteMaterializedSkillsWorkspaceDir(
+        this.sandbox.containerWorkdir.replace(/\\/g, "/"),
+      ),
+    );
+  }
+
+  private mirrorSkillsPublicationIncompleteFor(containerPath: string): boolean {
+    if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
+      return false;
+    }
+    if (this.mirrorSkillsWorkspacePublicationState() !== "incomplete") {
+      return false;
+    }
+    const skillsRemote = this.mirrorMaterializedSkillsRemotePath();
+    return (
+      isOpenShellRemotePathInside(containerPath, skillsRemote) ||
+      isOpenShellRemotePathInside(skillsRemote, containerPath)
+    );
+  }
+
+  private mirrorSkillsPublicationIncompleteError(containerPath: string): Error {
+    return new Error(
+      `Sandbox copy stopped because mirror skills publication is incomplete; wait for mirror recovery or retry sync: ${containerPath}`,
+    );
   }
 
   private mirrorPublishRoots(): MirrorPublicationRoot[] {
@@ -864,6 +895,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
     const target = this.resolveCopySourceTarget(params);
+    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
+      throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+    }
     const clearOnlyRoot = this.mirrorClearOnlyPublicationRootFor(target.containerPath);
     if (clearOnlyRoot) {
       return target.containerPath === clearOnlyRoot.remote

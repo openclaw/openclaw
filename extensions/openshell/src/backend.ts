@@ -1010,6 +1010,8 @@ class OpenShellSandboxBackendImpl {
             this.setSkillsWorkspacePublication("uploaded");
           },
         }),
+      [],
+      () => this.setSkillsWorkspacePublication("incomplete"),
     );
   }
 
@@ -1056,6 +1058,7 @@ class OpenShellSandboxBackendImpl {
     baseline: MirrorBaselineCapture | undefined,
     run: (plan: StagedWorkspaceUpload) => Promise<void>,
     shadows: readonly string[] = [],
+    onEntryPublished?: () => void,
   ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
@@ -1081,6 +1084,7 @@ class OpenShellSandboxBackendImpl {
                 path.join(stagedRoot, entry),
                 `${normalizeRemotePath(remotePath)}/`,
               );
+              onEntryPublished?.();
             }
           },
         });
