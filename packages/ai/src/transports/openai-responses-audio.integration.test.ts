@@ -50,16 +50,17 @@ async function loopback() {
 it("sends Ogg unchanged only when the Responses route opts in", async () => {
   const server = await loopback();
   const clip = { type: "audio", mimeType: "audio/ogg", data: "T2dnUw==" } as const;
+  const requestOptions = {
+    ...options,
+    [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+      messages: [{ ...userMessage(""), content: [clip] }],
+    }),
+  };
   const result = await (
     await transport(
-      { ...model, mediaInput: { audio: { ogg: true } } },
+      { ...model, mediaInput: { audio: { ogg: "original" } } },
       { messages: [userMessage("canonical")] },
-      {
-        ...options,
-        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
-          messages: [{ ...userMessage(""), content: [clip] }],
-        }),
-      },
+      requestOptions,
     )
   ).result();
   expect(result.stopReason).toBe("stop");

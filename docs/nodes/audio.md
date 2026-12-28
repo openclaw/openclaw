@@ -47,7 +47,7 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
 | `"with-transcript"`    | The recording and the transcript    |
 
 - With `"original"`, spoken commands and transcript echo do not work, because nothing is transcribed first. If the turn falls back to a model without this setting, OpenClaw transcribes the note then.
-- Recordings stay in the conversation. Later requests to a model with this setting can include them again. Models without it never receive them.
+- Recordings stay in the conversation. Later requests to a model with this setting can include them again. Models without it never receive them, so after a later switch they do not know what an `"original"` note said.
 - Quoted voice notes are not sent. A `tools.media.audio.scope` that denies the chat also applies here.
 
 ## Auto-detection (default)
