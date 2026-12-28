@@ -8,13 +8,16 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QMutex>
 #include <QProcess>
 #include <QQueue>
 #include <QSocketNotifier>
 #include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <unistd.h>
@@ -58,31 +61,45 @@ public:
     Worker() : bus(QDBusConnection::sessionBus()), input(STDIN_FILENO, QSocketNotifier::Read) {
         if (!bus.isConnected()) throw Error{"Session bus unavailable. Check the desktop session."};
         QObject::connect(&input, &QSocketNotifier::activated, &input, [this] { readInput(); });
-        timer.setSingleShot(true);
-        QObject::connect(&timer, &QTimer::timeout, &timer, [this] { heartbeat(); });
-        timer.start(0);
+        // A slow claim must not hold a completed send/snapshot inside its event
+        // loop. Both dispatchers use the same thread-safe D-Bus connection.
+        auto *presenter = new QObject;
+        presenter->moveToThread(&presenterThread);
+        QObject::connect(&presenterThread, &QThread::finished, presenter, &QObject::deleteLater);
+        QObject::connect(&presenterThread, &QThread::started, presenter,
+                         [this, presenter] { heartbeat(presenter); }, Qt::QueuedConnection);
+        presenterThread.start();
+    }
+
+    ~Worker() {
+        stopping = true;
+        presenterThread.quit();
+        presenterThread.wait();
     }
 
 private:
     QDBusConnection bus;
     QSocketNotifier input;
-    QTimer timer;
+    QThread presenterThread;
     QByteArray buffer;
     QQueue<Object> requests;
+    QMutex cacheMutex;
     Route cachedCli;
+    quint64 cacheGeneration = 0;
     Object previous;
-    bool heartbeatRunning = false, handling = false, stopping = false;
+    bool handling = false;
+    std::atomic_bool stopping = false;
 
     void checkOpen() const {
         if (stopping) throw Error{"The panel closed."};
     }
 
-    // Await I/O on Qt's dispatcher so EOF and the independent presenter timer
-    // remain observable during a slow Gateway call.
+    // Each dispatcher can quit its own pending I/O when the last widget closes.
     QDBusMessage call(const QDBusMessage &message, int timeout) {
         QDBusPendingCallWatcher watcher(bus.asyncCall(message, timeout));
         QEventLoop wait;
         QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &wait, &QEventLoop::quit);
+        checkOpen();
         if (!watcher.isFinished()) wait.exec();
         checkOpen();
         return watcher.reply();
@@ -121,7 +138,11 @@ private:
         QObject::connect(&deadline, &QTimer::timeout, &wait, &QEventLoop::quit);
         deadline.start(25000);
         process.start(cli, args, QIODevice::ReadOnly);
-        if (process.state() != QProcess::NotRunning) wait.exec();
+        if (!stopping && process.state() != QProcess::NotRunning) wait.exec();
+        if (process.state() != QProcess::NotRunning) {
+            process.kill();
+            process.waitForFinished(1000);
+        }
         checkOpen();
         if (!deadline.isActive() || process.error() == QProcess::FailedToStart)
             throw Error{"Gateway did not respond. Open diagnostics to check the connection."};
@@ -150,7 +171,12 @@ private:
             return r;
         }
         r.cli = cliPath();
-        if (!refresh && !cachedCli.id.isEmpty() && cachedCli.cli == r.cli) return cachedCli;
+        quint64 generation;
+        {
+            QMutexLocker lock(&cacheMutex);
+            if (!refresh && !cachedCli.id.isEmpty() && cachedCli.cli == r.cli) return cachedCli;
+            generation = ++cacheGeneration;
+        }
         r.id = "cli:unavailable:" + sha256(r.cli.toUtf8());
         r.error = "Install OpenClaw from Omarchy Menu → Install → AI → OpenClaw.";
         if (!r.cli.isEmpty()) {
@@ -164,11 +190,13 @@ private:
                 r.error.clear();
             } catch (const Error &e) { r.error = e.message; }
         }
-        return cachedCli = r;
+        // A delayed status reply must not overwrite a fresher destination.
+        QMutexLocker lock(&cacheMutex);
+        if (generation == cacheGeneration) cachedCli = r;
+        return r;
     }
 
-    void heartbeat() {
-        heartbeatRunning = true;
+    void heartbeat(QObject *presenter) {
         Object state;
         try {
             const auto route = probe();
@@ -180,10 +208,9 @@ private:
         if (!stopping && state != previous) {
             previous = state;
             state["op"] = "state";
-            output(state);
+            QMetaObject::invokeMethod(&input, [state] { output(state); }, Qt::QueuedConnection);
         }
-        heartbeatRunning = false;
-        if (!stopping) { timer.start(3000); schedule(); }
+        if (!stopping) QTimer::singleShot(3000, presenter, [this, presenter] { heartbeat(presenter); });
     }
 
     Route target(const Object &request, bool refresh = false) {
@@ -304,12 +331,11 @@ private:
     }
 
     void schedule() {
-        // One request at a time. A request can yield to a heartbeat, but a
-        // heartbeat must finish before a new request starts its own wait.
-        if (handling || heartbeatRunning || stopping || requests.isEmpty()) return;
+        // A read can enqueue more requests while the previous one awaits I/O.
+        if (handling || stopping || requests.isEmpty()) return;
         handling = true;
         QTimer::singleShot(0, &input, [this] {
-            if (!stopping && !heartbeatRunning) handle(requests.dequeue());
+            if (!stopping) handle(requests.dequeue());
             handling = false;
             schedule();
         });

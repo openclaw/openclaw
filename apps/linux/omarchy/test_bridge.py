@@ -299,6 +299,23 @@ class BridgeContract(unittest.TestCase):
         self.assertLess(max(b - a for a, b in zip(points, points[1:])), 10)
         self.assertEqual(self.calls(), [])
 
+    def test_outstanding_claim_does_not_delay_snapshot_or_final_close(self):
+        self.env['FIXTURE_DELAY_CLAIM'] = '1'
+        self.start('desktop')
+        pending = self.folder / 'pending-claim.jsonl'
+        end = time.monotonic() + 8
+        while not pending.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(pending.exists())
+        self.worker.stdin.write(json.dumps({'id': 1, 'op': 'snapshot', 'routeId': self.state['routeId']}) + '\n')
+        self.worker.stdin.flush()
+        try:
+            self.assertTrue(self.receive(lambda item: item.get('id') == 1, timeout=3)['ok'])
+            self.worker.stdin.close()
+            self.assertEqual(self.worker.wait(timeout=2), 0)
+        finally:
+            (self.folder / 'release-claim').touch()
+
     def test_disconnected_desktop_never_falls_back_to_cli(self):
         self.configure_desktop(ready=False)
         self.assertFalse(self.start('desktop')['ready'])

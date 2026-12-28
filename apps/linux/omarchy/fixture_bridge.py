@@ -103,7 +103,10 @@ def desktop(mode):
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     config = Path(os.environ['FIXTURE_DIR']) / 'desktop.json'
 
+    claims = 0
+
     def handle(connection, sender, path, interface, method, arguments, invocation):
+        nonlocal claims
         args = arguments.unpack()
         record('desktop', method, args)
         state = json.loads(config.read_text())
@@ -113,6 +116,18 @@ def desktop(mode):
             invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed', 'Gateway changed')
             return
         elif method in ('ClaimPresenter', 'Activate'):
+            if method == 'ClaimPresenter':
+                claims += 1
+                if claims > 1 and os.environ.get('FIXTURE_DELAY_CLAIM'):
+                    # Keep the renewal outstanding until the test receives its independent snapshot.
+                    record('pending-claim', sender, time.monotonic())
+                    def finish_claim():
+                        if not (config.parent / 'release-claim').exists():
+                            return True
+                        invocation.return_value(GLib.Variant('()', ()))
+                        return False
+                    GLib.timeout_add(50, finish_claim)
+                    return
             if method == 'ClaimPresenter' and os.environ.get('FIXTURE_SLOW_DESKTOP'):
                 record('renewals', sender, time.monotonic())
             invocation.return_value(GLib.Variant('()', ()))
