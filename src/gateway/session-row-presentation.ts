@@ -916,7 +916,7 @@ export function prepareProjectedSessionPresentation(
       const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
       return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
     },
-    activeCandidate(record: Parameters<typeof active>[0]) {
+    activeCandidate(this: void, record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
     sharing,
