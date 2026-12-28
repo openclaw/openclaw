@@ -124,14 +124,16 @@ function recordMove(stateDir: string, former: string) {
   return target;
 }
 
-async function archive(cfg: OpenClawConfig) {
+async function archive(cfg: OpenClawConfig, extra: NodeJS.ProcessEnv = {}) {
   await closeOpenClawAgentDatabasesAsync();
   const maintenance = createOpenClawDatabaseMaintenanceScope({
     schemaMaintenance: true,
     assertOwnerCurrent: () => {},
   });
   try {
-    return await maintenance.run(() => archiveFormerAgentDatabases(cfg, { ...process.env }));
+    return await maintenance.run(() =>
+      archiveFormerAgentDatabases(cfg, { ...process.env, ...extra }),
+    );
   } finally {
     await maintenance.close();
   }
@@ -963,6 +965,50 @@ it.runIf(process.platform !== "win32")(
     });
   },
 );
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "keeps matching when a configured database cannot be inspected",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const locked = path.join(stateDir, "locked");
+      const agentDir = path.join(locked, "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      await closeOpenClawAgentDatabasesAsync();
+      fs.chmodSync(locked, 0o000);
+      try {
+        const held = createHeldFormerDatabaseMatcher(config({ scribe: {}, coder: { agentDir } }), {
+          ...process.env,
+        });
+        expect(held(former)).toBe(true);
+      } finally {
+        fs.chmodSync(locked, 0o700);
+      }
+    });
+  },
+);
+
+it("does not call a directly configured former database hidden during an update", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const result = await archive(config({ scribe: { agentDir: path.dirname(former) } }), {
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+    });
+    expect(result.warnings.join("\n")).not.toContain("chats are not shown");
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("says why a hidden former database cannot be archived yet", async () => {
+  await withFormerStore(async ({ former }) => {
+    const workspace = path.join(path.dirname(former), "ws");
+    fs.mkdirSync(workspace);
+    await closeOpenClawAgentDatabasesAsync();
+    const result = await archive(config({ scribe: { workspace } }), {
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+    });
+    expect(result.warnings.join("\n")).toContain("It cannot be archived yet");
+  });
+});
 
 it("hides a former database from repairs only during an update", async () => {
   await withFormerStore(async ({ former }) => {
