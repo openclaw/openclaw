@@ -1,7 +1,7 @@
 import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { gatewayPresentationScope as readScope } from "../../app/gateway-presentation-scope.ts";
+import { gatewayPresentationScope as scopeOf } from "../../app/gateway-presentation-scope.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
@@ -12,6 +12,7 @@ type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
   open?(name: string): void;
   shown?: (name: string) => void;
+  retire?(): void;
   reveal?(groups: readonly object[], frame: object): void;
   forGroup?(group: object, frame: object): PluginToolIcons | undefined;
 };
@@ -39,13 +40,13 @@ export function createChatToolIcons(readSource: () => ToolIconSource, ui?: View)
       !snapshot.client.offlineRecoveryRetired &&
       canCallGatewayMethod(snapshot, "tools.effective", "operator.read") &&
       canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
-      ? { client: snapshot.client, session, hello, generation, scope: readScope(context.gateway) }
+      ? { client: snapshot.client, session, hello, generation, revision: scopeOf(context.gateway) }
       : null;
   };
   type Binding = ReturnType<typeof readBinding>;
   const sameBinding = (a: Binding, b: Binding) =>
     a?.client === b?.client &&
-    a?.scope === b?.scope &&
+    a?.revision === b?.revision &&
     a?.hello === b?.hello &&
     a?.generation === b?.generation &&
     a?.session.sessionKey === b?.session.sessionKey &&

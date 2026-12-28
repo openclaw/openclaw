@@ -5,6 +5,7 @@ import { createNestedToolActivity } from "../../../../../src/sessions/nested-too
 import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-fixtures.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
+import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { createProps } from "../chat-thread.test-support.ts";
 import { disclosureIcons } from "../chat-tool-icon-demand.ts";
@@ -238,54 +239,57 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   const denied = { ...call("denied", "parent"), details: { permissionMissing } };
   blocks.push(denied, call("under_denied", "denied"));
   const activity = blocks.map(({ id }) => preparedOutcome(undefined, id, { name: id, title: id }));
-  const message = createAssistantMessage(blocks, { runId, activity });
+  const msg = createAssistantMessage(blocks, { runId, activity });
   const pair = ["rain", "wind"].map((id) => createToolResultBlock(id, id, "Done"));
   pair.push(createToolResultBlock("gust", "gust", "Brief", { parentToolCallId: "wind", runId }));
-  const result = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
-  const direct = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
+  const res = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
+  const sun = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
   const ack = (id: string) => createToolResultMessage(id, "progress_card", "Progress card cleared");
-  const items = [message, result, direct, ack("one"), ack("two")];
-  const entries = items.map((item, i) => createMessageEntry(String(i), item));
-  const groups = [createToolGroup("nested", entries)];
+  const rows = [msg, res, sun, ack("one"), ack("two")].map((m, i) => createMessageEntry(`${i}`, m));
+  const tools = { ...visibleTools, inlineCommands: await inlineCommandPresentation() };
+  const report = createToolCall("cmd", "run_report", { command: "report" }, { runId });
+  rows.unshift(createMessageEntry("cmd", createAssistantMessage([report], { runId })));
+  const [groups, sibling] = [[createToolGroup("nested", rows)], createToolGroup("sibling", [])];
   const expanded = new Set<string>();
   const toggle = (id: string) => {
     if (!expanded.delete(id)) {
-      pluginToolIcons.reveal(groups, groups);
+      pluginToolIcons.reveal([...groups, sibling], groups);
       expanded.add(id);
     }
   };
-  const draw = async (frame = groups) => {
+  const draw = async (selector?: string, frame = groups) => {
+    if (selector) {
+      summaryContainer.querySelector<HTMLButtonElement>(`button${selector}`)!.click();
+    }
     activityRoot.render(frame, {
-      ...visibleTools,
+      ...tools,
       pluginToolIcons: pluginToolIcons.forGroup(groups[0]!, frame) ?? pluginToolIcons,
       isToolMessageExpanded: (id) => expanded.has(id),
       onToggleToolMessageExpanded: toggle,
       isToolExpanded: (id) => expanded.has(id),
       onToggleToolExpanded: toggle,
     });
-    await settleToolBridges(summaryContainer);
+    return settleToolBridges(summaryContainer).then(() => opened.splice(0).toSorted());
   };
-  await draw();
-  async function click(selector: string) {
-    summaryContainer.querySelector<HTMLButtonElement>(`button${selector}`)!.click();
-    await draw();
-    return opened.splice(0).toSorted();
-  }
+  expect(await draw()).toEqual([]);
   const group = ".chat-activity-group__summary";
   const details = ".chat-tool-msg-summary:not(.chat-tool-row)";
-  expect(await click(group)).toEqual(["parent", "sibling", "sun"]);
-  expect(await click(details)).toEqual(["rain", "wind"]);
-  expect(await click(".chat-tool-row:has([aria-label=wind])")).toEqual(["gust", "wind"]);
-  expect(await click(details)).toEqual([]);
-  expect(await click(details)).toEqual(["gust", "rain", "wind"]);
-  expect(await click(group)).toEqual([]);
-  expect(await click(group)).toEqual(["gust", "parent", "rain", "sibling", "sun", "wind"]);
-  expect(await click(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
-  expect(await click(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
+  expect(await draw(group)).toEqual(["parent", "sibling", "sun"]);
+  activityRoot.unmount();
+  ["sun", "other"].forEach(pluginToolIcons.forGroup(sibling, groups)!.shown!);
+  expect(await draw()).toEqual(["other"]);
+  expect(await draw(".chat-tool-row:has([aria-label=run_report])")).toEqual(["run_report"]);
+  expect(await draw(details)).toEqual(["rain", "wind"]);
+  expect(await draw(".chat-tool-row:has([aria-label=wind])")).toEqual(["gust", "wind"]);
+  expect(await draw(details)).toEqual([]);
+  expect(await draw(details)).toEqual(["gust", "rain", "wind"]);
+  expect(await draw(group)).toEqual([]);
+  expect(await draw(group)).toEqual(["gust", "parent", "rain", "sibling", "sun", "wind"]);
+  expect(await draw(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
+  expect(await draw(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
   const next = createMessageEntry("late", createAssistantMessage([call("late")], { runId }));
-  await draw([...groups, createToolGroup("later", [next])]);
+  expect(await draw(undefined, [...groups, createToolGroup("later", [next])])).toEqual([]);
   expect(summaryContainer.querySelector(".chat-tool-row [aria-label=late]")).not.toBeNull();
-  expect(opened).toEqual([]);
 });
 
 it.each([
@@ -567,7 +571,7 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
       ],
       { runId },
     );
-  const draw = async (later?: boolean, expanded = true) => {
+  const draw = async (later?: boolean) => {
     const earlier = createToolGroup(
       "earlier",
       [
@@ -586,8 +590,7 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
       isToolMessageExpanded: () => true,
       runActive: later === false,
       activityRunId: "second-run",
-      pluginToolIcons,
-      isToolExpanded: () => expanded,
+      isToolExpanded: () => true,
     });
     await settleToolBridges(summaryContainer);
   };
@@ -595,11 +598,6 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
     [...summaryContainer.querySelectorAll(".chat-tool-row")].find((row) =>
       row.textContent?.includes("Alfa"),
     );
-  await draw(undefined, false);
-  const toggle = alfaRow()?.querySelector("button");
-  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-  toggle!.click();
-  expect(opened).toEqual([]);
   await draw();
   const historicalRow = alfaRow();
   expect(historicalRow).toBeDefined();
@@ -647,6 +645,7 @@ it("groups child-chat openings with file activity while keeping autonomous launc
     activityRoot.render(prepareHistoryGroups([group]), {
       ...visibleTools,
       isToolMessageExpanded: () => expanded,
+      pluginToolIcons,
       subagents: { onOpenSession },
     });
     await settleToolBridges(summaryContainer);
@@ -655,6 +654,10 @@ it("groups child-chat openings with file activity while keeping autonomous launc
   expect(summaryContainer.querySelectorAll(".chat-activity-group__summary")).toHaveLength(1);
   expect(summaryContainer.textContent).not.toContain("Opened child chat");
   expect(summaryContainer.textContent).toContain("Launched Worker");
+  const toggle = summaryContainer.querySelector<HTMLButtonElement>(".chat-tool-row__toggle")!;
+  expect(toggle).toMatchObject({ ariaExpanded: "false", ariaLabel: "Launched Worker" });
+  toggle.click();
+  expect(opened).toEqual([]);
   await draw(true);
   expect(summaryContainer.textContent).toContain("Opened child chat");
   expect(summaryContainer.textContent).toContain("source.ts");
