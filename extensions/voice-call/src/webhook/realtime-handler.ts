@@ -74,6 +74,7 @@ const STREAM_TOKEN_TTL_MS = 30_000;
 const DEFAULT_HOST = "localhost:8443";
 const MAX_REALTIME_MESSAGE_BYTES = 256 * 1024;
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
+const REALTIME_CAPACITY_HEADROOM = 8;
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 const FORCED_CONSULT_NATIVE_DEDUPE_MS = 2_000;
 const FORCED_CONSULT_RESULT_MAX_CHARS = 1800;
@@ -267,13 +268,21 @@ export class RealtimeCallHandler {
       this.publicOrigin = req.headers.host ?? DEFAULT_HOST;
     }
     try {
-      const { streamUrl } = this.issueStreamSession({
+      const session = this.tryIssueStreamSession({
         providerName: "twilio",
         callId,
         from: params.get("From") ?? undefined,
         to: params.get("To") ?? undefined,
         direction: rawDirection?.startsWith("outbound") ? "outbound" : "inbound",
       });
+      if (!session) {
+        return {
+          statusCode: 200,
+          headers: { "Content-Type": "text/xml" },
+          body: '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="rejected" /></Response>',
+        };
+      }
+      const { streamUrl } = session;
       const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Connect>
@@ -304,6 +313,10 @@ export class RealtimeCallHandler {
       rejectWebSocketUpgrade(socket, { status: 401 });
       return;
     }
+    if (this.activeSockets.size >= this.maxRealtimeSockets()) {
+      rejectWebSocketUpgrade(socket, { status: 503 });
+      return;
+    }
 
     const providerName = callerMeta.providerName;
     const adapter = new StreamFrameAdapter(providerName);
@@ -313,6 +326,10 @@ export class RealtimeCallHandler {
       maxPayload: MAX_REALTIME_MESSAGE_BYTES,
     });
     wss.handleUpgrade(request, socket, head, (ws) => {
+      if (this.activeSockets.size >= this.maxRealtimeSockets()) {
+        ws.close(1013, "Realtime socket capacity reached");
+        return;
+      }
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
       let initialized = false;
@@ -543,6 +560,26 @@ export class RealtimeCallHandler {
 
   async prepareCarrierPlayback(callId: string): Promise<void> {
     await this.activeTelephonyBindingsByCallId.get(callId)?.close();
+  }
+
+  private getCallConcurrencyBudget(): number {
+    const configured = this.manager.getMaxConcurrentCalls?.();
+    return typeof configured === "number" && configured > 0 ? configured : 1;
+  }
+
+  private maxRealtimeSockets(): number {
+    return this.getCallConcurrencyBudget() * 2 + REALTIME_CAPACITY_HEADROOM;
+  }
+
+  private maxPendingStreamTokens(): number {
+    return this.getCallConcurrencyBudget() * 2 + REALTIME_CAPACITY_HEADROOM;
+  }
+
+  tryIssueStreamSession(request: StreamSessionRequest): StreamSession | undefined {
+    if (this.pendingStreamTokens.size >= this.maxPendingStreamTokens()) {
+      return undefined;
+    }
+    return this.issueStreamSession(request);
   }
 
   issueStreamSession(request: StreamSessionRequest): StreamSession {

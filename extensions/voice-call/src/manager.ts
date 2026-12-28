@@ -658,6 +658,14 @@ export class CallManager {
     });
   }
 
+  getMaxConcurrentCalls(): number {
+    return this.config.maxConcurrentCalls;
+  }
+
+  hasCallCapacity(): boolean {
+    return this.activeCalls.size + this.pendingCallAdmissions.size < this.config.maxConcurrentCalls;
+  }
+
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
   }

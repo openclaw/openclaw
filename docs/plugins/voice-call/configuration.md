@@ -122,7 +122,7 @@ Top-level keys under `plugins.entries.voice-call.config` not shown above:
 | `silenceTimeoutMs`              | `800`        | End-of-speech silence detection for the classic (non-realtime) flow.                                                            |
 | `transcriptTimeoutMs`           | `180000`     | Max wait for a caller transcript before giving up on a turn.                                                                    |
 | `ringTimeoutMs`                 | `30000`      | Ring timeout for outbound calls.                                                                                                |
-| `maxConcurrentCalls`            | `1`          | Outbound calls beyond this limit are rejected.                                                                                  |
+| `maxConcurrentCalls`            | `1`          | Inbound and outbound calls beyond this limit are rejected.                                                                      |
 | `outbound.notifyHangupDelaySec` | `3`          | Seconds to wait after TTS before auto-hangup in notify mode.                                                                    |
 | `skipSignatureVerification`     | `false`      | Local testing only; never enable in production.                                                                                 |
 | `store`                         | unset        | Overrides the default `$OPENCLAW_STATE_DIR/voice-calls` path (normally `~/.openclaw/voice-calls`).                              |

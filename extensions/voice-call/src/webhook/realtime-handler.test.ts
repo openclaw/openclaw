@@ -391,6 +391,29 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
+  it("returns rejection TwiML when the pending stream-token cap is reached", () => {
+    const { handler } = makeCallHarness(
+      {},
+      { deps: { manager: { getMaxConcurrentCalls: () => 1 } } },
+    );
+    for (let index = 0; index < 10; index++) {
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: `CA-cap-${index}`,
+        direction: "inbound",
+      });
+    }
+
+    const payload = handler.buildTwiMLPayload(
+      makeRequest("/voice/webhook", "127.0.0.1:3334"),
+      new URLSearchParams("Direction=inbound"),
+      "CA-over-cap",
+    );
+    expect(payload.statusCode).toBe(200);
+    expect(payload.body).toContain("<Reject");
+    expect(payload.body).not.toContain("<Stream");
+  });
+
   it("forwards caller-first outbound audio while the provider streams continuous silence", async () => {
     const call = makeCallRecord("CA-continuous", {
       direction: "outbound",

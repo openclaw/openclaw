@@ -55,4 +55,37 @@ describe("acceptRealtimeInboundRequest", () => {
     ).resolves.toBe(true);
     expect(processEvents).toHaveBeenCalledWith([event]);
   });
+
+  it("rejects inbound requests when the manager reports no remaining call capacity", async () => {
+    const form = new URLSearchParams(
+      "CallSid=CA-limit&Direction=inbound&CallStatus=ringing&From=%2B15550003333",
+    );
+    const request = {
+      headers: {},
+      rawBody: form.toString(),
+      url: "https://voice.example.test/webhook",
+      method: "POST",
+    } satisfies WebhookContext;
+    const processEvents = vi.fn(async () => {});
+
+    await expect(
+      acceptRealtimeInboundRequest({
+        request,
+        form,
+        verifiedRequestKey: "twilio:req:test",
+        config: normalizeVoiceCallConfig({
+          provider: "twilio",
+          inboundPolicy: "open",
+          realtime: { enabled: true },
+        }),
+        manager: {
+          getCallByProviderCallId: () => undefined,
+          hasCallCapacity: () => false,
+        },
+        provider: { parseWebhookEvent: () => ({ events: [] }) },
+        processEvents,
+      }),
+    ).resolves.toBe(false);
+    expect(processEvents).not.toHaveBeenCalled();
+  });
 });

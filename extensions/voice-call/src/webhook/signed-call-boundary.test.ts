@@ -207,6 +207,7 @@ async function createSignedBoundaryHarness() {
   const config = normalizeVoiceCallConfig({
     provider: "twilio",
     inboundPolicy: "open",
+    maxConcurrentCalls: 2,
     twilio: { accountSid: ACCOUNT_SID, authToken },
     serve: { port: 1 },
     realtime: {

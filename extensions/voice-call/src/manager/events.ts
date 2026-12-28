@@ -226,7 +226,7 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
+    if (retained && !retained.metadata?.rejectionReason) {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
         return TerminalStates.has(retained.state)
@@ -247,21 +247,25 @@ async function processEventInQueue(
   if (!call && providerCallId && event.direction) {
     const callback =
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
-    if (
-      !isCallAdmitted(ctx.config, {
-        direction: event.direction,
-        from: event.from,
-        isCallback: callback !== undefined,
-      })
-    ) {
-      const pid = providerCallId;
+    const pid = providerCallId;
+    if (event.direction === "inbound" && ctx.rejectedProviderCallIds.has(pid)) {
+      return { kind: "ignored" };
+    }
+    const policyAdmitted = isCallAdmitted(ctx.config, {
+      direction: event.direction,
+      from: event.from,
+      isCallback: callback !== undefined,
+    });
+    const concurrencyReached =
+      event.direction === "inbound" &&
+      ctx.activeCalls.size + ctx.pendingCallAdmissions.size >= ctx.config.maxConcurrentCalls;
+    if (!policyAdmitted || concurrencyReached) {
+      const rejectionReason =
+        policyAdmitted && concurrencyReached ? "max-concurrent-calls" : "inbound-policy";
       if (!ctx.provider) {
         log.warn(
-          `Inbound call rejected by policy but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
+          `Inbound call rejected (${rejectionReason}) but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
         );
-        return { kind: "ignored" };
-      }
-      if (ctx.rejectedProviderCallIds.has(pid)) {
         return { kind: "ignored" };
       }
       const callId = event.callId ?? pid;
@@ -281,7 +285,7 @@ async function processEventInQueue(
           endReason: "hangup-bot",
           transcript: [],
           processedEventIds: [dedupeKey],
-          metadata: { rejectionReason: "inbound-policy" },
+          metadata: { rejectionReason },
         },
         ctx.stateRuntime,
       );
@@ -290,7 +294,11 @@ async function processEventInQueue(
       }
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
-      log.info(`Rejecting inbound call by policy: ${pid}`);
+      log.info(
+        rejectionReason === "max-concurrent-calls"
+          ? `Rejecting inbound call at concurrency limit (${ctx.config.maxConcurrentCalls}): ${pid}`
+          : `Rejecting inbound call by policy: ${pid}`,
+      );
       ctx.trackCallWork(
         ctx.provider
           .hangupCall({

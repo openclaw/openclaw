@@ -23,12 +23,16 @@ export async function acceptRealtimeInboundRequest(params: {
   form: URLSearchParams;
   verifiedRequestKey: string | undefined;
   config: VoiceCallConfig;
-  manager: { getCallByProviderCallId: (providerCallId: string) => unknown };
+  manager: {
+    getCallByProviderCallId: (providerCallId: string) => unknown;
+    hasCallCapacity?: () => boolean;
+  };
   provider: Pick<VoiceCallProvider, "parseWebhookEvent">;
   processEvents: (events: NormalizedEvent[]) => Promise<unknown>;
 }): Promise<boolean> {
+  const hasCapacity = params.manager.hasCallCapacity?.() ?? true;
   if (params.config.inboundPolicy === "open") {
-    return true;
+    return hasCapacity;
   }
   if (
     (params.config.inboundPolicy === "allowlist" || params.config.inboundPolicy === "pairing") &&
@@ -37,7 +41,10 @@ export async function acceptRealtimeInboundRequest(params: {
       params.config.allowFrom,
     )
   ) {
-    return true;
+    return hasCapacity;
+  }
+  if (!hasCapacity) {
+    return false;
   }
   if (!params.config.callbacks.enabled) {
     return false;

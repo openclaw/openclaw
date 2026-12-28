@@ -820,6 +820,45 @@ describe("processEvent (functional inbound calls)", () => {
     expect(ctx.rejectedProviderCallIds.has("provider-new")).toBe(true);
     expect(hangupCalls).toHaveLength(1);
   });
+
+  it("rejects inbound calls at the shared maxConcurrentCalls limit", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    registerCall(ctx, {
+      callId: "existing-outbound",
+      providerCallId: "existing-provider",
+      direction: "outbound",
+      state: "active",
+    });
+
+    const event = inboundEvent("evt-capacity", "provider-capacity", "+15552222222");
+    expect(await processEvent(ctx, event)).toEqual({ kind: "processed" });
+    expect(ctx.activeCalls.size).toBe(1);
+    expect(ctx.activeCalls.has("existing-outbound")).toBe(true);
+    expect(hangup).toHaveBeenCalledExactlyOnceWith({
+      callId: "provider-capacity",
+      providerCallId: "provider-capacity",
+      reason: "hangup-bot",
+    });
+    expect(ctx.processedEventIds.has("evt-capacity")).toBe(true);
+    expect(ctx.rejectedProviderCallIds.has("provider-capacity")).toBe(true);
+
+    expect(
+      await processEvent(ctx, {
+        ...event,
+        id: "evt-capacity-replay",
+        timestamp: event.timestamp + 1,
+      }),
+    ).toEqual({ kind: "ignored" });
+    expect(hangup).toHaveBeenCalledTimes(1);
+
+    ctx.activeCalls.delete("existing-outbound");
+    await processEvent(ctx, inboundEvent("evt-capacity-freed", "provider-freed", "+15552222222"));
+    expect(ctx.activeCalls.size).toBe(1);
+  });
 });
 
 function amdContext(
