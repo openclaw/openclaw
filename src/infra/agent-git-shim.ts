@@ -892,20 +892,25 @@ is_lazy_blob_fetch() {
 }
 filter_local_prefetch() {
   [ "\${#chunk}" -le 131072 ] || return 1
-  ids=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
-    NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
-    { print }
+  format=$("$git" rev-parse --show-object-format 2>/dev/null) || return 1
+  case $format in sha1) width=40 ;; sha256) width=64 ;; *) return 1 ;; esac
+  probes=$(printf '%s' "$chunk" | LC_ALL=C command -p awk -v width="$width" '
+    NR > 2048 || length($0) != width || /[^0-9a-f]/ { exit 1 }
+    { print "--disambiguate=" $0 }
   ') || return 1
-  # A hook or another linked checkout can supply a packed blob while Git is running.
-  checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
-  printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
-    !checking && !NF { checking = 1; next }
-    !checking { ids[++n] = $0; next }
-    { oid = ids[++i] }
-    $0 == oid " blob" { next }
-    $0 != oid " missing" { exit 1 }
-    { print oid }
-    END { if (n != i) exit 1 }
+  [ -n "$probes" ] || return 1
+  # Full hex IDs avoid fetching missing cat-file inputs on older Git or
+  # expanding trees in rev-list. A full SHA-256 batch can exceed ARG_MAX.
+  present=$(printf '%s\\n' "$probes" | GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= command -p xargs -n 256 "$git" rev-parse 2>/dev/null) || return 1
+  if [ -n "$present" ]; then
+    checked=$(printf '%s\\n' "$present" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
+    expected=$(printf '%s\\n' "$present" | LC_ALL=C command -p awk '{ print $0, "blob" }') || return 1
+    [ "$checked" = "$expected" ] || return 1
+  fi
+  printf '%s\\n--\\n%s' "$present" "$chunk" | LC_ALL=C command -p awk '
+    $0 == "--" { checking=1; next }
+    checking { if (!seen[$0]) print; next }
+    { seen[$0]=1 }
   '
 }
 handle_prefetch_git() {

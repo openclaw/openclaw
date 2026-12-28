@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
@@ -10,6 +10,7 @@ import {
   sseResponse,
 } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
+import { CONFIG_DIR_NAME } from "../package-metadata.js";
 import {
   createAssistant,
   createTestSession,
@@ -176,8 +177,11 @@ async function compactWithSentTools(
     },
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
+  const { getModelTransportContext } = await import("../../llm/model-transport-context.js");
+  let headersTimeoutMs: number | undefined;
   const requests: Request[] = [];
   const captureFetch: typeof fetch = async (input, init) => {
+    headersTimeoutMs = getModelTransportContext()?.headersTimeoutMs;
     requests.push(new Request(input, init));
     if (rejection && requests.length <= 2) {
       const {
@@ -403,7 +407,7 @@ async function compactWithSentTools(
     summary: expect.stringContaining(summary),
   });
   expect(messages.at(-1)).toEqual(lastMessage);
-  return { details: result.result?.details, messages, body };
+  return { details: result.result?.details, messages, body, headersTimeoutMs };
 }
 
 const structuredEffort = {
@@ -893,6 +897,22 @@ it.each(["manual", "overflow"] as const)(
     expect(wire).not.toContain("Unrelated project voice");
   },
 );
+
+it("uses the project response header timeout for a manual checkpoint", async () => {
+  const dir = join(prepared.workspaceDir, CONFIG_DIR_NAME);
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "settings.json"),
+    JSON.stringify({ retry: { provider: { timeoutMs: 12_345 } } }),
+  );
+  const settings = await import("../agent-project-settings.js");
+  const actual = await vi.importActual<typeof settings>("../agent-project-settings.js");
+  vi.mocked(settings.createPreparedEmbeddedAgentSettingsManager).mockImplementationOnce(
+    actual.createPreparedEmbeddedAgentSettingsManager,
+  );
+  const result = await compactWithSentTools("manual");
+  expect(result.headersTimeoutMs).toBe(12_345);
+});
 
 it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
   await compactWithSentTools("manual");

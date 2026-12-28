@@ -307,6 +307,16 @@ export function finalizeCronRunsInWorker(
                     );
                   }
                 }
+                const releasedRetryAtMs = completed.request?.releasedRetryAtMs;
+                if (
+                  releasedRetryAtMs !== undefined &&
+                  !isJobEnabled(currentJob) &&
+                  currentJob.state.nextRunAtMs === undefined &&
+                  currentJob.state.forcePreservedNextRunAtMs === undefined &&
+                  receipt?.configRevision === resolveCronJobConfigRevision(currentJob)
+                ) {
+                  currentJob.state.forcePreservedNextRunAtMs = releasedRetryAtMs;
+                }
                 delete currentJob.state.queuedAtMs;
                 delete currentJob.state.runningAtMs;
                 delete currentJob.state.runningReceiptId;

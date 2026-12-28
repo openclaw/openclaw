@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   type ExecPolicyOverrides,
@@ -29,6 +28,7 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
+import { skillCommandCatalogKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -163,10 +163,7 @@ function mergeSkillCommandCatalogs(
   collectReservedNames?: Set<string>,
 ): SkillCommandSpec[] {
   const candidates = workspaces.flatMap((commands) =>
-    dedupeByKey(
-      commands,
-      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
-    ),
+    dedupeByKey(commands, skillCommandCatalogKey),
   );
   const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
   for (const workspace of workspaces) {
