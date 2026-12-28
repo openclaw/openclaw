@@ -578,6 +578,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     images: promptMedia.images,
     imageOrder: promptMedia.imageOrder,
     media: promptMedia.media,
+    clientConversation:
+      runtime.pluginHarnessOwnsTransport || fallbackActive ? undefined : params.clientConversation,
     clientTools: params.clientTools,
     disableTools: params.disableTools,
     provider,

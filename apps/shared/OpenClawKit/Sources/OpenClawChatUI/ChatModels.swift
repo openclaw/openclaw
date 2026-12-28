@@ -804,6 +804,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
+    var presentationHidesWork = false
     var installerAutomationReceipt: ChatAutomationReceipt?
     var createdAutomations: [OpenClawCreatedAutomation]?
     var presentationMCPConnectActions: [ChatMCPConnectAction] = []
@@ -1452,9 +1453,9 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     }
 
     /// The runs replying now, out of the given ones. Inputs still waiting for their turn are left out.
-    func replyingRunIDs(among runIDs: [String]) -> [String] {
+    func replyingRunIDs(among runIDs: [String], includingUnlisted: Bool = false) -> [String] {
         if let run = ChatPayloadDecoding.trimmedNonEmptyString(self.inFlightRun?.runId) {
-            return runIDs.filter { $0 == run }
+            return includingUnlisted || runIDs.contains(run) ? [run] : []
         }
         let held = self.heldInputRunIDs
         return runIDs.filter { !held.contains($0) }

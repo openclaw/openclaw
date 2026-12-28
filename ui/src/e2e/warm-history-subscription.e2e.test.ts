@@ -335,25 +335,8 @@ suite.define(() => {
             { match: warm.params, exactParams: true },
           );
           await gateway.resolveDeferred("sessions.messages.subscribe");
-          if (
-            isRecord(replacementSubscription.params) &&
-            isRecord(replacementSubscription.params.initialHistory)
-          ) {
-            await gateway.deferNext("chat.startup");
-            await gateway.resolveDeferred("chat.startup");
-          }
-          const replacementHistory = isRecord(replacementSubscription.params)
-            ? replacementSubscription.params.initialHistory
-            : undefined;
-          const scopedRefill =
-            isRecord(replacementHistory) && !("cursor" in replacementHistory)
-              ? replacementSubscription
-              : await gateway.waitForRequest("sessions.messages.subscribe", {
-                  match: { key: sessionKey },
-                  after: subscriptions + 1,
-                });
-          expect(scopedRefill.params).toHaveProperty("initialHistory");
-          expect(scopedRefill.params).not.toHaveProperty("initialHistory.cursor");
+          expect(replacementSubscription.params).toHaveProperty("initialHistory.limit", 8);
+          expect(replacementSubscription.params).not.toHaveProperty("initialHistory.cursor");
           for (const text of ["Next question", "Next answer"]) {
             expect(
               await page.locator(".chat-thread").getByText(text, { exact: true }).count(),
@@ -377,6 +360,7 @@ suite.define(() => {
           const priorSubscriptions = (
             await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
           ).length;
+          expect(priorSubscriptions).toBe(subscriptions + 1);
           await gateway.deferNext("connect");
           await gateway.closeLatest(4000, "Synthetic same-owner reconnect");
           await gateway.waitForRequest("connect", { after: reconnects });

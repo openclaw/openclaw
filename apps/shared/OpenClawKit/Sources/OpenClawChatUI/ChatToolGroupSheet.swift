@@ -116,7 +116,8 @@ struct ChatToolGroupPresentation: View {
                 row.workMessage?.workPresentationParts.map(ChatTranscriptRow.message) ?? [row]
             }
             // Same owner as the transcript; a later "Worked" disclosure must not widen this open stretch.
-            for row in ChatTranscriptRow.coalescingActivityRuns(parts) {
+            let shown = ChatTranscriptRow.hidingProgressUpdates(in: parts, options: self.displayOptions)
+            for row in ChatTranscriptRow.coalescingActivityRuns(shown) {
                 if case let .completedWork(work) = row, work.messages.contains(where: {
                     $0.presentationID == selected.anchorID || ($0.workRunID == run && anchorCall != nil &&
                         $0.content.contains { $0.isToolCall && $0.id == anchorCall })
@@ -197,7 +198,7 @@ struct ChatToolGroupSheet: View {
         self._path = State(initialValue: focusedCallID.map { [$0] } ?? [])
     }
 
-    private enum Step: Identifiable {
+    enum Step: Identifiable {
         case tool(String, ToolSheetStep)
         case note(String, String)
 
@@ -208,7 +209,7 @@ struct ChatToolGroupSheet: View {
         }
     }
 
-    private var steps: [Step] {
+    var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
             let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
             let child = item.sessionLaunch?.childKey.flatMap { self.chatModel?.activityChildren.rows[$0] }
@@ -227,15 +228,11 @@ struct ChatToolGroupSheet: View {
         var result: [Step] = []
         var seen = Set<String>()
         for message in work.messages {
-            if !work.isActivityRun, message.role.lowercased() == "assistant" {
-                let note = ChatMessageVisibleText.visibleText(in: message)
-                if !note.isEmpty { result.append(.note(message.presentationID.uuidString, note)) }
-                if self.displayOptions.contains(.reasoning) {
-                    for (index, block) in message.content.enumerated() where block.type?.lowercased() == "thinking" {
-                        if let thinking = block.thinking, !thinking.isEmpty {
-                            result.append(.note("\(message.presentationID):\(index)", thinking))
-                        }
-                    }
+            if message.role.lowercased() == "assistant" {
+                let includesThinking = self.displayOptions.contains(.reasoning)
+                let text = ChatMessageVisibleText.displayText(in: message, includeThinking: includesThinking)
+                for segment in AssistantTextParser.segments(from: text, includeThinking: includesThinking) {
+                    result.append(.note("\(message.presentationID):\(segment.id)", segment.text))
                 }
             }
             guard self.displayOptions.contains(.toolActivity) else { continue }
