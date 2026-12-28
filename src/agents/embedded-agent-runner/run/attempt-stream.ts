@@ -16,7 +16,7 @@ import { mayHoldPartialMeasurement } from "../../harness/context-handoff.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
-import type { StreamFn } from "../../runtime/index.js";
+import { calculateContextTokens, type StreamFn } from "../../runtime/index.js";
 import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -504,11 +504,14 @@ export function installEmbeddedAttemptStreamGuards(
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
       const { restoredTools } = input.prepared.sessionRuntime.state;
+      const route = `${model.provider}/${model.id}`;
       const findStartAnchor = () => {
-        const rejected = request.prefixUnchanged
+        const recorded = () => sessionManager.buildSessionContext().messages;
+        const kept = request.prefixUnchanged;
+        const rejected = kept
           ? undefined
           : request.requestGapMs !== undefined
-            ? `changed:${request.changes?.map(({ code }) => code).join("+") || "unknown"}`
+            ? `changed:${request.prefixRejections.join("+")}`
             : !replaysWholeHistory
               ? "partial-history"
               : !restoredTools
@@ -517,18 +520,13 @@ export function installEmbeddedAttemptStreamGuards(
                   ? "new-tool"
                   : context.messages.some(hasImage)
                     ? "image"
-                    : mayHoldPartialMeasurement(
-                          sessionManager.buildSessionContext().messages,
-                          `${model.provider}/${model.id}`,
-                        )
+                    : mayHoldPartialMeasurement(recorded(), route)
                       ? "partial-measurement"
                       : undefined;
         if (rejected || request.systemPromptSeries !== "pinned") {
           return rejected ?? `system-prompt:${request.systemPromptSeries}`;
         }
-        const from = request.prefixUnchanged
-          ? request.minimumAnchorIndex
-          : outdatedPrefixLength(context);
+        const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
         const usable = resolvePersistedRequestAnchor(context.messages, model, from);
         const older = usable ?? resolvePersistedRequestAnchor(context.messages, model);
         return usable ?? (older ? "reply-before-change" : "no-usable-reply");
@@ -544,17 +542,17 @@ export function installEmbeddedAttemptStreamGuards(
         fixedTokenPressure,
         previousRequest,
       });
-      const replies = context.messages.filter((message) => message.role === "assistant");
-      if (typeof anchor === "string" && replies.length > 0) {
-        const counted = replies.flatMap(({ provider, model: id, usage }) =>
-          `${provider}/${id}` === `${model.provider}/${model.id}` &&
-          usage?.contextUsage?.state === "available"
-            ? usage.contextUsage.totalTokens
-            : [],
+      const estimated = pressure.estimatedPromptTokens;
+      if (typeof anchor === "string" && estimated * 2 >= (attempt.contextTokenBudget ?? 0)) {
+        const counted = context.messages.findLast(
+          (message) =>
+            message.role === "assistant" &&
+            `${message.provider}/${message.model}` === route &&
+            message.usage?.contextUsage?.state === "available",
         );
         log.info(
           `[context-pressure] provider count not reused: runId=${attempt.runId} reason=${anchor} ` +
-            `counted=${counted.at(-1) ?? "none"} estimated=${pressure.estimatedPromptTokens}`,
+            `counted=${counted?.role === "assistant" ? calculateContextTokens(counted.usage) : "none"} estimated=${estimated}`,
         );
       }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;

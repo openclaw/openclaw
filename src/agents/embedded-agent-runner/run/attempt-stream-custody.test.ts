@@ -216,8 +216,9 @@ describe("provider count at the start of a turn", () => {
     change: {
       earlier?: Context;
       compacted?: boolean;
+      measured?: boolean;
       context?: Partial<Context>;
-      arrange?: (fixture: Fixture) => void;
+      arrange?: (fixture: Fixture) => void | Promise<void>;
       counted?: string;
       reused?: number;
     } = {},
@@ -235,6 +236,12 @@ describe("provider count at the start of a turn", () => {
     }),
     row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
     row("changed:compaction", { earlier: base, compacted: true }),
+    row("changed:tools", {
+      earlier: base,
+      compacted: true,
+      measured: true,
+      context: { tools: [tool("write")] },
+    }),
     row("partial-history", {
       arrange: ({ attempt }) => {
         attempt.config = { plugins: { slots: { contextEngine: "external" } } };
@@ -256,8 +263,8 @@ describe("provider count at the start of a turn", () => {
       },
     }),
     row("partial-measurement", {
-      arrange: ({ manager }) => {
-        manager.appendMessage(createAssistant(otherModel, "other"));
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(createAssistant(otherModel, "other"));
       },
     }),
     row("system-prompt:restarted:model-change", { arrange: restart }),
@@ -287,6 +294,7 @@ describe("provider count at the start of a turn", () => {
       counted: "none",
     }),
   ])("$reason", async ({ reason, change }) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
     const info = vi.spyOn(log, "info").mockImplementation(() => {});
     const provider = () => createAssistantMessageEventStream();
     const { sessionId, sessionKey } = (await createFixture(provider)).attempt;
@@ -299,11 +307,20 @@ describe("provider count at the start of a turn", () => {
       if (change.compacted) {
         declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
       }
+      if (change.measured) {
+        const summarized = await createFixture(provider);
+        await summarized.streamGuards.onModelRequest(testModel, base);
+        const { usage } = reply();
+        summarized.streamGuards.onModelUsage({
+          ...usage,
+          cacheTelemetry: { state: "unavailable" },
+        });
+      }
       const fixture = await createFixture(provider, { deferStreamGuards: true });
       const { state } = fixture.input.prepared.sessionRuntime;
       state.systemPromptSeries = "pinned";
       state.restoredTools = { names: new Set(["read"]) };
-      change.arrange?.(fixture);
+      await change.arrange?.(fixture);
       fixture.prepareStreamGuards();
       info.mockClear();
       const { previousRequest } = await fixture.streamGuards.onModelRequest(testModel, {
@@ -323,19 +340,21 @@ describe("provider count at the start of a turn", () => {
           : [],
       );
     } finally {
+      vi.unstubAllEnvs();
       info.mockRestore();
       clearPromptCacheObservations(sessionId);
     }
   });
 
-  it("stays silent in a chat without a reply", async () => {
+  it("stays silent while the chat fits half the window", async () => {
     const info = vi.spyOn(log, "info").mockImplementation(() => {});
     try {
       const { attempt, streamGuards } = await createFixture(() =>
         createAssistantMessageEventStream(),
       );
       clearPromptCacheObservations(attempt.sessionId);
-      await streamGuards.onModelRequest(testModel, { messages: [user] });
+      attempt.contextTokenBudget = 1000;
+      await streamGuards.onModelRequest(testModel, base);
       expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
     } finally {
       info.mockRestore();
