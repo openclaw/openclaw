@@ -16,8 +16,10 @@ import {
 } from "../../shared/current-read-authority.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { assertAgentDatabaseReadAdmitted } from "../../state/agent-database-admission.js";
+import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
+import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type {
   ChatMetadataReadParams,
@@ -425,12 +427,16 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!published) {
       return undefined;
     }
-    if (
-      request.requesterProfileId &&
-      request.params.view !== "provider-config" &&
-      (await listUserProfileAuthLinksAsync(request.requesterProfileId)).length > 0
-    ) {
-      return undefined;
+    const { requesterProfileId } = request;
+    if (requesterProfileId && request.params.view !== "provider-config") {
+      const linksCurrent = captureUserProfileModelAccountLinksAuthority(
+        captureOpenClawStateReadContext().admission,
+        requesterProfileId,
+      );
+      const links = await listUserProfileAuthLinksAsync(requesterProfileId);
+      if (!linksCurrent() || links.length > 0) {
+        return undefined;
+      }
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
     const config = params.getConfig();

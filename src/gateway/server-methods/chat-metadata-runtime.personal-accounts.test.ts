@@ -56,7 +56,9 @@ describe("gateway chat metadata personal accounts", () => {
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
       current = false;
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
+      const pending = harness.runtime.readModelsList(request, { retainedOnly: true });
       connectChatMetadataAccount(alice.id);
+      expect(await pending).toBeUndefined();
       expect(await harness.runtime.readModelsList(request)).toBeUndefined();
     });
   });
