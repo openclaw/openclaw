@@ -899,9 +899,9 @@ filter_local_prefetch() {
     { print "--disambiguate=" $0 }
   ') || return 1
   [ -n "$probes" ] || return 1
-  # Full hex IDs make these separate arguments exact index lookups. Older Git
-  # tries to fetch missing cat-file inputs and rev-list can expand a tree.
-  present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" rev-parse $probes 2>/dev/null) || return 1
+  # Full hex IDs avoid fetching missing cat-file inputs on older Git or
+  # expanding trees in rev-list. A full SHA-256 batch can exceed ARG_MAX.
+  present=$(printf '%s\\n' "$probes" | GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= command -p xargs -n 256 "$git" rev-parse 2>/dev/null) || return 1
   if [ -n "$present" ]; then
     checked=$(printf '%s\\n' "$present" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
     expected=$(printf '%s\\n' "$present" | LC_ALL=C command -p awk '{ print $0, "blob" }') || return 1
