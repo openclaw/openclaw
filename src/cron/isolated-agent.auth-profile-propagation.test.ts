@@ -38,6 +38,7 @@ import {
 } from "./isolated-agent/job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./isolated-agent/run.suite-helpers.js";
 import * as h from "./isolated-agent/run.test-harness.js";
+import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -74,7 +75,7 @@ function runWithConfig(cfg: OpenClawConfig, job = makeAuthJob(), trigger?: "cron
       job,
       trigger,
       message: "check status",
-      sessionKey: "cron:job-1",
+      sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? "cron:job-1",
       lane: "cron",
     }),
   );
@@ -192,6 +193,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "sticky failure",
     "resumed renewal",
     "failed sign-in",
+    "failed conversation pin",
     "replaced pin",
     "fallback",
     "renew",
@@ -200,14 +202,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   it.each(savedCases)("saved %s account", async (kind) => {
     const resumed = kind === "resumed renewal";
     const sticky = kind === "sticky failure";
-    const retry = kind === "failed sign-in" || sticky;
+    const conversationPin = kind === "failed conversation pin";
+    const retry = kind === "failed sign-in" || sticky || conversationPin;
     const deleted = kind === "deleted auto";
     const sharing = deleted || kind === "incompatible";
     const renewal = kind === "renew" || kind === "overflow" || resumed;
     const replaced =
       kind === "replaced" || kind === "other subscription" || kind === "replaced pin" || resumed;
     const source =
-      kind === "user" || kind === "removed" || kind === "replaced pin" ? "user" : "auto";
+      kind === "user" || kind === "removed" || kind === "replaced pin" || conversationPin
+        ? "user"
+        : "auto";
     const profileId = kind === "user" ? platformId : subscriptionId;
     const subscription = retry ? failedRenewal(profileId) : oauth();
     await saveProfiles({
@@ -272,9 +277,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       if (!retry) {
         await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
       }
+      const retryModel = conversationPin ? `openai/gpt-4o@${platformId}` : "openai/gpt-4o";
       cfg.agents!.defaults!.model = {
         primary: `openai/${model}`,
-        fallbacks: retry ? [`openai/gpt-4o@${platformId}`] : [claudeRef],
+        fallbacks: retry ? [retryModel] : [claudeRef],
       };
       const { runWithModelFallback } = await vi.importActual<
         typeof import("../agents/model-fallback-runner.js")
@@ -347,6 +353,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const run = runWithConfig(
       cfg,
       makeAuthJob({
+        ...(conversationPin ? { sessionTarget: "session:main" } : {}),
         ...(kind === "current" ? { sessionTarget: "current", sessionKey: "agent:main:work" } : {}),
         inferenceBinding: {
           source,
@@ -362,6 +369,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return;
     }
     const result = await run;
+    if (conversationPin) {
+      expect(result.errorClassification, result.error).toEqual({ kind: "reason", reason: "auth" });
+    }
     if (kind === "replaced" || kind === "replaced pin" || retry) {
       expect(result.status).toBe("error");
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
@@ -509,13 +519,15 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["already refused", [backupId], "ok"],
     ["backup timeout", [backupId, "openai:third"], "ok"],
     ["expired grant", [backupId], "ok"],
-    ["promoted expired", [backupId], "ok"],
-    ["promoted refused", [backupId], "ok"],
+    ["promoted expired", [platformId], "ok"],
+    ["promoted refused", [platformId], "ok"],
+    ["expired then busy", [backupId, platformId], "ok"],
+    ["refused then named key", [subscriptionId, backupId, platformId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
     ["offline primary", [subscriptionId, backupId], "ok"],
     ["backup busy", [backupId], "error"],
-  ] as const)("keeps the same model and skips keys on renewal (%s)", async (kind, ids, status) => {
+  ] as const)("selects the renewal fallback (%s)", async (kind, ids, status) => {
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
     cfg.auth!.order!.openai = [platformId, subscriptionId, backupId];
@@ -526,8 +538,15 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     }
     cfg.agents!.defaults!.model = {
       primary: "openai/gpt-4.1",
-      fallbacks: [`openai/gpt-4o@${platformId}`],
+      fallbacks:
+        kind === "pinned" || kind === "both refused" || kind === "backup busy"
+          ? ["openai/gpt-4o"]
+          : [`openai/gpt-4o@${platformId}`],
     };
+    if (kind === "refused then named key") {
+      await saveProfiles({ [claudeProfile]: oauth("anthropic") });
+      cfg.agents!.defaults!.model.fallbacks!.unshift(claudeRef);
+    }
     const promoted = kind === "promoted expired" || kind === "promoted refused";
     if (kind === "offline primary" || promoted) {
       h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
@@ -550,7 +569,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         kind === "backup busy" ||
         kind === "backup timeout"
           ? failedRenewal(subscriptionId)
-          : kind === "expired grant" || kind === "promoted expired"
+          : kind === "expired grant" || kind === "promoted expired" || kind === "expired then busy"
             ? { ...oauth(), expires: 1, refreshExpiresAt: 1 }
             : oauth(),
       [backupId]: { ...oauth(), accountId: "second" },
@@ -560,10 +579,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       if (kind === "backup timeout" && request.authProfileId === backupId) {
         throw refreshTimeout(backupId);
       }
-      if (kind === "backup busy") {
+      if (
+        (kind === "backup busy" || kind === "expired then busy") &&
+        request.authProfileId === backupId
+      ) {
         throw new FailoverError("Busy", { reason: "overloaded", profileId: backupId });
       }
-      if (request.authProfileId === subscriptionId || kind === "both refused") {
+      if (
+        request.authProfileId === subscriptionId ||
+        kind === "both refused" ||
+        (kind === "refused then named key" && request.authProfileId === backupId)
+      ) {
         throw new FailoverError("Failed renewal", {
           reason: "auth_permanent",
           profileId: request.authProfileId,
@@ -579,7 +605,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         r.authProfileId,
         r.allowAuthProfileFallback,
       ]),
-    ).toEqual(ids.map((id) => ["gpt-4.1", id, false]));
+    ).toEqual(ids.map((id) => [id === platformId ? "gpt-4o" : "gpt-4.1", id, false]));
     expect(result.status, result.error).toBe(status);
     if (kind === "backup busy") {
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
@@ -749,7 +775,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
 
-  it("stops backup renewal recovery before a later paid model", async () => {
+  it("honors a named key after the backup subscription retry overloads", async () => {
     const work = "anthropic:work";
     const cfg = config();
     cfg.auth!.order!.anthropic = [claudeProfile, work];
@@ -774,11 +800,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       )
       .mockRejectedValueOnce(new FailoverError("Busy", { reason: "overloaded", profileId: work }));
     const result = await runSubscriptionJob(cfg);
-    expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+    expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => r.authProfileId)).toEqual([
       subscriptionId,
       claudeProfile,
       work,
+      platformId,
     ]);
   });
 
@@ -800,7 +827,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   });
 
   it.each(["unnamed", "named offline", "named busy"])(
-    "skips a paid backup after a local outage (%s)",
+    "uses a paid backup only when named after a local outage (%s)",
     async (kind) => {
       const cfg = config();
       const named = kind !== "unnamed";
@@ -833,7 +860,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(result.status, result.error).toBe("ok");
       expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
         ...(kind === "named busy" ? [["local", undefined]] : []),
-        ["gpt-4.1", named ? backupId : subscriptionId],
+        named ? [claudeModel, key] : ["gpt-4.1", subscriptionId],
       ]);
     },
   );
@@ -872,7 +899,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["overload", subscriptionId, backupId, subscriptionId],
     ["rate limit", subscriptionId, backupId, subscriptionId],
     ["backup renewal", subscriptionId, backupId, subscriptionId],
-    ["backup retry", subscriptionId, backupId, subscriptionId],
+    ["backup retry", subscriptionId, platformId, subscriptionId],
     ["provider change", subscriptionId, "anthropic:work", subscriptionId],
     ["backup skip", subscriptionId, platformId, backupId],
     ["preflight", backupId, platformId, backupId],
@@ -937,15 +964,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
             profileId: first,
           }),
     );
-    if (retry) {
-      h.runEmbeddedAgentMock.mockRejectedValueOnce(
-        createSelectedAuthProfileUnavailableError({
-          provider: "openai",
-          modelId: "gpt-4o",
-          profileId: backupId,
-        }),
-      );
-    } else if (renewal) {
+    if (cause === "backup renewal") {
       h.runEmbeddedAgentMock.mockRejectedValueOnce(
         new FailoverError("Failed renewal", {
           reason: "auth_permanent",
@@ -958,8 +977,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect([
       ...h.runEmbeddedAgentMock.mock.calls.map(([request]) => request.authProfileId),
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),
-    ]).toEqual(retry ? [first] : [first, second]);
-    expect(result.status, result.error).toBe(renewal ? "error" : "ok");
+    ]).toEqual(cause === "backup renewal" ? [first, second, platformId] : [first, second]);
+    expect(result.status, result.error).toBe("ok");
     if (cause === "rate limit") {
       const { runWithModelFallback } = await vi.importActual<
         typeof import("../agents/model-fallback-runner.js")

@@ -106,8 +106,9 @@ If chat can't renew Gateway access, pause the job under **Automations**. Recreat
 
 Jobs follow chat account order and fallbacks unless they have a saved subscription. Main-session events use that session's model. Tool and delivery accounts stay separate.
 
-- If the provider refuses to renew an automatically selected subscription, the job retries the same model on another eligible subscription, never an API key. The saved account stays unchanged.
-- If you pinned the account, the job stops and asks you to sign in again. It stays enabled. Isolated jobs honor named backups.
+- If the provider refuses to renew an automatically selected subscription, the job retries the same model on another eligible subscription. The saved account stays unchanged.
+- A fallback model can use an API key if you name its account, for example `--fallbacks "openai/gpt-4o@openai:work"`. This can incur charges even when your subscription expires or renewal fails. Saving a key alone doesn’t select it.
+- If you pinned the account, the job won’t automatically switch subscriptions. If the job can’t run after renewal fails, it asks you to sign in again and stays enabled.
 
 List accounts with `openclaw gateway call models.authStatus`. Pin one with `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"` or use `anthropic/<model>@anthropic:claude-cli` for Claude CLI. Unpin with `--model <provider/model>`.
 

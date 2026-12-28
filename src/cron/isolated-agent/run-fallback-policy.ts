@@ -234,11 +234,19 @@ export function resolveCronFallbackPolicy(
   if (!job || !recorded || typeof recordedProvider !== "string") {
     return undefined;
   }
+  const fallbackPin = (provider: string, id?: string) =>
+    resolveCronFallbackAuth(job, current, provider, id)?.authProfileId;
   const refused = new Set<string>();
   let substitute: string | undefined;
   let nextSubscription: (() => string | undefined) | undefined;
   let recovering = false;
+  let namedKeyRemaining = false;
+  let requireNamedKey = false;
   let retryableRefresh: Error | undefined;
+  function finishRecovery(): "stop" | undefined {
+    requireNamedKey = namedKeyRemaining;
+    return requireNamedKey ? undefined : "stop";
+  }
   return {
     onAttemptFailure(attempt, error, pin) {
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
@@ -247,7 +255,7 @@ export function resolveCronFallbackPolicy(
         (error instanceof FailoverError ? error.profileId : undefined) ?? renewal?.profileId ?? pin;
       if (renewal && (saved || pin)) {
         if (!renewal.reason && !renewal.retryable) {
-          return "stop";
+          return finishRecovery();
         }
         if (!renewal.reason && !recovering && error instanceof Error) {
           retryableRefresh = error;
@@ -259,10 +267,13 @@ export function resolveCronFallbackPolicy(
             return "retry";
           }
         }
-        return "stop";
+        return finishRecovery();
       }
       const recoveryProfile = saved ?? (refused.size > 0 ? pin : undefined);
       if (recovering && recoveryProfile) {
+        if (namedKeyRemaining) {
+          return finishRecovery();
+        }
         const unavailable = createSelectedAuthProfileUnavailableError({
           provider: attempt.provider,
           modelId: attempt.model,
@@ -274,21 +285,17 @@ export function resolveCronFallbackPolicy(
       }
       if (saved && (!failed || failed === saved || failed === substitute)) {
         return attempt.reason === "auth" || attempt.reason === "auth_permanent"
-          ? "stop"
+          ? finishRecovery()
           : undefined;
       }
       return undefined;
     },
-    resolveCandidatePin(candidate, auth, nextCandidate) {
+    resolveCandidatePin(candidate, auth, remaining = []) {
+      const nextCandidate = remaining[0];
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
       const resumed = candidate.routeOrigin === "requested" ? current.resumedProfileId : undefined;
       const fallback = resumed ?? candidate.configuredFallbackProfileId;
-      const pin = resolveCronFallbackAuth(
-        job,
-        current,
-        candidate.provider,
-        fallback,
-      )?.authProfileId;
+      const pin = fallbackPin(candidate.provider, fallback);
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
       const credential = selected ? auth?.store.profiles[selected] : undefined;
@@ -308,6 +315,16 @@ export function resolveCronFallbackPolicy(
       if (!auth) {
         return pin;
       }
+      const namedKey = (id?: string) =>
+        id && id !== recorded && auth.store.profiles[id]?.type === "api_key";
+      namedKeyRemaining = remaining.some((next) =>
+        namedKey(fallbackPin(next.provider, next.configuredFallbackProfileId)),
+      );
+      const useNamedKey = namedKey(pin);
+      if (useNamedKey || requireNamedKey) {
+        recovering = false;
+        return useNamedKey ? pin : null;
+      }
       const original = auth.store.profiles[recorded];
       const usingRecorded = current.authProfileId === recorded && !current.configuredProfileId;
       const recordedRefusal = original?.type === "oauth" && isFailedOAuthRefreshFence(original);
@@ -315,6 +332,10 @@ export function resolveCronFallbackPolicy(
         return null;
       }
       if (selected && failed && (!automatic || selected !== saved)) {
+        if (namedKeyRemaining) {
+          requireNamedKey = true;
+          return null;
+        }
         throw unavailable(selected);
       }
       const eligibility = resolveAuthProfileEligibility({
@@ -329,9 +350,7 @@ export function resolveCronFallbackPolicy(
         (job.inferenceBinding?.source === "auto" &&
           usingRecorded &&
           (!original || original.type === "api_key" || expired));
-      const blockedKey =
-        credential?.type === "api_key" &&
-        (selected === recorded || expired || recordedRefusal || retryableRefresh);
+      const blockedKey = credential?.type === "api_key" && selected === recorded;
       if (fallback && (blockedKey || (replacing && !credential))) {
         if (!nextCandidate) {
           throw retryableRefresh ?? unavailable(recorded);
@@ -402,7 +421,10 @@ export function resolveCronFallbackPolicy(
         if (substitute) {
           return substitute;
         }
-        if (recovering || ((expired || retryableRefresh) && !nextCandidate)) {
+        if (
+          (recovering && !namedKeyRemaining) ||
+          ((expired || retryableRefresh) && !nextCandidate)
+        ) {
           throw retryableRefresh ?? unavailable(recorded);
         }
         if (nextCandidate || (original && original.type !== "api_key")) {

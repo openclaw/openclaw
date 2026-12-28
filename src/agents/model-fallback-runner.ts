@@ -322,7 +322,12 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const profiles = plan.profilesFor(candidate, authStore, nextCandidate, authRuntime);
+      const profiles = plan.profilesFor(
+        candidate,
+        authStore,
+        params.resolveCandidatePin ? candidates.slice(nextCandidateIndex) : undefined,
+        authRuntime,
+      );
       if (profiles === null) {
         const error = SAVED_ACCOUNT_ROUTE_UNAVAILABLE;
         pushSkippedAttempt("route_unavailable", { error, authProfileReason: "incompatible" });

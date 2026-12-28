@@ -73,7 +73,7 @@ export function planModelFallback(
     profilesFor(
       candidate: ModelFallbackCandidate,
       authStore: AuthProfileStore,
-      nextCandidate?: ModelFallbackCandidate,
+      remaining?: readonly ModelFallbackCandidate[],
       authRuntime?: ModelFallbackAuthRuntime,
     ) {
       const auth = authRuntime ?? {
@@ -81,7 +81,7 @@ export function planModelFallback(
         resolveAuthProfileOrderWithMetadata,
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
-      const candidatePin = params.resolveCandidatePin?.(candidate, authSelection, nextCandidate);
+      const candidatePin = params.resolveCandidatePin?.(candidate, authSelection, remaining);
       if (candidatePin === null) {
         return null;
       }
@@ -151,7 +151,11 @@ export function previewModelFallbackAttempt(
     const role = plan.roleFor(candidate);
     const profiles =
       authStore && params.cfg
-        ? plan.profilesFor(candidate, authStore, candidates[index + 1])
+        ? plan.profilesFor(
+            candidate,
+            authStore,
+            params.resolveCandidatePin ? candidates.slice(index + 1) : undefined,
+          )
         : undefined;
     if (profiles === null) {
       continue;
