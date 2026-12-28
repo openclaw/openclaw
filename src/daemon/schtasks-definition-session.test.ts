@@ -100,50 +100,57 @@ it("rechecks registrations through one acknowledged child after the local reads"
   settled();
 });
 
-it("rejects a prior session's buffered closing frame before requesting the current close", async () => {
-  const root = tempDirs.make("scheduler-replay-");
-  const ackFile = path.join(root, "acknowledgement");
-  const first = fixture(
-    [
-      "process.stdout.write('OPEN []\\n');",
-      "require('node:readline').createInterface({ input: process.stdin }).once('line', ack => {",
-      "  require('node:fs').writeFileSync(process.argv[1], ack);",
-      "  process.stdout.write(ack + ' []\\n');",
-      "});",
-    ].join("\n"),
-    ackFile,
-  );
-  await using previous = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
-  expect(await previous.readClosing()).toEqual([]);
-  first();
-  vi.mocked(spawn).mockClear();
+it.each(["prior acknowledgement", "fixed tag"])(
+  "rejects a separately buffered %s before requesting the current close",
+  async (frame) => {
+    const root = tempDirs.make("scheduler-replay-");
+    const ackFile = path.join(root, "acknowledgement");
+    if (frame === "fixed tag") {
+      await fs.writeFile(ackFile, "CLOSE");
+    } else {
+      const first = fixture(
+        [
+          "process.stdout.write('OPEN []\\n');",
+          "require('node:readline').createInterface({ input: process.stdin }).once('line', ack => {",
+          "  require('node:fs').writeFileSync(process.argv[1], ack);",
+          "  process.stdout.write(ack + ' []\\n');",
+          "});",
+        ].join("\n"),
+        ackFile,
+      );
+      await using previous = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
+      expect(await previous.readClosing()).toEqual([]);
+      first();
+      vi.mocked(spawn).mockClear();
+    }
 
-  const replayed = path.join(root, "replayed");
-  const trigger = path.join(root, "trigger");
-  const second = fixture(
-    [
-      "const fs = require('node:fs');",
-      "const [trigger, ack, replayed] = process.argv.slice(1);",
-      "const timer = setInterval(() => {",
-      "  if (!fs.existsSync(trigger)) return;",
-      "  clearInterval(timer);",
-      "  process.stdout.write(fs.readFileSync(ack, 'utf8') + ' []\\n', () => fs.writeFileSync(replayed, 'sent'));",
-      "}, 10);",
-      "process.stdin.resume();",
-      "process.stdout.write('OPEN []\\n');",
-    ].join("\n"),
-    trigger,
-    ackFile,
-    replayed,
-  );
-  await using current = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
-  await fs.writeFile(trigger, "");
-  await vi.waitFor(async () => expect(await fs.readFile(replayed, "utf8")).toBe("sent"));
-  await expect(current.readClosing()).rejects.toMatchObject({
-    cause: { kind: "invalid-response" },
-  });
-  second();
-});
+    const replayed = path.join(root, "replayed");
+    const trigger = path.join(root, "trigger");
+    const second = fixture(
+      [
+        "const fs = require('node:fs');",
+        "const [trigger, ack, replayed] = process.argv.slice(1);",
+        "const timer = setInterval(() => {",
+        "  if (!fs.existsSync(trigger)) return;",
+        "  clearInterval(timer);",
+        "  process.stdout.write(fs.readFileSync(ack, 'utf8') + ' []\\n', () => fs.writeFileSync(replayed, 'sent'));",
+        "}, 10);",
+        "process.stdin.resume();",
+        "process.stdout.write('OPEN []\\n');",
+      ].join("\n"),
+      trigger,
+      ackFile,
+      replayed,
+    );
+    await using current = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
+    await fs.writeFile(trigger, "");
+    await vi.waitFor(async () => expect(await fs.readFile(replayed, "utf8")).toBe("sent"));
+    await expect(current.readClosing()).rejects.toMatchObject({
+      cause: { kind: "invalid-response" },
+    });
+    second();
+  },
+);
 
 it.each([
   ["opening EOF", "process.stdout.write('OPEN []')", "invalid-response"],
