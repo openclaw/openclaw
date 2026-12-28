@@ -24,6 +24,18 @@ afterEach(() => {
 
 describe("buildApiErrorObservationFields", () => {
   it.each([
+    [
+      new Error("acpx exited with code 1"),
+      "ACP_TURN_FAILED",
+      "connection",
+      "Couldn't connect to the AI service.",
+    ],
+    [
+      new Error("ACP turn ended without a terminal done event."),
+      "ACP_TURN_FAILED",
+      "connection",
+      "Couldn't connect to the AI service.",
+    ],
     [new APIConnectionError({}), undefined, "connection", "Couldn't connect to the AI service."],
     [new APIConnectionError({}), "EAI_AGAIN", "dns", "Couldn't connect to the AI service."],
     [new APIConnectionError({}), "ECONNRESET", "connection", "Couldn't connect to the AI service."],

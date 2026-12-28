@@ -4,9 +4,11 @@ import type {
   AcpRuntimeTurnInput,
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
+import { ACP_DISCONNECT_RE } from "../../agents/failover/message-patterns.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
-import { AcpRuntimeError } from "../runtime/errors.js";
+import { AcpRuntimeError, createAcpDisconnectError } from "../runtime/errors.js";
 import { createAcpToolTracker } from "../tool-status.js";
 import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
@@ -130,7 +132,12 @@ export async function emitCancelledAcpTurn(
   return { sawOutput: false, terminalStatus: "cancelled" };
 }
 
-export async function consumeAcpTurnStream(params: {
+type StreamParams = {
+  disconnect?: {
+    provider: string;
+    model?: string;
+    onFailure: (error: AcpRuntimeError, replaySafe: boolean) => void;
+  };
   runtime: AcpRuntime;
   source?: SessionSourceAssertion;
   turn: AcpRuntimeTurnInput;
@@ -140,7 +147,91 @@ export async function consumeAcpTurnStream(params: {
   onPromptStarted?: (params: { authoritative: boolean }) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
   onOutputEvent?: (event: AcpTurnOutputEvent) => Promise<void> | void;
-}): Promise<AcpTurnStreamOutcome> {
+};
+
+function disconnectMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || isAbortError(error)) {
+    return undefined;
+  }
+  const code = "code" in error ? error.code : undefined;
+  const detail = "detailCode" in error ? error.detailCode : undefined;
+  if (code && code !== "ACP_TURN_FAILED" && code !== "ECONNRESET" && code !== "EPIPE") {
+    return undefined;
+  }
+  if (detail && detail !== "AGENT_DISCONNECTED") {
+    return undefined;
+  }
+  const message = error.message.trim();
+  if (ACP_DISCONNECT_RE.test(message)) {
+    return message;
+  }
+  if (
+    detail === "AGENT_DISCONNECTED" ||
+    code === "ECONNRESET" ||
+    code === "EPIPE" ||
+    /^(?:socket hang up|(?:read )?ECONNRESET|(?:write )?EPIPE)$/i.test(message)
+  ) {
+    return "ACP agent disconnected during request";
+  }
+  return undefined;
+}
+
+export async function consumeAcpTurnStream(params: StreamParams): Promise<AcpTurnStreamOutcome> {
+  const { disconnect, turn, eventGate } = params;
+  if (!disconnect) {
+    return await consumeStream(params);
+  }
+  let replaySafe = true;
+  let failureEvent: Extract<AcpRuntimeEvent, { type: "error" }> | undefined;
+  try {
+    const outcome = await consumeStream({
+      ...params,
+      onOutputEvent: (event) => {
+        replaySafe = false;
+        return params.onOutputEvent?.(event);
+      },
+      onUncertainResult: () => {
+        replaySafe = false;
+      },
+      onEvent: async (event) => {
+        if (event.type === "error") {
+          if (failureEvent || event.retryable === false) {
+            replaySafe = false;
+          }
+          failureEvent = event;
+          return;
+        }
+        if (
+          event.type !== "status" ||
+          event.compaction ||
+          (event.tag !== "usage_update" && event.tag !== "available_commands_update")
+        ) {
+          replaySafe = false;
+        }
+        await params.onEvent?.(event);
+      },
+    });
+    if (!outcome.terminalStatus && eventGate.open && !turn.signal?.aborted) {
+      throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP turn ended without a terminal done event.");
+    }
+    return outcome;
+  } catch (error) {
+    const message = disconnectMessage(error);
+    if (message && eventGate.open && !turn.signal?.aborted) {
+      const dropped = createAcpDisconnectError(message, disconnect);
+      disconnect.onFailure(dropped, replaySafe && turn.mode === "prompt");
+      throw dropped;
+    }
+    if (failureEvent && eventGate.open && !turn.signal?.aborted) {
+      await params.onEvent?.(failureEvent);
+    }
+    throw error;
+  }
+}
+
+async function consumeStream(
+  params: StreamParams & { onUncertainResult?: () => void },
+): Promise<AcpTurnStreamOutcome> {
   if (params.turn.signal?.aborted) {
     await params.onCancellation?.();
     return await emitCancelledAcpTurn(params.onEvent);
@@ -225,6 +316,7 @@ export async function consumeAcpTurnStream(params: {
     }
     const terminalOutcome = firstOutcome.kind === "events" ? await resultPromise : firstOutcome;
     if (terminalOutcome.kind === "result-error") {
+      params.onUncertainResult?.();
       await turn.closeStream({ reason: "turn-result-error" }).catch(() => {});
       throw terminalOutcome.error;
     }
@@ -241,6 +333,7 @@ export async function consumeAcpTurnStream(params: {
         }
         await turn.closeStream({ reason: `turn-result-${result.status}` }).catch(() => {});
         closedTerminalStream = true;
+        params.onUncertainResult?.();
         eventsOutcome = await eventsPromise;
       }
       if (eventsOutcome.kind === "event-error") {

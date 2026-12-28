@@ -586,6 +586,9 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let disconnectError: Error | undefined;
+  let disconnectBlocked = false;
+  let streamEntered = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -755,6 +758,7 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
+          disconnectBlocked = true;
         },
       });
       if (deadline) {
@@ -1546,6 +1550,7 @@ export async function runAcpHarnessAttempt(params: {
         },
       )
     ) {
+      disconnectBlocked = true;
       compacting = true;
       const compactFailure = await sendAcpCompact({
         runtime,
@@ -1601,6 +1606,7 @@ export async function runAcpHarnessAttempt(params: {
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      disconnectBlocked = true;
       replaySafe = false;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
@@ -1738,6 +1744,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive,
       onPermissionRequest,
       onElicitation: (request, context) => {
+        disconnectBlocked = true;
         replaySafe = false;
         return awaitUser(() => elicit(request, context));
       },
@@ -1755,6 +1762,16 @@ export async function runAcpHarnessAttempt(params: {
     }
     const stream = {
       runtime,
+      disconnect: {
+        provider: input.provider,
+        model: input.modelId,
+        onFailure: (error, safe) => {
+          disconnectError = error;
+          if (!safe) {
+            disconnectBlocked = true;
+          }
+        },
+      },
       turn,
       eventGate: {
         get open() {
@@ -1813,6 +1830,7 @@ export async function runAcpHarnessAttempt(params: {
         event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
       ) => {
         replaySafe = false;
+        disconnectBlocked = true;
         assertActive();
         if (event.type === "text_delta") {
           if (delivered?.aborted) {
@@ -1959,6 +1977,7 @@ export async function runAcpHarnessAttempt(params: {
         ),
       };
     };
+    streamEntered = true;
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
@@ -2191,7 +2210,15 @@ export async function runAcpHarnessAttempt(params: {
     if (failure || signal.aborted) {
       await abandonPreflight();
     }
-    toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
+    const closing = closeLoopback();
+    toolFacts =
+      (await closing?.catch(() => {
+        disconnectBlocked = true;
+        return undefined;
+      })) ?? toolFacts;
+    if (closing && toolFacts?.toolCallCount === undefined) {
+      disconnectBlocked = true;
+    }
     if (activeRegistered) {
       clearActiveEmbeddedRun(
         input.sessionId,
@@ -2206,6 +2233,17 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
+  if (signal.aborted && streamEntered) {
+    replaySafe = false;
+  }
+  if (disconnectError && disconnectError === failure) {
+    replaySafe =
+      !disconnectBlocked &&
+      !hadPotentialSideEffects &&
+      !signal.aborted &&
+      !toolFacts?.didSendViaMessagingTool;
+  }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -2246,7 +2284,7 @@ export async function runAcpHarnessAttempt(params: {
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
     replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
+      hadPotentialSideEffects,
       replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
     },
     itemLifecycle: {

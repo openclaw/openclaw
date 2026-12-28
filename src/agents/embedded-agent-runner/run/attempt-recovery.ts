@@ -1,4 +1,5 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
+import { readAcpDisconnectCause } from "../../../acp/runtime/errors.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
@@ -217,6 +218,15 @@ export async function recoverEmbeddedRunAttempt(input: {
       { config: params.config },
     );
   };
+  if (
+    promptError instanceof Error &&
+    readAcpDisconnectCause(promptError) &&
+    (!currentAttemptReplaySafe || !isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt))
+  ) {
+    recordModelFallbackStop(promptError);
+    recordRecoveryDecision("rejected", "replay_unsafe");
+    return { action: "proceed" };
+  }
   const assistantSignal =
     attemptAssistant?.stopReason === "error"
       ? buildAssistantFailoverSignal(attemptAssistant)

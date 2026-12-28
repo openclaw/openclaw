@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { createAcpDisconnectError } from "../../../acp/runtime/errors.js";
 import {
   clearAgentRunContext,
   getAgentRunContext,
@@ -22,6 +23,7 @@ import { forceFullGc } from "../../../test-utils/retention.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import {
@@ -318,6 +320,20 @@ function failedBatch(toolName = "exec"): TransportDropScenario {
 }
 
 describe("recoverEmbeddedRunAttempt", () => {
+  it("does not enter transient ACP recovery after a tool executed", async () => {
+    const error = createAcpDisconnectError("acpx exited with code 1", { provider: "acpx" });
+    const fixture = await recoverAfterTransportDrop({
+      ...promptError(error),
+      pluginHarnessOwnsTransport: true,
+      fallbackConfigured: true,
+      replaySafe: false,
+    });
+    expectNoContinuation(fixture);
+    expect(isRecordedModelFallbackStop(error)).toBe(true);
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expectNoProfileFailure(fixture);
+  });
+
   it.each([
     { retryAvailable: true, decision: "accepted", reason: "transient_retry" },
     { retryAvailable: false, decision: "rejected", reason: "replay_unsafe" },

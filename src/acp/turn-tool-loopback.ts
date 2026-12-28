@@ -46,6 +46,7 @@ type AcpTurnToolFacts = {
 type AcpTurnToolLoopbackAttempt = {
   signal: AbortSignal;
   assertCurrent: () => void;
+  onUnsafeReplay?: () => void;
 };
 
 export type AcpTurnToolLoopbackBinder = {
@@ -128,9 +129,19 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
           });
         },
         close: async () => {
-          await Promise.allSettled(
+          const results = await Promise.allSettled(
             opened.splice(0).map(async (pending) => await (await pending)?.close()),
           );
+          if (
+            results.some(
+              (result) =>
+                result.status === "rejected" ||
+                (result.value &&
+                  (result.value.toolCallCount !== 0 || result.value.didSendViaMessagingTool)),
+            )
+          ) {
+            attempt.onUnsafeReplay?.();
+          }
         },
       };
     },

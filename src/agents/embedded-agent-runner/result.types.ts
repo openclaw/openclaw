@@ -10,6 +10,7 @@ import type {
 } from "../../config/sessions/types.js";
 import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import type { UltrafastFallback } from "../../shared/fast-mode.js";
+import type { RunFailureCause } from "../../shared/run-failure-notice.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
@@ -126,6 +127,7 @@ export type EmbeddedRunTerminalToolFailure =
     };
 
 export type EmbeddedAgentRunMeta = {
+  errorObservation?: RunFailureCause;
   agentTerminal?: AgentTerminalSnapshot;
   durationMs: number;
   agentMeta?: EmbeddedAgentMeta;

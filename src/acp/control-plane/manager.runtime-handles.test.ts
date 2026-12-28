@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { formatAcpErrorChain, readAcpDisconnectCause } from "../runtime/errors.js";
 import { createAcceptedFixture } from "./manager.ownership.test-support.js";
 import {
   AcpRuntimeError,
@@ -404,6 +405,136 @@ function failoverFixture(primaryUnavailableError?: Error) {
 
 describe("AcpSessionManager backend failover", () => {
   installAcpSessionManagerTestLifecycle();
+
+  it.each(["clean", "text", "tool", "state", "drift", "nonretryable", "auth", "config"] as const)(
+    "handles a submitted ACP failure after %s without replaying effects",
+    async (phase) => {
+      const f = failoverFixture();
+      const message =
+        phase === "auth"
+          ? "authentication required"
+          : phase === "config"
+            ? "invalid configuration"
+            : "acpx exited with code 1";
+      const startTurn = vi.fn<NonNullable<typeof f.primary.runtime.startTurn>>((input) =>
+        runtimeTurn(input.requestId, {
+          promptStarted: Promise.resolve().then(() => {
+            input.handle.lastRequestId = phase === "drift" ? "another-request" : input.requestId;
+          }),
+          events: (async function* () {
+            if (phase === "text") {
+              yield { type: "text_delta" as const, text: "partial" };
+            }
+            if (phase === "tool") {
+              yield { type: "tool_call" as const, text: "write" };
+            }
+            if (phase === "state") {
+              yield { type: "status" as const, tag: "compaction_update", text: "compacted" };
+            }
+          })(),
+          result: Promise.resolve({
+            status: "failed",
+            error: {
+              code: "ACP_TURN_FAILED",
+              message,
+              ...(phase === "nonretryable" ? { retryable: false } : {}),
+            },
+          }),
+        }),
+      );
+      f.primary.runtime.startTurn = startTurn;
+      const onEvent = vi.fn();
+      const operation = f.turn(phase, { onEvent });
+      if (phase === "clean") {
+        await operation;
+        expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual(["done"]);
+        expect(f.fallback.runTurn).toHaveBeenCalledOnce();
+      } else {
+        const error = await operation.catch((caught: unknown) => caught);
+        const dropped = phase !== "auth" && phase !== "config";
+        expect(error).toMatchObject({
+          code: "ACP_TURN_FAILED",
+          message,
+          detailCode: dropped ? "AGENT_DISCONNECTED" : undefined,
+        });
+        expect(readAcpDisconnectCause(error)).toEqual(
+          dropped
+            ? {
+                provider: "primary",
+                failoverReason: "timeout",
+                providerRuntimeFailureKind: "connection",
+              }
+            : undefined,
+        );
+        const plain = `AcpRuntimeError [ACP_TURN_FAILED]: ${message}`;
+        expect(f.primary.persisted.currentMeta.lastError).toBe(plain);
+        expect(formatAcpErrorChain(error)).toBe(plain);
+        expect(f.fallback.runTurn).not.toHaveBeenCalled();
+      }
+      expect(startTurn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])("handles an incomplete legacy stream (output=%s)", async (output) => {
+    const f = failoverFixture();
+    f.primary.runTurn.mockImplementation(async function* () {
+      if (output) {
+        yield { type: "text_delta", text: "partial" };
+      }
+    });
+    const turn = f.turn("incomplete");
+    if (output) {
+      await expect(turn).rejects.toMatchObject({ detailCode: "AGENT_DISCONNECTED" });
+      expect(f.fallback.runTurn).not.toHaveBeenCalled();
+    } else {
+      await turn;
+      expect(f.fallback.runTurn).toHaveBeenCalledOnce();
+    }
+    expect(f.primary.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("does not forward a buffered error after cancellation", async () => {
+    const f = failoverFixture();
+    const controller = new AbortController();
+    f.primary.runTurn.mockImplementation(async function* () {
+      yield { type: "error", code: "ACP_TURN_FAILED", message: "acpx exited with code 1" };
+      controller.abort();
+    });
+    const onEvent = vi.fn();
+    await expect(f.primary.run("cancel", { signal: controller.signal, onEvent })).rejects.toThrow(
+      "acpx exited with code 1",
+    );
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(f.fallback.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not forward a trailing disconnect after done", async () => {
+    const f = failoverFixture();
+    f.primary.runTurn.mockImplementation(async function* () {
+      yield { type: "done" };
+      throw new Error("acpx exited with code 1");
+    });
+    const onEvent = vi.fn();
+    await expect(f.turn("trailing", { onEvent })).rejects.toMatchObject({
+      detailCode: "AGENT_DISCONNECTED",
+    });
+    expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual(["done"]);
+    expect(f.fallback.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last disconnect structured when both backends fail", async () => {
+    const f = failoverFixture();
+    for (const backend of [f.primary, f.fallback]) {
+      backend.runTurn.mockImplementation(async function* () {});
+    }
+    const error = await f.turn("exhausted").catch((caught: unknown) => caught);
+    expect(readAcpDisconnectCause(error)).toMatchObject({
+      provider: "fallback",
+      providerRuntimeFailureKind: "connection",
+    });
+    expect(formatAcpErrorChain(error)).toContain("All ACP backends failed (2)");
+    expect(formatAcpErrorChain(error)).not.toContain(" <- ");
+  });
 
   it("reports both unavailable backends", async () => {
     const f = failoverFixture(

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { createAcpDisconnectError } from "../../../acp/runtime/errors.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
@@ -25,6 +26,7 @@ import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixt
 import { transformTransportMessages } from "../../transport-message-transform.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../result-fallback-classifier.js";
+import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import { captureAgentTerminalSnapshot } from "./attempt-terminal-snapshot.js";
 import {
   markEmbeddedRunAuthProfileSuccess,
@@ -485,6 +487,47 @@ describe("terminal resolution", () => {
     expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     expect(resolved.result.meta.error).toBeUndefined();
     expect(resolved.result.payloads ?? []).toEqual([]);
+  });
+
+  it("keeps the ACP connection cause without admitting another model after a tool", async () => {
+    const cause = {
+      provider: "acpx",
+      model: "fixture",
+      failoverReason: "timeout",
+      providerRuntimeFailureKind: "connection",
+    };
+    const error = createAcpDisconnectError("acpx exited with code 1", cause);
+    const input = makeTerminalInput({
+      attempt: assistantAttempt(undefined, {
+        terminal: { kind: "failed", source: "prompt", error },
+        toolMetas: [{ toolName: "exec", replaySafe: false }],
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      }),
+      payloadsWithToolMedia: [],
+    });
+    const resolved = await resolveEmbeddedRunTerminal(input);
+    expectComplete(resolved);
+    expect(resolved.result.meta).toMatchObject({
+      errorObservation: cause,
+      error: { fallbackSafe: false, reason: "timeout" },
+    });
+    expect(resolved.result.payloads?.[0]?.text).toContain("connection dropped");
+    const terminal = buildRunEntryTerminal({
+      result: resolved.result,
+      outcome: resolveRunEntryTerminalOutcome({
+        result: resolved.result,
+        fallbackExhausted: false,
+      }),
+      behavior: { kind: "followup-delivery" },
+      runId: "acp-disconnect",
+      sessionId: "fixture",
+      requested: cause,
+    });
+    expect(terminal.metadata.errorObservation).toEqual(cause);
+    expect(
+      classifyEmbeddedAgentRunResultForModelFallback({ ...cause, result: resolved.result }),
+    ).toBeNull();
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   });
 
   it.each(["empty", "reasoning", "cleanup"])(

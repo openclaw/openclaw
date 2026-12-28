@@ -2,7 +2,7 @@ import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ACP_TURN_TIMEOUT_DETAIL_CODE } from "../../acp/control-plane/manager.turn-timeout.js";
-import { formatAcpErrorChain } from "../../acp/runtime/errors.js";
+import { formatAcpErrorChain, readAcpDisconnectCause } from "../../acp/runtime/errors.js";
 import { resolveAcpToolTerminalOutcome } from "../../acp/tool-status.js";
 import { emitAgentAuditEvent, emitAgentEvent } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
@@ -412,8 +412,10 @@ export function emitAcpLifecycleError(
       : terminalReason === "timed_out"
         ? ({ aborted: true, stopReason: "timeout", status: "timed_out" } as const)
         : resolveAgentRunAbortLifecycleFields(params.abortSignal);
+  const errorObservation = readAcpDisconnectCause(params.error);
   return emitAcpTerminalLifecycle(params, {
     phase: "error",
+    ...(errorObservation ? { errorObservation } : {}),
     ...(!params.auditOnly ? { error: formatAcpErrorChain(params.error) } : {}),
     ...readSessionStallFields(params.abortSignal?.reason),
     endedAt: Date.now(),

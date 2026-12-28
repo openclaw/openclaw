@@ -65,6 +65,8 @@ export const INCOMPLETE_ASSISTANT_STREAM_RE =
   /^(?:[\w -]*stream ended (?:before (?:message_?stop|(?:a )?terminal (?:finish reason|response event|event))|without (?:a terminal )?finish[_ ]reason|with an incomplete frame)|Responses stream ended with unresolved tool calls)[.!]?$/i;
 export const MALFORMED_SSE_MESSAGE_RE =
   /^Error reading response: malformed server-sent event JSON\.$/i;
+export const ACP_DISCONNECT_RE =
+  /^(?:acpx exited with (?:code \d+|signal [a-z0-9]+)|ACP turn ended without a terminal done event|ACP (?:connection|transport) (?:closed|disconnected)|ACP agent disconnected during request(?: \([^()\r\n]*\))?)\.?$/i;
 export const TERMINATED_TRANSPORT_MESSAGE_RE = /^terminated$/i;
 const PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES = new Set([
   "Provider completed tool call with malformed JSON arguments",
@@ -240,6 +242,7 @@ const ERROR_PATTERNS = {
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
+    ACP_DISCONNECT_RE,
     TERMINATED_TRANSPORT_MESSAGE_RE,
     /^stream_read_error$/i,
     /\bund_err_(?:socket|connect|headers?|body|req_content_length_mismatch|aborted|closed)\b/i,

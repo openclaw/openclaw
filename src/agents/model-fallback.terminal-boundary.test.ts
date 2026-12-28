@@ -326,6 +326,23 @@ it("retains closed ownership when async disposal also fails", async () => {
   await expectTerminalStop(error);
 });
 
+it("hands a replay-safe ACP disconnect to the next configured model", async () => {
+  providerHook.mockReturnValue(undefined);
+  const run = vi
+    .fn()
+    .mockRejectedValueOnce(
+      Object.assign(new Error("acpx exited with code 1"), { code: "ACP_TURN_FAILED" }),
+    )
+    .mockResolvedValueOnce("answer");
+  const result = await runWithModelFallback({ ...fallbackOptions, run });
+  expect(result).toMatchObject({
+    provider: "fixture-next",
+    result: "answer",
+    attempts: [{ reason: "timeout" }],
+  });
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
 it("honors a recorded CLI max-turn stop without consulting provider policy", async () => {
   const run = vi.fn().mockRejectedValue(maxTurns());
   await expect(runWithModelFallback({ ...fallbackOptions, run })).rejects.toMatchObject({

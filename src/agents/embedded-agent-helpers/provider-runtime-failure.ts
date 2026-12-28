@@ -12,7 +12,11 @@ import {
 } from "../failover/classification-rules.js";
 import { classifyFailoverReason, classifyFailoverSignal } from "../failover/classify.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
-import { matchesFormatErrorPattern, isTimeoutErrorMessage } from "../failover/message-patterns.js";
+import {
+  ACP_DISCONNECT_RE,
+  matchesFormatErrorPattern,
+  isTimeoutErrorMessage,
+} from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import type { FailoverSignal } from "../failover/signal.js";
 const AUTH_SCOPE_HINT_RE =
@@ -168,7 +172,9 @@ export function classifyProviderRuntimeFailureKind(
   }
   if (
     !explicitTimeout &&
-    (INTERRUPTED_NETWORK_ERROR_RE.test(message) || INTERRUPTED_NETWORK_ERROR_RE.test(code))
+    (ACP_DISCONNECT_RE.test(message) ||
+      INTERRUPTED_NETWORK_ERROR_RE.test(message) ||
+      INTERRUPTED_NETWORK_ERROR_RE.test(code))
   ) {
     return "connection" as const;
   }

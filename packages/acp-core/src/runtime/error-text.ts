@@ -1,5 +1,8 @@
 import { type AcpRuntimeErrorCode, AcpRuntimeError, toAcpRuntimeError } from "./errors.js";
 
+export const ACP_DISCONNECT_GUIDANCE =
+  "The ACP connection dropped. Check the conversation and any tool results before trying again.";
+
 const ACP_RUNTIME_ERROR_NEXT_STEPS: Record<AcpRuntimeErrorCode, string> = {
   ACP_BACKEND_MISSING: "Run `/acp doctor`, install/enable the backend plugin, then retry.",
   ACP_BACKEND_UNAVAILABLE: "Run `/acp doctor`, install/enable the backend plugin, then retry.",
@@ -13,6 +16,9 @@ const ACP_RUNTIME_ERROR_NEXT_STEPS: Record<AcpRuntimeErrorCode, string> = {
 };
 
 export function formatAcpRuntimeErrorText(error: AcpRuntimeError): string {
+  if (error.detailCode === "AGENT_DISCONNECTED") {
+    return ACP_DISCONNECT_GUIDANCE;
+  }
   const next = Object.hasOwn(ACP_RUNTIME_ERROR_NEXT_STEPS, error.code)
     ? ACP_RUNTIME_ERROR_NEXT_STEPS[error.code]
     : undefined;

@@ -1,4 +1,8 @@
-import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
+import type {
+  AcpRuntime,
+  AcpRuntimeHandle,
+  AcpRuntimeTurnHost,
+} from "@openclaw/acp-core/runtime/types";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
@@ -7,6 +11,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { recordModelFallbackStop } from "../../agents/model-fallback-stop.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { logVerbose } from "../../globals.js";
@@ -19,8 +24,10 @@ import { recordSessionHumanDirectMessage } from "../../sessions/session-state-ev
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import {
   AcpRuntimeError,
+  createAcpDisconnectError,
   formatAcpErrorChain,
   isStaleRuntimeHandle,
+  readAcpDisconnectCause,
   toAcpRuntimeError,
 } from "../runtime/errors.js";
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
@@ -267,17 +274,20 @@ export async function runManagerTurn(params: {
         const backendAttempts: BackendAttempt[] = [];
         const recordBackendFailure = async (error: AcpRuntimeError) => {
           assertActorCurrent();
-          const failedBackends = backendAttempts
-            .map((attempt) => `${attempt.backend}: ${attempt.error}`)
-            .join(" | ");
-          const errorToRecord =
-            backendAttempts.length > 1
-              ? new AcpRuntimeError(
-                  error.code,
-                  `All ACP backends failed (${backendAttempts.length}): ${failedBackends}`,
-                  { detailCode: error.detailCode },
-                )
-              : error;
+          let errorToRecord = error;
+          if (backendAttempts.length > 1) {
+            const failedBackends = backendAttempts
+              .map((attempt) => `${attempt.backend}: ${attempt.error}`)
+              .join(" | ");
+            const message = `All ACP backends failed (${backendAttempts.length}): ${failedBackends}`;
+            const disconnect = readAcpDisconnectCause(error);
+            errorToRecord = disconnect
+              ? createAcpDisconnectError(message, disconnect)
+              : new AcpRuntimeError(error.code, message, { detailCode: error.detailCode });
+          }
+          if (errorToRecord.detailCode === "AGENT_DISCONNECTED") {
+            recordModelFallbackStop(errorToRecord);
+          }
           params.recordTurnCompletion({
             startedAt: turnStartedAt,
             errorCode: errorToRecord.code,
@@ -341,8 +351,14 @@ export async function runManagerTurn(params: {
             let activeTurnStarted = false;
             let promptAuthoritative: boolean | undefined;
             let cached = params.runtimeHandles.get(params, true);
+            const eventGate = { open: true };
             let turnTerminal = false;
             let sawTurnOutput = false;
+            let unsafeReplay = false;
+            let disconnected: AcpRuntimeError | undefined;
+            const blockReplay = () => {
+              unsafeReplay = true;
+            };
             let retryFreshHandle: boolean | "current-record" = false;
             let skipPostTurnCleanup = false;
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
@@ -466,7 +482,6 @@ export async function runManagerTurn(params: {
                 });
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
-              const eventGate = { open: true };
               watchdogAttempt =
                 operation && !signal.aborted
                   ? operation.watchdog.attachAttempt({
@@ -503,18 +518,44 @@ export async function runManagerTurn(params: {
                     })
                   : undefined;
               toolLoopback = (ownerPluginId === "acpx" ? input.toolLoopback : undefined)?.bind({
+                onUnsafeReplay: blockReplay,
                 signal: AbortSignal.any([signal, attemptHost.signal]),
                 assertCurrent: () => {
                   assertActorCurrent();
                   modelExecution?.assertCurrent();
                 },
               });
-              const host = {
-                ...(approvals ? { approvals } : {}),
+              const host: AcpRuntimeTurnHost = {
+                ...(approvals
+                  ? {
+                      approvals: {
+                        request: (request) => {
+                          blockReplay();
+                          return approvals.request(request);
+                        },
+                      },
+                    }
+                  : {}),
                 ...(toolLoopback ? { openToolLoopback: toolLoopback.open } : {}),
               };
+              const elicit = input.onElicitation;
               const turnPromise = consumeAcpTurnStream({
                 runtime,
+                disconnect: {
+                  provider: describeBackendCandidate(currentBackend),
+                  model: appliedModel,
+                  onFailure: (error, replaySafe) => {
+                    disconnected = error;
+                    if (
+                      !replaySafe ||
+                      (handle?.lastRequestId !== cursorBeforeTurn &&
+                        handle?.lastRequestId !== input.requestId) ||
+                      (elicit && !runtime?.startTurn && candidateBackends.length === 1)
+                    ) {
+                      blockReplay();
+                    }
+                  },
+                },
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
                   assertActorCurrent();
                   signal.throwIfAborted();
@@ -528,7 +569,13 @@ export async function runManagerTurn(params: {
                   mode: input.mode,
                   requestId: input.requestId,
                   signal,
-                  onElicitation: input.onElicitation,
+                  onElicitation:
+                    elicit && (runtime.startTurn || candidateBackends.length > 1)
+                      ? (...args) => {
+                          blockReplay();
+                          return elicit(...args);
+                        }
+                      : elicit,
                   ...(approvals || toolLoopback ? { host } : {}),
                 },
                 eventGate,
@@ -674,6 +721,12 @@ export async function runManagerTurn(params: {
                 await recordTerminalState("error", signal.aborted);
                 throw acpError;
               }
+              if (disconnected) {
+                attemptHost.abort();
+                await toolLoopback?.close();
+                toolLoopback = undefined;
+                assertActorCurrent();
+              }
               const promptStarted =
                 promptAuthoritative === true ||
                 (promptAuthoritative === false && isStaleRuntimeHandle(acpError));
@@ -682,6 +735,8 @@ export async function runManagerTurn(params: {
                   ? cached
                   : undefined;
               retryFreshHandle =
+                !unsafeReplay &&
+                !turnTerminal &&
                 (!displaced || isStaleRuntimeHandle(acpError)) &&
                 (await prepareFreshManagerRuntimeHandleRetry({
                   ...params,
@@ -705,7 +760,8 @@ export async function runManagerTurn(params: {
                 error: acpError.message,
                 code: acpError.code,
                 promptStarted,
-                sawOutput: sawTurnOutput,
+                sawOutput: sawTurnOutput || turnTerminal || unsafeReplay,
+                replaySafeDisconnect: disconnected === acpError && !unsafeReplay,
               };
               backendAttempts.push(backendAttempt);
               if (
@@ -715,6 +771,19 @@ export async function runManagerTurn(params: {
                 !isFailoverWorthyBackendError(backendAttempt) ||
                 backendIdx >= candidateBackends.length - 1
               ) {
+                if (disconnected && eventGate.open && !signal.aborted && !turnTerminal) {
+                  try {
+                    await input.onEvent?.({
+                      type: "error",
+                      code: disconnected.code,
+                      detailCode: disconnected.detailCode,
+                      message: disconnected.message,
+                      retryable: false,
+                    });
+                  } catch (observerError) {
+                    cancellationCleanupFailed(observerError);
+                  }
+                }
                 await recordBackendFailure(acpError);
               }
               break;

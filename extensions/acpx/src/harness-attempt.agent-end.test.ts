@@ -1302,6 +1302,58 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     expect(String(event.error)).toContain("acp runtime exploded");
   });
 
+  it.each(["clean", "text", "tool", "loopback", "state", "abort", "auth"] as const)(
+    "reports replay evidence for a submitted runtime failure after %s",
+    async (phase) => {
+      streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+      const controller = new AbortController();
+      const runtime = toolsRuntime();
+      toolsMock.close.mockResolvedValue({ toolCallCount: phase === "loopback" ? 1 : 0 });
+      runtime.startTurn = ({ requestId }) => ({
+        requestId,
+        promptStarted: Promise.resolve(),
+        events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+          if (phase === "text") {
+            yield { type: "text_delta", text: "partial" };
+          }
+          if (phase === "tool") {
+            yield { type: "tool_call", text: "write", toolCallId: "write-1" };
+          }
+          if (phase === "state") {
+            yield { type: "status", text: "compacted", tag: "compaction_update" };
+          }
+          if (phase === "abort") {
+            controller.abort();
+          }
+        })(),
+        result: Promise.resolve({
+          status: "failed",
+          error:
+            phase === "auth"
+              ? { message: "authentication required" }
+              : { code: "RUNTIME", detailCode: "AGENT_DISCONNECTED", message: "worker stopped" },
+        }),
+        cancel: async () => {},
+        closeStream: async () => {},
+      });
+      const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
+      expect(result.terminal).toMatchObject(
+        phase === "abort"
+          ? { kind: "aborted" }
+          : {
+              kind: "failed",
+              error:
+                phase === "auth"
+                  ? { message: "authentication required", detailCode: undefined }
+                  : { code: "ACP_TURN_FAILED", detailCode: "AGENT_DISCONNECTED", cause: undefined },
+            },
+      );
+      expect(result.replayMetadata?.replaySafe).toBe(phase === "clean");
+      expect(streamMock.consume).toHaveBeenCalledOnce();
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not commit partial assistant output when the model request fails", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);

@@ -5,6 +5,7 @@ import {
 } from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { ACP_DISCONNECT_GUIDANCE, readAcpDisconnectCause } from "../../../acp/runtime/errors.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -452,6 +453,7 @@ async function completeEmbeddedRun(
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
   const terminalFailed = classifyAgentRunTerminalOutcome(terminalOutcome) === "failure";
   const { promptError } = projectAgentRunAttemptTerminal(input.attempt.terminal);
+  const disconnect = !terminalAborted && !terminalTimedOut && readAcpDisconnectCause(promptError);
   const terminalFailure =
     promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
   const storageFailureText = renderStorageFailureSummary(
@@ -497,6 +499,7 @@ async function completeEmbeddedRun(
       ? {
           kind: "incomplete_turn" as const,
           message:
+            (disconnect ? ACP_DISCONNECT_GUIDANCE : undefined) ??
             storageFailureText ??
             providerRefusalMessage ??
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
@@ -616,7 +619,9 @@ async function completeEmbeddedRun(
   const incompleteText =
     input.terminalToolPresentation && input.incompleteTurnText !== undefined
       ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
-      : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
+      : disconnect
+        ? error?.message
+        : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
   const agentTerminal =
     error &&
     !terminalAborted &&
@@ -711,6 +716,7 @@ async function completeEmbeddedRun(
         : {}),
       meta: {
         agentTerminal,
+        ...(disconnect ? { errorObservation: disconnect } : {}),
         durationMs: Date.now() - input.startedAtMs,
         agentMeta:
           input.runParams.modelRun && !error && input.authProfileId

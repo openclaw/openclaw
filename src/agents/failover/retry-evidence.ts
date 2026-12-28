@@ -20,6 +20,7 @@ import {
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
+  ACP_DISCONNECT_RE,
   extractAuthWrappedTransientHttpStatus,
   INCOMPLETE_ASSISTANT_STREAM_RE,
   isPeriodicUsageLimitErrorMessage,
@@ -82,6 +83,7 @@ function hasTransientRetryEvidence(
   return (
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
+    ACP_DISCONNECT_RE.test(signal.message ?? "") ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
     MALFORMED_SSE_MESSAGE_RE.test(signal.message ?? "") ||
     TRANSIENT_RETRY_EVIDENCE_RE.test(signal.message ?? "") ||

@@ -6,6 +6,7 @@ export type BackendAttempt = {
   error: string;
   code: AcpRuntimeErrorCode;
   promptStarted: boolean;
+  replaySafeDisconnect: boolean;
   sawOutput: boolean;
 };
 
@@ -30,13 +31,14 @@ export function resolveBackendCandidatePlan(params: {
 
 export function isFailoverWorthyBackendError(attempt: BackendAttempt): boolean {
   return (
-    !attempt.promptStarted &&
     !attempt.sawOutput &&
-    (attempt.code === "ACP_TURN_FAILED" ||
-      attempt.code === "ACP_SESSION_INIT_FAILED" ||
-      attempt.code === "ACP_BACKEND_UNAVAILABLE") &&
-    /\b(?:unavailable|rate[-\s]?limit(?:ed|ing)?|quota|exhausted|temporar(?:y|ily)|overloaded)\b/i.test(
-      attempt.error,
-    )
+    (attempt.replaySafeDisconnect ||
+      (!attempt.promptStarted &&
+        (attempt.code === "ACP_TURN_FAILED" ||
+          attempt.code === "ACP_SESSION_INIT_FAILED" ||
+          attempt.code === "ACP_BACKEND_UNAVAILABLE") &&
+        /\b(?:unavailable|rate[-\s]?limit(?:ed|ing)?|quota|exhausted|temporar(?:y|ily)|overloaded)\b/i.test(
+          attempt.error,
+        )))
   );
 }

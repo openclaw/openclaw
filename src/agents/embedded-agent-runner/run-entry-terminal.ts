@@ -193,6 +193,9 @@ export function buildRunEntryTerminal(params: {
     terminalReply = { ...terminalReply, modelRouteChange };
   }
   const metadata: EmbeddedAgentRunEntryTerminal["metadata"] = { terminalReply };
+  if (meta.error && meta.errorObservation) {
+    metadata.errorObservation = meta.errorObservation;
+  }
   if (typeof meta.suppressErrorNotice === "boolean") {
     metadata.suppressErrorNotice = meta.suppressErrorNotice;
   }
