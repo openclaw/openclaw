@@ -148,14 +148,14 @@ export function scheduleStoredChatOutboxRetry(
     key,
     delayMs,
     (owner) => {
-      const onRoute = guard?.matchesSession?.(owner.sessionKey);
-      const saved = onRoute && projectedPrompts.get(getChatHistoryLoadState(owner));
-      const item = saved && saved.current() && saved.item;
+      const saved = projectedPrompts.get(getChatHistoryLoadState(owner));
+      const item = guard?.matchesSession?.(owner.sessionKey) && saved?.current() && saved.item;
       if (item && visibleDeliverySessionMatches(owner, scope, item.routingSessionKey)) {
         const row = readQueuedMessageById(owner, item.id);
         if (row && sameQueuedDeliveryVersion(row, { ...item, sendState: "waiting-reconnect" })) {
-          reconcilePendingInputPage(owner, undefined, undefined, undefined, row);
-          if (readQueuedMessageById(owner, row.id)) {
+          const attempt = { item: row, removed: false };
+          reconcilePendingInputPage(owner, undefined, undefined, undefined, attempt);
+          if (!attempt.removed) {
             const error = chatQueueCleanupError();
             return surfaceChatDeliveryFailure(owner, scope.sessionKey, scope.agentId, error, row);
           }

@@ -103,22 +103,20 @@ it.each(["committed", "idle", "failed"] as const)("early saved prompt: %s", asyn
   Object.assign(host, { chatQueue: [], chatSending: false, chatRunId: runId });
   change("agent.run.started");
   await settle();
-  expect.soft(reads()).toHaveLength(0);
   expect(host.chatDisplayedLeafEntryId).toBe("input");
-  host.request.mockClear();
   const message = { role: "assistant", content: "In ten minutes." };
   const answer = { ...message, stopReason: "stop", __openclaw: { id: "answer", seq: 3, runId } };
   const fields = { runId, messageId: "answer", messageSeq: 3 };
   deliver(answer, fields);
   await settle();
-  expect(reads()).toHaveLength(0);
+  expect.soft(reads()).toHaveLength(0);
   const idle = { status: "done", hasActiveRun: false, activeRunIds: [], lastRunId: runId };
   const session = { key: sessionKey, sessionId, kind: "direct", updatedAt: 3, ...idle };
   const sessionInfo = { ...session, activeLeafEntryId: "reply-anchor" };
   const messages = [seed, user, answer];
   const saved = { sessionId, sessionInfo, messages, deltaCursor: "saved" };
   const held = Promise.withResolvers<typeof saved>();
-  host.request.mockReturnValue(held.promise);
+  host.request.mockClear().mockReturnValue(held.promise);
   const payload = { sessionKey, runId, state: "final", message };
   useFakeClock();
   handlePageGatewayEvent(host, { type: "event", event: "chat", payload });
@@ -131,11 +129,10 @@ it.each(["committed", "idle", "failed"] as const)("early saved prompt: %s", asyn
   held.resolve(saved);
   await settle();
   expect.soft(reads()).toHaveLength(1);
+  const expected = phase === "failed" ? { phase, retryable: true } : { phase };
+  expect(getChatHistoryLoadState(host)).toMatchObject(expected);
   if (phase !== "committed") {
-    const expected = phase === "idle" ? { phase } : { phase, retryable: true };
-    expect(getChatHistoryLoadState(host)).toMatchObject(expected);
-    expect(host.chatMessages.at(-1)).toMatchObject(message);
-    return;
+    return expect(host.chatMessages.at(-1)).toMatchObject(message);
   }
   expect(host.chatMessages).toEqual(messages);
   expect(host.chatDisplayedLeafEntryId).toBe("reply-anchor");

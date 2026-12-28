@@ -428,9 +428,8 @@ function handleSessionsChangedEvent(
     refreshChatEventHistory(state, presented, true);
     return true;
   }
-  const waiting =
-    matchesChat && source?.reason === "agent.input.settled" && pendingHistoryReads.has(state);
-  const load = waiting && getChatHistoryLoadState(state);
+  const waiting = matchesChat && source?.reason === "agent.input.settled";
+  const load = waiting && pendingHistoryReads.has(state) && getChatHistoryLoadState(state);
   const id = load && load.phase === "in-flight" && load.refresh?.completedRun?.();
   const idle = id && event?.hasActiveRun === false && !event.activeRunIds?.length;
   const own = idle && event.status === "done" && event.sessionId === state.currentSessionId;

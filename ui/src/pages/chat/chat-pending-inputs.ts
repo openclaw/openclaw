@@ -232,7 +232,7 @@ export function reconcilePendingInputPage(
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
   queriedRunIds?: readonly string[],
-  attempt?: ChatState["chatQueue"][number],
+  attempt?: { item: ChatState["chatQueue"][number]; removed: boolean },
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
@@ -257,7 +257,7 @@ export function reconcilePendingInputPage(
       stopped.add(input.runId);
     }
   }
-  for (const item of attempt ? [attempt] : state.chatQueue) {
+  for (const item of attempt ? [attempt.item] : state.chatQueue) {
     const runId = item.sendRunId;
     if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
       continue;
@@ -277,7 +277,9 @@ export function reconcilePendingInputPage(
         item.sessionId,
       );
     }
-    removeQueuedMessage(state, item.id);
+    if (removeQueuedMessage(state, item.id) === "removed" && attempt) {
+      attempt.removed = true;
+    }
   }
   if (stopped.size) {
     settleStoppedReconnectReply(state, stopped);
