@@ -1,6 +1,7 @@
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { resolveReplyToolPolicyCeilingOrigin } from "../auto-reply/reply/reply-operation-run-state.js";
+import { conversationRouteContextFromMsgContext } from "../config/sessions/conversation-route-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
@@ -17,19 +18,30 @@ import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-s
 
 const log = createSubsystemLogger("gateway/restart-resume");
 
-function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
+function captureChatFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
+  if (origin?.chatType === "direct") {
+    return origin.conversationId ? { conversationId: origin.conversationId } : {};
+  }
+  if (!origin?.groupId) {
+    return {};
+  }
+  // Some channels report a space's display name; the stored route context keeps only ids.
+  const ids = conversationRouteContextFromMsgContext({
+    Provider: origin.messageProvider ?? undefined,
+    GroupSpace: origin.groupSpace ?? undefined,
+    ThreadParentId: origin.groupParentId ?? undefined,
+  });
+  const groupSpace = ids?.guildId ?? ids?.teamId;
   return {
-    ...(origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {}),
-    // Group tool policy resolves from the session; only a direct chat's policy needs its id.
-    ...(origin?.chatType === "direct" && origin.conversationId
-      ? { conversationId: origin.conversationId }
-      : {}),
+    groupId: origin.groupId,
+    ...(ids?.parentPeerId ? { groupParentId: ids.parentPeerId } : {}),
+    ...(groupSpace ? { groupSpace } : {}),
   };
 }
 
 /**
  * Decodes as startup will. Facts that don't fit are left out, aliases first, so the requester still
- * resumes; an alias rule is then missed, as it was before aliases were saved.
+ * resumes; the rules that need them are then missed, as they were before facts were saved.
  */
 export function withChannelRequesterFacts(
   source: QueuedOperatorRecoverySource,
@@ -38,14 +50,18 @@ export function withChannelRequesterFacts(
   if (source.kind !== "channel" && source.kind !== "channel-owner") {
     return source;
   }
-  const facts = captureChannelRequesterFacts(origin);
-  for (const saved of [facts, { conversationId: facts.conversationId }, {}]) {
+  const chat = captureChatFacts(origin);
+  const senderAliases = origin?.senderAliases?.length ? [...origin.senderAliases] : undefined;
+  const attempts: { facts: ChannelRequesterFacts; missing?: string }[] = [
+    { facts: senderAliases ? { senderAliases, ...chat } : chat },
+    { facts: chat, missing: "its sender's other addresses" },
+    { facts: {}, missing: "its chat's ids and its sender's other addresses" },
+  ];
+  for (const { facts, missing } of attempts) {
     try {
-      const decoded = decodeQueuedOperatorRecoverySource({ ...source, ...saved });
-      if (saved !== facts) {
-        log.warn(
-          "saved an interrupted turn without all of its sender's addresses: they are too large",
-        );
+      const decoded = decodeQueuedOperatorRecoverySource({ ...source, ...facts });
+      if (missing) {
+        log.warn(`saved an interrupted turn without ${missing}: they are too large`);
       }
       return decoded;
     } catch {}

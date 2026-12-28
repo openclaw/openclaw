@@ -1,8 +1,12 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { captureScheduledOperatorSource } from "../agents/operator-run-recovery-source.js";
 import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
+import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import {
   decodeGatewayOperatorRecoverySource,
   decodeQueuedOperatorRecoverySource,
@@ -230,6 +234,83 @@ describe("shared operator recovery dialect", () => {
     );
     expect(saved).toEqual({ kind: "channel-owner", sender, conversationId: "+15551234567" });
   });
+
+  it.each([
+    {
+      name: "keeps a group's ids when aliases are too large",
+      groupId: "902",
+      senderAliases: ["x".repeat(65_536)],
+      facts: { groupId: "902", groupParentId: "901", groupSpace: "900" },
+      missing: "its sender's other addresses",
+    },
+    {
+      name: "drops a group id that is too large and says so",
+      groupId: "9".repeat(5_000),
+      senderAliases: ["uuid:1"],
+      facts: {},
+      missing: "its chat's ids and its sender's other addresses",
+    },
+  ])("$name", async ({ groupId, senderAliases, facts, missing }) => {
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({
+      level: "warn",
+      consoleLevel: "silent",
+      file: path.join(resolvePreferredOpenClawTmpDir(), `restart-facts-${process.pid}.log`),
+    });
+    try {
+      const sender = { channelId: "discord", accountId: "default", senderId: "2222" };
+      const saved = withChannelRequesterFacts(
+        { kind: "channel-owner", sender },
+        {
+          sessionKey: "agent:main:main",
+          messageProvider: "discord",
+          chatType: "channel",
+          groupId,
+          groupParentId: "901",
+          groupSpace: "900",
+          groupChannel: "#ops",
+          senderAliases,
+        },
+      );
+      expect(saved).toEqual({ kind: "channel-owner", sender, ...facts });
+      await capture.flush();
+      expect(capture.records.map((record) => record.message)).toContain(
+        `saved an interrupted turn without ${missing}: they are too large`,
+      );
+    } finally {
+      capture.cleanup();
+      setLoggerOverride(null);
+      resetLogger();
+    }
+  });
+
+  it("never saves a space's display name", () => {
+    const sender = { channelId: "googlechat", accountId: "default", senderId: "users/1" };
+    expect(
+      withChannelRequesterFacts(
+        { kind: "channel-owner", sender },
+        {
+          sessionKey: "agent:main:main",
+          messageProvider: "googlechat",
+          chatType: "channel",
+          groupId: "spaces/1",
+          groupSpace: "Launch plans",
+        },
+      ),
+    ).toEqual({ kind: "channel-owner", sender, groupId: "spaces/1" });
+  });
+
+  it.each([{}, { senderAliases: ["uuid:1"] }, { conversationId: "2222" }])(
+    "still loads a channel requester saved before group ids %#",
+    (facts) => {
+      const saved = {
+        kind: "channel-owner",
+        sender: { channelId: "telegram", accountId: "default", senderId: "2222" },
+        ...facts,
+      };
+      expect(decodeQueuedOperatorRecoverySource(saved)).toEqual(saved);
+    },
+  );
 
   it("refuses an agent mismatch without retargeting the invitation", () => {
     expect(() =>

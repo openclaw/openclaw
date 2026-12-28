@@ -402,6 +402,7 @@ export function resolveRequesterSenderToolPolicy(
 
 function resolveCeilingRequester(params: RequesterToolPolicyParams): RequesterOrigin | undefined {
   const ceiling = params.toolPolicyCeilingOrigin;
+  // A run placed from a group gets that group's limits, never a member's grant.
   return ceiling?.chatType === "group" || ceiling?.chatType === "channel"
     ? { ...ceiling, ...NO_REQUESTER_SENDER }
     : ceiling;

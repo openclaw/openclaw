@@ -2,6 +2,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
+import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -30,7 +31,8 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
-import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import { isSubagentSessionKey, normalizeSessionPeerId } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -491,6 +493,9 @@ export function buildSessionEventContext(params: {
       ctx.ChatType = "direct";
     } else if (replyChat && ctx.ChatType === "direct") {
       ctx.ChatId = replyChat;
+    } else if (ownAccount && repliesToGroup(ctx, facts?.groupId)) {
+      ctx.GroupSpace ??= facts?.groupSpace;
+      ctx.ThreadParentId ??= facts?.groupParentId;
     }
   }
   setChannelSourceTurnId(
@@ -501,8 +506,30 @@ export function buildSessionEventContext(params: {
   return ctx;
 }
 
+/** Whether the turn replies to this group and its own tool policy lookup finds that group. */
+function repliesToGroup(ctx: MsgContext, groupId: string | undefined): boolean {
+  if (!groupId || ctx.ChatType === "direct") {
+    return false;
+  }
+  const group = resolveGroupSessionKey(ctx);
+  if (!group && !resolveSessionKeyConversationScope(ctx.SessionKey)) {
+    return false;
+  }
+  return (
+    group?.id === groupId ||
+    [undefined, ctx.MessageThreadId].some(
+      (threadId) =>
+        normalizeSessionPeerId({
+          channel: ctx.Provider,
+          peerKind: group?.chatType ?? ctx.ChatType,
+          peerId: normalizeEffectiveReplyTarget(ctx.OriginatingTo, ctx.Provider, threadId),
+        }) === groupId,
+    )
+  );
+}
+
 export function resolveRestartToolPolicyCeiling(
-  ctx: Pick<MsgContext, "AccountId" | "ChatId" | "ChatType" | "Provider" | "SessionKey">,
+  ctx: MsgContext,
   options: Pick<SessionEventOptions, "source" | "restartRequesterFacts">,
   target: SessionEventTarget,
 ): RequesterOrigin | undefined {
@@ -517,8 +544,10 @@ export function resolveRestartToolPolicyCeiling(
     normalizeAccountId(ctx.AccountId) === normalizeAccountId(sender.accountId);
   const ownChat = facts?.conversationId
     ? ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId
-    : ctx.ChatType !== "direct" ||
-      ctx.ChatId === normalizeEffectiveReplyTarget(sender.senderId, sender.channelId);
+    : facts?.groupId
+      ? repliesToGroup(ctx, facts.groupId)
+      : ctx.ChatType !== "direct" ||
+        ctx.ChatId === normalizeEffectiveReplyTarget(sender.senderId, sender.channelId);
   if (sameAccount && ownChat) {
     return undefined;
   }
@@ -526,8 +555,13 @@ export function resolveRestartToolPolicyCeiling(
     sessionKey: ctx.SessionKey,
     messageProvider: sender.channelId,
     agentAccountId: sender.accountId,
+    // A group stays without a chat type: a ceiling marked as a group drops its sender, and this
+    // sender did write there, so the group's own sender rules apply.
     chatType: facts?.conversationId ? "direct" : undefined,
     conversationId: facts?.conversationId,
+    groupId: facts?.groupId,
+    groupParentId: facts?.groupParentId,
+    groupSpace: facts?.groupSpace,
     senderId: sender.senderId,
     senderAliases: facts?.senderAliases,
   });

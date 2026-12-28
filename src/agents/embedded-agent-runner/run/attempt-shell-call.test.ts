@@ -124,6 +124,8 @@ it.each([
 it.each([
   { name: "a direct turn", resumed: false },
   { name: "a direct turn already resumed in another chat", resumed: true },
+  { name: "a group turn", resumed: false, group: true },
+  { name: "a group turn already resumed in another chat", resumed: true, group: true },
 ])("saves what the requester's message said for a turn resumed after a crash: $name", (row) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const sender = { channelId: "telegram", accountId: "default", senderId: "2222" };
@@ -132,14 +134,19 @@ it.each([
       scopes: ["operator.admin"],
       channelOwner: sender,
     });
-    const requesterOrigin = {
+    const requesterOrigin: RequesterOrigin = {
       sessionKey: "agent:main:main",
-      chatType: "direct",
-      conversationId: "2222",
+      ...(row.group
+        ? {
+            chatType: row.resumed ? undefined : ("group" as const),
+            groupId: "-100500",
+            groupChannel: "Ops",
+          }
+        : { chatType: "direct" as const, conversationId: "2222" }),
       senderId: "2222",
       senderAliases: ["uuid:1"],
       senderName: "Requester",
-    } as const;
+    };
     const resumed = restartTurn({
       restartRequester: {},
       toolPolicyCeilingOrigin: requesterOrigin,
@@ -159,7 +166,7 @@ it.each([
       kind: "channel-owner",
       sender,
       senderAliases: ["uuid:1"],
-      conversationId: "2222",
+      ...(row.group ? { groupId: "-100500" } : { conversationId: "2222" }),
     });
   }),
 );
