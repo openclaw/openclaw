@@ -16,7 +16,7 @@ import {
 } from "../infra/operator-authority-error.js";
 import {
   classifyGatewayStorageFailure,
-  findStorageDiagnosis,
+  findMaskedStorageDiagnosis,
 } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
@@ -118,11 +118,16 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof UnconfirmedQueuedStopError,
   );
   if (queuedStop) {
-    const diagnosis = findStorageDiagnosis(candidates);
+    const diagnosis =
+      storageFailure === "session_actor_reconciliation" || storageFailure === "unavailable"
+        ? findMaskedStorageDiagnosis(queuedStop, candidates)
+        : storageFailure;
     const guidance =
       diagnosis === "SQLITE_FULL" && outcomeUnknown
         ? "The disk is full. Free up space on the computer running OpenClaw."
-        : renderStorageFailureSummary(diagnosis);
+        : diagnosis === "SQLITE_IOERR" && outcomeUnknown
+          ? "Check the storage on the computer running OpenClaw."
+          : renderStorageFailureSummary(diagnosis);
     shape.message = guidance ? [guidance, queuedStop.message].join(" ") : queuedStop.message;
   }
   if (outcomeUnknown || queuedStop) {

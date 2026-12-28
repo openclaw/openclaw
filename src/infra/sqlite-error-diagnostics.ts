@@ -168,9 +168,13 @@ function hasStorageWorkerMemoryFailure(error: unknown): boolean {
   return false;
 }
 
-export function findStorageDiagnosis(
+export function findMaskedStorageDiagnosis(
+  error: unknown,
   candidates: readonly unknown[],
 ): GatewayStorageFailure | undefined {
+  if (hasStorageWorkerMemoryFailure(error)) {
+    return "storage-worker-memory";
+  }
   let diagnosis: GatewayStorageFailure | undefined;
   for (const candidate of candidates) {
     const failure = classifyStorageFailure(candidate);

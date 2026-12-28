@@ -199,7 +199,13 @@ it("retires promise-only source work while preserving its persistence rejection"
   expect(onRemoved).toHaveBeenCalledOnce();
 });
 
-const fullDisk = Object.assign(new Error("PRIVATE_DISK"), { code: "SQLITE_FULL" });
+const memoryPressure = Object.assign(new Error("PRIVATE_MEMORY"), {
+  code: "ERR_WORKER_OUT_OF_MEMORY",
+});
+function storageError(code: string) {
+  return Object.assign(new Error("PRIVATE_STORAGE"), { code });
+}
+const fullDisk = storageError("SQLITE_FULL");
 const cancelledQuery = decodePostgresError({
   name: "error",
   code: "57014",
@@ -207,6 +213,32 @@ const cancelledQuery = decodePostgresError({
 });
 
 it.each([
+  [
+    "storage worker memory pressure",
+    wrapSqliteWorkerError("PRIVATE_STORAGE", "unavailable", memoryPressure),
+    undefined,
+    /storage worker ran out of memory.*operator/i,
+  ],
+  [
+    "storage worker memory pressure and lost reply",
+    wrapSqliteWorkerError("PRIVATE_STORAGE", "outcome-unknown", memoryPressure),
+    "session_actor_reconciliation",
+    /storage worker ran out of memory.*operator/i,
+  ],
+  ["read-only database", storageError("SQLITE_READONLY"), undefined, /check folder permissions/i],
+  ["I/O failure", storageError("SQLITE_IOERR"), undefined, /check the storage/i],
+  [
+    "changed writer",
+    storageError("transcript_writer_fenced"),
+    undefined,
+    /check its latest messages/i,
+  ],
+  [
+    "I/O failure and lost reply",
+    wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", storageError("SQLITE_IOERR")),
+    "session_actor_reconciliation",
+    /check the storage/i,
+  ],
   ["full disk", fullDisk, "SQLITE_FULL", /disk is full.*free up space/i],
   ["cancelled statement", cancelledQuery, "57014", /PostgreSQL.*cancel/i],
   [
@@ -233,7 +265,15 @@ it.each([
     entry.adapter.pendingInputCancellation = Promise.reject(failure);
     await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
       const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
-      expect(result).toMatchObject({ details: { code }, retryable: false });
+      expect(result.retryable).toBe(false);
+      if (code) {
+        expect(result.details).toMatchObject({ code });
+      } else {
+        expect(result.details).toBeUndefined();
+      }
+      if (code === "session_actor_reconciliation") {
+        expect(result.message).not.toMatch(/couldn't save|nothing from it was saved/i);
+      }
       expect(result.message).toMatch(diagnosis);
       expect(result.message).toMatch(/may still run.*check.*before resending or restarting/i);
       expect(result.message).not.toMatch(/PRIVATE_|please retry|if it still fails, restart/i);
@@ -241,6 +281,31 @@ it.each([
     });
   },
 );
+
+it.each(["SQLITE_BUSY", "SQLITE_LOCKED"])(
+  "leaves %s to the Stop contention handler",
+  async (code) => {
+    const { entry } = registeredRun();
+    const failure = storageError(code);
+    entry.adapter.pendingInputCancellation = Promise.reject(failure);
+    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toBe(failure);
+  },
+);
+
+it("does not attribute a separate cleanup worker failure to storage", async () => {
+  const { entry } = registeredRun();
+  const failure = new AggregateError(
+    [new SqliteWorkerError("PRIVATE_ROLLBACK", "unavailable"), memoryPressure],
+    "PRIVATE_CLEANUP",
+  );
+  entry.adapter.pendingInputCancellation = Promise.reject(failure);
+  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+    const result = errorShapeFromError("UNAVAILABLE", error);
+    expect(result.message).not.toMatch(/out of memory|PRIVATE_/i);
+    expect(result.message).toMatch(/may still run/i);
+    return result.retryable === false;
+  });
+});
 
 it("warns before resending when a queued Stop rolls back with a cleanup failure", async () => {
   const { entry } = registeredRun();
