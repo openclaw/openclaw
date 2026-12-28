@@ -145,6 +145,17 @@ export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string 
   });
 }
 
+export function retainsLearningScope(
+  previous: CronScheduleIdentityInput,
+  next: CronScheduleIdentityInput,
+) {
+  return (
+    keepsLearning(previous) &&
+    keepsLearning(next) &&
+    cronSchedulingInputsEqual({ ...previous, schedule: next.schedule }, next)
+  );
+}
+
 export function cronSchedulingInputsEqual(
   previous: CronScheduleIdentityInput,
   next: CronScheduleIdentityInput,

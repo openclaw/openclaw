@@ -352,16 +352,24 @@ export function getSoonestCooldownExpiry(
   return Math.min(soonest, latestMatchingModelCooldown);
 }
 
-function getStoredRateLimitResetAt(
+export type RateLimitResetSource = "subscription_limit" | "rate_limit";
+
+export function getStoredRateLimitReset(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
-): number | undefined {
+  resolveAccountProfileIds?: () => readonly string[],
+): {
+  rateLimitResetAt?: number;
+  rateLimitResetSource?: RateLimitResetSource;
+  rateLimitAccounts?: RateLimitAccountResets;
+} {
   const now = Date.now();
   const resetAt = getSoonestCooldownExpiry(store, profileIds, { now, forModel: model });
   if (resetAt === null || resetAt <= now) {
-    return undefined;
+    return {};
   }
+  let source: RateLimitResetSource | undefined;
   for (const id of profileIds) {
     const usage = readAuthProfileUsageStats(store, id);
     const stats = usage && selectModelCooldown(usage, model);
@@ -369,32 +377,28 @@ function getStoredRateLimitResetAt(
       continue;
     }
     if (
-      (stats.blockedUntil === resetAt &&
-        stats.blockedReason === "subscription_limit" &&
-        isBlockedWindowActiveForModel(stats, now, model)) ||
-      (stats.cooldownUntil === resetAt &&
-        stats.cooldownReason === "rate_limit" &&
-        stats.rateLimitReset?.at === resetAt &&
-        (!stats.rateLimitReset.model || stats.rateLimitReset.model === model) &&
-        !isCooldownScopedToDifferentModel(stats, model))
+      stats.blockedUntil === resetAt &&
+      stats.blockedReason === "subscription_limit" &&
+      isBlockedWindowActiveForModel(stats, now, model)
     ) {
-      return resetAt;
+      source = stats.blockedReason;
+      break;
+    }
+    if (
+      stats.cooldownUntil === resetAt &&
+      stats.cooldownReason === "rate_limit" &&
+      stats.rateLimitReset?.at === resetAt &&
+      (!stats.rateLimitReset.model || stats.rateLimitReset.model === model) &&
+      !isCooldownScopedToDifferentModel(stats, model)
+    ) {
+      source = stats.cooldownReason;
     }
   }
-  return undefined;
-}
-
-export function getStoredRateLimitReset(
-  store: AuthProfileStore,
-  profileIds: string[],
-  model: string,
-  resolveAccountProfileIds?: () => readonly string[],
-): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
-  const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
-  return rateLimitResetAt === undefined
+  return source === undefined
     ? {}
     : {
-        rateLimitResetAt,
+        rateLimitResetAt: resetAt,
+        rateLimitResetSource: source,
         rateLimitAccounts: resolveRateLimitAccountResets(
           store,
           profileIds,

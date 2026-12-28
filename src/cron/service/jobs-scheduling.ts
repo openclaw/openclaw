@@ -455,9 +455,10 @@ export function computeJobNextRunAtMs(
   if (job.schedule.kind === "at") {
     return computeOneShotNextRunAtMs(job, resolveJobLastRunStatus(job));
   }
-  const next = computeStaggeredCronNextRunAtMs(job, nowMs);
+  const after = Math.max(nowMs, (job.state.learningProviderRetryAtMs ?? nowMs) - 1);
+  const next = computeStaggeredCronNextRunAtMs(job, after);
   if (next === undefined && job.schedule.kind === "cron") {
-    const nextSecondMs = Math.floor(nowMs / 1000) * 1000 + 1000;
+    const nextSecondMs = Math.floor(after / 1000) * 1000 + 1000;
     return computeStaggeredCronNextRunAtMs(job, nextSecondMs);
   }
   return isFiniteTimestamp(next) ? next : undefined;

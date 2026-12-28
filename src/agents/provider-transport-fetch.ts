@@ -4,13 +4,17 @@ import {
   emitModelTransportError,
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
-import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
+import {
+  parseRetryAfterHeadersSeconds as parseRetryAfterSeconds,
+  parseRetryAfterTextSeconds,
+} from "@openclaw/ai/internal/retry-after";
 import {
   asFiniteNumberInRange,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseDurationMs } from "../cli/parse-duration.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -216,6 +220,13 @@ function resolveMaxSdkRetryWaitSeconds(): number | undefined {
   );
 }
 
+function parseLearningWaitSeconds(text: string, nowMs?: number): number | undefined {
+  const compound = /^(?:\d+(?:\.\d+)?(?:ms|[dhms])\s*){2,}\b/i.exec(text);
+  return compound
+    ? parseDurationMs(compound[0].replace(/\s/g, "")) / 1000
+    : parseRetryAfterTextSeconds(text, nowMs);
+}
+
 export async function observeLearningResponse(response: Response) {
   const progress = learningProgress.getStore();
   if (!progress) {
@@ -263,10 +274,22 @@ export async function observeLearningResponse(response: Response) {
         message &&
         (mentionsLongWindowRateLimit(message) ||
           /\b(?:[rt]pd|(?:requests?|tokens?)\s*\/\s*day)\b/i.test(message) ||
+          /(?:\b(?:per|every|past|last|rolling|within)[-\s]+|\/\s*)24[-\s]*(?:h|hrs?|hours?)\b/i.test(
+            message,
+          ) ||
+          /\b24[-\s]*(?:h|hrs?|hours?)[-\s]+(?:window|limit|cap|period|requests?|tokens?)\b/i.test(
+            message,
+          ) ||
           /too large|exceeds (?:the )?(?:maximum|limit)|quota|billing/i.test(message))
       )
     ) {
-      const waitMs = resolveRetryAfterMs(message, now, { status: response.status, headers }) ?? 0;
+      const waitMs =
+        resolveRetryAfterMs(
+          message,
+          now,
+          { status: response.status, headers },
+          parseLearningWaitSeconds,
+        ) ?? 0;
       if (Number.isFinite(waitMs)) {
         progress.throughputRetryAt = Math.max(previous, now + waitMs);
       }

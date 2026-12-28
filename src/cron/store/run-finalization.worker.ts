@@ -11,6 +11,7 @@ import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { learningRetryStatus } from "../public-job.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -267,8 +268,12 @@ export function finalizeCronRunsInWorker(
               currentJob && ownsRunningMarker ? currentJob : structuredClone(completed.job);
             if (admissionDeferred) {
               if (currentJob && ownsRunningMarker) {
+                const deferLearning =
+                  completed.request?.preserveCadence &&
+                  keepsLearning(currentJob) &&
+                  learningRetryStatus(currentJob.state) !== "retired";
                 if (
-                  (!completed.request?.preserveCadence || keepsLearning(currentJob)) &&
+                  (!completed.request?.preserveCadence || deferLearning) &&
                   currentJob.schedule.kind !== "stream" &&
                   !currentJob.state.runningScheduleChangeId
                 ) {
@@ -296,7 +301,7 @@ export function finalizeCronRunsInWorker(
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
                   };
-                  if (completed.request?.preserveCadence && keepsLearning(currentJob)) {
+                  if (deferLearning) {
                     const deferred = currentJob.state.admissionDeferred;
                     deferred.retryAtMs = Math.max(
                       deferred.retryAtMs,

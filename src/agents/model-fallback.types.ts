@@ -51,6 +51,7 @@ export type FallbackAttempt = ModelCandidate & {
   rateLimitProvider?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitResetSource?: FailoverError["rateLimitResetSource"];
   rateLimitAccounts?: RateLimitAccountResets;
   reason?: FailoverReason;
   authMode?: string;

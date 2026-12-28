@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { cronSchedulingInputsEqual, retainsLearningScope } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
   parseCronStreamSandboxTarget,
@@ -172,8 +172,7 @@ export function finalizeUpdatedJob(params: {
     delete nextJob.state.learningEmptyThrottles;
     if (
       nextJob.state.learningProviderRetryAtMs !== undefined &&
-      (nextJob.schedule.kind !== "cron" ||
-        !cronSchedulingInputsEqual({ ...job, schedule: nextJob.schedule }, nextJob))
+      !retainsLearningScope(job, nextJob)
     ) {
       delete nextJob.state.learningProviderRetryAtMs;
     }
@@ -189,11 +188,7 @@ export function finalizeUpdatedJob(params: {
         nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
       }
       nextJob.state.nextRunAtMs =
-        nextJob.state.forcePreservedNextRunAtMs ??
-        computeJobNextRunAtMs(
-          nextJob,
-          Math.max(now, (nextJob.state.learningProviderRetryAtMs ?? now) - 1),
-        );
+        nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
       if (
         enablementOnly &&

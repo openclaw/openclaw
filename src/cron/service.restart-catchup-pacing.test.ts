@@ -149,19 +149,28 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       restarted.stop();
     }
   });
-  it.each(["restart", "busy", "edit", "recovery edit", "due busy", "cancel after write"])(
+  it.each(["restart", "busy", "edit", "retime", "busy edit", "mid-run", "due busy", "cancel"])(
     "holds the automatic provider floor through %s",
     async (kind) => {
       const { storePath } = await makeStorePath();
       let idle = true;
+      const recoverySchedule = {
+        kind: "cron",
+        expr: "5,15 12 * * *",
+        tz: "UTC",
+        staggerMs: 0,
+      } as const;
       const run = vi
         .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-        .mockImplementationOnce(async () => {
+        .mockImplementationOnce(async ({ job }) => {
+          if (kind === "mid-run") {
+            await cron.update(job.id, { schedule: recoverySchedule });
+          }
           await throttle(undefined, { "retry-after": "660" });
           return { status: "error", provider: "openai", error: "429 Too Many Requests" };
         })
         .mockImplementation(async () => {
-          if (kind === "cancel after write") {
+          if (kind === "cancel") {
             return {
               status: "error",
               error: "cancelled",
@@ -190,11 +199,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         const job = await cron.add({ ...learning, idleOnly: true });
         await cron.run(job.id, "if-enabled");
         const deadline = FIRST_RUN_AT + 10 * MINUTE;
-        if (kind === "recovery edit") {
-          await cron.update(job.id, {
-            enabled: true,
-            schedule: { kind: "cron", expr: "5,15 12 * * *", tz: "UTC", staggerMs: 0 },
-          });
+        if (kind === "retime" || kind === "busy edit" || kind === "mid-run") {
+          if (kind !== "mid-run") {
+            await cron.update(job.id, { enabled: true, schedule: recoverySchedule });
+            idle = kind !== "busy edit";
+            await cron.run(job.id, "if-enabled");
+          }
+          expect(run).toHaveBeenCalledTimes(kind === "retime" ? 2 : 1);
           expect((await cron.readJob(job.id))?.state).toMatchObject({
             learningProviderRetryAtMs: deadline,
             nextRunAtMs: FIRST_RUN_AT + 15 * MINUTE,
@@ -242,12 +253,12 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         await wake(state);
         await waitForCronRunQueue(state);
         expect(run).toHaveBeenCalledTimes(2);
-        const due = kind === "cancel after write" ? FIRST_RUN_AT + 24 * 60 * MINUTE : deadline;
+        const due = kind === "cancel" ? FIRST_RUN_AT + 24 * 60 * MINUTE : deadline;
         expect((await restarted.readJob(job.id))?.state.nextRunAtMs).toBe(due);
         vi.setSystemTime(deadline);
         await wake(state);
         await waitForCronRunQueue(state);
-        expect(run).toHaveBeenCalledTimes(kind === "cancel after write" ? 2 : 3);
+        expect(run).toHaveBeenCalledTimes(kind === "cancel" ? 2 : 3);
       } finally {
         cron.stop();
         restarted.stop();
@@ -321,7 +332,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       }
       expect(await cron.readJob(job.id)).toMatchObject({
         enabled: true,
-        state: { consecutiveErrors: 4 },
+        state: { consecutiveErrors: 4, learningEmptyThrottles: 2 },
       });
     } finally {
       cron.stop();
@@ -345,7 +356,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         if (++attempts === 1) {
           await throttle(undefined, kind === "due cooldown" ? {} : { "retry-after": "600" });
           return { status: "error", provider: "openai", error: "429 Too Many Requests" };
-        } else if (kind === "503" || kind === "possible write") {
+        } else if (attempts === 2 && (kind === "503" || kind === "possible write")) {
           return {
             status: "error",
             error: "HTTP 503 Service Unavailable",
@@ -357,6 +368,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           kind === "late cancellation" ||
           kind === "cancel after write"
         ) {
+          if (kind === "cancel after write") {
+            Object.assign(learningProgress.getStore()!, { saved: true, checkedEffect: true });
+          }
           return {
             status: "error",
             error: "cancelled",
@@ -371,8 +385,10 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           status: "error",
           provider: "openai",
           error: "429 Too Many Requests",
-          localModelCooldown: kind === "local cooldown" || kind === "due cooldown",
-          rateLimitResetAt: FIRST_RUN_AT + (kind === "due cooldown" ? 900000 : 60000),
+          localModelCooldown:
+            kind === "local cooldown" || kind === "due cooldown" || kind === "503",
+          rateLimitResetAt:
+            FIRST_RUN_AT + (kind === "due cooldown" || kind === "503" ? 900000 : 60000),
         };
       },
     });
@@ -393,7 +409,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         return;
       }
       const late = kind === "late cancellation";
-      vi.setSystemTime(FIRST_RUN_AT + (late ? 590000 : 10000));
+      vi.setSystemTime(FIRST_RUN_AT + (late ? 590000 : kind === "503" ? 295000 : 10000));
       await cron.run(job.id, "if-enabled");
       if (kind === "second cancellation") {
         await cron.run(job.id, "if-enabled");
@@ -401,6 +417,14 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       }
       if (kind === "503") {
         expect((await publicState(cron))?.learningProviderRetryAtMs).toBe(FIRST_RUN_AT + 600000);
+        vi.setSystemTime(FIRST_RUN_AT + 600000);
+        await cron.run(job.id, "due");
+        expect(attempts).toBe(3);
+        expect((await publicState(cron))?.learningProviderRetryAtMs).toBe(FIRST_RUN_AT + 900000);
+        return;
+      }
+      if (kind === "cancel after write") {
+        expect((await cron.readJob(job.id))?.state.learningEmptyThrottles).toBeUndefined();
       }
       const next =
         kind === "second cancellation" || kind === "possible write" || kind === "cancel after write"

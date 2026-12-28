@@ -103,6 +103,7 @@ export function prepareModelFallbackRateLimit(
         ) {
           return {
             rateLimitResetAt: error.rateLimitResetAt,
+            rateLimitResetSource: error.rateLimitResetSource,
             rateLimitAccounts: error.rateLimitAccounts,
           };
         }

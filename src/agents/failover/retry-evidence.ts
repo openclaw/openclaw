@@ -97,17 +97,6 @@ function hasRateLimitRetryContext(signal: Pick<FailoverSignal, "message" | "stat
   );
 }
 
-function proseRetrySeconds(message: string | undefined, nowMs: number): number | undefined {
-  let floor: number | undefined;
-  for (const match of message?.matchAll(new RegExp(RETRY_AFTER_VALUE_RE, "gi")) ?? []) {
-    const seconds = parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs);
-    if (seconds !== undefined) {
-      floor = Math.max(floor ?? 0, seconds);
-    }
-  }
-  return floor;
-}
-
 function maxDefined(...values: Array<number | undefined>): number | undefined {
   const defined = values.filter((value): value is number => value !== undefined);
   return defined.length > 0 ? Math.max(...defined) : undefined;
@@ -173,10 +162,21 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
-function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
+function retryTextSeconds(
+  message: string | undefined,
+  nowMs: number,
+  parseText = parseRetryAfterTextSeconds,
+): number | undefined {
+  let floor: number | undefined;
+  for (const match of message?.matchAll(new RegExp(RETRY_AFTER_VALUE_RE, "gi")) ?? []) {
+    const seconds = parseText(match[1]?.trim() ?? "", nowMs);
+    if (seconds !== undefined) {
+      floor = Math.max(floor ?? 0, seconds);
+    }
+  }
   return maxDefined(
     parseGoogleRetryDelaySeconds(message),
-    proseRetrySeconds(message, nowMs),
+    floor,
     claudeResetSeconds(message, nowMs),
   );
 }
@@ -185,13 +185,14 @@ export function resolveRetryAfterMs(
   message: string | undefined,
   nowMs = Date.now(),
   errorBody?: unknown,
+  parseText = parseRetryAfterTextSeconds,
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(message, nowMs),
+      retryTextSeconds(message, nowMs, parseText),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);

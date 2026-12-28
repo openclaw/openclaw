@@ -709,11 +709,12 @@ async function runCronIsolatedAgentTurnInTrace(
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
                 localModelCooldown:
-                  failover?.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
-                  (failover?.code === MODEL_FALLBACK_SKIPPED_CODE &&
-                    failover.attempts?.length === 1 &&
-                    failover.reason === "rate_limit" &&
-                    failover.rateLimitResetAt !== undefined),
+                  failover?.rateLimitResetSource !== "subscription_limit" &&
+                  (failover?.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
+                    (failover?.code === MODEL_FALLBACK_SKIPPED_CODE &&
+                      failover.attempts?.length === 1 &&
+                      failover.reason === "rate_limit" &&
+                      failover.rateLimitResetAt !== undefined)),
                 errorClassification,
                 ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,

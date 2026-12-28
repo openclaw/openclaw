@@ -545,6 +545,7 @@ export function describeFailoverError(err: unknown): {
   cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitResetSource?: FailoverError["rateLimitResetSource"];
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
   status?: number;
@@ -571,6 +572,7 @@ export function describeFailoverError(err: unknown): {
       cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
+      rateLimitResetSource: err.rateLimitResetSource,
       rateLimitAccounts: err.rateLimitAccounts,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
@@ -657,6 +659,7 @@ export function coerceToFailoverError(
           requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
+          rateLimitResetSource: err.rateLimitResetSource,
           rateLimitAccounts: context?.rateLimitAccounts ?? err.rateLimitAccounts,
         },
       );

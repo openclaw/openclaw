@@ -42,11 +42,12 @@ function prepareRateLimitedProbe(provider: string, model: string, agentDir: stri
 
 describe("personal account fallback cooldown summaries", () => {
   it.each([
-    { next: "subscription reset", mixed: false },
-    { next: "local timeout", mixed: true },
+    { next: "subscription reset", source: "subscription_limit" },
+    { next: "temporary rate limit", source: "rate_limit" },
+    { next: "local timeout", source: undefined },
   ])(
     "attributes only a provider reset when the only model is skipped ($next)",
-    async ({ mixed }) => {
+    async ({ source }) => {
       await withOpenClawTestState({ layout: "home", prefix: "skipped-quota-" }, async (state) => {
         const model = "gpt-5.5";
         const now = Date.now();
@@ -66,13 +67,23 @@ describe("personal account fallback cooldown summaries", () => {
           blockedUntil: resetAt,
           lastProbeAt: now,
         };
-        const usageStats = mixed
+        const usageStats = !source
           ? {
               "openai:a": quota,
               "openai:b": quota,
               "openai:c": { cooldownReason: "timeout", cooldownUntil: now + 300_000 },
             }
-          : { "openai:a": quota };
+          : {
+              "openai:a":
+                source === "rate_limit"
+                  ? {
+                      cooldownReason: "rate_limit",
+                      cooldownUntil: resetAt,
+                      rateLimitReset: { at: resetAt, model },
+                      lastProbeAt: now,
+                    }
+                  : quota,
+            };
         await state.writeAuthProfiles({
           version: 1,
           profiles: Object.fromEntries(Object.keys(usageStats).map((id) => [id, credential])),
@@ -93,7 +104,8 @@ describe("personal account fallback cooldown summaries", () => {
           }),
         ).rejects.toMatchObject({
           reason: "rate_limit",
-          rateLimitResetAt: mixed ? undefined : resetAt,
+          rateLimitResetAt: source ? resetAt : undefined,
+          rateLimitResetSource: source,
         });
         expect(run).not.toHaveBeenCalled();
       });

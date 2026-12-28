@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
-import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
+import type { RateLimitAccountResets, RateLimitResetSource } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -54,6 +54,7 @@ export type FallbackAttemptRecord = {
   rateLimitProvider?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitResetSource?: RateLimitResetSource;
   rateLimitAccounts?: RateLimitAccountResets;
 };
 
@@ -82,6 +83,7 @@ export class FailoverError extends Error {
   readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
   readonly rateLimitResetAt?: number;
+  readonly rateLimitResetSource?: RateLimitResetSource;
   readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
@@ -112,6 +114,7 @@ export class FailoverError extends Error {
     this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitResetSource = params.rateLimitResetSource;
     this.rateLimitAccounts = params.rateLimitAccounts;
   }
 }

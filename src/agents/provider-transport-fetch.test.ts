@@ -132,6 +132,8 @@ describe("buildGuardedModelFetch", () => {
 
   it.each([
     { message: "Please try again in 600 seconds.", remaining: "1", wait: 600 },
+    { message: "Please try again in 1m30s.", remaining: "1", wait: 90 },
+    { message: "Please try again in 24h.", remaining: "1", wait: 86_400 },
     { message: "Tokens per minute", remaining: "0", wait: 900 },
     { message: "Tokens per minute", remaining: "1", wait: 60 },
   ])(
@@ -165,6 +167,8 @@ describe("buildGuardedModelFetch", () => {
     "earlier server error",
     "Requests per day limit reached. See RPM limits.",
     "100 requests/day",
+    "Rate limit reached: 100 requests per 24 hours",
+    "Rolling 24-hour token limit",
     "100 tokens/day",
     "RPD limit reached",
     "TPD limit reached",
