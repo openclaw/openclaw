@@ -873,8 +873,10 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       localAdmin || setup !== undefined,
       owner || setup !== undefined,
     );
+    const unknownCommands = await service.unknownCommands();
     const remoteAdmin = setup !== undefined && isCurrent(setup);
     opts.respond(true, {
+      ...(unknownCommands && (owner || remoteAdmin) ? { unknownCommands } : {}),
       remoteAccessSetup,
       ...(publication && remoteAdmin ? { publication } : {}),
       protocol,

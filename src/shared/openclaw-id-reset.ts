@@ -9,6 +9,9 @@ export type ResetImpact = {
   scheduledWork: { suspended: number; retained: number } | null;
 };
 
+/** Running commands that a reset or unlink didn't stop, because nothing shows who started them. */
+export type UnknownCommands = { count: number; endedAtMs: number };
+
 type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
 
 export type ResetStatus = Partial<ResetApproval> & {
@@ -26,6 +29,7 @@ export type ResetStatus = Partial<ResetApproval> & {
     | "failed";
   operationId?: string;
   error?: string;
+  unknownCommands?: UnknownCommands;
 };
 
 export type ResetReplies = {

@@ -187,6 +187,24 @@ recovery kit. Run `openclaw id rebind` now. If that fails because your account i
 also compromised, link this computer again as a new claw. After any leak, also check
 **Your devices** and **People**.
 
+## Check commands that are still running
+
+When you reset or unlink a v2 claw, OpenClaw stops the background commands that remote access
+started. It can't always tell who started a command, for example when an automation started it
+and the Gateway has restarted since. It leaves those running, because they could be yours, and the
+Control UI shows how many there are.
+
+To check them, open the Control UI on the computer that runs the claw:
+
+1. Above the session list, open **Filter & sort** and turn on **Show automation sessions**.
+2. In each recent chat, open the **Panels** icon at the top right, then
+   [**Processes**](/gateway/background-process#control-ui). If another tab opens instead, press
+   **+** next to it and choose **Processes**.
+3. Choose **Stop** next to anything you don't trust. On a computer, **Stop** appears when you point
+   at the command.
+
+The Gateway log also lists each of these commands, with the terminal command that stops it.
+
 ## Unlink
 
 On a v2 claw, choose **Unlink** in your OpenClaw ID account, sign in again, and

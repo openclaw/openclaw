@@ -12,6 +12,7 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/openclaw-id-policy.js";
+import type { UnknownCommands } from "../../shared/openclaw-id-reset.js";
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import {
   DISCOVERY_V2_UNSUPPORTED,
@@ -67,6 +68,8 @@ export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: ScheduleLineage) => Promise<OperatorStopResult>;
+  /** Running commands with no record of who started them. */
+  countUnknownCommands?: () => Promise<number>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
@@ -593,6 +596,7 @@ export function createOpenClawIdService(params: {
     return removal ? { ...result, removal } : result;
   };
 
+  let remoteAccessEndedAtMs: number | undefined;
   const stopGenerationWork = async (lineage: ScheduleLineage) => {
     const stopping = Promise.resolve(getEffects()).then((effects) => {
       if (!effects?.stopPredecessorWork) {
@@ -607,6 +611,8 @@ export function createOpenClawIdService(params: {
     if (result?.status === "unconfirmed") {
       throw new Error("a stop was not confirmed");
     }
+    remoteAccessEndedAtMs = Date.now();
+    peopleChanged();
   };
 
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
@@ -1710,6 +1716,16 @@ export function createOpenClawIdService(params: {
       return v2 || paused()
         ? refusal("not_available", "Legacy rebind is unavailable in OpenClaw ID v2")
         : rebindOwner.run(...args);
+    },
+
+    /** Commands that a reset or unlink left running because nothing shows who started them. */
+    async unknownCommands(): Promise<UnknownCommands | undefined> {
+      const endedAtMs = remoteAccessEndedAtMs;
+      if (endedAtMs === undefined) {
+        return undefined;
+      }
+      const count = await (await getEffects())?.countUnknownCommands?.();
+      return count ? { count, endedAtMs } : undefined;
     },
 
     async resetImpact(channel: Channel | undefined) {

@@ -55,7 +55,12 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
         opts.respond(true, await live.reset.start(() => authority.assertCurrent()));
         return;
       case "status":
-        opts.respond(true, live.reset.status());
+        {
+          const status = live.reset.status();
+          const unknownCommands =
+            status.state === "published" ? await service.unknownCommands() : undefined;
+          opts.respond(true, unknownCommands ? { ...status, unknownCommands } : status);
+        }
         return;
       case "cancel":
         authority.assertCurrent();

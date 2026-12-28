@@ -48,6 +48,15 @@ function describeStatus(status: ResetStatus) {
       `Code: ${sanitizeTerminalText(status.code)}`,
     );
   }
+  if (status.unknownCommands) {
+    const { count } = status.unknownCommands;
+    lines.push(
+      count === 1
+        ? "1 background command is still running. OpenClaw can't tell who started it, so ending remote access didn't stop it."
+        : `${count} background commands are still running. OpenClaw can't tell who started them, so ending remote access didn't stop them.`,
+      "Check them: https://docs.openclaw.ai/cli/id#check-commands-that-are-still-running",
+    );
+  }
   if (status.error) {
     lines.push(sanitizeTerminalText(status.error));
   }

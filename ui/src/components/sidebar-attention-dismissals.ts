@@ -13,6 +13,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "openClawIdRequest",
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",
+  "openClawIdUnknownCommands",
   "updateAvailable",
   "automationResult",
   "automationOffer",

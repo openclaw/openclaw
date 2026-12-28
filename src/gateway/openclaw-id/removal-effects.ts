@@ -127,9 +127,8 @@ export function createOpenClawIdRemovalEffects(params: {
               `openclaw-id: ${change}, but ${units.length} background command(s) have no provable saved origin and may keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
             );
         }
-        return units.length === 0;
       },
-      () => false,
+      () => {},
     );
   return {
     async stopPredecessorWork(openclawIdLineage) {
@@ -140,7 +139,7 @@ export function createOpenClawIdRemovalEffects(params: {
       if (!("v" in openclawIdLineage)) {
         return running;
       }
-      const [result, restored, attributable] = await Promise.all([
+      const [result, restored] = await Promise.all([
         running,
         stopRestoredServicesOfGeneration(openclawIdLineage).then(
           () => true,
@@ -153,7 +152,10 @@ export function createOpenClawIdRemovalEffects(params: {
         ),
         warnAboutServicesWithoutRequester("remote access ended"),
       ]);
-      return restored && attributable ? result : { ...result, status: "unconfirmed" };
+      return restored ? result : { ...result, status: "unconfirmed" };
+    },
+    async countUnknownCommands() {
+      return (await listServicesWithoutRequester()).length;
     },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });

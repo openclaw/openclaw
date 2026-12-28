@@ -264,7 +264,7 @@ it("stops a retired claw's running work without a connection, and leaves other w
 });
 
 it.each(["known", "legacy", "unavailable"] as const)(
-  "stops attributable restored work without claiming unknown work stopped (%s)",
+  "stops a retired claw's restored work and leaves unknown commands running (%s)",
   async (source) => {
     const restored = (id: string, authority?: object) => {
       const session = createProcessSessionFixture({ id, backgrounded: true });
@@ -325,7 +325,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
     });
     const stopping = effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
     finishRestoringServices();
-    expect((await stopping).status).toBe(source === "known" ? "stopped" : "unconfirmed");
+    expect((await stopping).status).toBe("stopped");
     expect(retired).toHaveBeenCalledOnce();
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();
@@ -336,7 +336,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(JSON.stringify(logGateway.warn.mock.calls)).not.toContain("private-command-marker");
     expect(
       (await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).status,
-    ).toBe(source === "known" ? "stopped" : "unconfirmed");
+    ).toBe("stopped");
     expect(retired).toHaveBeenCalledOnce();
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import type { UnknownCommands } from "../../../src/shared/openclaw-id-reset.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
@@ -14,6 +15,10 @@ import type {
   OpenClawIdPublication,
   OpenClawIdStatusResult,
 } from "../lib/openclaw-id/types.ts";
+import {
+  UNKNOWN_COMMANDS_GUIDE,
+  unknownCommandsText,
+} from "../lib/openclaw-id/unknown-commands.ts";
 import { planDeadlineItems, nextChangeAt } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
@@ -85,6 +90,24 @@ function buildOpenClawIdStandbyAttention(
       hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),
     }),
     action: { kind: "openClawIdStandby" },
+  };
+}
+
+function unknownCommandsAttention(unknown: UnknownCommands): SidebarAttentionItem {
+  const text = unknownCommandsText(unknown.count);
+  const signature = JSON.stringify([unknown.endedAtMs, unknown.count]);
+  return {
+    type: "attention",
+    category: "system",
+    kind: "openClawIdUnknownCommands",
+    severity: "warning",
+    icon: "alertTriangle",
+    requiresAction: true,
+    dismissal: { kind: "openClawIdUnknownCommands", signature },
+    signature,
+    label: text.label,
+    detail: text.detail,
+    action: { kind: "guide", label: text.guide, href: UNKNOWN_COMMANDS_GUIDE },
   };
 }
 
@@ -270,6 +293,7 @@ async function readOpenClawIdAttention(
   return {
     items: (nowMs) => [
       ...(key ? [key] : []),
+      ...(status.unknownCommands ? [unknownCommandsAttention(status.unknownCommands)] : []),
       ...pendingAt(nowMs).map((request) => joinRequestAttention(request, nowMs)),
       ...(pendingEnrollment(nowMs) && enrollment
         ? [

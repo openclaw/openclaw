@@ -198,6 +198,34 @@ it.each([
   expect(newAfterVisit()).toEqual([true]);
 });
 
+it("counts unknown commands after remote access ended, until they're dismissed", async () => {
+  let endedAtMs = 1;
+  const h = setup(async () => ({
+    ...status,
+    link: { linked: false },
+    status: { state: "on" },
+    unknownCommands: { count: 2, endedAtMs },
+  }));
+  const shown = () =>
+    (store?.entries ?? []).flatMap((entry) =>
+      entry.type === "attention" && entry.kind === "openClawIdUnknownCommands" ? [entry] : [],
+    );
+  await waitForFast(() =>
+    expect(shown()).toMatchObject([
+      {
+        severity: "warning",
+        label: "2 background commands are still running",
+        action: { kind: "guide", label: "How to check and stop them" },
+      },
+    ]),
+  );
+  store!.dismiss(shown()[0]!.dismissal!);
+  expect(shown()).toEqual([]);
+  endedAtMs = 2;
+  h.requestsChanged({});
+  await waitForFast(() => expect(shown()).toHaveLength(1));
+});
+
 it("does not alarm while the first registration answer is pending", async () => {
   const h = setup(async () => ({ ...status, status: { state: "standby", reason: "checking" } }));
   await waitForFast(() =>

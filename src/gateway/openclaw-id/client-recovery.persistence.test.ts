@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { expect, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import {
   beginBrowserChannel,
   MAX_MEMBER_PEER_KEYS,
@@ -37,6 +37,13 @@ import {
   type ClientRecoveryRequest,
   type ClientRecoveryContext,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  finishRestoringServices,
+  resetRestoredServices,
+} from "../../agents/bash-process-control.js";
+import { addSession } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { createDefaultDeps } from "../../cli/deps.js";
 import {
   setRuntimeConfigSnapshot,
@@ -71,6 +78,7 @@ import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { disconnectDisallowedGatewayPolicyClients } from "../server/ws-origin-policy.js";
@@ -94,6 +102,8 @@ import { ownerScopeDigest } from "./live-authority-inventory.js";
 import * as authorityKey from "./live-authority-key.js";
 import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
+import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
+import type { ScheduleLineage } from "./schedule-lineage.js";
 import { createOpenClawIdService } from "./service.js";
 import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
@@ -2798,6 +2808,37 @@ it("replays unfinished reset cleanup after a Gateway restart", async ({ state })
   await checkLiveReset(state, false, true);
 });
 
+/** A command that survived a Gateway restart, with no record of who started it. */
+function runUnknownCommand() {
+  const session = createProcessSessionFixture({ id: "unknown", backgrounded: true });
+  const cancel = vi.fn(async () => {});
+  // SAFETY: stopping and listing read only these durable functions.
+  Object.assign(session, {
+    unitWithoutRequester: "unknown.service",
+    durable: { cancel, observe: async () => {} },
+  });
+  addSession(session);
+  finishRestoringServices();
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  return {
+    cancel,
+    effects: createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: { warn: vi.fn() },
+    }),
+  };
+}
+
+afterEach(() => {
+  resetProcessRegistryForTests();
+  resetRestoredServices();
+});
+
 async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, interrupted = false) {
   state.applyEnv();
   const f = liveFixture(state.stateDir);
@@ -2880,11 +2921,12 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
     },
   };
   const cleanup = Promise.withResolvers<void>();
-  const stopPredecessorWork = vi.fn(async () => {
+  const unknown = runUnknownCommand();
+  const stopPredecessorWork = vi.fn(async (lineage: ScheduleLineage) => {
     if (interrupted) {
       await cleanup.promise;
     }
-    return { status: "stopped" as const };
+    return unknown.effects.stopPredecessorWork!(lineage);
   });
   let service = f.open(() => cron);
   const bindWork = () =>
@@ -2893,6 +2935,7 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
       closeConnections: () => {},
       revokeDeviceTokens: async (tokens) => [...tokens],
       stopPredecessorWork,
+      countUnknownCommands: unknown.effects.countUnknownCommands,
     }));
   bindWork();
   const restart = async (next: string) => {
@@ -3049,6 +3092,8 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
     await applied.promise;
     const recovering = await restart("third");
     await waitForState(recovering.reset, "published");
+    expect(unknown.cancel).not.toHaveBeenCalled();
+    expect(await service.unknownCommands()).toMatchObject({ count: 1 });
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");
@@ -4037,12 +4082,15 @@ async function checkMemberAndNodeGrants(
       const captureConnections = vi.fn(() => ["member-run", "node-run"]);
       const cancelRuns = vi.fn(async () => 2);
       const removeNodePairings = vi.fn(async () => {});
-      const stopPredecessorWork = vi.fn(async () => ({ status: "stopped" as const }));
+      const unknown = runUnknownCommand();
+      const stopPredecessorWork = vi.fn(unknown.effects.stopPredecessorWork!);
+      expect(await service.unknownCommands()).toBeUndefined();
       service.bindEffects(async () => ({
         captureConnections,
         cancelRuns,
         removeNodePairings,
         stopPredecessorWork,
+        countUnknownCommands: unknown.effects.countUnknownCommands,
         closeConnections: vi.fn(),
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
@@ -4051,6 +4099,8 @@ async function checkMemberAndNodeGrants(
       expect(a.isCurrent()).toBe(false);
       expect(b.isCurrent()).toBe(false);
       expect(await readStoredClaw()).toBeUndefined();
+      expect(unknown.cancel).not.toHaveBeenCalled();
+      expect(await service.unknownCommands()).toMatchObject({ count: 1 });
       expect(captureConnections).toHaveBeenCalledWith([peer(19), peer(20), peer(21)]);
       expect(cancelRuns).toHaveBeenCalledWith(["member-run", "node-run"]);
       expect(removeNodePairings).toHaveBeenCalledWith([peer(21)]);
