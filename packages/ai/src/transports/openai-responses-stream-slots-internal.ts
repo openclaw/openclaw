@@ -74,7 +74,13 @@ export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTrac
 
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
-type SnapshotPart = { text: string; index: number; refusal: boolean; itemId?: string };
+type SnapshotPart = {
+  text: string;
+  index: number;
+  refusal: boolean;
+  itemId?: string;
+  appendSource?: unknown;
+};
 function sameIdentity(a: string | null | undefined, b: string | null | undefined) {
   return !a || !b || a === b;
 }
@@ -84,7 +90,6 @@ type Snapshot = {
   kind: "initial" | "subsequent";
   confirmed: boolean;
   part?: SnapshotPart;
-  appendSource?: unknown;
   compactable?: boolean;
   projected?: true;
   previewAt?: number | null;
@@ -391,10 +396,6 @@ export function createResponsesOutputTracker(
         const seed = candidate.part;
         const part = seed && parts.get(seed.index);
         if (part && seed && seed.refusal === part.refusal) {
-          const source = content[seed.index];
-          if (sourcePart(source, seed.index).text === seed.text) {
-            candidate.appendSource = source;
-          }
           addTextRanges(ranges, candidate, part.text, offsets.get(part.index) ?? 0, seed.text);
         }
       }
@@ -417,6 +418,9 @@ export function createResponsesOutputTracker(
       }
       for (const part of update ? [update] : content.map(sourcePart)) {
         if (typeof part.text === "string" && part.text) {
+          if (!update) {
+            part.appendSource = content[part.index];
+          }
           this.observeSnapshot(item, part, !update && content.length > 1);
         }
       }
@@ -533,10 +537,11 @@ export function createResponsesOutputTracker(
         }
         if (project) {
           if (contentIndex !== undefined) {
+            const accumulated = sourcePart(seed.appendSource, seed.index).text;
             const appended =
-              candidate.appendSource !== undefined &&
-              part.text.startsWith(seed.text) &&
-              sourcePart(candidate.appendSource, seed.index).text === part.text;
+              accumulated.length > seed.text.length &&
+              accumulated.startsWith(seed.text) &&
+              part.text.startsWith(accumulated);
             includeText(
               contentIndex,
               candidate,

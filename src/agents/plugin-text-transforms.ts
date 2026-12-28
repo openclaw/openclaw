@@ -1,7 +1,7 @@
 import { providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
   copyAssistantEventTimes,
-  getAssistantEventTimes,
+  prepareAssistantTextProjection,
   updateAssistantTextPrefix,
 } from "@openclaw/llm-core/event-stream";
 import {
@@ -344,7 +344,7 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const timing = getAssistantEventTimes(next);
+    const timing = prepareAssistantTextProjection(next);
     const length = timing?.firstTextLength;
     let liveRange: number[] | undefined;
     if (timing?.liveAppend && length !== undefined) {

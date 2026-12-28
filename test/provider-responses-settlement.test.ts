@@ -2150,11 +2150,15 @@ it.each([
 
 it.each(
   [true, false].flatMap((seed) =>
-    [true, false].flatMap((accepted) => [true, false].map((raw) => ({ seed, accepted, raw }))),
+    [true, false].flatMap((accepted) =>
+      [true, false].flatMap((raw) =>
+        [false, true].map((resultOnly) => ({ seed, accepted, raw, resultOnly })),
+      ),
+    ),
   ),
 )(
-  "unmarked SDK tool preview: seed=$seed accepted=$accepted raw=$raw",
-  async ({ seed, accepted, raw }) => {
+  "unmarked SDK tool preview: seed=$seed accepted=$accepted raw=$raw result=$resultOnly",
+  async ({ seed, accepted, raw, resultOnly }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -2198,33 +2202,55 @@ it.each(
         stopReason: "stop",
         content: [{ type: "text", text: "ready" }],
       });
-      source.push({ type: "done", reason: "stop", message });
+      if (resultOnly) {
+        source.end(message);
+      } else {
+        source.push({ type: "done", reason: "stop", message });
+      }
     } else if (accepted) {
       const message = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
-      source.push({ type: "toolcall_end", toolCall: tool, partial: message, contentIndex: 0 });
-      source.push({ type: "done", reason: "toolUse", message });
+      if (resultOnly) {
+        source.end(message);
+      } else {
+        source.push({ type: "toolcall_end", toolCall: tool, partial: message, contentIndex: 0 });
+        source.push({ type: "done", reason: "toolUse", message });
+      }
     } else {
       const error = makeAssistantMessageFixture({
         stopReason: "error",
         content: [],
         errorMessage: "invalid arguments",
       });
-      source.push({ type: "error", reason: "error", error });
+      if (resultOnly) {
+        source.end(error);
+      } else {
+        source.push({ type: "error", reason: "error", error });
+      }
     }
-    source.end();
+    if (!resultOnly) {
+      source.end();
+    }
     const confirmed = [];
     for await (const event of stream) {
       if (event.type === "toolcall_end") {
         confirmed.push(event.toolCall);
       }
     }
-    expect(confirmed).toEqual(accepted ? [tool] : []);
+    expect(confirmed).toEqual(accepted && !resultOnly ? [tool] : []);
     expect((await stream.result()).content).toEqual(
-      textOnly ? [{ type: "text", text: "ready" }] : confirmed,
+      textOnly ? [{ type: "text", text: "ready" }] : accepted ? [tool] : [],
     );
     expect(await exportedTiming()).toEqual({
       first: textOnly ? 80 : accepted && !seed ? 60 : undefined,
-      generation: textOnly ? 20 : accepted && !seed ? 40 : undefined,
+      generation: textOnly
+        ? resultOnly
+          ? 0
+          : 20
+        : accepted && !seed
+          ? resultOnly
+            ? 0
+            : 40
+          : undefined,
       bound: accepted && seed ? 60 : undefined,
     });
   },
@@ -2719,6 +2745,24 @@ it.each(
 
 it.each([
   {
+    name: "plain negative lookahead",
+    plain: ["ax", "b"],
+    inner: { from: /x(?=b)/u, to: "y" },
+    outer: { from: /^a(?!x)/u, to: "Q" },
+    expected: "Qyb",
+    bound: 40,
+    releaseOnly: true,
+  },
+  {
+    name: "plain standalone",
+    plain: ["cat", "s"],
+    inner: { from: /at(?=s)/u, to: "ow" },
+    outer: { from: /^c(?!at)/u, to: "C" },
+    expected: "Cows",
+    bound: 40,
+    releaseOnly: true,
+  },
+  {
     name: "forwarded live tail",
     ordinary: true,
     inner: { from: "missing", to: "" },
@@ -2940,6 +2984,7 @@ it.each([
     releaseOnly,
     draft,
     ordinary,
+    plain,
     buffered,
     second,
     tail,
@@ -2983,7 +3028,12 @@ it.each([
       clock.mockReturnValue(start + 20);
       source.push(buffered ? { ...delta(leading), buffered: true } : delta(leading));
     }
-    if (ordinary) {
+    if (plain) {
+      clock.mockReturnValue(start + 20);
+      source.push(delta(plain[0]!));
+      clock.mockReturnValue(start + 40);
+      source.push(delta(plain[1]!));
+    } else if (ordinary) {
       clock.mockReturnValue(start + 20);
       source.push(delta("prefix"), { trackTextAppends: true });
       clock.mockReturnValue(start + 40);
@@ -3879,9 +3929,13 @@ it.each(
   },
 );
 
-it.each(["item", "response"])(
-  "Responses retains only the original seed range on a repeated append: %s",
-  async (boundary) => {
+it.each(
+  ["item", "response"].flatMap((boundary) =>
+    [false, true].flatMap((later) => ["", "!"].map((suffix) => ({ boundary, later, suffix }))),
+  ),
+)(
+  "Responses retains only the original seed range on a repeated append: $boundary later=$later suffix=$suffix",
+  async ({ boundary, later, suffix }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -3898,7 +3952,10 @@ it.each(["item", "response"])(
           options = opts;
           return source;
         },
-        output: [{ from: "A", to: "" }],
+        output: [
+          { from: /x/g, to: "" },
+          { from: "A", to: "" },
+        ],
       }),
       {
         runId: "duplicate",
@@ -3917,22 +3974,44 @@ it.each(["item", "response"])(
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", item: item("A"), output_index: 0 };
+      yield { type: "response.output_item.added", item: item(later ? "x" : "A"), output_index: 0 };
+      if (later) {
+        clock.mockReturnValue(start + 30);
+        yield {
+          type: "response.output_text.delta",
+          item_id: "m",
+          content_index: 0,
+          output_index: 0,
+          delta: "x",
+        };
+        clock.mockReturnValue(start + 50);
+        yield {
+          type: "response.content_part.added",
+          item_id: "m",
+          content_index: 1,
+          output_index: 0,
+          part: item("A").content[0],
+        };
+      }
       clock.mockReturnValue(start + 80);
       yield {
         type: "response.output_text.delta",
         item_id: "m",
-        content_index: 0,
+        content_index: later ? 1 : 0,
         output_index: 0,
         delta: "A",
       };
+      const completed = item("AA" + suffix);
+      if (later) {
+        completed.content.unshift(...item("xx").content);
+      }
       clock.mockReturnValue(start + 100);
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: item("AA") };
+        yield { type: "response.output_item.done", output_index: 0, item: completed };
       }
       yield {
         type: "response.completed",
-        response: { id: "resp", status: "completed", output: [item("AA")] },
+        response: { id: "resp", status: "completed", output: [completed] },
       };
     }
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -3948,8 +4027,8 @@ it.each(["item", "response"])(
         delivered.push(ev.delta);
       }
     }
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "A" }]);
-    expect(delivered.join("")).toBe(boundary === "item" ? "" : "A");
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "A" + suffix }]);
+    expect(delivered.join("")).toBe(boundary === "item" || later ? "" : "A" + suffix);
     expect(await exportedTiming()).toEqual({ first: undefined, bound: 100, generation: undefined });
   },
 );

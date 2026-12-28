@@ -88,6 +88,26 @@ export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
 }
 
+export function prepareAssistantTextProjection(event: Record<string, unknown>) {
+  const times = assistantEventTimes.get(event);
+  if (
+    !times?.firstTextLength ||
+    times.liveAppend ||
+    times.pendingOutput ||
+    typeof event.delta !== "string" ||
+    times.firstTextLength >= event.delta.length
+  ) {
+    return times;
+  }
+  const tracked = {
+    ...times,
+    firstTextLength: 0,
+    liveAppend: textArrivals(times, event.delta.length, event.buffered === true),
+  };
+  assistantEventTimes.set(event, tracked);
+  return tracked;
+}
+
 export function recordAssistantEventSnapshot(
   event: object,
   snapshotAt: number | undefined,
@@ -439,15 +459,7 @@ export class AssistantMessageEventStream
           this.pendingTools.delete(event.contentIndex);
         }
       } else if (event.type === "error" || event.type === "done" || event.type === "start") {
-        for (const [index, pending] of this.pendingTools) {
-          const retained = event.type === "done" ? event.message.content[index] : undefined;
-          pending.confirmed =
-            retained?.type === "toolCall" &&
-            retained.id === pending.id &&
-            event.type === "done" &&
-            (event.reason === "toolUse" || retained.async === true);
-        }
-        this.pendingTools = undefined;
+        this.settleToolPreviews(event.type === "done" ? event.message : undefined);
       }
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
@@ -572,7 +584,25 @@ export class AssistantMessageEventStream
     super.push(event);
   }
 
+  private settleToolPreviews(result?: AssistantMessage) {
+    if (!this.pendingTools) {
+      return;
+    }
+    for (const [index, pending] of this.pendingTools) {
+      const retained = result?.content[index];
+      pending.confirmed =
+        retained?.type === "toolCall" &&
+        retained.id === pending.id &&
+        (result?.stopReason === "toolUse" ||
+          (result?.stopReason === "stop" && retained.async === true));
+    }
+    this.pendingTools = undefined;
+  }
+
   override end(result?: AssistantMessage): void {
+    if (result) {
+      this.settleToolPreviews(result);
+    }
     this.clearThinkingAppends(result);
     super.end(result);
   }
