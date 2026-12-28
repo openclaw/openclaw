@@ -643,6 +643,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     let primaryRequestStarted = false;
     let suppressedPreHelloCleanCloses = 0;
     let connectionGeneration = 0;
+    let connectFailed = false;
     const cleanup = () => {
       startAbort.abort();
       opts.signal?.removeEventListener("abort", abortHandler);
@@ -732,7 +733,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           timer = undefined;
         }
         try {
-          opts.onHelloOk?.(hello);
+          opts.onHelloOk?.(hello, { tokenSupplied: Boolean(token) && !connectFailed });
         } catch {}
         if (settled) {
           return;
@@ -821,6 +822,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         );
       },
       onConnectError: (err) => {
+        connectFailed = true;
         const gatewayClientRequestError = err.name === "GatewayClientRequestError";
         const isAgentRuntimeIdentityConnectError =
           Boolean(opts.agentRuntimeIdentityToken) &&

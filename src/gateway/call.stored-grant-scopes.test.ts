@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   grant: null as DeviceAuthEntry | null,
   clientOptions: null as GatewayClientOptions | null,
   connectErrors: [] as Error[],
+  firstAttemptFails: false,
   requestedScopes: [] as Array<string[] | undefined>,
   sharedStateModes: [] as Array<string | undefined>,
 }));
@@ -56,6 +57,9 @@ vi.mock("./client.js", async (importOriginal) => ({
           connectError,
         });
         return;
+      }
+      if (state.firstAttemptFails) {
+        state.clientOptions?.onConnectError?.(new Error("token mismatch"));
       }
       state.clientOptions?.onHelloOk?.({
         type: "hello-ok",
@@ -139,6 +143,31 @@ it.each([
   await callGatewayCli({ method: "device.pair.list", token, preferStoredAdminScope });
 
   expect(state.requestedScopes).toEqual([[expected]]);
+});
+
+it.each([
+  ["a supplied token", "supplied", false, true],
+  ["a supplied token after a failed first attempt", "supplied", true, false],
+  ["no supplied token", undefined, false, false],
+])("tells the hello callback about %s", async (_name, token, firstAttemptFails, expected) => {
+  state.grant = {
+    token: "device-token",
+    role: "operator",
+    scopes: ["operator.admin"],
+    updatedAtMs: 1,
+  };
+  state.firstAttemptFails = firstAttemptFails;
+  const supplied: Array<boolean | undefined> = [];
+  try {
+    await callGatewayCli({
+      method: "device.pair.list",
+      token,
+      onHelloOk: (_hello, credential) => supplied.push(credential?.tokenSupplied),
+    });
+  } finally {
+    state.firstAttemptFails = false;
+  }
+  expect(supplied).toEqual([expected]);
 });
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {

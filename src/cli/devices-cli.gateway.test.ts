@@ -314,6 +314,31 @@ it.each<[string, Admitted, string[] | undefined, string[], string[][], string[]]
   ).toEqual([pairingOnly]);
 });
 
+it.each(["--token", "the environment", "the config"])(
+  "asks for admin on the second read when the device token comes from %s",
+  async (source) => {
+    transport.authMethod.mockReturnValue("device-token");
+    await pairOperator(targetDeviceId, admin);
+    await pairOperator("caller", admin);
+    await installTransport("caller");
+    if (source === "the environment") {
+      vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "caller-device-token");
+    } else if (source === "the config") {
+      transport.readConfig.mockReturnValue({
+        gateway: { auth: { mode: "token", token: "caller-device-token" } },
+      });
+    }
+    await run("list", "--json", ...(source === "--token" ? [source, "caller-device-token"] : []));
+    const [list] = expectDefined(transport.runtime.writeJson.mock.calls[0], "list output");
+    expect(list.paired.map((device) => device.deviceId).toSorted()).toEqual(everyDevice);
+    expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([
+      ["operator.pairing"],
+      ["operator.admin"],
+    ]);
+    expect(transport.runtime.error).not.toHaveBeenCalled();
+  },
+);
+
 async function refuseAdminRead() {
   transport.authMethod.mockReturnValue("device-token");
   await pairOperator("caller", ["operator.admin"]);

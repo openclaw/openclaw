@@ -115,7 +115,7 @@ async function readGatewayPairingList(
   signal: AbortSignal | undefined,
   onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
 ): Promise<DevicePairingList> {
-  const admitted: { method?: string } = {};
+  const admitted: { method?: string; tokenSupplied?: boolean } = {};
   const list = parseDevicePairingList(
     await callGatewayCli(
       "device.pair.list",
@@ -124,8 +124,9 @@ async function readGatewayPairingList(
       {
         scopes: [PAIRING_SCOPE],
         signal,
-        onHelloOk: (hello) => {
+        onHelloOk: (hello, credential) => {
           admitted.method = hello.auth?.method;
+          admitted.tokenSupplied = credential?.tokenSupplied;
         },
       },
     ),
@@ -148,7 +149,9 @@ async function readGatewayPairingList(
         opts,
         {},
         {
-          preferStoredAdminScope: true,
+          ...(admitted.tokenSupplied
+            ? { scopes: [ADMIN_SCOPE] }
+            : { preferStoredAdminScope: true }),
           signal,
           onHelloOk: (hello) => {
             adminRead.method = hello.auth?.method;
