@@ -35,7 +35,6 @@ const searchChunk = vi.hoisted(() => {
   };
 });
 
-// Hold the lazy search field so typing can land before it mounts.
 vi.mock("./components/chat-transcript-search-content.tsx", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./components/chat-transcript-search-content.tsx")>();
@@ -147,67 +146,94 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
     document.documentElement.classList.remove("openclaw-native-macos");
   });
 
-  it("puts characters typed before the search field loads into the query, not the draft", async () => {
+  const typeInSearch = (pane: HTMLElement, value: string) => {
+    const input = expectDefined(
+      pane.querySelector<HTMLInputElement>('.agent-chat__search-bar input[type="text"]'),
+      "search input",
+    );
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+
+  it.each(["the sidebar", "the composer"])(
+    "gives the search field focus from %s before search has loaded",
+    async (origin) => {
+      const pane = await mountPagePane();
+      const composer = getComposerTextarea(pane);
+      composer.value = "draft";
+      if (origin === "the composer") {
+        composer.focus();
+      }
+
+      searchChunk.hold();
+      press(document.activeElement!, "f", { code: "KeyF", metaKey: true });
+      await Promise.resolve();
+      expect(document.activeElement).toBe(searchInput(pane));
+
+      for (const typed of ["v", "Backspace", "Enter"]) {
+        expect(press(document.activeElement!, typed).defaultPrevented).toBe(false);
+      }
+      expect(press(document.activeElement!, "v", { metaKey: true }).defaultPrevented).toBe(false);
+      typeInSearch(pane, "vi");
+      expect(document.activeElement).toBe(searchInput(pane));
+      expect(composer.value).toBe("draft");
+      expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("");
+
+      searchChunk.release();
+      await settleSearch();
+      await waitForSolid(() => {
+        const { query, matches } = getTranscriptState(pane.presentationId).search.snapshot;
+        expect(query).toBe("vi");
+        expect(matches?.({ role: "user", content: "a video" })).toBe(true);
+      });
+      expect(document.activeElement).toBe(searchInput(pane));
+      expect(composer.value).toBe("draft");
+    },
+  );
+
+  it("keeps focus where the user moves it while search loads", async () => {
     const pane = await mountPagePane();
     const composer = getComposerTextarea(pane);
-    composer.value = "draft";
 
     searchChunk.hold();
     press(document.body, "f", { code: "KeyF", metaKey: true });
-    await settleSearch();
-    expect(searchInput(pane)).toBeNull();
-    const typed = press(document.body, "v");
-    press(document.body, "i");
-
-    expect(typed.defaultPrevented).toBe(true);
-    expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("vi");
+    await Promise.resolve();
+    composer.focus();
     searchChunk.release();
     await settleSearch();
-    await waitForSolid(() => {
-      expect(searchInput(pane)?.value).toBe("vi");
-      expect(document.activeElement).toBe(searchInput(pane));
-    });
-    expect(composer.value).toBe("draft");
-    expect(document.activeElement).not.toBe(composer);
+    await settleSearch();
+
+    expect(searchInput(pane)).not.toBeNull();
+    expect(document.activeElement).toBe(composer);
   });
 
-  it("puts characters typed after Cmd+F from the composer into the query", async () => {
+  it("closes with Escape before search has loaded", async () => {
     const pane = await mountPagePane();
     const composer = getComposerTextarea(pane);
     composer.focus();
 
     searchChunk.hold();
     press(composer, "f", { code: "KeyF", metaKey: true });
-    await settleSearch();
-    const typed = press(composer, "v");
+    await Promise.resolve();
+    const closing = press(document.activeElement!, "Escape");
+    await Promise.resolve();
 
-    expect(typed.defaultPrevented).toBe(true);
-    expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("v");
+    expect(closing.defaultPrevented).toBe(true);
+    expect(searchBar(pane)).toBeNull();
+    expect(document.activeElement).toBe(composer);
   });
 
-  it.each(["focus", "pointerdown"])(
-    "leaves typing alone after %s moves to an editor while the search field loads",
-    async (entry) => {
-      const pane = await mountPagePane();
-      const composer = getComposerTextarea(pane);
-      if (entry === "pointerdown") {
-        composer.focus();
-      }
+  it("leaves Cmd+F alone when the conversation is hidden", async () => {
+    const pane = await mountPagePane();
+    vi.spyOn(pane, "conversationPresented", "get").mockReturnValue(false);
 
-      searchChunk.hold();
-      press(document.activeElement!, "f", { code: "KeyF", metaKey: true });
-      await settleSearch();
-      if (entry === "focus") {
-        composer.focus();
-      } else {
-        composer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, composed: true }));
-      }
-      const typed = press(composer, "v");
+    const event = press(document.body, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
 
-      expect(typed.defaultPrevented).toBe(false);
-      expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("");
-    },
-  );
+    expect(event.defaultPrevented).toBe(false);
+    expect(searchBar(pane)).toBeNull();
+  });
 
   it("searches the selected page chat when the Home dock still owns input", async () => {
     const pane = await mountPagePane();

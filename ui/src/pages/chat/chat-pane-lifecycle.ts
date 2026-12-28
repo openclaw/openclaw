@@ -57,7 +57,6 @@ import { ChatPaneSessionObservation } from "./chat-pane-session-observation.ts";
 import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-toggle.ts";
 import {
   chatEditorHasFocus,
-  eventPathHasEditor,
   focusChatComposerFromKeydown,
   stopChatRunFromEscape,
 } from "./chat-pane-shared.ts";
@@ -76,7 +75,6 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
@@ -345,11 +343,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.lastPointerTarget = event.target instanceof HTMLElement ? event.target : undefined;
   };
 
-  // Sidebar selection does not take input back from the Home dock, so the selected
-  // page chat answers Cmd+F from outside the dock even while the dock owns input.
-  // The dock answers only when the shortcut starts inside it.
   private ownsUnclaimedTranscriptSearch(event: KeyboardEvent): boolean {
-    if (!this.state || !this.presented) {
+    if (!this.state || !this.conversationPresented) {
       return false;
     }
     const fromDock = event
@@ -370,7 +365,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       return target;
     }
-    // WebKit does not focus a clicked sidebar link, so fall back to what was clicked.
     const clicked = this.lastPointerTarget?.closest<HTMLElement>(
       "a[href], button, [tabindex]:not([tabindex='-1'])",
     );
@@ -400,39 +394,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   };
 
-  // An editor the user moves into while the search field loads keeps its own keys,
-  // so the composer also stays usable when the chunk fails to load.
-  private readonly releaseTranscriptSearchTyping = (event: Event) => {
-    if (eventPathHasEditor(event)) {
-      getTranscriptState(this.presentationId).search.capturesTyping = false;
-    }
-  };
-
-  // The search field mounts after its lazy chunk loads. Until then, keep typed
-  // characters out of the composer draft and put them into the pending query.
-  private readonly captureTranscriptSearchTyping = (event: KeyboardEvent) => {
-    const search = getTranscriptState(this.presentationId).search;
-    if (
-      !isNativeMacWebChromeHost() ||
-      !search.snapshot.open ||
-      !this.ownsUnclaimedTranscriptSearch(event) ||
-      hasModalSurface(this.element.ownerDocument) ||
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.key.length !== 1 ||
-      !search.capturesTyping
-    ) {
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    search.setQuery(compileTranscriptSearch(search.snapshot.query + event.key));
-  };
-
   override start(
     inlineCommandPresentation?: InlineCommandPresentation,
     inlineCommandPreparationError?: string,
@@ -457,10 +418,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedTranscriptSearch));
-    chatState.addCleanup(listen(window, "keydown", this.captureTranscriptSearchTyping, true));
     chatState.addCleanup(listen(document, "pointerdown", this.rememberPointerTarget, true));
-    chatState.addCleanup(listen(window, "pointerdown", this.releaseTranscriptSearchTyping, true));
-    chatState.addCleanup(listen(window, "focusin", this.releaseTranscriptSearchTyping, true));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),
