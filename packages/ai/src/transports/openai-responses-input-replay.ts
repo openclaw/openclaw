@@ -1,7 +1,7 @@
 import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
-import type { ResponseInput } from "openai/resources/responses/responses.js";
+import type { ResponsesWireInput } from "./openai-responses-contracts.js";
 import { projectJsonObject, projectedJsonEqual } from "./openai-responses-json-projection.js";
 import {
   buildProviderReplayContext,
@@ -201,7 +201,7 @@ export function restoreCompactedResponsesDeadline(
 }
 
 function restoreTiming(
-  input: Array<ResponseInput[number] | ResponsesTimingItem>,
+  input: Array<ResponsesWireInput[number] | ResponsesTimingItem>,
   start: number,
   timing: unknown,
   context: ProviderReplayContext,
@@ -375,8 +375,8 @@ export function matchCompletedReplies(
 }
 
 export function captureCompactedDeadlineEvidence(
-  input: ResponseInput,
-  completed: ReadonlyMap<ResponseInput[number], string>,
+  input: ResponsesWireInput,
+  completed: ReadonlyMap<ResponsesWireInput[number], string>,
   retainedIds?: ReadonlySet<string>,
 ): CompactedDeadlineEvidence {
   const timingIds = new Set(retainedIds);
@@ -407,15 +407,19 @@ export function assertCompactedDeadlineRebuild(
 }
 
 export function createResponsesInputReplay(context: ProviderReplayContext) {
-  const starts = new Map<string, ResponseInput[number]>();
-  const ends = new Map<string, ResponseInput[number]>();
-  const fingerprints = new Map<ResponseInput[number], string>();
-  const fingerprint = (item: ResponseInput[number]) => {
+  const starts = new Map<string, ResponsesWireInput[number]>();
+  const ends = new Map<string, ResponsesWireInput[number]>();
+  const fingerprints = new Map<ResponsesWireInput[number], string>();
+  const fingerprint = (item: ResponsesWireInput[number]) => {
     const value = fingerprints.get(item) ?? responsesInputFingerprint(item);
     fingerprints.set(item, value);
     return value;
   };
-  return (input: ResponseInput, output: ResponseInput, message: AssistantHistoryMessage) => {
+  return (
+    input: ResponsesWireInput,
+    output: ResponsesWireInput,
+    message: AssistantHistoryMessage,
+  ) => {
     const key = message.turnId || message.responseId;
     const offset = input.length;
     input.push(...output);
@@ -438,7 +442,7 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
       message.model === context.model
     ) {
       const take = (keys: string[]) => {
-        const moved: ResponseInput = [];
+        const moved: ResponsesWireInput = [];
         for (const inputKey of keys.toReversed()) {
           const boundary = input.indexOf(parent);
           const index = input.findLastIndex(

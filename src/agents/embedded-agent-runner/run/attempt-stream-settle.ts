@@ -13,6 +13,7 @@ import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
 import { resolveTurnAudio } from "../../../media-understanding/turn-audio.js";
+import type { MediaFact } from "../../../media/media-facts.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -93,7 +94,7 @@ import {
   waitForCompactionRetryWithAggregateTimeout,
 } from "./compaction-retry-aggregate-timeout.js";
 import { selectCompactionTimeoutSnapshot } from "./compaction-timeout.js";
-import { materializeProviderContext } from "./images.js";
+import { appendTurnTranscripts, materializeProviderContext } from "./images.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { wrapStreamFnWithProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -594,12 +595,24 @@ export async function prepareEmbeddedAttemptTransport(input: {
       assertCurrent: assertRunCurrent,
     });
   const audioUploadTranscripts = audio ? await transcribe(audio) : undefined;
+  const transcribeTurnAudio = async (clips: readonly MediaFact[]) => {
+    const transcripts = await transcribe(
+      clips.map((fact) => ({ ...fact, url: fact.url ?? fact.path })),
+    );
+    return [...(transcripts?.values() ?? [])];
+  };
+  const textOnlyClips = supportsNativeAudio ? [] : (resolveTurnAudio(attempt)?.transcribe ?? []);
+  const textOnlyTranscripts = textOnlyClips.length ? await transcribeTurnAudio(textOnlyClips) : [];
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => {
       const projected = supportsNativeAudio
         ? messages
-        : projectAudioUploads(messages, audioUploadTranscripts);
+        : appendTurnTranscripts(
+            projectAudioUploads(messages, audioUploadTranscripts),
+            textOnlyClips,
+            textOnlyTranscripts,
+          );
       if (!attempt.sessionForkRequest?.cachedReply) {
         return projected;
       }
@@ -625,13 +638,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        turnAudio: resolveTurnAudio(attempt),
-        transcribeTurnAudio: async (clips) => {
-          const transcripts = await transcribe(
-            clips.map((fact) => ({ ...fact, url: fact.url ?? fact.path })),
-          );
-          return [...(transcripts?.values() ?? [])];
-        },
+        turnAudio: supportsNativeAudio ? resolveTurnAudio(attempt) : undefined,
+        transcribeTurnAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,

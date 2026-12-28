@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { StreamOptions, UserMessage } from "../types.js";
 import type { ResponsesContinuationRequest } from "./openai-responses-continuation.js";
+import type { ResponsesWireInput } from "./openai-responses-contracts.js";
 
 type Submission = {
-  input: ResponseInput;
+  input: ResponsesWireInput;
   resolve: (accepted: boolean) => void;
   reject: (error: Error) => void;
 };
@@ -17,10 +17,10 @@ function cloneWireRequest<T>(request: T): T {
   return JSON.parse(serialized) as T;
 }
 
-export async function projectResponsesSteeringInput<T extends { input?: ResponseInput }>(
+export async function projectResponsesSteeringInput<T extends { input?: ResponsesWireInput }>(
   request: T,
   project: () => Promise<T>,
-): Promise<ResponseInput> {
+): Promise<ResponsesWireInput> {
   const { input: activeInput, ...activeSettings } = cloneWireRequest(request);
   if (!Array.isArray(activeInput)) {
     return [];
@@ -39,11 +39,11 @@ export async function projectResponsesSteeringInput<T extends { input?: Response
 
 export function createResponsesSteering(params: {
   onActiveResponse: NonNullable<StreamOptions["onActiveResponse"]>;
-  toInput: (messages: readonly UserMessage[]) => ResponseInput | Promise<ResponseInput>;
+  toInput: (messages: readonly UserMessage[]) => ResponsesWireInput | Promise<ResponsesWireInput>;
   send: (event: {
     type: "response.steer";
     previous_response_id: string;
-    input: ResponseInput;
+    input: ResponsesWireInput;
   }) => void;
   assertActive: () => void;
   needsContinuation?: boolean;
@@ -53,7 +53,7 @@ export function createResponsesSteering(params: {
   let active: typeof params | undefined = params;
   let unsubscribe: (() => void) | void;
   const pending: Submission[] = [];
-  const accepted = new Map<string, ResponseInput>();
+  const accepted = new Map<string, ResponsesWireInput>();
   const acknowledged = new Set<string>();
   const seal = () => {
     active = undefined;
@@ -68,7 +68,7 @@ export function createResponsesSteering(params: {
     get pending() {
       return pending.length > 0;
     },
-    get acceptedInput(): ResponseInput {
+    get acceptedInput(): ResponsesWireInput {
       return [...accepted.values()].flat();
     },
     seal,
@@ -89,7 +89,7 @@ export function createResponsesSteering(params: {
         }
         const activeResponseId = response.id;
         responseId = activeResponseId;
-        const submit = (input: ResponseInput) => {
+        const submit = (input: ResponsesWireInput) => {
           const callbacks = active;
           if (!callbacks || input.length === 0) {
             return Promise.resolve(false);
@@ -188,7 +188,7 @@ export function createResponsesSteering(params: {
 
 export function omitAcceptedSteering(
   input: NonNullable<ResponsesContinuationRequest["input"]>,
-  accepted: ResponseInput,
+  accepted: ResponsesWireInput,
 ): NonNullable<ResponsesContinuationRequest["input"]> {
   const remaining = [...input];
   for (const message of accepted) {

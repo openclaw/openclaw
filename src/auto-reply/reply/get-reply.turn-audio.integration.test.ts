@@ -60,6 +60,8 @@ type Options = {
   channelModel?: boolean;
   /** The opted-in provider rejects requests, so the same turn falls back to the other one. */
   fallback?: boolean;
+  /** The fallback provider accepts no audio input and speaks this API. */
+  textOnly?: "openai-responses" | "openai-completions";
   transcriber?: boolean;
   /** A shell transcriber that receives the recording path as $1. */
   script?: string;
@@ -115,7 +117,9 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
                 return;
               }
               const { response } = providerResponse({
-                api: "openai-responses",
+                api: request.url?.endsWith("/chat/completions")
+                  ? "openai-completions"
+                  : "openai-responses",
                 model: "voice",
                 id: `resp_${bodies.length}`,
                 messageId: `msg_${bodies.length}`,
@@ -136,7 +140,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           name: id,
           api: "openai-responses" as const,
           reasoning: false,
-          input: ["text" as const, "audio" as const],
+          input: ["text" as const, "audio" as const] as ("text" | "audio")[],
           contextWindow: 128_000,
           maxTokens: 1024,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -173,7 +177,13 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           models: {
             providers: {
               optin: provider("optin", options.mode === undefined ? "original" : options.mode),
-              other: provider("other", options.otherMode ?? null),
+              other: options.textOnly
+                ? {
+                    ...provider("other", null),
+                    api: options.textOnly,
+                    models: [{ ...model("voice", null), api: options.textOnly, input: ["text"] }],
+                  }
+                : provider("other", options.otherMode ?? null),
             },
           },
           ...(options.busy ? { messages: { queue: { mode: options.busy } } } : {}),
@@ -514,6 +524,18 @@ describe("channel voice notes from the reply entry to the provider request", () 
       expect(runs.length).toBeGreaterThan(0);
     },
   );
+
+  it.each([
+    { mode: "original" as const, textOnly: "openai-responses" as const },
+    { mode: "with-transcript" as const, textOnly: "openai-responses" as const },
+    { mode: "original" as const, textOnly: "openai-completions" as const },
+  ])("gives a text-only $textOnly fallback the words once ($mode)", async ({ mode, textOnly }) => {
+    const [answered] = await converse(note.slice(0, 1), { mode, textOnly, fallback: true });
+    expect(answered).toMatch(/^\/other\//);
+    expect(answered).toContain("listen to this");
+    expect(answered!.split("spoken words")).toHaveLength(2);
+    expect(answered).not.toContain("input_audio");
+  });
 
   it.each(["original", "with-transcript"] as const)(
     "does not give an earlier %s note to another opted-in provider",

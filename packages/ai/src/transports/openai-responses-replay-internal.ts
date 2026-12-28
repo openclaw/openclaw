@@ -2,7 +2,6 @@ import { observeAsyncIterator, type AssistantMessage, type Model } from "@opencl
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { APIError } from "openai/core/error";
 import { Stream } from "openai/core/streaming";
-import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
 import { isResponsesTextDeltaEventType } from "../providers/openai-responses-stream-compat.js";
@@ -13,6 +12,7 @@ import {
   isPreviousResponseRejection,
   type OpenAIResponsesRequestParams,
   type ResponsesPromptObservation,
+  type ResponsesWireInput,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import {
@@ -142,7 +142,7 @@ export function createResponsesItemConflictRecovery(
   };
 }
 
-type ResponsesEncryptedContentRequest = { input?: ResponseInput };
+type ResponsesEncryptedContentRequest = { input?: ResponsesWireInput };
 
 type ResponsesEncryptedContentAttemptKind = ResponsesPromptObservation["payloadVariant"];
 
@@ -155,7 +155,9 @@ function stripResponsesRequestEncryptedReasoning<TRequest extends ResponsesEncry
   request: TRequest,
 ): TRequest {
   const stripped = stripEncryptedReasoningContentFields(request.input);
-  return stripped === request.input ? request : { ...request, input: stripped as ResponseInput };
+  return stripped === request.input
+    ? request
+    : { ...request, input: stripped as ResponsesWireInput };
 }
 
 export async function resolveNextResponsesEncryptedContentAttempt<

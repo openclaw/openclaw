@@ -3,7 +3,7 @@ import type { Context, Message, Model, ModelRequestHeaders } from "@openclaw/llm
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
+import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import {
   getSessionResourceOwnerId,
@@ -14,6 +14,7 @@ import {
 import type {
   OpenAIResponsesRequestParams,
   OpenAIResponsesOptions,
+  ResponsesWireInput,
 } from "./openai-responses-contracts.js";
 import {
   type CompactedDeadlineEvidence,
@@ -65,7 +66,7 @@ const RUN_HEADERS = new Set([
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
   Pick<OpenAIResponsesRequestParams, "service_tier" | "max_output_tokens"> & {
-    input?: Array<ResponseInput[number] | ResponsesConfigurationUpdate>;
+    input?: Array<ResponsesWireInput[number] | ResponsesConfigurationUpdate>;
     previous_response_id?: string;
   };
 export type ResponsesSteeringContinuationMode = "automatic" | "required-input";
@@ -647,7 +648,7 @@ export function resolveResponsesContinuationRequest(
     restoredInput.push(rawCallId === item.call_id ? item : { ...item, call_id: rawCallId });
   }
   // SAFETY: restoration above preserves item shape as documented above.
-  const restoredResponseInput = restoredInput as ResponseInput;
+  const restoredResponseInput = restoredInput as ResponsesWireInput;
   return {
     request: {
       ...prepared,

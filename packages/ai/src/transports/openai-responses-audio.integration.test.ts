@@ -19,6 +19,7 @@ import {
   responsesLoopbackModel,
 } from "./openai-responses-loopback.test-support.js";
 import { prepareCompactedInput } from "./openai-responses-params-internal.js";
+import type { convertResponsesMessages } from "./openai-responses-replay-messages-internal.js";
 import {
   completedResponse,
   userMessage,
@@ -64,13 +65,14 @@ it("sends Ogg unchanged only when the Responses route opts in", async () => {
     )
   ).result();
   expect(result.stopReason).toBe("stop");
-  expect(server.requests[0]?.input).toEqual([
+  const expected: ReturnType<typeof convertResponsesMessages> = [
     {
       type: "message",
       role: "user",
       content: [{ type: "input_audio", audio_url: `data:audio/ogg;base64,${clip.data}` }],
     },
-  ]);
+  ];
+  expect(server.requests[0]?.input).toEqual(expected);
 });
 
 it.each([

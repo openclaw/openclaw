@@ -745,7 +745,6 @@ async function materializePromptMediaMessages(
       beforeHistory(audioBudget);
       beforeHistory = undefined;
     }
-    // Retained history never takes the share of this turn's original.
     if (beforeEarlierTurns && index < activeUserIndex) {
       await beforeEarlierTurns(audioBudget);
       beforeEarlierTurns = undefined;
@@ -949,6 +948,22 @@ function appendTurnAudio(
   return appended;
 }
 
+function turnTranscript(text: string): ModelInputContent {
+  return { type: "text", text: `[Audio]\nTranscript:\n${text}` };
+}
+
+export function appendTurnTranscripts(
+  messages: AgentMessage[],
+  clips: readonly MediaFact[],
+  transcripts: readonly string[],
+): AgentMessage[] {
+  return appendTurnAudio(
+    messages,
+    findTurnAudioMessage(messages, clips),
+    transcripts.map(turnTranscript),
+  );
+}
+
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
@@ -1004,7 +1019,7 @@ export async function materializeProviderContext(
     turnIndex >= 0 ? transcribe.filter((fact) => !delivered.has(fact.path ?? fact.url)) : [];
   if (missing.length) {
     for (const text of (await params.transcribeTurnAudio?.(missing)) ?? []) {
-      turnAudio.push({ type: "text", text: `[Audio]\nTranscript:\n${text}` });
+      turnAudio.push(turnTranscript(text));
     }
   }
   const messages = appendTurnAudio(hydrated, turnIndex, turnAudio);

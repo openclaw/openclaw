@@ -106,7 +106,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
 
       const compat = resolveOpenAICompletionsCompat(model);
       const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options, compat);
-      const params: Omit<ResponseCreateParamsStreaming, "prompt_cache_options"> &
+      const params: Omit<ResponseCreateParamsStreaming, "input" | "prompt_cache_options"> &
         OpenAIResponsesRequestParams = {
         model: model.id,
         input: messages,

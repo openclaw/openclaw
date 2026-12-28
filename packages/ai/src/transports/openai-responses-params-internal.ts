@@ -1,6 +1,5 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
-import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
 import { PROVIDER_MODEL_INPUT } from "../provider-types.js";
@@ -29,6 +28,8 @@ import {
   RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
+  type ResponsesWireInput,
+  type ResponsesWireMessage,
 } from "./openai-responses-contracts.js";
 import {
   assertCompactedDeadlineRebuild,
@@ -95,13 +96,13 @@ function buildOpenAIResponsesInstructionsText(context: Context): string | undefi
   return prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).instructions;
 }
 
-function isInputMessage(item: ResponseInput[number]): item is ResponseInputItem.Message {
+function isInputMessage(item: ResponsesWireInput[number]): item is ResponsesWireMessage {
   return "role" in item && item.type === "message" && Array.isArray(item.content);
 }
 
 function relocateResponsesRuntimeFacts(
   context: Context,
-  messages: ResponseInput,
+  messages: ResponsesWireInput,
 ): string | undefined {
   const relocation = context.systemPrompt
     ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).relocation
@@ -151,7 +152,7 @@ export type TakeCompactedInput = (
   context: Context,
   options: ReturnType<typeof responsesInputOptions>,
   onItemRecovery?: () => void,
-) => ResponseInput | undefined;
+) => ResponsesWireInput | undefined;
 
 export function prepareCompactedInput(
   model: Model,
@@ -169,7 +170,7 @@ export function prepareCompactedInput(
   const prompt = context.systemPrompt;
   const prepared = context.preparedSystemPrompt;
   let recovered = false;
-  const completedReplies = new Map<ResponseInputItem, string>();
+  const completedReplies = new Map<ResponsesWireInput[number], string>();
   const input = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
     ...conversion,
     completedReplies,
@@ -231,7 +232,8 @@ export function buildOpenAIResponsesParams(
     ? undefined
     : options?.takeCompactedInput?.(model, context, conversion, onItemRecovery);
   const admitted = options?.missingCompactedDeadline;
-  const completedReplies = !prepared && admitted ? new Map<ResponseInputItem, string>() : undefined;
+  const completedReplies =
+    !prepared && admitted ? new Map<ResponsesWireInput[number], string>() : undefined;
   const messages =
     prepared ??
     convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {

@@ -2,7 +2,7 @@ import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
-import type { ResponseInput, ResponsesServerEvent } from "openai/resources/responses/responses.js";
+import type { ResponsesServerEvent } from "openai/resources/responses/responses.js";
 import { ResponsesWS } from "openai/resources/responses/ws.js";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
@@ -26,6 +26,7 @@ import {
   OpenAIResponsesWebSocketPostDispatchError,
   OpenAIResponsesWebSocketPreDispatchError,
   OpenAIResponsesWebSocketSafeRetryError,
+  type ResponsesWireInput,
 } from "./openai-responses-contracts.js";
 import { isOfficialOpenAIResponsesBaseUrl } from "./openai-responses-endpoint.js";
 import {
@@ -59,7 +60,7 @@ type ResponsesWebSocketStreamMessage =
 type SteeringContinuation = {
   iterator: AsyncIterator<ResponsesWebSocketStreamMessage>;
   buffered: ResponsesWebSocketStreamMessage[];
-  acceptedInput: ResponseInput;
+  acceptedInput: ResponsesWireInput;
   requiresInput: boolean;
   steering: ReturnType<typeof createResponsesSteering>;
   instructions: unknown;
@@ -352,7 +353,9 @@ export function createOpenAIResponsesWebSocketStream(params: {
   callerSignal?: AbortSignal;
   degradeCooldownMs?: number;
   onActiveResponse?: StreamOptions["onActiveResponse"];
-  steeringInput?: (messages: readonly UserMessage[]) => ResponseInput | Promise<ResponseInput>;
+  steeringInput?: (
+    messages: readonly UserMessage[],
+  ) => ResponsesWireInput | Promise<ResponsesWireInput>;
 }): OpenAIResponsesWebSocketStream {
   const connection = prepareWebSocketConnection(params.client, params.headers);
   const sessionId = params.providerState?.sessionId;

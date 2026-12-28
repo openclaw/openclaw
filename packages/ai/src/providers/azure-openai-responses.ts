@@ -129,7 +129,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
         },
       );
 
-      const params: ResponseCreateParamsStreaming & OpenAIResponsesRequestParams = {
+      const params: Omit<ResponseCreateParamsStreaming, "input"> & OpenAIResponsesRequestParams = {
         model: deploymentName,
         input: messages,
         stream: true,

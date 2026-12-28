@@ -4,7 +4,9 @@ import type {
   FunctionTool,
   Response as OpenAIResponse,
   ResponseCreateParamsStreaming,
-  ResponseInput,
+  ResponseInputAudio,
+  ResponseInputContent,
+  ResponseInputItem,
   ResponseOutputMessage,
   ResponseReasoningItem,
 } from "openai/resources/responses/responses.js";
@@ -257,9 +259,20 @@ export const responsesServiceTierObserver = {
   },
 };
 
+/** Compatible endpoints accept a data URL here, which the SDK audio type cannot express. */
+type ResponsesAudioUrlPart = { type: "input_audio"; audio_url: string };
+export type ResponsesWireContent =
+  | ResponseInputContent
+  | ResponseInputAudio
+  | ResponsesAudioUrlPart;
+export type ResponsesWireMessage = Omit<ResponseInputItem.Message, "content"> & {
+  content: ResponsesWireContent[];
+};
+export type ResponsesWireInput = Array<ResponseInputItem | ResponsesWireMessage>;
+
 export type OpenAIResponsesRequestParams = {
   model: string;
-  input: ResponseInput;
+  input: ResponsesWireInput;
   stream: true;
   instructions?: string;
   prompt_cache_key?: string;

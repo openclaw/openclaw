@@ -10,11 +10,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ResponseFunctionCallOutputItemList,
-  ResponseInput,
-  ResponseInputAudio,
-  ResponseInputContent,
   ResponseInputItem,
-  ResponseInputMessageContentList,
 } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, type AiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
@@ -51,6 +47,9 @@ import {
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
   type ReplayableResponseReasoningItem,
+  type ResponsesWireContent,
+  type ResponsesWireInput,
+  type ResponsesWireMessage,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
@@ -220,11 +219,8 @@ function isMediaBlock(block: { type: string }) {
   return block.type === "image" || block.type === "audio";
 }
 
-/** Compatible endpoints accept a data URL here; the SDK types only WAV and MP3 payloads. */
-type ResponsesAudioUrlPart = { type: "input_audio"; audio_url: string };
-
 function appendResponsesUserContent(
-  content: (ResponseInputContent | ResponseInputAudio | ResponsesAudioUrlPart)[],
+  content: ResponsesWireContent[],
   blocks: ModelInputContent[],
   images: boolean,
   audio: boolean,
@@ -264,9 +260,9 @@ function appendResponsesUserContent(
 
 export function buildResponsesInputMessage(
   role: "user" | "system" | "developer",
-  content: ResponseInputMessageContentList,
+  content: ResponsesWireContent[],
   source?: Extract<Context["messages"][number], { role: "user" }>,
-): ResponseInputItem.Message {
+): ResponsesWireMessage {
   const identity = source && Reflect.get(source, responsesInputSource);
   return {
     type: "message",
@@ -285,20 +281,20 @@ export type ConvertResponsesMessagesOptions = {
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
-  completedReplies?: Map<ResponseInputItem, string>;
+  completedReplies?: Map<ResponsesWireInput[number], string>;
   onItemRecovery?: () => void;
 };
 
 type ResponsesMessageSource = Context["messages"][number] | PreparedSystemPrompt;
-const messageProjections = new WeakMap<ResponsesMessageSource, Map<string, ResponseInput>>();
+const messageProjections = new WeakMap<ResponsesMessageSource, Map<string, ResponsesWireInput>>();
 
 function publishResponsesProjection(
   source: ResponsesMessageSource,
   key: string,
-  output: ResponseInput,
+  output: ResponsesWireInput,
   immutable: NonNullable<AiTransportHost["immutableData"]>,
 ): void {
-  const projections = messageProjections.get(source) ?? new Map<string, ResponseInput>();
+  const projections = messageProjections.get(source) ?? new Map<string, ResponsesWireInput>();
   const oldest = projections.size >= 8 ? projections.keys().next().value : undefined;
   if (oldest !== undefined) {
     projections.delete(oldest);
@@ -342,8 +338,8 @@ function convertResponsesMessagesWithStyle(
   allowedToolCallProviders: ReadonlySet<string>,
   options: ConvertResponsesMessagesOptions | undefined,
   conversionStyle: "provider" | "transport",
-): ResponseInput {
-  const messages: ResponseInput = [];
+): ResponsesWireInput {
+  const messages: ResponsesWireInput = [];
   const providerStyle = conversionStyle === "provider";
   const shouldReplayResponsesItemIds = options?.replayResponsesItemIds ?? true;
   const replayContext = buildProviderReplayContext(model, {
@@ -443,9 +439,9 @@ function convertResponsesMessagesWithStyle(
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
-  ): ResponseInput => {
+  ): ResponsesWireInput => {
     const replayItemIds = shouldReplayResponsesItemIds && !recoveryAnchor;
-    const converted: ResponseInput = [];
+    const converted: ResponsesWireInput = [];
     if (nativeOpenAI && isRuntimeContextMessage(msg)) {
       converted.push(
         buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
@@ -462,7 +458,7 @@ function convertResponsesMessagesWithStyle(
         (typeof msg.content === "string" || msg.content.every((block) => block.type === "text"))
           ? resolveResponsesInstructionRole(model)
           : "user";
-      const content: ResponseInputMessageContentList = [];
+      const content: ResponsesWireContent[] = [];
       if (typeof msg.content === "string") {
         content.push({ type: "input_text", text: sanitizeTransportPayloadText(msg.content) });
       } else {
@@ -742,7 +738,7 @@ export function convertResponsesMessages(
   context: Context,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: ConvertResponsesMessagesOptions,
-): ResponseInput {
+): ResponsesWireInput {
   return convertResponsesMessagesWithStyle(
     model,
     context,
@@ -757,7 +753,7 @@ export function convertProviderResponsesMessages<TApi extends Api>(
   context: ProviderContext,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: ConvertResponsesMessagesOptions,
-): ResponseInput {
+): ResponsesWireInput {
   return convertResponsesMessagesWithStyle(
     model,
     {

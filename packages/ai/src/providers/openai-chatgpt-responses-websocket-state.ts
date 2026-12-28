@@ -1,9 +1,9 @@
 import type {
   Tool as OpenAITool,
   ResponseCreateParamsStreaming,
-  ResponseInput,
 } from "openai/resources/responses/responses.js";
 import type { AiTransportHost } from "../host.js";
+import type { ResponsesWireInput } from "../transports/openai-responses-contracts.js";
 import type { CodexWebSocketAuthority } from "./openai-chatgpt-responses-websocket-authority.js";
 
 const SESSION_WEBSOCKET_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -15,7 +15,7 @@ export interface RequestBody {
   stream?: boolean;
   instructions?: string;
   previous_response_id?: string;
-  input?: ResponseInput;
+  input?: ResponsesWireInput;
   tools?: OpenAITool[];
   tool_choice?: "auto";
   parallel_tool_calls?: boolean;
@@ -42,7 +42,7 @@ export interface WebSocketLike {
 interface CachedWebSocketContinuationState {
   lastRequestBody: RequestBody;
   lastResponseId: string;
-  lastResponseItems: ResponseInput;
+  lastResponseItems: ResponsesWireInput;
 }
 
 export interface CachedWebSocketConnection {
