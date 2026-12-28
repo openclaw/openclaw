@@ -176,6 +176,7 @@ describe("confirmed outbound route and transcript ownership", () => {
     const THREAD = `${CHAT}:thread:11`;
     const DM = "agent:main:testchat:direct:12345";
     const TOPIC = `${MAIN_SESSION_KEY}:thread:12345:11`;
+    const SAME_ID = `${DM}:thread:12345:12345`;
     const topic = { to: "user:12345", threadId: "11", session: { dmScope: "main" } } as const;
     type Job = {
       to?: string;
@@ -199,6 +200,7 @@ describe("confirmed outbound route and transcript ownership", () => {
       [0, "another chat", CHAT, { to: "channel:67890" }],
       [0, "another direct-chat topic", TOPIC, { ...topic, threadId: "12" }],
       [0, "the chat around its thread", THREAD, {}],
+      [0, "the chat around a topic with the chat's id", SAME_ID, { to: "user:12345", receipt: {} }],
       [0, "its own plain direct chat", DM, { to: "user:12345" }],
       [0, "the shared main session", MAIN_SESSION_KEY, { ...topic, threadId: undefined }],
       [0, "an unconfirmed chat", CHAT, { exact: false }],
@@ -223,11 +225,12 @@ describe("confirmed outbound route and transcript ownership", () => {
             : (["direct", target.slice(5)] as const);
           const key = { ...route, channel: "testchat", peer: { kind, id } };
           const baseSessionKey = buildOutboundBaseSessionKey(key);
-          const thread = route.threadId ?? currentSessionKey?.split(":thread:")[1];
-          const suffix = kind === "direct" ? `${id}:${thread}` : thread;
+          const thread =
+            route.threadId ?? currentSessionKey?.split(":thread:")[1]?.split(":").at(-1);
+          const suffix = kind === "direct" && thread ? `${id}:${thread}` : thread;
           return {
             sessionKey:
-              thread && thread !== id ? `${baseSessionKey}:thread:${suffix}` : baseSessionKey,
+              suffix && suffix !== id ? `${baseSessionKey}:thread:${suffix}` : baseSessionKey,
             baseSessionKey,
             recipientSessionExact: exact,
             peer: { kind, id },

@@ -960,9 +960,10 @@ describe("gateway send conversation ownership", () => {
   });
 
   it.each([
-    { name: "saves a scheduled send to its own chat", peer: "AbC123=", saved: 1 },
-    { name: "does not save a scheduled send to another chat", peer: "DeF456=", saved: 0 },
-  ])("$name", async ({ peer, saved }) => {
+    { name: "saves a scheduled send to its own chat", peer: "AbC123=", bot: "default", saved: 1 },
+    { name: "saves no send to another chat", peer: "DeF456=", bot: "default", saved: 0 },
+    { name: "saves no send through another bot", peer: "AbC123=", bot: "second", saved: 0 },
+  ])("$name", async ({ peer, bot, saved }) => {
     registerMessageActionPlugin({ id: "signal" });
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
       jsonResult({ ok: true, messageId: "signal-job" }),
@@ -982,7 +983,7 @@ describe("gateway send conversation ownership", () => {
       runId: "message-action-test-run",
       sessionKey,
       sourceReplySessionKey: sessionKey,
-      requesterAccountId: "default",
+      requesterAccountId: bot,
       scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
     });
     onTestFinished(() => {

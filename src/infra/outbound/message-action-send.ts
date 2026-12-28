@@ -33,6 +33,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
@@ -379,13 +380,16 @@ export async function buildMessagePayload(params: {
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
 async function resolveScheduledSourceChat(
-  { input, cfg, channel }: ResolvedActionContext,
+  { input, cfg, channel, accountId }: ResolvedActionContext,
   route: OutboundSessionRoute | null,
 ): Promise<Extract<MessageActionResult, { kind: "send" }>["sourceChat"]> {
   const job = input.messageActionAuthorization;
-  const accountId = job?.scheduled && !job.toolContext && job.requesterAccountId;
+  const owner = job?.scheduled && !job.toolContext && job.requesterAccountId;
   const sessionKey = input.sourceReplySessionKey;
-  if (!accountId || route?.recipientSessionExact !== true || route.sessionKey !== sessionKey) {
+  if (!owner || !accountId || normalizeAccountId(owner) !== normalizeAccountId(accountId)) {
+    return undefined;
+  }
+  if (route?.recipientSessionExact !== true || route.sessionKey !== sessionKey) {
     return undefined;
   }
   const { kind, id: peerId } = route.peer;
@@ -396,7 +400,7 @@ async function resolveScheduledSourceChat(
   }
   const conversation = { channel, accountId, kind, peerId, target: route.to, threadId };
   const agentId = resolveAgentIdFromSessionKey(sessionKey);
-  const [owner] = await import("../../gateway/conversation-route-ownership.js")
+  const [eligibility] = await import("../../gateway/conversation-route-ownership.js")
     .then((routes) =>
       routes.resolveConversationRouteEligibilitiesForAgent({
         config: cfg,
@@ -408,9 +412,9 @@ async function resolveScheduledSourceChat(
   const toolContext = {
     currentChannelProvider: channel,
     currentChannelId: route.to,
-    currentThreadTs: threadId === peerId ? undefined : threadId,
+    currentThreadTs: kind !== "direct" && threadId === peerId ? undefined : threadId,
   };
-  return owner === "eligible" ? { exactThread: true, toolContext } : undefined;
+  return eligibility === "eligible" ? { exactThread: true, toolContext } : undefined;
 }
 
 export async function executeMessageSend(
