@@ -1,4 +1,10 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.23",
+      "childRole": "productPerformance",
+      "reason": "The stable patch accepts the performance exception while retaining all required correctness and installation checks."
+    }
+  ]
 }
