@@ -206,6 +206,7 @@ actor OutboxTransportState {
     var historyRequestAgentIDs: [String?] = []
     var sentThinkingLevels: [String] = []
     var sentQueueModes: [OpenClawChatQueueMode?] = []
+    var sentExpectedLeafEntryIDs: [String?] = []
     var sentReplyToIds: [String?] = []
     var sentAttachmentFileNames: [[String]] = []
     var sentSessionSettings: [OpenClawChatSessionSettingsExpectation?] = []
@@ -599,7 +600,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         return await .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: {
                 sessionKey, target, message, thinking, idempotencyKey, attachments in
-                await transport.state.update { $0.sentAttachmentFileNames.append(attachments.map(\.fileName)) }
+                await transport.state.update {
+                    $0.sentAttachmentFileNames.append(attachments.map(\.fileName))
+                    $0.sentExpectedLeafEntryIDs.append(target.expectedLeafEntryID)
+                }
                 if let entryID = target.expectedLeafEntryID,
                    await transport.state.activePathEntryIDs?.contains(entryID) == false
                 {
@@ -1065,6 +1069,28 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
             leafEntryID,
             expectedEpoch: expectedEpoch,
             for: scope)
+    }
+
+    func replaceDisplayOnlyLeafEntryID(
+        _ leafEntryID: String,
+        replacing invalidLeafEntryID: String,
+        expectedEpoch: Int,
+        for scope: OpenClawChatOutboxScope) async -> Bool
+    {
+        guard self.forwarding == .full else { return false }
+        return await self.base.replaceDisplayOnlyLeafEntryID(
+            leafEntryID,
+            replacing: invalidLeafEntryID,
+            expectedEpoch: expectedEpoch,
+            for: scope)
+    }
+
+    func parkQueuedNonSteerCommands(
+        in scope: OpenClawChatOutboxScope,
+        lastError: String) async -> Bool
+    {
+        guard self.forwarding == .full else { return false }
+        return await self.base.parkQueuedNonSteerCommands(in: scope, lastError: lastError)
     }
 }
 
@@ -1638,13 +1664,26 @@ struct ChatViewModelOutboxTests {
             "role": "user",
             "content": [["type": "text", "text": "Hi"]],
             "timestamp": 1.0,
-            "__openclaw": ["id": "saved", "transcriptPosition": ["source": "snapshot", "rawSeq": 1]],
+            "__openclaw": [
+                "id": "saved",
+                "seq": 1,
+                "transcriptPosition": ["source": "jJNgVfRJaYtAo6MyNGqDhLcXCa600t510fw1bFuL0Ic", "rawSeq": 1],
+                "importedFrom": "claude-cli",
+                "externalId": "a41322dc-a11a-4735-a2fd-cc57e71270c0",
+                "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+            ],
         ] as [String: Any])
         let imported = AnyCodable([
             "role": "assistant",
             "content": [["type": "text", "text": "Working"]],
             "timestamp": 2.0,
-            "__openclaw": ["id": "cli-only", "importedFrom": "claude-cli"],
+            "__openclaw": [
+                "id": "cli-only",
+                "importedFrom": "claude-cli",
+                "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+                "externalId": "cli-only",
+                "runId": "E77FE48C-369F-4F98-8126-0B5BC98771DF",
+            ],
         ] as [String: Any])
         let transport = OutboxTestTransport(healthy: true)
         await transport.state.update {
@@ -1670,8 +1709,216 @@ struct ChatViewModelOutboxTests {
             await Task.yield()
         }
         await model.outboxFlushTask?.value
-        #expect(await transport.state.sentMessages == ["Also check the photos folder"])
-        #expect(await store.loadCommands().isEmpty)
+        let sent = await transport.state.sentMessages
+        let sentLeaves = await transport.state.sentExpectedLeafEntryIDs
+        let remaining = await store.loadCommands()
+        #expect(sent == ["Also check the photos folder"])
+        #expect(sentLeaves == ["saved"])
+        #expect(remaining.isEmpty)
+    }
+
+    @Test @MainActor func `a restored follow-up stays held when the cached chat is only CLI imports`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: await OpenClawChatViewModel.decodeMessages([AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "Working"]],
+                "timestamp": 2.0,
+                "__openclaw": [
+                    "id": "cli-only",
+                    "importedFrom": "claude-cli",
+                    "cliSessionId": "c995fa86-3d3e-4bd2-a673-e9d3963e539d",
+                    "externalId": "cli-only",
+                ],
+            ] as [String: Any])]),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = ["new-tip"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let sent = await transport.state.sentMessages
+        let held = await store.loadCommands()
+        #expect(sent.isEmpty)
+        #expect(held.map(\.status) == [.failed])
+    }
+
+    @Test @MainActor func `a chat that was never read still sends its queued follow-up`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.activePathEntryIDs = ["new-tip"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let sent = await transport.state.sentMessages
+        let sentLeaves = await transport.state.sentExpectedLeafEntryIDs
+        #expect(sent == ["Also check the photos folder"])
+        #expect(sentLeaves == [nil])
+    }
+
+    @Test @MainActor func `an upgraded queue replaces a CLI-only leaf from the cached original branch`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: await OpenClawChatViewModel.decodeMessages([
+                AnyCodable([
+                    "role": "user",
+                    "content": [["type": "text", "text": "Hi"]],
+                    "timestamp": 1.0,
+                    "__openclaw": [
+                        "id": "saved",
+                        "seq": 1,
+                        "transcriptPosition": ["source": "jJNgVfRJaYtAo6MyNGqDhLcXCa600t510fw1bFuL0Ic", "rawSeq": 1],
+                        "importedFrom": "claude-cli",
+                    ],
+                ] as [String: Any]),
+                AnyCodable([
+                    "role": "assistant",
+                    "content": [["type": "text", "text": "Working"]],
+                    "timestamp": 2.0,
+                    "__openclaw": ["id": "cli-only", "importedFrom": "claude-cli"],
+                ] as [String: Any]),
+            ]),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.updateLastActiveLeafEntryID("cli-only", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.activePathEntryIDs = ["saved"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let sent = await transport.state.sentMessages
+        let sentLeaves = await transport.state.sentExpectedLeafEntryIDs
+        let stored = await store.branchState(for: scope)?.lastActiveLeafEntryID
+        #expect(sent == ["Also check the photos folder"])
+        #expect(sentLeaves == ["saved"])
+        #expect(stored == "saved")
+    }
+
+    @Test @MainActor func `an upgraded CLI-only leaf is held when the cached branch cannot be established`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: await OpenClawChatViewModel.decodeMessages([AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "Working"]],
+                "timestamp": 2.0,
+                "__openclaw": ["id": "cli-only", "importedFrom": "claude-cli"],
+            ] as [String: Any])]),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.updateLastActiveLeafEntryID("cli-only", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = ["new-tip"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let sent = await transport.state.sentMessages
+        let stored = await store.branchState(for: scope)?.lastActiveLeafEntryID
+        let held = await store.loadCommands()
+        #expect(sent.isEmpty)
+        #expect(held.map(\.status) == [.failed])
+        #expect(stored != "new-tip")
+    }
+
+    @Test @MainActor func `a valid older stored leaf stays the queued send anchor`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: await OpenClawChatViewModel.decodeMessages(outboxHistoryRows(["older", "saved"])),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.updateLastActiveLeafEntryID("older", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up", text: "Also check the photos folder", createdAt: Date().timeIntervalSince1970)))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.activePathEntryIDs = ["older", "saved"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        let sentLeaves = await transport.state.sentExpectedLeafEntryIDs
+        let stored = await store.branchState(for: scope)?.lastActiveLeafEntryID
+        #expect(sentLeaves == ["older"])
+        #expect(stored == "older")
     }
 
     @Test @MainActor func `a chat saved without its last entry by an earlier version is still checked`() async throws {

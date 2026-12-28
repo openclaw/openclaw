@@ -193,12 +193,21 @@ extension OpenClawChatViewModel {
     func persistTranscriptToCache(
         session: SessionSnapshot,
         messages: [OpenClawChatMessage],
-        canonicalMessageIdempotencyKeys: Set<String>)
+        canonicalMessageIdempotencyKeys: Set<String>,
+        historyActiveLeaf: OpenClawChatHistoryActiveLeaf = .omitted)
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
         let scope = outbox == nil ? nil : self.outboxBranchScope(for: session)
-        let tip = scope == nil ? nil : Self.transcriptLeafEntryID(in: messages)
+        let tip: String? = if scope == nil {
+            nil
+        } else {
+            switch historyActiveLeaf {
+            case .omitted: Self.transcriptLeafEntryID(in: messages)
+            case .none: nil
+            case let .entry(id): id
+            }
+        }
         guard transcriptCache != nil || tip != nil else { return }
         let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
             Task { await outbox.branchState(for: scope) }

@@ -1120,7 +1120,8 @@ extension OpenClawChatViewModel {
                     },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
-                    : Set(incoming.compactMap(\.idempotencyKey)))
+                    : Set(incoming.compactMap(\.idempotencyKey)),
+                historyActiveLeaf: payload.historyActiveLeaf)
         }
         // Wholesale history replacement drops local-only queued bubbles;
         // re-adopt or re-append them from the durable outbox.

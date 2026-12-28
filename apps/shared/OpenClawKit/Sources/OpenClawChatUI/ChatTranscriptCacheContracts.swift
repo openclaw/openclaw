@@ -330,6 +330,16 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         _ leafEntryID: String,
         expectedEpoch: Int,
         for scope: OpenClawChatOutboxScope) async -> Bool
+    /// Replaces a stored leaf that the cached transcript shows is a display-only import.
+    func replaceDisplayOnlyLeafEntryID(
+        _ leafEntryID: String,
+        replacing invalidLeafEntryID: String,
+        expectedEpoch: Int,
+        for scope: OpenClawChatOutboxScope) async -> Bool
+    /// Holds queued non-steer rows when the original branch cannot be established.
+    func parkQueuedNonSteerCommands(
+        in scope: OpenClawChatOutboxScope,
+        lastError: String) async -> Bool
     /// Retry only if the failed row still matches the version shown to the user.
     /// The default fails closed so a store cannot bypass branch-change parking.
     func markCommandRetriedIfPresent(
@@ -461,6 +471,22 @@ extension OpenClawChatCommandOutbox {
         _: String,
         expectedEpoch _: Int,
         for _: OpenClawChatOutboxScope) async -> Bool
+    {
+        false
+    }
+
+    public func replaceDisplayOnlyLeafEntryID(
+        _: String,
+        replacing _: String,
+        expectedEpoch _: Int,
+        for _: OpenClawChatOutboxScope) async -> Bool
+    {
+        false
+    }
+
+    public func parkQueuedNonSteerCommands(
+        in _: OpenClawChatOutboxScope,
+        lastError _: String) async -> Bool
     {
         false
     }

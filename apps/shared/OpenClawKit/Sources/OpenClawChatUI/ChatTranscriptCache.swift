@@ -1176,6 +1176,73 @@ extension OpenClawChatSQLiteTranscriptCache {
         } catch { return false }
     }
 
+    public func replaceDisplayOnlyLeafEntryID(
+        _ leafEntryID: String,
+        replacing invalidLeafEntryID: String,
+        expectedEpoch: Int,
+        for scope: OpenClawChatOutboxScope) async -> Bool
+    {
+        let leaf = leafEntryID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalid = invalidLeafEntryID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !self.isRetired, !leaf.isEmpty, !invalid.isEmpty, leaf != invalid else { return false }
+        let gatewayID = self.gatewayID
+        do {
+            return try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE outbox_branch_scopes
+                    SET last_active_leaf_id = ?,
+                        branch_state_revision = branch_state_revision + 1
+                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                      AND branch_epoch = ? AND switch_pending_since IS NULL
+                      AND needs_reconciliation = 0
+                      AND last_active_leaf_id = ?
+                    """,
+                    arguments: [
+                        leaf,
+                        gatewayID,
+                        scope.sessionKey,
+                        scope.agentID ?? "",
+                        expectedEpoch,
+                        invalid,
+                    ])
+                return db.changesCount > 0
+            }
+        } catch { return false }
+    }
+
+    public func parkQueuedNonSteerCommands(
+        in scope: OpenClawChatOutboxScope,
+        lastError: String) async -> Bool
+    {
+        guard !self.isRetired else { return false }
+        let gatewayID = self.gatewayID
+        do {
+            let changed = try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE outbox_commands
+                    SET status = 'failed', last_error = ?
+                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                      AND status = 'queued'
+                      AND (queue_mode IS NULL OR queue_mode <> ?)
+                    """,
+                    arguments: [
+                        lastError,
+                        gatewayID,
+                        scope.sessionKey,
+                        scope.agentID ?? "",
+                        OpenClawChatQueueMode.steer.rawValue,
+                    ])
+                return db.changesCount > 0
+            }
+            if changed {
+                self.outboxChangeHub.yield(.invalidated(gatewayID: gatewayID, scope: scope))
+            }
+            return true
+        } catch { return false }
+    }
+
     public func reconcileBranchScope(
         _ scope: OpenClawChatOutboxScope,
         previousState: OpenClawChatOutboxBranchState,

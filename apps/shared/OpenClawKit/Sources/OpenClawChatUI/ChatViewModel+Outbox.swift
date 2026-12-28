@@ -249,13 +249,31 @@ extension OpenClawChatViewModel {
         in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
     {
         guard let state = await outbox.branchState(for: scope) else { return nil }
-        guard state.lastActiveLeafEntryID == nil, state.hadPendingCommands, let transcriptCache else { return state }
+        guard state.hadPendingCommands, let transcriptCache else { return state }
         let saved = await transcriptCache.loadTranscript(
             sessionKey: scope.sessionKey,
             agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
-        guard let tip = Self.transcriptLeafEntryID(in: saved),
-              await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope)
-        else { return state }
+        let stored = state.lastActiveLeafEntryID
+        let storedIsImport = stored.map { id in
+            saved.contains {
+                ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID) == id &&
+                    Self.isDisplayOnlyImportedRow($0)
+            }
+        } ?? false
+        guard stored == nil || storedIsImport else { return state }
+        if let tip = Self.transcriptLeafEntryID(in: saved) {
+            let replaced = if let stored, storedIsImport {
+                await outbox.replaceDisplayOnlyLeafEntryID(
+                    tip, replacing: stored, expectedEpoch: state.epoch, for: scope)
+            } else {
+                await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope)
+            }
+            guard replaced else { return state }
+            return await outbox.branchState(for: scope)
+        }
+        if saved.contains(where: Self.isDisplayOnlyImportedRow) {
+            _ = await outbox.parkQueuedNonSteerCommands(in: scope, lastError: Self.branchChangedError)
+        }
         return await outbox.branchState(for: scope)
     }
 
