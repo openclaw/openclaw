@@ -61,7 +61,7 @@ internal class LiveToolActivityBridge(
     val prompts = mutableMapOf<String, String>()
     val visiblePrompts = mutableSetOf<String>()
     val saved = mutableMapOf<Pair<String, String>, ChatToolActivity>()
-    val missingInputs = mutableSetOf<Pair<String, String>>()
+    val linkedParents = mutableSetOf<Pair<String, String>>()
     val ownerless = mutableSetOf<Pair<String, String>>()
     val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
     for (index in messages.indices.reversed()) {
@@ -76,8 +76,8 @@ internal class LiveToolActivityBridge(
       for (part in message.content) {
         val tool = part.toolActivity ?: continue
         val id = tool.toolCallId ?: continue
-        if (run != null && message.role == "custom" && tool.parentToolCallId != null && tool.arguments == null && tool.detail == null && part.type.equals("toolCall", ignoreCase = true)) {
-          missingInputs.add(run to tool.parentToolCallId)
+        if (run != null && message.role == "custom" && tool.parentToolCallId != null && part.type.equals("toolCall", ignoreCase = true)) {
+          linkedParents.add(run to tool.parentToolCallId)
         }
         if (!part.type.equals("toolResult", ignoreCase = true)) continue
         if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
@@ -100,12 +100,12 @@ internal class LiveToolActivityBridge(
       val run = call.runId ?: return@removeAll true
       val key = run to call.toolCallId
       val receipt = saved[key]
-      val suppliesInput = call.dispatcher && key in missingInputs
-      if (receipt == null && !suppliesInput && run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
+      val linkedDispatcher = call.dispatcher && key in linkedParents
+      if (receipt == null && !linkedDispatcher && run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
       if (run == promptRunId) return@removeAll false
       val claim = if (prompts[run] == scope && claims[call.toolCallId] == 1) scope else call.ownerlessReceiptScope
       val matched = claim != null && (claim to call.toolCallId) in ownerless
-      if (matched || receipt != null || suppliesInput) {
+      if (matched || receipt != null || linkedDispatcher) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)
         val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
@@ -116,7 +116,7 @@ internal class LiveToolActivityBridge(
           } else {
             null
           }
-        if (!matched && args == null && outcome == null && preview == null) return@removeAll true
+        if (!matched && !linkedDispatcher && args == null && outcome == null && preview == null) return@removeAll true
         entry.setValue(
           call.copy(
             name = display.name,

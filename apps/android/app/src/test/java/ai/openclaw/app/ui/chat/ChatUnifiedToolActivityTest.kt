@@ -89,6 +89,46 @@ class ChatUnifiedToolActivityTest {
     )
   }
 
+  @Test fun savedChildWithItsOwnCommandKeepsTheOpenRowWhenItsPromptLeavesHistory() {
+    val prompt = user.copy(runId = "run")
+    val followup = user.copy(id = "next", timestampMs = 4, runId = "next-run")
+    val input = Json.parseToJsonElement("""{"id":"openclaw:core:exec","args":{"command":"check draft"}}""").jsonObject
+    val wrapper = second.copy(toolCallId = "dispatch", name = "dispatch_action", args = input, dispatcher = true, originalScope = prompt.id)
+    val args = Json.parseToJsonElement("""{"command":"check saved draft"}""").jsonObject
+    val call = ChatToolActivity("child", "exec", null, null, false, arguments = args, parentToolCallId = "dispatch")
+    val child =
+      ChatMessage(
+        "inner",
+        "custom",
+        listOf(
+          ChatMessageContent(type = "toolCall", toolActivity = call),
+          ChatMessageContent(type = "toolResult", toolActivity = call.copy(arguments = null, result = "saved output")),
+        ),
+        3,
+        runId = "run",
+      )
+    val bridge = LiveToolActivityBridge()
+    val live = bridge.update(prompt.id, listOf(wrapper), messages = listOf(prompt))
+    val open = timeline(listOf(prompt), live).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    bridge.update(prompt.id, emptyList(), messages = listOf(prompt))
+    for (messages in listOf(listOf(child), listOf(child, followup))) {
+      val history = prepareChatHistory(messages, "main", "main")
+      val retained = bridge.update(history.toolScope, emptyList(), messages = messages)
+      val group =
+        history
+          .buildTimeline(0, retained, null)
+          .items
+          .filterIsInstance<ChatTimelineItem.ToolActivity>()
+          .single()
+      val row = group.tools.single()
+      assertEquals(chatTimelineItemKey(open), chatTimelineItemKey(group))
+      assertEquals(open.rowKey(open.tools.single()), group.rowKey(row))
+      assertEquals("check saved draft", completedCommandText(row.activity))
+      assertEquals("saved output", row.activity.result)
+    }
+    assertTrue(bridge.update("root", emptyList(), messages = listOf(child.copy(runId = "other"))).isEmpty())
+  }
+
   @Test fun omittedChildInputKeepsOnlyItsOwnVisibleDispatcherCommand() {
     val input = Json.parseToJsonElement("""{"id":"openclaw:core:exec","args":{"command":"check draft"}}""").jsonObject
     val wrapper = second.copy(toolCallId = "dispatch", name = "dispatch_action", args = input, dispatcher = true)
