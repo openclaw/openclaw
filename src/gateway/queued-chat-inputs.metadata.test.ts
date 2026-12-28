@@ -8,6 +8,7 @@ import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createQueueSettings, createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -29,6 +30,7 @@ import {
 import { interceptPendingInputWorker } from "../config/sessions/session-pending-input.test-support.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
@@ -51,12 +53,14 @@ import { captureSessionTarget } from "../sessions/session-controller.lifecycle.j
 import { bindSessionControllerSource } from "../sessions/session-controller.mailbox.js";
 import { isRpcSourceWaitingForTurn } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import * as cronTarget from "./cron-job-turn-target.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -1209,24 +1213,52 @@ it.for([
   { outcome: "committed", stage: "restore" },
   { outcome: "queued", stage: "prepared" },
   { outcome: "committed", stage: "prepared" },
+  { outcome: "queued", stage: "script" },
+  { outcome: "committed", stage: "script" },
 ] as const)(
   "checks a $outcome receipt after an uncertain Stop before letting later work through ($stage)",
   async ({ outcome, stage }, { signal }) => {
     const started = stage !== "first";
-    const preparingLater = stage === "prepared";
+    const script = stage === "script";
+    const preparingLater = stage === "prepared" || script;
     const created = await createFixture();
     await using fixture = created.fixture;
     const runId = fixture.params.idempotencyKey;
     const later = "younger-pending-input";
     expectStarted(await fixture.send());
-    expectStarted(
-      await fixture.send(
-        undefined,
-        {},
-        { ...fixture.params, idempotencyKey: later, message: "Please do this afterward" },
-      ),
-    );
+    const wake = script
+      ? expectDefined(
+          await pendingInputs.stageSessionPendingInput(fixture.scope, {
+            runId: later,
+            scriptWakeOrigin: {
+              kind: "script-wake",
+              jobId: later,
+              jobRevision: "one",
+              policy: "{}",
+            },
+            message: buildPersistedUserTurnMessage({
+              text: "Scheduled follow-up",
+              idempotencyKey: later,
+              provenance: { kind: "internal_system", sourceTool: "cron" },
+            }),
+            assertCurrent() {},
+            trackCompletion: false,
+          }),
+          "Missing script receipt",
+        )
+      : undefined;
+    if (!wake) {
+      expectStarted(
+        await fixture.send(
+          undefined,
+          {},
+          { ...fixture.params, idempotencyKey: later, message: "Please do this afterward" },
+        ),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
+    wake?.finish("interrupted", "failed");
+    await wake?.settled?.();
     const id = expectDefined(retained.queuedInputIds[0], "Missing stopped input");
     const entered = createTestCheckpoint();
     const release = createDeferred();
@@ -1254,6 +1286,44 @@ it.for([
       entered.resolve();
       await release.promise;
     };
+    const delivered: string[] = [];
+    const readJob = vi.fn(async () => {
+      await hold();
+      return makeCronJob({
+        id: later,
+        payload: { kind: "script", script: "return { notify: 'Scheduled follow-up' }" },
+      });
+    });
+    const replayContext = script
+      ? { ...fixture.context, cron: { ...fixture.context.cron, readJob } }
+      : fixture.context;
+    using target = script
+      ? vi.spyOn(cronTarget, "captureCronJobTurnTarget").mockResolvedValue({
+          ...retained.target,
+          generation: getAgentEventLifecycleGeneration(),
+          retainedScriptWake: { jobId: later, jobRevision: "one" },
+          deliveryContext: { channel: "webchat" },
+        })
+      : undefined;
+    using handoff = script
+      ? vi
+          .spyOn(sessionEvents, "enqueueSessionEventForHost")
+          .mockImplementation((_text, options) => {
+            delivered.push(
+              expectDefined(options.recoverScriptWake, "Missing recovered wake").row.run_id,
+            );
+            return {
+              id: later,
+              cancel: () => false,
+              accepted: Promise.resolve({ ok: true }),
+              settled: Promise.resolve({
+                status: "cancelled",
+                executionStarted: false,
+                delivered: false,
+              }),
+            };
+          })
+      : undefined;
     const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
     using prep =
@@ -1280,7 +1350,6 @@ it.for([
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
     const queued = createTestCheckpoint();
-    const delivered: string[] = [];
     dispatchInboundMessageMock.mockImplementation(async (input) => {
       const options = input.replyOptions;
       if (preparingLater && options?.runId === runId) {
@@ -1347,13 +1416,13 @@ it.for([
         },
       };
     });
-    const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    const replay = continueSessionQueuedInputs(replayContext, retained.target, retained);
     try {
       await entered.waitBefore(replay, "Never reached recovery", signal);
       if (preparingLater) {
         await queued.waitBefore(replay, "Earlier input never enqueued", signal);
       }
-      expect(prep).toHaveBeenCalledTimes(started ? 2 : 1);
+      expect(prep).toHaveBeenCalledTimes(started && !script ? 2 : 1);
       if (started) {
         const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
         expect(isRpcSourceWaitingForTurn(source)).toBe(true);
@@ -1367,8 +1436,12 @@ it.for([
       const blocked = expectDefined(await replay, "Expected a deferred cancellation");
       active?.complete();
       await fixture.finishDispatch();
+      if (script) {
+        expect(target).toHaveBeenCalledOnce();
+        expect(handoff).not.toHaveBeenCalled();
+      }
       expect(delivered).toEqual([]);
-      const attempted = preparingLater ? [runId, later] : [runId];
+      const attempted = stage === "prepared" ? [runId, later] : [runId];
       expect(sent()).toEqual(attempted);
       const first = (await listSessionPendingInputs(fixture.scope)).items.find(
         (row) => row.runId === runId,
@@ -1387,7 +1460,9 @@ it.for([
       const result = await Promise.allSettled([blocked.resume()]);
       await fixture.finishDispatch();
       expect(finishes).toBe(1);
-      expect(sent()).toEqual(outcome === "committed" ? [...attempted, later] : attempted);
+      expect(sent()).toEqual(
+        outcome === "committed" && !script ? [...attempted, later] : attempted,
+      );
       expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");

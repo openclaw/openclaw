@@ -265,6 +265,7 @@ async function recoverScriptWake(
   text: string,
   signal: AbortSignal,
   assertCurrent: () => void,
+  pendingStop: () => Promise<boolean> | undefined,
 ): Promise<QueuedInputReplayFailure | undefined> {
   const lookup = await readScriptWakeJob(context, origin.jobId);
   assertCurrent();
@@ -327,6 +328,9 @@ async function recoverScriptWake(
   }
   const { enqueueSessionEventForHost } =
     await import("../auto-reply/reply/session-event-handoff.js");
+  for (let pending = pendingStop(); pending; pending = pendingStop()) {
+    await pending;
+  }
   const receipt = enqueueSessionEventForHost(text, {
     agentId: target.agentId,
     sessionKey: target.sessionKey,
@@ -398,6 +402,10 @@ export async function continueSessionQueuedInputs(
     }
     return true;
   };
+  const pendingStop = (preparing?: string) =>
+    cancellations.size > 0 && !(preparing && cancellations.has(preparing))
+      ? settleCancellations(preparing)
+      : undefined;
   const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
     const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
@@ -488,7 +496,16 @@ export async function continueSessionQueuedInputs(
           }) || MEDIA_ONLY_USER_TEXT;
         recoveringScriptWake = true;
         return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
-          recoverScriptWake(context, target, row, scriptWake, text, options.signal, assertCurrent),
+          recoverScriptWake(
+            context,
+            target,
+            row,
+            scriptWake,
+            text,
+            options.signal,
+            assertCurrent,
+            pendingStop,
+          ),
         );
       }
       if (
@@ -541,10 +558,7 @@ export async function continueSessionQueuedInputs(
               cancellations.set(row.input_id, settlement);
               return settlement;
             },
-            pendingStop: () =>
-              cancellations.size > 0 && !cancellations.has(row.input_id)
-                ? settleCancellations(row.input_id)
-                : undefined,
+            pendingStop: () => pendingStop(row.input_id),
             onCancellation: (settlement) => {
               cancellations.set(row.input_id, settlement);
             },
