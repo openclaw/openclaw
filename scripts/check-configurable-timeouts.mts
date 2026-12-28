@@ -1012,6 +1012,7 @@ function isObjectForm(form: OptionsForm) {
 }
 
 type SpreadResult = ts.Expression | boolean | null;
+type OptionClaim = { value?: ts.Expression; optional: boolean; configurable: boolean };
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
 const unknownEntry = Symbol("unknown entry");
@@ -1463,8 +1464,8 @@ function fixedTimeouts(
   const reassigned = new Set<ts.Node>();
   const replacedResolverGroups = new Set<ts.Expression>();
   const writes = new Map<ts.Expression, Map<string, ts.BinaryExpression[]>>();
-  const appliedWrites = new Map<ts.BinaryExpression, string>();
-  const uncertainWrites = new Map<ts.BinaryExpression, string>();
+  const observedOptions = new Map<ts.Node, string>();
+  const blockingOptions = new Set<ts.Node>();
   function blockOf(node: ts.Node) {
     let parent = node.parent;
     while (!ts.isSourceFile(parent) && !ts.isBlock(parent)) {
@@ -1493,7 +1494,7 @@ function fixedTimeouts(
         replacements.set(declaration.name, previous);
         for (const [key, assignments] of writes.get(declaration.name) ?? []) {
           for (const write of assignments) {
-            uncertainWrites.set(write, key);
+            observedOptions.set(write, key);
           }
         }
       }
@@ -1644,38 +1645,62 @@ function fixedTimeouts(
     }
     return [node, false, null];
   }
-  const requestProperties = new Set<ts.Node>();
-  const otherProperties = new Set<ts.Node>();
   function collectOptions(
     value: ts.Expression,
-    keys: Map<string, ts.Expression | undefined>,
+    keys: Map<string, OptionClaim>,
     seen: Set<ts.Node>,
-    deadlineKeys: { possible: readonly string[]; blocking: EntryFilter },
+    deadlineKeys: {
+      possible: readonly string[];
+      blocking: EntryFilter;
+      candidates: Map<ts.Node, string>;
+    },
     include?: EntryFilter,
     form: OptionsForm = "options",
   ) {
     const node = unwrapExpression(value);
-    function claim(key: string, propertyValue?: ts.Expression) {
-      if (keys.has(key)) {
+    function supply(key: string, next: OptionClaim) {
+      const later = keys.get(key);
+      if (!later) {
+        keys.set(key, next);
+      } else if (later.optional) {
+        keys.set(key, {
+          value: later.value === next.value ? later.value : undefined,
+          configurable: later.configurable || next.configurable,
+          optional: next.optional,
+        });
+      }
+    }
+    function claim(key: string, propertyValue?: ts.Expression, materialized?: OptionClaim) {
+      const later = keys.get(key);
+      if (later && !later.optional) {
         return false;
       }
       const retained = include ? include(key, propertyValue) : true;
       if (retained === false) {
-        return undefined;
+        return later ? false : undefined;
       }
-      keys.set(key, retained ? propertyValue : undefined);
-      return retained === true && deadlineKeys.blocking(key, propertyValue) === true;
+      supply(key, {
+        value: retained ? propertyValue : undefined,
+        configurable:
+          materialized?.configurable ??
+          (deadlineKeys.possible.includes(key) && entryLiteral(propertyValue) === unknownEntry),
+        optional: retained !== true || Boolean(materialized?.optional),
+      });
+      return !later && retained === true && deadlineKeys.blocking(key, propertyValue) === true;
     }
     function collectProperty(key: string, property: ts.Node) {
       const blocking = claim(key, optionValue(property));
-      if (blocking !== undefined) {
-        (blocking ? requestProperties : otherProperties).add(property);
+      if (blocking !== undefined && deadlineField.test(key)) {
+        observedOptions.set(property, key);
+        if (blocking) {
+          deadlineKeys.candidates.set(property, key);
+        }
       }
     }
     function uncertain(filter = include) {
       for (const key of deadlineKeys.possible) {
-        if (!keys.has(key) && filter?.(key) !== false) {
-          keys.set(key, undefined);
+        if (filter?.(key) !== false) {
+          supply(key, { configurable: true, optional: true });
         }
       }
     }
@@ -1702,8 +1727,13 @@ function fixedTimeouts(
       });
       for (const state of states.slice(0, -1)) {
         for (const key of new Set([...state.keys(), ...keys.keys()])) {
+          const left = state.get(key);
           const right = keys.get(key);
-          keys.set(key, state.get(key) === right ? right : undefined);
+          keys.set(key, {
+            value: left?.value === right?.value ? left?.value : undefined,
+            configurable: Boolean(left?.configurable || right?.configurable),
+            optional: !left || !right || left.optional || right.optional,
+          });
         }
       }
       return;
@@ -1723,22 +1753,29 @@ function fixedTimeouts(
           if (!last) {
             continue;
           }
-          if (keys.has(key)) {
-            if (keys.get(key) === undefined) {
-              uncertainWrites.set(last, key);
+          const later = keys.get(key);
+          const direct = last.parent.parent === block && last.end < node.pos;
+          const blocking = direct
+            ? claim(key, last.right)
+            : claim(key, undefined, {
+                configurable: possible.some((write) => entryLiteral(write.right) === unknownEntry),
+                optional: true,
+              });
+          if (later) {
+            if (!later.value) {
+              observedOptions.set(last, key);
             }
             continue;
           }
-          const direct = last.parent.parent === block && last.end < node.pos;
-          const blocking = claim(key, direct ? last.right : undefined);
           if (blocking === undefined) {
             continue;
           }
           if (direct && blocking) {
-            appliedWrites.set(last, key);
+            observedOptions.set(last, key);
+            deadlineKeys.candidates.set(last, key);
           } else {
             for (const write of possible) {
-              uncertainWrites.set(write, key);
+              observedOptions.set(write, key);
             }
           }
         }
@@ -1768,9 +1805,9 @@ function fixedTimeouts(
           selected,
           "options",
         );
-        for (const [key, propertyValue] of serialized) {
-          if (!omittedJsonProperty(propertyValue)) {
-            keys.set(key, propertyValue);
+        for (const [key, field] of serialized) {
+          if (!omittedJsonProperty(field.value)) {
+            keys.set(key, field);
           }
         }
       } else if (first && typeof input === "string") {
@@ -1787,8 +1824,8 @@ function fixedTimeouts(
             undefined,
             input,
           );
-          for (const [key, propertyValue] of materialized) {
-            claim(key, propertyValue);
+          for (const [key, field] of materialized) {
+            claim(key, field.value, field);
           }
         } else {
           collectOptions(first, keys, seen, deadlineKeys, include, input);
@@ -2429,10 +2466,18 @@ function fixedTimeouts(
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         const fields = slots.includes(position) ? keys : [];
-        collectOptions(argument, new Map(), new Set(), {
+        const claimed = new Map<string, OptionClaim>();
+        const candidates = new Map<ts.Node, string>();
+        collectOptions(argument, claimed, new Set(), {
           possible: fields,
           blocking: (key) => fields.includes(key),
+          candidates,
         });
+        for (const [candidate, key] of candidates) {
+          if (!claimed.get(key)?.configurable) {
+            blockingOptions.add(candidate);
+          }
+        }
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -2462,27 +2507,13 @@ function fixedTimeouts(
     }
   }
   function visit(node: ts.Node) {
-    if (
-      ts.isPropertyAssignment(node) ||
-      ts.isShorthandPropertyAssignment(node) ||
-      ts.isArrayLiteralExpression(node)
-    ) {
-      const advisory = !requestProperties.has(node);
-      if (advisory && !otherProperties.has(node)) {
-        node.forEachChild(visit);
-        return;
-      }
-      const name = ts.isArrayLiteralExpression(node)
-        ? node.elements[0] && literalKey(node.elements[0])
-        : optionName(node.name);
-      if (name && deadlineField.test(name)) {
-        check(name, optionValue(node), advisory);
-      }
-    } else if (ts.isBinaryExpression(node)) {
-      const key = appliedWrites.get(node) ?? uncertainWrites.get(node);
-      if (key) {
-        check(key, node.right, !appliedWrites.has(node));
-      }
+    const key = observedOptions.get(node);
+    if (key) {
+      check(
+        key,
+        ts.isBinaryExpression(node) ? node.right : optionValue(node),
+        !blockingOptions.has(node),
+      );
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
       const api = importedMember(node.expression) ?? "";

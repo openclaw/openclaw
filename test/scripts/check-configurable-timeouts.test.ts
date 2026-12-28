@@ -2510,6 +2510,26 @@ it("only blocks final timeout options after ordered spreads", async () => {
       ["requestTimeoutMs: 6000"],
       ["connectChallengeTimeoutMs: 6100"],
     ],
+    ["axios.get(url, { ...(requestOptions ?? { timeout: 7000 }) });", [], [inner]],
+    [afterFixed("overrides || { timeout: 7000 }"), [], [outer, inner]],
+    [afterFixed("flag ? { timeout: 7000 } : { timeout: configured }"), [], [outer, inner]],
+    [
+      "const selectedOptions = {}; selectedOptions.timeout = configured; axios.get(url, { ...(flag ? selectedOptions : { timeout: 7000 }) });",
+      [],
+      [inner],
+    ],
+    ["axios.get(url, { ...overrides, ...(flag && { timeout: 7000 }) });", [], [inner]],
+    ["axios.get(url, { ...(overrides ?? { timeout: 7000 }), timeout: 5000 });", [outer], [inner]],
+    [
+      afterFixed("flag ? { ...overrides, timeout: 7100 } : { timeout: 7000 }"),
+      ["timeout: 7100", inner],
+      [outer],
+    ],
+    [
+      "new GatewayClient({ ...(flag ? { requestTimeoutMs: configured } : { requestTimeoutMs: 6000, connectChallengeTimeoutMs: 6100 }) });",
+      ["connectChallengeTimeoutMs: 6100"],
+      ["requestTimeoutMs: 6000"],
+    ],
   ] as const;
   const file = "src/ordered.ts";
   write(
