@@ -25,6 +25,7 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
   parseCodeModeOutput,
   parseToolOutputJson,
@@ -396,6 +397,11 @@ export function readScenarioToolCompletion(
     codeModeControlJson,
     toolOutput,
     completedToolName,
+    hasCompletedYield: completedToolName === "sessions_yield" && !plan?.supersededYield,
+    hasCurrentWriteCall:
+      completedToolCall?.type === "function_call" &&
+      completedToolCall.name === "write" &&
+      isCallInCurrentToolTurn(input, completedToolCall),
     completedToolCallId: plan?.plannedToolCallId ?? (rootCall ? rootCallId : undefined),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,

@@ -1225,6 +1225,55 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
+  it("restores only a complete current write replay on the first request", async () => {
+    const server = await startMockServer();
+    const write = functionCall(
+      "write",
+      {
+        path: "compaction-retry-summary.txt",
+        content: "Replay safety: unsafe after write.\n",
+      },
+      "initial-write",
+    );
+    const receipt = toolResult(
+      "initial-write",
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    const replay = userInputs(compactionPrompt, write, receipt);
+    const marker = "Protocol note: replay unsafe after write.";
+    for (const [index, input] of [
+      userInputs(write, compactionPrompt, receipt),
+      userInputs(compactionPrompt, receipt, write),
+      userInputs(compactionPrompt, receipt),
+      userInputs(compactionPrompt, write, { ...receipt, call_id: "different" }),
+      userInputs(compactionPrompt, { ...write, arguments: "{}" }, receipt),
+      userInputs(compactionPrompt, write, { ...receipt, is_error: true }),
+      userInputs(compactionPrompt, write, {
+        ...receipt,
+        output: JSON.stringify(compactionWriteResult.value),
+      }),
+    ].entries()) {
+      const response = await respondOpenAi(server, input, {
+        client_metadata: { session_id: `invalid-${index}` },
+      });
+      expectNoTool(response);
+      expect(outputText(response)).not.toBe(marker);
+    }
+    const first = await respondOpenAi(server, replay);
+    expectNoTool(first);
+    expect(outputText(first)).toBe(marker);
+    expect(await openAiReply(server, [receipt])).toBe(marker);
+    await respondOpenAi(server, "Reply with exact marker: NEW-TASK");
+    expect(await openAiReply(server, replay)).not.toBe(marker);
+    const next = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const late = await respondOpenAi(server, replay);
+    expectNoTool(late);
+    expect(outputText(late)).not.toBe(marker);
+    expect(await openAiReply(server, [{ ...receipt, call_id: callIdOf(next, "write") }])).toBe(
+      marker,
+    );
+  });
+
   it("checks both rendered and wrapped write results from a linked guest exec", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "guest-write" } };
@@ -1241,6 +1290,8 @@ describe("qa mock openai server", () => {
       result({ ...created, created: false }),
       result({ ...created, error: "write failed" }),
       result({ ...compactionWriteResult, error: "write failed" }),
+      result({ ...compactionWriteResult, isError: true, is_error: false }),
+      result({ ...compactionWriteResult, is_error: true, isError: false }),
       result({ ...compactionWriteResult, value: { ...created, error: "write failed" } }),
       { ...rendered, is_error: true },
       { ...rendered, is_error: false, isError: true },
@@ -1832,6 +1883,35 @@ describe("qa mock openai server", () => {
       }
     },
   );
+
+  it("ignores an earlier batch's yield when waiting for new fanout workers", async () => {
+    const server = await startMockServer();
+    const options = { tools: [SESSIONS_YIELD_TOOL] };
+    const pending = userInputs(fanoutPrompt, makeToolOutput('{"status":"accepted"}'));
+    const yieldFor = async (...items: Record<string, unknown>[]) =>
+      findToolCall(await respond(server, [...pending, ...items], options), "sessions_yield");
+    const settled = (call: Record<string, unknown>) =>
+      toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
+    await startFanout(server, [SESSIONS_SPAWN_TOOL]);
+    const previous = await yieldFor();
+    const oldResult = settled(previous);
+    await startFanout(server, [SESSIONS_SPAWN_TOOL]);
+    const current = await yieldFor(oldResult);
+    await yieldFor(previous, oldResult);
+    const response = await respond(server, [...pending, settled(current)], options);
+    expectNoTool(response);
+    expect(outputText(response)).toBe("");
+    expect(
+      await reply(
+        server,
+        userInputs(
+          fanoutPrompt,
+          "[Subagent Context] Every subagent in this batch has now settled.\nALPHA-OK\nBETA-OK",
+        ),
+        options,
+      ),
+    ).toBe("subagent-1: ok\nsubagent-2: ok");
+  });
 
   it("replays completed subagent fanout on requester-settle continuation turns", async () => {
     const server = await startMockServer();

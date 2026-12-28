@@ -184,6 +184,7 @@ type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "p
 export type MockToolPlan = MockCallIdentity &
   Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName"> & {
     wait?: MockCallIdentity;
+    supersededYield?: true;
   };
 
 export type FindMockToolPlan = (callId: string) => MockToolPlan | undefined;

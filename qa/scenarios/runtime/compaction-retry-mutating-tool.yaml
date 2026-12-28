@@ -210,7 +210,7 @@ flow:
                 if (request.codeModeExecSurface !== 'guest') return false;
                 try {
                   const receipt = JSON.parse(output);
-                  if (receipt?.error !== undefined) return false;
+                  if (receipt?.error !== undefined || receipt?.isError === true || receipt?.is_error === true) return false;
                   const value = receipt?.status === 'completed' && receipt.replaySafe === false
                     ? receipt.value : receipt;
                   return value?.changed === true && value.created === true && Object.keys(value).length === 2;

@@ -271,6 +271,8 @@ describe("qa compaction scenario catalog", () => {
       JSON.stringify({ ...wrapped, replaySafe: true }),
       JSON.stringify({ ...wrapped, status: "failed" }),
       JSON.stringify({ ...wrapped, error: "write failed" }),
+      JSON.stringify({ ...wrapped, isError: true, is_error: false }),
+      JSON.stringify({ ...wrapped, is_error: true, isError: false }),
       JSON.stringify({ ...wrapped, value: { ...created, error: "write failed" } }),
       JSON.stringify({ ...created, created: false }),
       JSON.stringify({ ...created, error: "write failed" }),

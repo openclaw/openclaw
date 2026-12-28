@@ -464,6 +464,23 @@ function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem 
   return undefined;
 }
 
+export function isCallInCurrentToolTurn(input: ResponsesInputItem[], call: ResponsesInputItem) {
+  const output = findCurrentToolOutput(input);
+  if (!output) {
+    return false;
+  }
+  for (let i = input.lastIndexOf(output) - 1; i >= 0; i--) {
+    const item = input[i];
+    if (item === call) {
+      return true;
+    }
+    if (item && isUserTurn(item) && !isContinuationUserText(extractInputText(item.content))) {
+      break;
+    }
+  }
+  return false;
+}
+
 export function hasToolOutput(input: ResponsesInputItem[]) {
   return findCurrentToolOutput(input) !== undefined;
 }

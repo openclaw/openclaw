@@ -553,7 +553,7 @@ async function buildResponsesPayload(
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
   // A child can finish before the requester yields. A matching result, including
   // nothing_pending, must not start another wait for the same work.
-  const hasCompletedYield = completedToolName === "sessions_yield";
+  const { hasCompletedYield } = options.completion;
   const canCallSessionsYield =
     !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
@@ -1900,13 +1900,24 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         scenarioState.compactionRetryWrite = undefined;
       }
     }
+    // After a mock restart the first request can replay the full legacy write.
+    // A missing plan on an existing session can instead mean the task was replaced.
+    const replayedWrite = !previousState && compactionRequested && completion.hasCurrentWriteCall;
     const currentCompactionWrite =
       completion.completedToolCallId !== undefined &&
-      completion.completedToolCallId === scenarioState.compactionRetryWrite?.plannedToolCallId;
+      (replayedWrite ||
+        completion.completedToolCallId === scenarioState.compactionRetryWrite?.plannedToolCallId);
     const completedCompactionWrite =
       !toolOutputStructuredError &&
       currentCompactionWrite &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
+    if (completedCompactionWrite && replayedWrite) {
+      scenarioState.compactionRetryWrite = {
+        plannedToolName: "write",
+        plannedToolCallId: completion.completedToolCallId,
+        plannedToolArgs: QA_COMPACTION_RETRY_WRITE,
+      };
+    }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES

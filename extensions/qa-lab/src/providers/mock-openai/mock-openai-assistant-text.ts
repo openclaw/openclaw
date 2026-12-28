@@ -97,7 +97,7 @@ export function isCanonicalCompactionRetryWriteResult(
     return written[1] === String(Buffer.byteLength(QA_COMPACTION_RETRY_WRITE.content, "utf8"));
   }
   const receipt = asOptionalRecord(parseToolOutputJson(output));
-  if (!receipt || "error" in receipt) {
+  if (!receipt || "error" in receipt || receipt.isError === true || receipt.is_error === true) {
     return false;
   }
   // Guest exec can render just the value. A fresh file has exactly the two
