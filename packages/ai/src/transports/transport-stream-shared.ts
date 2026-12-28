@@ -682,6 +682,7 @@ export function assignTransportErrorDetails(
 }
 
 export function failTransportStream(params: {
+  retryAfterMs?: number;
   stream: WritableTransportStream;
   output: AssistantMessage;
   signal?: AbortSignal;
@@ -691,6 +692,9 @@ export function failTransportStream(params: {
 }): void {
   const { stream, output, signal, error, cleanup } = params;
   const projection = assignTransportErrorDetails(output, error, signal, params.diagnostic);
+  if (projection.stopReason === "error" && params.retryAfterMs !== undefined) {
+    output.retryAfterMs = Number.isSafeInteger(params.retryAfterMs) ? params.retryAfterMs : null;
+  }
   cleanup?.();
   stream.push({ type: "error", reason: projection.stopReason, error: output });
   stream.end();

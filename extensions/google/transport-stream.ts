@@ -13,6 +13,7 @@ import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtim
 import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createProviderHttpError,
+  ProviderHttpError,
   providerOperationRetryConfig,
   readResponseTextLimited,
   resolveGoogleVertexOrigin,
@@ -483,22 +484,12 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     });
     if (!response.ok) {
       attemptSignal?.clearDeadline();
-      const error = await createProviderHttpError(response, params.errorPrefix);
-      if (
-        params.kind === "google-vertex" &&
-        params.options?.openclawProviderRetryManaged &&
-        (response.status === 429 || response.status === 503)
-      ) {
-        const floor = resolveHttpResponseRetryFloorSeconds({
-          headers: response.headers,
-          status: response.status,
-          bodyText: error.errorBody,
-        });
-        if (floor !== undefined) {
-          Object.assign(error, { headers: { "retry-after-ms": String(Math.ceil(floor * 1_000)) } });
-        }
-      }
-      throw error;
+      throw await createProviderHttpError(response, params.errorPrefix, {
+        includeRetryFloor:
+          params.kind === "google-vertex" &&
+          params.options?.openclawProviderRetryManaged &&
+          (response.status === 429 || response.status === 503),
+      });
     }
     if (
       params.requireEof &&
@@ -707,6 +698,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               ? "Google Vertex AI API error"
               : "Google Generative AI API error";
           const retryMs =
+            !options?.openclawProviderRetryManaged &&
             kind === "google-generative-ai" &&
             isOfficialGoogleAiStudioBaseUrl(model.baseUrl) &&
             (isGoogleGemini3ProModel(model.id) || isGoogleGemini3FlashModel(model.id))
@@ -722,9 +714,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             return firstAttempt;
           }
 
-          if (options?.openclawProviderRetryManaged) {
-            throw new Error(`Google Gemini first response timed out after ${retryMs}ms`);
-          }
           const retryRequest = buildGoogleGemini3FirstResponseRetryParams({ model, request })!;
           const retryAttempt = await openGoogleSseAttempt({
             ...requestContext,
@@ -784,7 +773,19 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         });
       } catch (error) {
         delete output.providerReplay;
-        failTransportStream({ stream, output, signal: options?.signal, error });
+        failTransportStream({
+          stream,
+          output,
+          signal: options?.signal,
+          error,
+          retryAfterMs:
+            kind === "google-vertex" &&
+            options?.openclawProviderRetryManaged &&
+            error instanceof ProviderHttpError &&
+            (error.status === 429 || error.status === 503)
+              ? error.retryAfterMs
+              : undefined,
+        });
       }
     })();
     return eventStream;

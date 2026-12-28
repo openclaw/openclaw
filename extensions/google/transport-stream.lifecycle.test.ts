@@ -199,38 +199,94 @@ describe("Google stream lifecycle", () => {
     expect(guardedFetch.mock.calls[1]?.[1].body).toBe(guardedFetch.mock.calls[0]?.[1].body);
   });
 
-  it("does not silently start another Gemini 3 request under a configured budget", async () => {
-    vi.useFakeTimers();
-    vi.stubEnv("OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS", "10");
-    guardedFetch
-      .mockResolvedValueOnce(response([], vi.fn(), true))
-      .mockResolvedValueOnce(response([terminal, "[DONE]"]));
-    const model = makeProviderModel("google-generative-ai", "google", "gemini-3.1-pro-preview", {
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  it.each([
+    { wait: "20s", expected: 20000 },
+    { wait: "9007199254740992s", expected: null },
+  ])("preserves Vertex RetryInfo after a long message ($wait)", async ({ wait, expected }) => {
+    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+    const detail = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: wait };
+    guardedFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: { ...quotaError.error, message: "busy ".repeat(140), details: [detail] },
+        },
+        { status: 429 },
+      ),
+    );
+    const model = makeProviderModel("google-vertex", "google-vertex", "gemini-2.5-flash", {
+      baseUrl: "https://{location}-aiplatform.googleapis.com",
     });
-    const stream = buildGoogleProvider().createStreamFn?.({
-      provider: model.provider,
-      model,
-      modelId: model.id,
-    });
-    assert(stream);
-    const controller = new AbortController();
-    const options = {
-      apiKey: "fixture-key",
-      signal: controller.signal,
-      openclawProviderRetryManaged: true,
-    };
-    const pending = (
-      await stream(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] }, options)
+    const stream = createGoogleVertexTransportStreamFn();
+    const result = await (
+      await stream(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        { apiKey: "fixture-key", openclawProviderRetryManaged: true },
+      )
     ).result();
-    await vi.advanceTimersByTimeAsync(11);
-    controller.abort();
-    expect(await pending).toMatchObject({
-      stopReason: "error",
-      errorMessage: expect.stringContaining("timed out"),
-    });
+    expect(result.stopReason).toBe("error");
+    expect(result.errorBody).not.toContain("retryDelay");
+    expect(result.retryAfterMs).toBe(expected);
     expect(guardedFetch).toHaveBeenCalledOnce();
   });
+
+  it.each(["slow", "silent"])(
+    "leaves a %s Gemini 3 stream to the caller's watchdog under a configured budget",
+    async (mode) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS", "45000");
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (mode === "slow")
+            setTimeout(() => {
+              controller.enqueue(
+                new TextEncoder().encode(encodeEvent(terminal) + encodeEvent("[DONE]")),
+              );
+              controller.close();
+            }, 50000);
+        },
+      });
+      guardedFetch.mockResolvedValueOnce(
+        new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      );
+      const model = makeProviderModel("google-generative-ai", "google", "gemini-3.1-pro-preview", {
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      });
+      const stream = buildGoogleProvider().createStreamFn?.({
+        provider: model.provider,
+        model,
+        modelId: model.id,
+      });
+      assert(stream);
+      const controller = new AbortController();
+      const options = {
+        apiKey: "fixture-key",
+        signal: controller.signal,
+        openclawProviderRetryManaged: true,
+      };
+      const pending = (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          options,
+        )
+      ).result();
+      const completed = vi.fn();
+      void pending.then(completed);
+      await vi.advanceTimersByTimeAsync(46000);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(14000);
+      if (mode === "silent") {
+        expect(completed).not.toHaveBeenCalled();
+        controller.abort(new Error("LLM idle timeout"));
+        expect((await pending).stopReason).toBe("aborted");
+      } else {
+        expect(await pending).toMatchObject(completedResponse);
+      }
+      expect(guardedFetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps the deadline while only metadata and empty content arrive", async () => {
     vi.useFakeTimers();
