@@ -18,7 +18,7 @@ import { readPresenceEntries } from "../../app/user-profile.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { currentConfigObject, currentConfigRead } from "../../lib/config/config-state-model.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { presenceConnectivitySignature } from "../../lib/nodes/inventory.ts";
 import {
@@ -265,11 +265,21 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       configReadEpoch !== epoch
     ) {
       configReadEpoch = epoch;
-      void context.runtimeConfig.refresh({ background: true }).catch(() => {
+      const retryOnNextPresentation = () => {
         if (configReadEpoch === epoch) {
           configReadEpoch = undefined;
         }
-      });
+      };
+      void context.runtimeConfig
+        .refresh({ background: true })
+        .then(async () => {
+          const state = context.runtimeConfig.state;
+          const read = currentConfigRead(state);
+          if (read && !(await read.settled).ok && currentConfigRead(state) === read) {
+            retryOnNextPresentation();
+          }
+        })
+        .catch(retryOnNextPresentation);
     }
     ensureInitialData();
     publishData();

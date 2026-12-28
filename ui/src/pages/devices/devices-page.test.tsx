@@ -10,9 +10,11 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import {
   beginConfigRead,
+  currentConfigRead,
   invalidateConfigConnection,
   setConfigSnapshot,
 } from "../../lib/config/config-state-model.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   deviceSystemInfo,
   deviceDesktopEnvironments,
@@ -74,6 +76,61 @@ describe("DevicesPage gateway lifecycle", () => {
     expect(count("system.info")).toBe(1);
     expect(count("system-presence")).toBe(1);
     expect(mounted.refreshConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed background config refresh when fresh route data arrives", async () => {
+    let configCalls = 0;
+    let nodes: Array<{ nodeId: string; displayName: string }> = [];
+    const snapshot = (hash: string) => ({
+      exists: true,
+      valid: true,
+      config: { agents: { entries: { main: {} } }, tools: { exec: { node: hash } } },
+      raw: "{}",
+      hash,
+    });
+    const { client } = clientFor(
+      vi.fn(async (method: string) => {
+        if (method === "config.get") {
+          configCalls++;
+          if (configCalls === 2) {
+            throw new Error("temporary config failure");
+          }
+          return snapshot(configCalls === 1 ? "old" : "fresh");
+        }
+        if (method === "node.list") {
+          return { nodes };
+        }
+        return responseFor(method);
+      }),
+    );
+    const fixture = gatewayFixture(
+      gatewaySnapshot(client, true, ["config.get"], ["operator.admin"]),
+    );
+    const runtimeConfig = createRuntimeConfigCapability(fixture.source);
+    try {
+      await runtimeConfig.ensureLoaded();
+      expect(runtimeConfig.state.configSnapshot?.hash).toBe("old");
+      const context = { gateway: fixture.source } as ApplicationContext;
+      const load = () =>
+        devicesRoute.loader!(
+          context,
+          createRouteLoaderOptions({ pathname: "/settings/devices", search: "", hash: "" }),
+        );
+      const cached = await load();
+      const mounted = mountPage(fixture, cached.devices, cached, runtimeConfig);
+      await waitForSolid(() => expect(runtimeConfig.state.configReadFailed).toBe(true));
+      await currentConfigRead(runtimeConfig.state)?.settled;
+      expect(runtimeConfig.state.configSnapshot?.hash).toBe("old");
+      nodes = [{ nodeId: "fresh", displayName: "Fresh inventory" }];
+      mounted.refreshPresentation(await load());
+      await waitForSolid(() => {
+        expect(mounted.container.textContent).toContain("Fresh inventory");
+        expect(runtimeConfig.state.configSnapshot?.hash).toBe("fresh");
+      });
+      expect(configCalls).toBe(3);
+    } finally {
+      runtimeConfig.dispose();
+    }
   });
 
   it("retries a failed initial node inventory read, then retains the successful empty result", async () => {
