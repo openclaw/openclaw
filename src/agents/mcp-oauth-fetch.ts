@@ -100,7 +100,9 @@ export function withMcpOAuthBearer(params: {
           signal: request.signal,
         });
       } catch (error) {
-        void retryResponse.body?.cancel().catch(() => undefined);
+        if (strictScope) {
+          void retryResponse.body?.cancel().catch(() => undefined);
+        }
         throw error;
       }
     }

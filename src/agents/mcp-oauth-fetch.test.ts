@@ -2,6 +2,7 @@ import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 
 const oauthMocks = vi.hoisted(() => ({
   recordAuthorizationRequired: vi.fn(),
@@ -15,8 +16,8 @@ vi.mock("./mcp-oauth.js", () => ({
   resolveMcpOAuthAccessToken: oauthMocks.resolve,
 }));
 
-function wrap(fetchFn: ReturnType<typeof vi.fn<FetchLike>>) {
-  return withMcpOAuthBearer({ fetchFn, authFetchFn: fetchFn, identity: IDENTITY });
+function wrap(fetchFn: ReturnType<typeof vi.fn<FetchLike>>, config?: McpOAuthConfig) {
+  return withMcpOAuthBearer({ fetchFn, authFetchFn: fetchFn, identity: IDENTITY, config });
 }
 
 function expectBearers(fetchFn: ReturnType<typeof vi.fn<FetchLike>>, tokens: (string | null)[]) {
@@ -131,7 +132,7 @@ describe("MCP OAuth bearer fetch", () => {
     );
   });
 
-  it("releases the second rejection when it cannot be recorded", async () => {
+  it("releases the second rejection under strictScope when it cannot be recorded", async () => {
     oauthMocks.resolve
       .mockResolvedValueOnce("decoy-token")
       .mockResolvedValueOnce("test-auth-token");
@@ -144,7 +145,8 @@ describe("MCP OAuth bearer fetch", () => {
       .fn<FetchLike>()
       .mockResolvedValueOnce(makeResponse(401))
       .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 401 }));
-    await expect(wrap(fetchFn)(IDENTITY.serverUrl)).rejects.toBe(aborted);
+    const wrapped = wrap(fetchFn, { scope: "docs.read", strictScope: true });
+    await expect(wrapped(IDENTITY.serverUrl)).rejects.toBe(aborted);
     expect(cancel).toHaveBeenCalledOnce();
   });
 });
