@@ -473,7 +473,7 @@ function convertResponsesMessagesWithStyle(
           msg.content,
           providerStyle || model.input.includes("image"),
           supportsAudio,
-          model.api === "openai-responses" && model.mediaInput?.audio?.ogg === true,
+          model.api === "openai-responses" && model.mediaInput?.audio?.ogg !== undefined,
         );
       }
       if (content.length > 0) {

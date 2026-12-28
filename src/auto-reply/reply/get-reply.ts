@@ -65,6 +65,7 @@ import {
   resolveReplyAgentScope,
 } from "./get-reply-preprocessing.js";
 import { runPreparedReply } from "./get-reply-run.js";
+import { deferTranscriptionForOriginalAudio } from "./get-reply-turn-audio.js";
 import { resolveActiveMediaModel } from "./get-reply-turn-model.js";
 import {
   prepareInternalGetReplyOptions,
@@ -417,6 +418,18 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
+      const skipAudio = await deferTranscriptionForOriginalAudio({
+        cfg,
+        ctx: finalized,
+        agentId,
+        sessionKey: preprocessingState?.sessionKey,
+        sessionEntry: preprocessingState?.sessionEntry,
+        provider,
+        model,
+        defaultProvider,
+        aliasIndex,
+        opts: optsWithSkillFilter,
+      });
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
@@ -425,6 +438,7 @@ async function resolveReplyFromConfig(
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
           selfServeLocalPaths: false,
+          skipAudio,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
       );

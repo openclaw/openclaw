@@ -7,9 +7,9 @@ import { grantTurnAudio, resolveTurnAudio } from "./turn-audio.js";
 
 const clip = { path: "/inbound/note.ogg", contentType: "audio/ogg; codecs=opus" };
 
-function config(): OpenClawConfig {
+function config(ogg: "original" | "with-transcript" = "with-transcript"): OpenClawConfig {
   const models = mediaModels("optin", "voice", ["text", "audio"], { api: "openai-responses" });
-  models.providers.optin!.models[0]!.mediaInput = { audio: { ogg: true } };
+  models.providers.optin!.models[0]!.mediaInput = { audio: { ogg } };
   return { models };
 }
 
@@ -29,12 +29,20 @@ function grant(ctx: MsgContext, cfg = config()) {
 
 it("keeps a permission to its turn, reply model, and first account", () => {
   const resolve = grant({ media: [clip] });
-  expect(resolve()).toMatchObject([{ path: clip.path }]);
+  expect(resolve()).toMatchObject({ send: [{ path: clip.path }], transcribe: [] });
   expect(resolve({ authProfileId: "optin:second" })).toBeUndefined();
   expect(resolve({ provider: "other" })).toBeUndefined();
   expect(resolve({ modelId: "other" })).toBeUndefined();
   expect(resolve({ model: { api: "openai-completions" } })).toBeUndefined();
   expect(resolve({ userTurnTranscriptRecorder: {} as UserTurnTranscriptRecorder })).toBeUndefined();
+});
+
+it("asks for a transcript wherever a skipped one cannot be replaced by the recording", () => {
+  const resolve = grant({ media: [clip] }, config("original"));
+  const transcribe = [{ path: clip.path }];
+  expect(resolve()).toMatchObject({ send: [{ path: clip.path }], transcribe });
+  expect(resolve({ authProfileId: "optin:second" })).toMatchObject({ send: [], transcribe });
+  expect(resolve({ modelId: "other" })).toMatchObject({ send: [], transcribe });
 });
 
 it.each([
@@ -44,6 +52,13 @@ it.each([
   { name: "another audio format", media: [{ path: "/inbound/a.wav", contentType: "audio/wav" }] },
 ])("grants nothing for $name", ({ media }) => {
   expect(grant({ media })()).toBeUndefined();
+});
+
+it.each([
+  { name: "marks the attachment", ctx: { media: [{ ...clip, transcribed: true }] } },
+  { name: "names no attachment", ctx: { media: [clip], Transcript: "spoken words" } },
+])("adds no recording in original mode when a transcript $name", ({ ctx }) => {
+  expect(grant(ctx, config("original"))()).toBeUndefined();
 });
 
 it("grants nothing without the operator's model opt-in", () => {

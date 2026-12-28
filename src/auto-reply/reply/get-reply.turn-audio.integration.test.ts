@@ -35,13 +35,27 @@ const clips = ["one", "two"].map((name) => {
   ]);
 });
 
-type Turn = { text: string; notes?: number; padding?: number; model?: string };
+type Turn = {
+  text: string;
+  notes?: number;
+  padding?: number;
+  model?: string;
+  /** What a channel reports after it transcribed the turn itself. */
+  preflight?: { marked?: number };
+};
+type Mode = "original" | "with-transcript";
 type Options = {
-  optIn?: boolean;
-  otherOptIn?: boolean;
+  /** `null` leaves the reply model without the Ogg option. */
+  mode?: Mode | null;
+  otherMode?: Mode;
+  channelModel?: boolean;
   /** The opted-in provider rejects requests, so the same turn falls back to the other one. */
   fallback?: boolean;
   transcriber?: boolean;
+  /** A shell transcriber that receives the recording path as $1. */
+  script?: string;
+  /** Collects one entry per transcriber run. */
+  runs?: string[];
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
 
@@ -87,7 +101,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           }),
       });
       try {
-        const model = (id: string, ogg: boolean) => ({
+        const model = (id: string, ogg: Mode | null) => ({
           id,
           name: id,
           api: "openai-responses" as const,
@@ -96,9 +110,11 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           contextWindow: 128_000,
           maxTokens: 1024,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          ...(ogg ? { mediaInput: { audio: { ogg: true } } } : {}),
+          ...(ogg ? { mediaInput: { audio: { ogg } } } : {}),
         });
-        const provider = (id: string, ogg: boolean) => ({
+        const sttLog = path.join(state.root, "stt-runs");
+        const script = `echo run >> '${sttLog}'; ${options.script ?? 'printf "spoken words"'}`;
+        const provider = (id: string, ogg: Mode | null) => ({
           baseUrl: `http://127.0.0.1:${server.claim.port}/${id}/v1`,
           apiKey: "synthetic-key",
           agentRuntime: { id: "openclaw" },
@@ -122,10 +138,13 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           },
           models: {
             providers: {
-              optin: provider("optin", options.optIn ?? true),
-              other: provider("other", options.otherOptIn ?? false),
+              optin: provider("optin", options.mode === undefined ? "original" : options.mode),
+              other: provider("other", options.otherMode ?? null),
             },
           },
+          ...(options.channelModel
+            ? { channels: { modelByChannel: { telegram: { "123": "optin/voice" } } } }
+            : {}),
           plugins: { enabled: false, slots: { memory: "none" } },
           skills: { load: { watch: false } },
           tools: {
@@ -138,8 +157,8 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
                     models: [
                       {
                         type: "cli" as const,
-                        command: "printf",
-                        args: ["spoken words"],
+                        command: "sh",
+                        args: ["-c", script, "sh", "{{MediaPath}}"],
                         capabilities: ["audio" as const],
                       },
                     ],
@@ -168,14 +187,26 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             }),
           );
           bodies = [];
+          const marked = turn.preflight?.marked;
+          if (marked !== undefined) {
+            Object.assign(media[marked]!, { transcribed: true });
+          }
+          // Channels put their own transcript in the message body.
+          const text = turn.preflight ? `${turn.text}\nchannel words` : turn.text;
           await getReplyFromConfig(
-            { ...buildContext(turn.text, `${index}`), ...(media.length ? { media } : {}) },
+            {
+              ...buildContext(text, `${index}`),
+              ...(media.length ? { media } : {}),
+              ...(turn.preflight ? { Transcript: "channel words" } : {}),
+            },
             {},
             cfg,
           );
           expect(bodies.length).toBeGreaterThan(0);
           sent.push(bodies.at(-1) ?? "");
         }
+        const log = await fs.readFile(sttLog, "utf8").catch(() => "");
+        options.runs?.push(...log.split("\n").filter(Boolean));
         return sent;
       } finally {
         server.listener.closeAllConnections();
@@ -212,69 +243,143 @@ function originals(body: string): string[] {
   );
 }
 
+const note = [{ text: "listen to this", notes: 1 }, { text: "and now?" }];
+const original = (index: number) => clips[index]!.toString("base64");
+
 describe("channel voice notes from the reply entry to the provider request", () => {
-  it("sends the original with the transcript on the authorized turn only", async () => {
-    const [voice, followUp] = await converse([
-      { text: "listen to this", notes: 1 },
-      { text: "and now?" },
-    ]);
-    expect(originals(voice!)).toEqual([clips[0]!.toString("base64")]);
-    expect(voice).toContain("spoken words");
+  it.each([
+    { mode: null, audio: false, text: true, stt: 1 },
+    { mode: "original" as const, audio: true, text: false, stt: 0 },
+    { mode: "with-transcript" as const, audio: true, text: true, stt: 1 },
+  ])("gives the reply model what mode $mode asks for", async ({ mode, audio, text, stt }) => {
+    const runs: string[] = [];
+    const [voice, followUp] = await converse(note, { mode, runs });
+    expect(originals(voice!)).toEqual(audio ? [original(0)] : []);
+    expect(voice!.includes("spoken words")).toBe(text);
+    // The recording is never extracted into the prompt as file text.
+    expect(voice).not.toContain("synthetic note");
+    expect(runs).toHaveLength(stt);
     expect(originals(followUp!)).toEqual([]);
   });
 
-  it("does not replay the original from history when nothing transcribed it", async () => {
-    const [voice, followUp] = await converse(
-      [{ text: "listen to this", notes: 1 }, { text: "and now?" }],
-      { transcriber: false },
-    );
-    expect(originals(voice!)).toEqual([clips[0]!.toString("base64")]);
-    expect(originals(followUp!)).toEqual([]);
+  it("sends the original of a note without a caption", async () => {
+    const [voice] = await converse([{ text: "", notes: 1 }]);
+    expect(originals(voice!)).toEqual([original(0)]);
+    expect(voice).not.toContain("spoken words");
   });
 
-  it("does not give an earlier note to another opted-in provider", async () => {
-    const [, followUp] = await converse(
-      [
-        { text: "listen to this", notes: 1 },
-        { text: "and now?", model: "other/voice" },
-      ],
-      { otherOptIn: true, transcriber: false },
-    );
-    expect(followUp).toMatch(/^\/other\//);
-    expect(followUp).toContain("listen to this");
-    expect(originals(followUp!)).toEqual([]);
-  });
-
-  it("keeps the original from a same-turn fallback to another provider", async () => {
-    const [answered] = await converse([{ text: "listen to this", notes: 1 }], {
-      otherOptIn: true,
-      fallback: true,
+  it.each([
+    { name: "the channel marked the attachment", preflight: { marked: 0 } },
+    { name: "the channel transcript names no attachment", preflight: {} },
+  ])("keeps the transcript without the recording when $name", async ({ preflight }) => {
+    const [voice] = await converse([{ text: "listen to this", notes: 1, preflight }], {
+      script: "exit 1",
     });
-    expect(answered).toMatch(/^\/other\//);
-    expect(answered).toContain("spoken words");
-    expect(originals(answered!)).toEqual([]);
+    expect(voice).toContain("channel words");
+    expect(originals(voice!)).toEqual([]);
   });
 
-  it.each([true, false])("forwards only the selected attachment (transcriber: %s)", async (on) => {
-    const [voice] = await converse([{ text: "two notes", notes: 2 }], { transcriber: on });
-    expect(originals(voice!)).toEqual([clips[0]!.toString("base64")]);
+  it("adds the recording to a channel transcript in with-transcript mode", async () => {
+    const [voice] = await converse(
+      [{ text: "listen to this", notes: 1, preflight: { marked: 0 } }],
+      { mode: "with-transcript", transcriber: false },
+    );
+    expect(voice).toContain("channel words");
+    expect(originals(voice!)).toEqual([original(0)]);
   });
 
-  it("answers without the original when a clip exceeds the native audio limit", async () => {
+  it.each(["original", "with-transcript"] as const)(
+    "sends the recording in %s mode when transcription yields nothing",
+    async (mode) => {
+      const [voice, followUp] = await converse(note, { mode, script: "exit 1" });
+      expect(originals(voice!)).toEqual([original(0)]);
+      expect(originals(followUp!)).toEqual([]);
+    },
+  );
+
+  it("transcribes as usual when a channel model override could move the turn", async () => {
+    const [voice] = await converse(note.slice(0, 1), { channelModel: true });
+    expect(voice).toContain("spoken words");
+    expect(originals(voice!)).toEqual([]);
+  });
+
+  it.each(["original", "with-transcript"] as const)(
+    "gives a same-turn fallback the transcript and no recording (%s)",
+    async (mode) => {
+      const runs: string[] = [];
+      const [answered] = await converse(note.slice(0, 1), {
+        mode,
+        otherMode: "original",
+        fallback: true,
+        runs,
+      });
+      expect(answered).toMatch(/^\/other\//);
+      expect(answered).toContain("spoken words");
+      expect(originals(answered!)).toEqual([]);
+      expect(runs.length).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(["original", "with-transcript"] as const)(
+    "does not give an earlier %s note to another opted-in provider",
+    async (mode) => {
+      const [, followUp] = await converse(
+        [
+          { text: "listen to this", notes: 1 },
+          { text: "and now?", model: "other/voice" },
+        ],
+        { mode, otherMode: mode },
+      );
+      expect(followUp).toMatch(/^\/other\//);
+      expect(followUp).toContain("listen to this");
+      expect(originals(followUp!)).toEqual([]);
+    },
+  );
+
+  it.each(["original", "with-transcript"] as const)(
+    "forwards only the selected attachment (%s)",
+    async (mode) => {
+      const [voice] = await converse([{ text: "two notes", notes: 2 }], { mode });
+      expect(originals(voice!)).toEqual([original(0)]);
+    },
+  );
+
+  it.each([
+    { mode: "original" as const, sent: [1] },
+    { mode: "with-transcript" as const, sent: [0, 1] },
+  ])("follows the attachment policy after a channel transcript ($mode)", async ({ mode, sent }) => {
+    const [voice] = await converse([{ text: "two notes", notes: 2, preflight: { marked: 0 } }], {
+      mode,
+      transcriber: false,
+      audio: { attachments: { mode: "all", maxAttachments: 2 } },
+    });
+    expect(originals(voice!)).toEqual(sent.map(original));
+  });
+
+  it("does not move on to an unselected clip when the selected one has a transcript", async () => {
+    const [voice] = await converse([{ text: "two notes", notes: 2, preflight: { marked: 0 } }], {
+      transcriber: false,
+    });
+    expect(originals(voice!)).toEqual([]);
+  });
+
+  it("transcribes a clip that exceeds the native audio limit", async () => {
     const [voice] = await converse([{ text: "a long one", notes: 1, padding: 17 * 1024 * 1024 }]);
     expect(voice).toContain("a long one");
+    expect(voice).toContain("spoken words");
     expect(originals(voice!)).toEqual([]);
   });
 
   it.each([
-    { name: "a model without the operator opt-in", options: { optIn: false } },
+    { name: "a model without the operator opt-in", options: { mode: null } },
     { name: "disabled audio understanding", options: { audio: { enabled: false } } },
     {
       name: "a denied audio scope",
       options: { audio: { scope: { default: "deny" as const } } },
     },
   ])("keeps the original private with $name", async ({ options }) => {
-    const [voice] = await converse([{ text: "listen to this", notes: 1 }], options);
+    // Without a transcript, only the permission decides whether the original leaves.
+    const [voice] = await converse(note.slice(0, 1), { ...options, transcriber: false });
     expect(originals(voice!)).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { configuredModelSupportsOgg } from "../agents/model-input.js";
+import { resolveConfiguredOggMode } from "../agents/model-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
@@ -8,36 +8,52 @@ import { selectAttachments } from "./attachments.select.js";
 import { resolveScopeDecision } from "./resolve.js";
 import { normalizeMediaAttachments } from "./runner.attachments.js";
 
-type TurnAudioGrant = {
+export type TurnAudio = {
+  /** Originals this attempt may receive. */
+  send: readonly MediaFact[];
+  /** Originals that need a transcript when the attempt does not receive them. */
+  transcribe: readonly MediaFact[];
+};
+
+type TurnAudioGrant = TurnAudio & {
   provider: string;
   model: string;
-  media: readonly MediaFact[];
   /** The first account that may receive the recordings. */
   account?: { authProfileId: string | undefined };
 };
 
 // Held in memory per turn and never recorded, so history and later turns carry no permission.
 const grants = new WeakMap<UserTurnTranscriptRecorder, TurnAudioGrant>();
+// The reply route that transcription was skipped for.
+const deferredTurns = new WeakMap<MsgContext, { provider: string; model: string }>();
 
 /**
- * Permits the reply model to receive this turn's original Ogg uploads. Only operator config grants
- * this; catalog metadata does not. Transcription and the recorded turn stay unchanged.
+ * The turn's Ogg uploads that the operator lets this reply model receive. Only operator config
+ * grants this; catalog metadata does not. `complete` means they are every selected audio attachment.
  */
-export function grantTurnAudio(
-  recorder: UserTurnTranscriptRecorder,
-  params: { cfg: OpenClawConfig; ctx: MsgContext; provider: string; model: string },
-): void {
+export function selectTurnAudio(params: {
+  cfg: OpenClawConfig;
+  ctx: MsgContext;
+  provider: string;
+  model: string;
+}) {
   const { cfg, ctx, provider, model } = params;
   const audio = cfg.tools?.media?.audio;
+  const mode = resolveConfiguredOggMode({ cfg, provider, modelId: model });
   if (
+    !mode ||
     audio?.enabled === false ||
-    resolveScopeDecision({ scope: audio?.scope, ctx }) !== "allow" ||
-    !configuredModelSupportsOgg({ cfg, provider, modelId: model })
+    resolveScopeDecision({ scope: audio?.scope, ctx }) !== "allow"
   ) {
-    return;
+    return undefined;
   }
   const media = normalizeMediaFacts(ctx.media);
-  // Transcribed clips stay candidates: the same attachment policy picks the originals to send.
+  // "original" never adds a recording to its transcript. A transcript that names no attachment
+  // could cover any of them.
+  if (mode === "original" && ctx.Transcript?.trim() && !media.some((fact) => fact.transcribed)) {
+    return undefined;
+  }
+  // Keep transcribed clips in the selection, so the policy cannot move on to a clip it excluded.
   const { selected } = selectAttachments({
     capability: "audio",
     attachments: normalizeMediaAttachments({
@@ -49,35 +65,69 @@ export function grantTurnAudio(
   const clips = selected.flatMap(({ index }) => {
     const fact = media[index];
     return fact &&
+      !(mode === "original" && fact.transcribed) &&
+      !fact.nativeAudio &&
       fact.source !== "quote" &&
       !fact.hydrationSuppressed &&
       normalizeMimeType(fact.contentType) === "audio/ogg"
       ? [fact]
       : [];
   });
-  if (clips.length) {
-    grants.set(recorder, { provider, model, media: clips });
+  return { mode, clips, complete: clips.length > 0 && clips.length === selected.length };
+}
+
+/** Records that automatic transcription was skipped because this route receives the originals. */
+export function deferTurnTranscription(
+  ctx: MsgContext,
+  route: { provider: string; model: string },
+): void {
+  deferredTurns.set(ctx, route);
+}
+
+/** Binds this turn's recordings to the reply model that the turn starts with. */
+export function grantTurnAudio(
+  recorder: UserTurnTranscriptRecorder,
+  params: { cfg: OpenClawConfig; ctx: MsgContext; provider: string; model: string },
+): void {
+  const { provider, model } = params;
+  const permitted = selectTurnAudio(params);
+  const send = permitted?.clips ?? [];
+  const deferred = deferredTurns.get(params.ctx);
+  // Select again for a skipped turn: media staging moves files, and the reply route can change.
+  const transcribe = deferred
+    ? (selectTurnAudio({ ...params, ...deferred })?.clips ?? [])
+    : permitted?.mode === "original"
+      ? send
+      : [];
+  if (send.length || transcribe.length) {
+    grants.set(recorder, { provider, model, send, transcribe });
   }
 }
 
-/** The granted recordings for an attempt on the same reply model and account. */
+/** What an attempt gets: originals only on the same reply model and account. */
 export function resolveTurnAudio(attempt: {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   provider: string;
   modelId: string;
   authProfileId?: string;
   model: { api?: string };
-}): readonly MediaFact[] | undefined {
+}): TurnAudio | undefined {
   const grant =
     attempt.userTurnTranscriptRecorder && grants.get(attempt.userTurnTranscriptRecorder);
-  if (
-    !grant ||
-    grant.provider !== attempt.provider ||
-    grant.model !== attempt.modelId ||
-    attempt.model.api !== "openai-responses"
-  ) {
+  if (!grant) {
     return undefined;
   }
-  grant.account ??= { authProfileId: attempt.authProfileId };
-  return grant.account.authProfileId === attempt.authProfileId ? grant.media : undefined;
+  let bound =
+    grant.send.length > 0 &&
+    grant.provider === attempt.provider &&
+    grant.model === attempt.modelId &&
+    attempt.model.api === "openai-responses";
+  if (bound) {
+    grant.account ??= { authProfileId: attempt.authProfileId };
+    bound = grant.account.authProfileId === attempt.authProfileId;
+  }
+  const send = bound ? grant.send : [];
+  return send.length || grant.transcribe.length
+    ? { send, transcribe: grant.transcribe }
+    : undefined;
 }

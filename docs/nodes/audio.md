@@ -17,7 +17,7 @@ For plugin callers, file transcription returns `decision.attachmentProcessing`, 
 
 ## Send the original Ogg voice note
 
-A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, you can let a reply model hear channel voice notes too. Include `audio` in that model's `input` and set `mediaInput.audio.ogg` to `true`:
+A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, you can let a reply model hear channel voice notes. Include `audio` in that model's `input`, run it on the built-in runtime, and set `mediaInput.audio.ogg`:
 
 ```json5
 {
@@ -25,8 +25,9 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
     providers: {
       myprovider: {
         api: "openai-responses",
+        agentRuntime: { id: "openclaw" },
         models: [
-          { id: "my-model", input: ["text", "audio"], mediaInput: { audio: { ogg: true } } },
+          { id: "my-model", input: ["text", "audio"], mediaInput: { audio: { ogg: "original" } } },
         ],
       },
     },
@@ -34,18 +35,29 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
 }
 ```
 
-The model receives the original recording in addition to the usual handling. Transcription and spoken commands work as before.
+| `mediaInput.audio.ogg` | The reply model gets                |
+| ---------------------- | ----------------------------------- |
+| not set (default)      | The transcript, as before           |
+| `"original"`           | The recording, without a transcript |
+| `"with-transcript"`    | The recording and the transcript    |
 
-This permission is narrow:
+With `"original"`, OpenClaw skips automatic transcription for an eligible turn. Spoken commands and transcript echo do not work on that turn, and later turns have neither the recording nor its text.
+
+`"original"` keeps the usual transcript and sends no recording when:
+
+- The channel already transcribed the note, for example to detect a mention in a group.
+
+It also transcribes as usual when the session is busy, has a model or runtime override, `channels.modelByChannel` is set, the message contains a `/` command, a clip is over the size limit, or the model or a fallback does not use the `openclaw` runtime. If that transcription yields no text, the recording can still be sent.
+
+In both modes:
 
 - Only your model config grants it. Catalog or plugin model metadata does not.
 - Only the turn that carried the voice note sends it. Later turns do not send it again.
-- Only the reply model and account that started the turn receive it. A fallback model does not.
+- Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
 - The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.
 - Quoted voice notes, `tools.media.audio.enabled: false`, and a denying `scope` send nothing.
-- It applies to the built-in OpenClaw runtime. Other runtimes use the transcript.
 
-A clip over the 16 MiB native audio limit is not sent.
+The original shares the 16 MiB native audio limit of the request with other recordings. It takes its share before older recordings, and a clip that does not fit is not sent.
 
 ## Auto-detection (default)
 

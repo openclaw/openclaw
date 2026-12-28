@@ -576,24 +576,24 @@ export async function prepareEmbeddedAttemptTransport(input: {
     const message = "Choose a model that accepts audio input to send this recording.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
-  const audioUploadTranscripts = audio
-    ? await transcribeAudioUploads(audio, {
-        userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-        config: attempt.config,
-        modelSelectionLocked: attempt.modelSelectionLocked,
-        agentId: input.sessionAgentId,
-        agentDir: input.agentDir,
-        workspaceDir: input.workspaceDir,
-        sessionKey: attempt.sessionKey,
-        messageProvider: attempt.messageProvider ?? attempt.messageChannel,
-        chatType: attempt.chatType,
-        provider: attempt.provider,
-        modelId: attempt.modelId,
-        api: attempt.model.api,
-        signal: input.abortSignal,
-        assertCurrent: assertRunCurrent,
-      })
-    : undefined;
+  const transcribe = (uploads: Parameters<typeof transcribeAudioUploads>[0]) =>
+    transcribeAudioUploads(uploads, {
+      userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
+      config: attempt.config,
+      modelSelectionLocked: attempt.modelSelectionLocked,
+      agentId: input.sessionAgentId,
+      agentDir: input.agentDir,
+      workspaceDir: input.workspaceDir,
+      sessionKey: attempt.sessionKey,
+      messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+      chatType: attempt.chatType,
+      provider: attempt.provider,
+      modelId: attempt.modelId,
+      api: attempt.model.api,
+      signal: input.abortSignal,
+      assertCurrent: assertRunCurrent,
+    });
+  const audioUploadTranscripts = audio ? await transcribe(audio) : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => {
@@ -625,7 +625,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        turnAudio: supportsNativeAudio ? resolveTurnAudio(attempt) : undefined,
+        turnAudio: resolveTurnAudio(attempt),
+        transcribeTurnAudio: async (clips) => {
+          const transcripts = await transcribe(
+            clips.map((fact) => ({ ...fact, url: fact.url ?? fact.path })),
+          );
+          return [...(transcripts?.values() ?? [])];
+        },
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,

@@ -59,6 +59,8 @@ export async function applyMediaUnderstanding(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   deliveredImageIndexes?: ReadonlySet<number>;
+  /** The reply model receives the recordings, so audio is not transcribed. */
+  skipAudio?: boolean;
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
   // Body can carry channel history. Use it only when the channel supplied no separate user text;
@@ -92,9 +94,10 @@ export async function applyMediaUnderstanding(params: {
     const results = await pMap(
       params.processingMode === "files-only"
         ? []
-        : params.processingMode === "audio-only" || params.processingMode === "audio-and-files"
-          ? AUDIO_ONLY_CAPABILITY_ORDER
-          : CAPABILITY_ORDER,
+        : (params.processingMode === "audio-only" || params.processingMode === "audio-and-files"
+            ? AUDIO_ONLY_CAPABILITY_ORDER
+            : CAPABILITY_ORDER
+          ).filter((capability) => !(params.skipAudio && capability === "audio")),
       async (capability) => {
         const request = {
           capability,

@@ -51,6 +51,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
+  skipAudio?: boolean;
   restrictToConfiguredAudio?: boolean;
   recordAudioApiKeyFailures?: UserTurnTranscriptRecorder["recordAudioApiKeyFailures"];
 }): Promise<ApplyMediaUnderstandingResult | undefined> {

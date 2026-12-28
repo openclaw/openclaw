@@ -111,13 +111,13 @@ export function hasAuthoredInputWithoutAudio(params: {
   );
 }
 
-export function configuredModelSupportsOgg(params: ConfiguredModelRef): boolean {
+/** How the operator wants this model to receive original Ogg voice notes, if at all. */
+export function resolveConfiguredOggMode(params: ConfiguredModelRef) {
   const configured = configuredInput(params);
-  return (
-    (params.api ?? configured.api) === "openai-responses" &&
-    configured.ogg === true &&
+  return (params.api ?? configured.api) === "openai-responses" &&
     configured.modalities?.includes("audio") === true
-  );
+    ? configured.ogg
+    : undefined;
 }
 
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {

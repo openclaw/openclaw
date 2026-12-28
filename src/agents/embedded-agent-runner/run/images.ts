@@ -14,6 +14,7 @@ import {
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
+import type { TurnAudio } from "../../../media-understanding/turn-audio.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
@@ -724,9 +725,9 @@ async function materializeVideoFact(
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
-  reserveReadAudio?: (budget: { remaining: number }) => void,
+  reserveCurrentAudio?: (budget: { remaining: number }) => Promise<void>,
 ): Promise<AgentMessage[]> {
-  let beforeHistory = reserveReadAudio;
+  let beforeHistory = reserveCurrentAudio;
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
@@ -735,7 +736,7 @@ async function materializePromptMediaMessages(
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
     if (beforeHistory && !options.preserveAudioHistory && index < activeUserIndex) {
-      beforeHistory(audioBudget);
+      await beforeHistory(audioBudget);
       beforeHistory = undefined;
     }
     const message = messages[index];
@@ -878,7 +879,7 @@ async function materializePromptMediaMessages(
     }
     hydrated[index] = hydratedMessage;
   }
-  beforeHistory?.(audioBudget);
+  await beforeHistory?.(audioBudget);
   return hydrated ?? messages;
 }
 
@@ -889,16 +890,11 @@ export async function hydratePromptMediaMessages(
   return await materializePromptMediaMessages(messages, options);
 }
 
-/**
- * Adds this turn's permitted original recordings to the provider request, beside the message that
- * records them. The transcript and the recorded turn are unchanged, so later requests omit them.
- */
-async function appendTurnAudio(
-  source: readonly AgentMessage[],
-  messages: AgentMessage[],
+/** The message that records any of this turn's permitted recordings, or -1. */
+function findTurnAudioMessage(
+  messages: readonly AgentMessage[],
   clips: readonly MediaFact[],
-  options: PromptMediaOptions,
-): Promise<AgentMessage[]> {
+): number {
   const refs = new Set(
     clips
       .flatMap((fact) => [
@@ -907,27 +903,26 @@ async function appendTurnAudio(
       ])
       .filter(Boolean),
   );
-  const index = source.findLastIndex(
+  return messages.findLastIndex(
     (message) =>
       message.role === "user" &&
       (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
         (fact) => refs.has(fact.url) || refs.has(fact.path),
       ),
   );
+}
+
+/**
+ * Adds this turn's permitted original recordings to the provider request, beside the message that
+ * records them. The transcript and the recorded turn are unchanged, so later requests omit them.
+ */
+function appendTurnAudio(
+  messages: AgentMessage[],
+  index: number,
+  audio: readonly ModelInputContent[],
+): AgentMessage[] {
   const target = messages[index];
-  if (target?.role !== "user") {
-    return messages;
-  }
-  const budget = { remaining: MAX_AUDIO_BYTES };
-  const audio: ModelInputContent[] = [];
-  for (const fact of clips) {
-    // Not the current-turn contract: an unreadable or oversized clip leaves the transcript alone.
-    const block = await materializeAudioFact(fact, options, budget, false);
-    if (block.type === "audio") {
-      audio.push(block);
-    }
-  }
-  if (!audio.length) {
+  if (target?.role !== "user" || !audio.length) {
     return messages;
   }
   const content =
@@ -944,38 +939,59 @@ export async function materializeProviderContext(
     context: Context;
     readAudioOwner?: AbortSignal;
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
-    turnAudio?: readonly MediaFact[];
+    turnAudio?: TurnAudio;
+    transcribeTurnAudio?: (clips: readonly MediaFact[]) => Promise<readonly string[]>;
   },
 ): Promise<ProviderContext> {
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   let insertions: ReturnType<typeof projectReadAudio>;
-  let messages = await materializePromptMediaMessages(
-    params.context.messages as AgentMessage[],
+  const source = params.context.messages as AgentMessage[];
+  const { send = [], transcribe = [] } = params.turnAudio ?? {};
+  const turnIndex = params.turnAudio ? findTurnAudioMessage(source, [...send, ...transcribe]) : -1;
+  const turnAudio: ModelInputContent[] = [];
+  const delivered = new Set<string | undefined>();
+  const hydrated = await materializePromptMediaMessages(
+    source,
     {
       ...params,
       model: { input: ["text", "image"] },
       provider: true,
     },
-    owner
-      ? (budget) => {
-          insertions = projectReadAudio(
-            params.context,
-            owner,
-            budget,
-            params.inputTransforms,
-            params.preserveAudioHistory,
-          );
+    // Current-turn audio shares one request budget and takes its share before history.
+    async (budget) => {
+      if (owner) {
+        insertions = projectReadAudio(
+          params.context,
+          owner,
+          budget,
+          params.inputTransforms,
+          params.preserveAudioHistory,
+        );
+      }
+      for (const fact of turnIndex >= 0 && params.supportsNativeAudio ? send : []) {
+        // Optional: an unreadable or oversized original leaves the request without it.
+        const block = await materializeAudioFact(
+          fact,
+          { ...params, model: {}, supportsNativeAudio: true, supportsOgg: true },
+          budget,
+          false,
+        );
+        if (block.type === "audio") {
+          turnAudio.push(block);
+          delivered.add(fact.path ?? fact.url);
         }
-      : undefined,
+      }
+    },
   );
-  if (params.turnAudio) {
-    messages = await appendTurnAudio(
-      params.context.messages as AgentMessage[],
-      messages,
-      params.turnAudio,
-      { ...params, model: {}, supportsNativeAudio: true, supportsOgg: true },
-    );
+  // A skipped transcription must not leave this attempt with neither text nor recording.
+  const missing =
+    turnIndex >= 0 ? transcribe.filter((fact) => !delivered.has(fact.path ?? fact.url)) : [];
+  if (missing.length) {
+    for (const text of (await params.transcribeTurnAudio?.(missing)) ?? []) {
+      turnAudio.push({ type: "text", text: `[Audio]\nTranscript:\n${text}` });
+    }
   }
+  const messages = appendTurnAudio(hydrated, turnIndex, turnAudio);
   params.signal?.throwIfAborted();
   const context: ProviderContext =
     messages === params.context.messages

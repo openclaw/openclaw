@@ -148,7 +148,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.providers.*.models[].mediaInput.audio":
     "Audio input formats accepted by this model's endpoint.",
   "models.providers.*.models[].mediaInput.audio.ogg":
-    "Off by default. Enable only for openai-responses models with audio input that accept Ogg data URLs. The reply model then also receives a channel voice note's original recording on that turn.",
+    'Off by default. Set only for openai-responses models with audio input that accept Ogg data URLs. "original" sends the reply model a channel voice note\'s recording without a transcript; "with-transcript" sends both.',
   "models.providers.*.models[].mediaInput.image":
     "Optional image input limits for this model, such as maximum side length, maximum pixels, and preferred compression side.",
   "models.providers.*.models[].mediaInput.image.maxBytes":
