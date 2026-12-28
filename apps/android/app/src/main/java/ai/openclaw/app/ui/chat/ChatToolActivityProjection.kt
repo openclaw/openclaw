@@ -20,15 +20,7 @@ internal class LiveToolActivityBridge {
     val current = live.associateBy { it.presentationKey() }
     // A terminal event can precede the history response. Keep the row, but never keep
     // claiming that a retired call is running. The next turn/session invalidates it.
-    calls.replaceAll { key, call ->
-      current[key] ?: call.copy(
-        isComplete = true,
-        activity =
-          call.activity?.let {
-            if (it.status == "running") it.copy(phase = "end", status = null) else it
-          },
-      )
-    }
+    calls.replaceAll { key, call -> current[key] ?: call.copy(isComplete = true) }
     live.sortedBy { it.startedAtMs }.forEach { calls[it.presentationKey()] = it }
     return calls.values.toList()
   }

@@ -2890,13 +2890,17 @@ private fun ToolActivityDisclosure(
     }
   if (
     summary.isEmpty() &&
-    tools.none { tool ->
-      if (summaryToolKind(tool) == CompletedToolKind.Progress) {
-        hasProgressReceipt(tool) ||
-          (tool.arguments == null && completedToolResultPresentation(tool).expandable)
-      } else {
-        completedToolResultPresentation(tool).expandable
-      }
+    item.tools.none { entry ->
+      val tool = entry.activity
+      val kind = summaryToolKind(tool)
+      val rawActive = tool.activity == null && !tool.activityPrepared && kind != CompletedToolKind.Progress && item.liveTools[entry.identity]?.isRunning(tool) == true
+      rawActive ||
+        if (kind == CompletedToolKind.Progress) {
+          hasProgressReceipt(tool) ||
+            (tool.arguments == null && completedToolResultPresentation(tool).expandable)
+        } else {
+          completedToolResultPresentation(tool).expandable
+        }
     }
   ) {
     return

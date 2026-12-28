@@ -227,6 +227,31 @@ class ChatCompletedWorkLayoutTest {
           ),
       )
 
+    showToolResults(emptyList())
+    composeRule.runOnIdle { controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"browser","toolCallId":"raw-browser"}}""") }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.any { it.toolCallId == "raw-browser" } } }
+    composeRule.runOnIdle {
+      val pending = model.chatPendingToolCalls.value.single()
+      assertEquals("browser", pending.name)
+      assertEquals(null, pending.activity)
+      assertEquals(null, pending.args)
+    }
+    capture("raw-browser-active")
+    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assertIsDisplayed().assert(hasText("Browser", substring = true).not()) }
+    composeRule.runOnIdle { controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"browser","toolCallId":"raw-browser"}}""") }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.none { it.toolCallId == "raw-browser" } } }
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"browser","toolCallId":"raw-hidden-browser"}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:raw-hidden-browser","toolCallId":"raw-hidden-browser","name":"browser","kind":"tool","phase":"start","title":"Browser","status":"running","commandBearing":false,"hideFromChannelProgress":true}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "raw-hidden-browser" && it.activity?.hideFromChannelProgress == true } } }
+    capture("raw-browser-prepared-hidden")
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    for (session in listOf(OTHER_SESSION, SESSION)) {
+      composeRule.runOnIdle { model.switchChatSession(session, "main") }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
+    }
     val original = browserResult("browser-first")
     showToolResults(listOf(original))
     composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
@@ -283,7 +308,7 @@ class ChatCompletedWorkLayoutTest {
   @Test
   fun liveCommandKeepsPermanentApprovalBehindDetailsInTheRequestingChat() {
     val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
-    for (name in listOf("exec", "tool_call")) {
+    for (name in listOf("exec", "tool_call", "shell_command")) {
       if (name != "exec") {
         composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(emptyList()) }
         for (session in listOf(OTHER_SESSION, SESSION)) {
@@ -292,7 +317,7 @@ class ChatCompletedWorkLayoutTest {
         }
       }
       showToolResults(emptyList())
-      val arguments = if (name == "exec") """{"command":"uptime"}""" else """{"id":"exec","args":{"command":"uptime"}}"""
+      val arguments = if (name == "tool_call") """{"id":"exec","args":{"command":"uptime"}}""" else """{"command":"uptime"}"""
       val approval =
         GatewayExecApprovalSummary(
           id = "approval",
@@ -304,7 +329,8 @@ class ChatCompletedWorkLayoutTest {
         )
       composeRule.runOnIdle {
         controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"$name","toolCallId":"cmd","args":$arguments}}""")
-        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:cmd","toolCallId":"cmd","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"uptime","commandBearing":true}}""")
+        val activity = if (name == "shell_command") """{"itemId":"tool:cmd","toolCallId":"cmd","name":"shell_command","kind":"tool","phase":"start","title":"Shell Command","status":"running","meta":"uptime","commandBearing":true}""" else """{"itemId":"tool:cmd","toolCallId":"cmd","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"uptime","commandBearing":true}"""
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":$activity}""")
         inbox.value = GatewayExecApprovalInboxState(listOf(approval))
       }
       composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
@@ -312,7 +338,7 @@ class ChatCompletedWorkLayoutTest {
         val pending = model.chatPendingToolCalls.value.single()
         assertEquals(name, pending.name)
         assertEquals(Json.parseToJsonElement(arguments).jsonObject, pending.args)
-        assertEquals("exec", pending.activity?.name)
+        assertEquals(if (name == "shell_command") "shell_command" else "exec", pending.activity?.name)
         assertEquals("running", pending.activity?.status)
       }
       capture("approval-$name-paused")
@@ -492,6 +518,23 @@ class ChatCompletedWorkLayoutTest {
         }
       }
     }
+    for (session in listOf(OTHER_SESSION, SESSION)) {
+      composeRule.runOnIdle { model.switchChatSession(session, "main") }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
+    }
+    showToolResults(emptyList())
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"retired-exec","args":{"command":"printf retained"}}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:retired-exec","toolCallId":"retired-exec","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"print text, `printf retained`","commandBearing":true}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "retired-exec" && it.activity?.status == "running" } } }
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Running commands"))
+    val retainedMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
+    composeRule.runOnIdle { controller.onDisconnected("Disconnected") }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.isEmpty() } }
+    composeRule.runOnIdle { assertEquals(retainedMessages, model.chatMessages.value) }
+    capture("retired-live-command")
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Commands"))
   }
 
   @Test
@@ -1372,6 +1415,16 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(listOf(prefixedClear, toolResult("prefixed-clear-result", "mcp__openclaw__progress_card", "Progress card cleared", false, toolCallId = "prefixed-clear")))
     capture("prefixed-progress-clear")
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    val bearingCall = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"bearing-shell","name":"shell_command","arguments":{"command":"printf bearing-ready"}}],"timestamp":1783555002000,"__openclaw":{"id":"bearing-start"}}""").jsonObject
+    val bearingResult = Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"bearing-shell","toolName":"shell_command","content":"bearing-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"bearing-result"}}""").jsonObject
+    showToolResults(listOf(bearingCall, bearingResult), activity = Json.parseToJsonElement("""[{"messageId":"bearing-start","items":[{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}]},{"messageId":"bearing-result","items":[{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}]}]""").jsonArray)
+    val bearingGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    capture("command-bearing-completed")
+    assertions.checkSucceeds { bearingGroup.assert(hasText("Ran commands")) }
+    bearingGroup.performClick()
+    composeRule.onNode(hasText("Shell Command", substring = true) and hasClickAction() and hasText(nativeString("Tool activity")).not()).performClick()
+    composeRule.onNodeWithText("bearing-ready").assertIsDisplayed()
+    capture("command-bearing-output")
   }
 
   private fun reloadCachedHistory() {

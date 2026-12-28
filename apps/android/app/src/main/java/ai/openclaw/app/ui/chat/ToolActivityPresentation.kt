@@ -27,6 +27,7 @@ private fun normalizedToolName(tool: ChatToolActivity): String =
     ?: normalizedToolName(tool.name)
 
 internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
+  if (tool.activity?.commandBearing == true) return CompletedToolKind.Command
   val normalized = normalizedToolName(tool)
   return when (normalized) {
     "web_search" -> CompletedToolKind.Search

@@ -242,11 +242,16 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun terminalBeforeHistoryKeepsTheRowWithoutClaimingItIsRunning() {
     val bridge = LiveToolActivityBridge()
-    val before = bridge.update("turn", listOf(first))
+    val command = second.copy(activity = ChatAgentActivity("tool:exec", "tool", "start", "Exec", toolCallId = "exec", name = "exec", status = "running"))
+    val before = bridge.update("turn", listOf(command))
+    val active = timeline(listOf(user), before).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Running commands", completedToolGroupSummary(active.tools) { active.liveTools[it.identity]?.isComplete == false })
     val gap = bridge.update("turn", emptyList())
+    val retired = timeline(listOf(user), gap).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Commands", completedToolGroupSummary(retired.tools) { retired.liveTools[it.identity]?.isComplete == false })
     assertFalse(before.single().isComplete)
     assertTrue(gap.single().isComplete)
-    assertEquals(first.toolCallId, gap.single().toolCallId)
+    assertEquals(command.toolCallId, gap.single().toolCallId)
     assertTrue(bridge.update("next-turn", emptyList()).isEmpty())
   }
 
