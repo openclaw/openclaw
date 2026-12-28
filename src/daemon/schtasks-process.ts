@@ -318,7 +318,7 @@ export async function readBoundedScheduledTaskProcess(
   env: GatewayServiceEnv,
   deadlineMs: number,
   installedCommand?: GatewayServiceCommandConfig | null,
-): Promise<{ port: number; pid: number | null; command: GatewayServiceCommandConfig } | null> {
+): Promise<{ port: number; pid?: number | null; command: GatewayServiceCommandConfig } | null> {
   const remaining = () => {
     const value = deadlineMs - performance.now();
     if (!Number.isFinite(value) || value <= 0) {
@@ -409,10 +409,14 @@ export async function readBoundedScheduledTaskProcess(
     // A surviving supervisor can still create a child; neither state nor a free port proves absence.
     return null;
   }
-  // An exact match proves presence; only a complete snapshot can prove absence.
-  const complete =
-    pid !== null || isCompleteWindowsProcessSnapshot(snapshot, command.programArguments[0]);
+  const executable = command.programArguments[0];
+  const complete = pid !== null || isCompleteWindowsProcessSnapshot(snapshot, executable);
+  // An omitted pid requires a separate, bounded Startup listener and lock check.
+  const readable = snapshot.filter((e) => e.CommandLine || getSnapshotProcessId(e) === null);
   remaining();
+  if (!complete && gateway && isCompleteWindowsProcessSnapshot(readable, executable)) {
+    return { port, command };
+  }
   return complete ? { port, pid, command } : null;
 }
 

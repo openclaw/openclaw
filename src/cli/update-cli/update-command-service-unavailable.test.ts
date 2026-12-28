@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { GATEWAY_SERVICE_SELECTOR_ENV_KEYS } from "../../daemon/constants.js";
+import * as gatewayBindings from "../../daemon/managed-gateway-bindings.js";
 import {
   ServiceInspectionError,
   type ServiceInspectionReason,
@@ -31,6 +32,7 @@ import { createStage } from "./update-command-fresh-preview.test-support.js";
 import { installFreshUpdateFixture } from "./update-command-fresh.test-support.js";
 import * as packageUpdate from "./update-command-package.js";
 import { UpdateCommandFailure } from "./update-command-result.js";
+import { assertManagedGatewayArtifactPublication } from "./update-command-service-revalidation.js";
 import { updateCommand } from "./update-command.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -178,6 +180,64 @@ it.each([
         await admission;
       }
       expect(native.stop).not.toHaveBeenCalled();
+    } finally {
+      live?.release();
+    }
+  },
+);
+
+it.each([
+  { owner: "live", running: false, refused: true },
+  { owner: "unreadable", running: false, refused: true },
+  { owner: "dead", running: false, refused: false },
+  { owner: "absent", running: false, refused: false },
+  { owner: "live", running: true, refused: false },
+  { owner: "live", running: false, phase: "before-stop" as const, refused: false },
+])(
+  "rechecks the $owner Gateway lock before replacing files (service running=$running, phase=$phase)",
+  async ({ owner, running, phase, refused }) => {
+    const home = dirs.make("update-service-stopped-");
+    const root = path.join(home, "live", "node_modules", "openclaw");
+    await writePackageRoot(root, "1.0.0");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, ".openclaw", "openclaw.json"));
+    mockProcessPlatform("win32");
+    vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([]);
+    vi.spyOn(processes, "readGatewayLockProcessCmdline").mockReturnValue(
+      owner === "unreadable"
+        ? null
+        : [process.execPath, path.join(root, "dist", "index.js"), "gateway"],
+    );
+    const live =
+      owner === "absent" ? undefined : gatewayOwner(owner === "dead" ? 0x7fff_ffff : process.pid);
+    const publication = assertManagedGatewayArtifactPublication({
+      roots: [root],
+      env: process.env,
+      timeoutMs: 1_000,
+      assertCurrent: () => {},
+      updateInstallKind: "package",
+      shouldRestart: true,
+      phase,
+      selected: {
+        inspected: true,
+        runtimeInspected: true,
+        running,
+        stopped: running,
+        serviceUpdateVerdict: { kind: "owned", root, fingerprint: "a", refreshDefinition: true },
+      },
+    });
+    try {
+      if (refused) {
+        await expect(publication).rejects.toMatchObject({
+          reason: "gateway-stop-unverified",
+          message: expect.stringMatching(
+            /then rerun openclaw update[^]*lock may still be held[^]*recover-lock --json[^]*recover-lock --confirm/u,
+          ),
+        });
+      } else {
+        await expect(publication).resolves.toBeUndefined();
+      }
     } finally {
       live?.release();
     }

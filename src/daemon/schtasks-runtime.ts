@@ -47,6 +47,7 @@ import {
   shouldManageGatewayListenerPort,
   terminateGatewayProcessTree,
 } from "./schtasks-process.js";
+import { readStartupGatewayOwner } from "./schtasks-startup-owner.js";
 import {
   probeScheduledTaskExists,
   probeScheduledTaskState,
@@ -354,8 +355,16 @@ export async function resolveFallbackRuntime(
           detail: `Startup-folder login item installed; no node host process detected for gateway port ${observed.port}.`,
         };
       }
+      if (mode === "terminate" && observed.pid === undefined) {
+        return unknownRuntime("process ownership could not be verified.");
+      }
       const portState = readWindowsPortUsageSync(observed.port, deadlineMs - performance.now());
-      if (performance.now() < deadlineMs && portState === "free") {
+      const free = portState === "free" && performance.now() < deadlineMs;
+      const owner =
+        free &&
+        observed.pid === undefined &&
+        (await readStartupGatewayOwner(env, observed.command, deadlineMs));
+      if (free && !owner && performance.now() < deadlineMs) {
         return {
           status: "stopped",
           detail: `Startup-folder login item installed; no gateway process or listener detected for port ${observed.port}.`,
@@ -622,7 +631,7 @@ async function resolveListenerBackedScheduledTaskRuntime(
     inspectionDeadlineMs,
     installedCommand,
   );
-  if (!observed) {
+  if (!observed || observed.pid === undefined) {
     return {
       status: "unknown",
       detail: "Scheduled Task process inspection could not verify its current command.",
