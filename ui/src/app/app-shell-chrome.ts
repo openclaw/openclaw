@@ -348,7 +348,7 @@ export class ShellChromeOwner {
           !host.navDrawerOpen &&
           (focused === focusBeforeClose || focused === document.body)
         ) {
-          this.restoreFocusTo(trigger);
+          this.restoreFocusTo(options.restoreFocus === "content" ? host.contentElement : trigger);
         }
       });
     }

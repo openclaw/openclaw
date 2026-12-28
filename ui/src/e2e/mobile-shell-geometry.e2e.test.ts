@@ -546,10 +546,6 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
         }
         const toggle = navigationDrawerToggle(page);
-        const trigger = await toggle.elementHandle();
-        if (!trigger) {
-          throw new Error("The drawer opener must be rendered before keyboard navigation");
-        }
         try {
           await toggle.tap();
           await expectDrawerState(page, true);
@@ -559,26 +555,18 @@ suite.define(() => {
           await page.keyboard.press("Enter");
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
           await expectDrawerState(page, false);
-          const hasReturnedFocus = () =>
-            trigger.evaluate((opener) => {
-              const expected =
-                opener.isConnected && opener.checkVisibility()
-                  ? opener
-                  : document.querySelector("main#control-ui-main");
-              return expected !== null && document.activeElement === expected;
-            });
-          await expect.poll(hasReturnedFocus).toBe(true);
+          const content = page.locator("main#control-ui-main");
+          await expect(content).toBeFocused();
           await page.evaluate(
             () =>
               new Promise<void>((resolve) => {
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
               }),
           );
-          await expect.poll(hasReturnedFocus).toBe(true);
+          await expect(content).toBeFocused();
           expect(errors).toEqual([]);
         } finally {
           page.off("pageerror", onError);
-          await trigger.dispose();
         }
       });
     },

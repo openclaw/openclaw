@@ -135,7 +135,11 @@ export class ShellNavigationOwner {
       isNativeMobileHost() ||
       isNativeEmbedHost()
     ) {
-      this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
+      // The destination can retire its opener; return to the stable content surface.
+      this.host.closeNavDrawer({
+        restoreFocus: routeId === "new-session" ? false : "content",
+        finishMotion: true,
+      });
     }
   };
 

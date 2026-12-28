@@ -46,9 +46,12 @@ function focusableShell() {
   const trigger = shell.element.querySelector("button")!;
   Object.defineProperty(trigger, "checkVisibility", { value: () => true });
   const composer = shell.element.querySelector("textarea")!;
+  const content = shell.element.querySelector("main")!;
+  Object.defineProperty(content, "checkVisibility", { value: () => true });
+  shell.contentElement = content;
   composer.focus();
   onTestFinished(() => shell.element.remove());
-  return { shell, trigger, composer };
+  return { shell, trigger, composer, content };
 }
 
 function navigationEvents(mobile = true) {
@@ -151,7 +154,7 @@ it.each(["push", "replace"])(
   (navigationType) => {
     const events = navigationEvents();
     const frames = frameScheduler();
-    const { shell, trigger } = focusableShell();
+    const { shell, trigger, content } = focusableShell();
     const runtime = bootstrapApplication();
     onTestFinished(() => runtime.stop());
     shell.runtime = runtime;
@@ -166,9 +169,26 @@ it.each(["push", "replace"])(
     expect(shell.navDrawerOpen).toBe(false);
     expect(frames.pending()).toBe(1);
     frames.flush();
-    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).toBe(content);
   },
 );
+
+it("keeps destination content focused when its outgoing opener retires", () => {
+  const frames = frameScheduler();
+  const { shell, trigger, content } = focusableShell();
+  const outgoing = document.createElement("section");
+  trigger.replaceWith(outgoing);
+  outgoing.append(trigger);
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+
+  shell.closeNavDrawer({ restoreFocus: "content" });
+  frames.flush();
+  expect(document.activeElement).toBe(content);
+  outgoing.inert = true;
+  outgoing.hidden = true;
+  outgoing.remove();
+  expect(document.activeElement).toBe(content);
+});
 
 it("preserves pending drawer focus when a navigation was already vetoed", () => {
   const events = navigationEvents();
