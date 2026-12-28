@@ -578,6 +578,20 @@ export class TranscriptReadingPosition {
     }
     this.host.measureMountedRows();
     stickTranscriptBlock(element, this.host.renderer);
+    const { offsetState, virtualizer } = this.host;
+    const command = offsetState.scrollCommand;
+    if (command?.target === "message-offset" && command.anchor && command.offset !== undefined) {
+      const bubble = this.bubble(element, command.anchor.messageKey);
+      if (bubble) {
+        const top =
+          bubble.getBoundingClientRect().top - transcriptViewportTop(element, this.host.renderer);
+        const offset = element.scrollTop + top - command.anchor.top;
+        if (Math.abs(virtualizer.getOffsetForAlignment(offset, "start") - command.offset) > 1) {
+          virtualizer.scrollToOffset(offset, { behavior: "instant" });
+        }
+      }
+      return;
+    }
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
         this.capture();

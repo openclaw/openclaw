@@ -23,7 +23,10 @@ import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
-import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
+import {
+  acceptsCliLiveSession,
+  assertCliLiveSessionCapacity,
+} from "./cli-runner/cli-live-session-registry.js";
 import {
   resolveCliSessionId,
   runCliRecovery,
@@ -62,7 +65,11 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { loadCliPromptImagesOrDegrade, selectCliForkImages } from "./cli-runner/helpers.js";
+import {
+  isBundledClaudeCliBackend,
+  loadCliPromptImagesOrDegrade,
+  selectCliForkImages,
+} from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
@@ -847,6 +854,9 @@ async function runPreparedCliAgentOwned(
       });
     };
 
+    if (params.execCompletion && isBundledClaudeCliBackend(context.backendResolved)) {
+      assertCliLiveSessionCapacity(context);
+    }
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
       const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,

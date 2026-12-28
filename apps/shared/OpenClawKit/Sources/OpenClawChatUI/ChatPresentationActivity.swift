@@ -31,8 +31,18 @@ struct ChatPresentationActivity: ViewModifier {
             .onChange(of: self.scenePhase) { _, newValue in
                 if newValue == .background {
                     self.speech?.stop()
+                    #if !os(macOS)
+                    self.viewModel.needsForegroundCatchUp = true
+                    #endif
                 }
                 guard newValue == .active else { return }
+                #if !os(macOS)
+                guard self.viewModel.needsForegroundCatchUp || self.viewModel.currentSessionEntry()?.unread == true
+                else {
+                    self.viewModel.expireOverdueQuestions()
+                    return
+                }
+                #endif
                 self.viewModel.resumeFromForeground()
             }
             .onChange(of: self.isComposerPresentationActive, initial: true) { _, active in
