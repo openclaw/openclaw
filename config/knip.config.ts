@@ -60,6 +60,7 @@ const repositoryScriptEntries = [
   "scripts/lib/tsdown-memory-admission.mts!",
   "scripts/perf/agent-deletion-cancellation-measure.ts",
   "scripts/perf/template-retirement-measure.mts",
+  "scripts/perf/session-row-churn-pair.mjs",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
   // Offline composition is documented; Docker executes the staged finalizer by path.

@@ -1,0 +1,384 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { devNull } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import { terminateManagedChild } from "../lib/managed-child-process.mts";
+
+export async function runSessionRowChurnPair(sandbox, argv) {
+  const { values: args } = parseArgs({
+    args: argv,
+    options: {
+      checkout: { type: "string" },
+      root: { type: "string" },
+      pair: { type: "string" },
+      slot: { type: "string", default: "b" },
+      "lock-fd": { type: "string" },
+      "base-entry": { type: "string" },
+      "fix-entry": { type: "string" },
+      retention: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (args.help) {
+    console.log(
+      "Usage: session-row-churn-pair.mjs --checkout DIR --root RUN --pair N --base-entry FILE --fix-entry FILE [--slot a|b] [--lock-fd FD] [--retention]",
+    );
+    return;
+  }
+  assert(process.platform === "linux", "The pair coordinator needs a Linux campaign host");
+  const sides = ["base", "fix"];
+  const root = realpathSync(args.root);
+  const checkout = realpathSync(args.checkout);
+  const pair = Number(args.pair);
+  const { slot, retention } = args;
+  assert(
+    root.startsWith(sandbox + "/") && dirname(root) !== sandbox,
+    "Use a dedicated task sandbox run directory",
+  );
+  assert(
+    /^\+?\d+$/u.test(args.pair ?? "") && Number.isSafeInteger(pair) && pair >= 1,
+    "Expected a positive --pair",
+  );
+  assert(slot === "a" || slot === "b", "Expected --slot a or b");
+  const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+  const entries = Object.fromEntries(
+    sides.map((side) => [
+      side,
+      existsSync(args[`${side}-entry`])
+        ? realpathSync(args[`${side}-entry`])
+        : resolve(args[`${side}-entry`]),
+    ]),
+  );
+  const ports = {};
+  for (const side of sides) {
+    const dir = join(root, side);
+    assert(
+      statSync(join(dir, "state/team-shape-summary.json")).isFile(),
+      `Missing ${side} fixture`,
+    );
+    assert(!existsSync(join(dir, "output")), `Use a fresh ${side} output directory`);
+    ports[side] = read(join(dir, "state/openclaw.json")).gateway.port;
+  }
+  const guard = join(sandbox, "slot-b-guard.sh");
+  const lockPath = join(sandbox, slot === "a" ? ".quiet.lock" : ".quiet-b.lock");
+  const supplied = args["lock-fd"];
+  assert(supplied === undefined || /^\d+$/u.test(supplied), "Invalid --lock-fd");
+  const lockFd = supplied === undefined ? openSync(lockPath, "a") : Number(supplied);
+  try {
+    const held = fstatSync(lockFd, { bigint: true });
+    const expected = statSync(lockPath, { bigint: true });
+    assert(
+      held.dev === expected.dev && held.ino === expected.ino,
+      "Inherited descriptor must name the selected slot lock",
+    );
+    const discard = openSync(devNull, "r+");
+    const interrupt = new AbortController();
+    const onTerm = () => interrupt.abort(new Error("pair interrupted by signal 15"));
+    const onInt = () => interrupt.abort(new Error("pair interrupted by signal 2"));
+    process.on("SIGTERM", onTerm);
+    process.on("SIGINT", onInt);
+
+    function stdio(log, passLock = false) {
+      const streams = ["inherit", log, log];
+      if (supplied !== undefined) {
+        // Linux can preserve an inherited high fd across exec. Replace that slot in every child.
+        while (streams.length <= lockFd) {
+          streams.push("ignore");
+        }
+        if (lockFd > 2 || streams[lockFd] === "inherit") {
+          streams[lockFd] = discard;
+        }
+      }
+      if (passLock) {
+        streams[3] = lockFd;
+      }
+      return streams;
+    }
+
+    async function launch(command, argv, { file, cwd, passLock } = {}) {
+      const log = file ? openSync(file, "w") : "inherit";
+      try {
+        const child = spawn(command, argv, { cwd, detached: true, stdio: stdio(log, passLock) });
+        await once(child, "spawn");
+        return child;
+      } finally {
+        if (typeof log === "number") {
+          closeSync(log);
+        }
+      }
+    }
+
+    const running = (child) => child.exitCode === null && child.signalCode === null;
+    // A generic group census may exec ps with the wrapper's sparse lock descriptor.
+    // These detached Linux groups have a bounded kernel-only TERM/KILL teardown.
+    async function stopChild(child, { teardownGraceMs = 2000, onForceKill } = {}) {
+      const groupAlive = () => {
+        try {
+          process.kill(-child.pid, 0);
+          return true;
+        } catch (error) {
+          if (error.code === "ESRCH") return false;
+          throw error;
+        }
+      };
+      if (!running(child) && !groupAlive()) return;
+      terminateManagedChild(child, "SIGTERM", { processGroupFallback: "never" });
+      const deadline = performance.now() + teardownGraceMs;
+      while ((running(child) || groupAlive()) && performance.now() < deadline) await delay(50);
+      if (running(child) || groupAlive()) {
+        onForceKill?.();
+        terminateManagedChild(child, "SIGKILL", { processGroupFallback: "never" });
+        const reapDeadline = performance.now() + 2000;
+        while (running(child) && performance.now() < reapDeadline) await delay(50);
+        assert(!running(child), "Pair child did not exit after SIGKILL");
+      }
+    }
+
+    async function until(ready, timeout, message) {
+      const deadline = performance.now() + timeout;
+      for (;;) {
+        interrupt.signal.throwIfAborted();
+        if (ready()) {
+          return;
+        }
+        assert(performance.now() < deadline, message);
+        await delay(100);
+      }
+    }
+
+    async function admit() {
+      for (;;) {
+        interrupt.signal.throwIfAborted();
+        const locker = await launch(
+          "flock",
+          ["--exclusive", "--timeout", "2", "--conflict-exit-code", "75", "3"],
+          { passLock: true },
+        );
+        try {
+          await until(() => !running(locker), Infinity);
+          if (locker.exitCode === 0) {
+            break;
+          }
+          assert(locker.exitCode === 75, `flock failed: ${locker.exitCode ?? locker.signalCode}`);
+        } finally {
+          if (running(locker)) {
+            await stopChild(locker);
+          }
+        }
+      }
+      const waiting = await launch(guard, ["wait"]);
+      try {
+        await until(() => !running(waiting), Infinity);
+        assert.equal(waiting.exitCode, 0, "Team guard wait failed");
+      } finally {
+        if (running(waiting)) {
+          await stopChild(waiting);
+        }
+      }
+    }
+
+    const start = slot === "a" ? 96 : 64;
+    const bank = Array.from({ length: 32 }, (_, i) => start + i);
+    const order = pair % 2 ? sides : sides.toReversed();
+    const cpus = Object.fromEntries(
+      order.map((side, half) => [side, bank.filter((_, i) => i % 2 === half).join(",")]),
+    );
+    const prefix = join(root, "start");
+    const description = `Session row churn pair ${randomUUID()}`;
+    const unit = (side) => `session-row-churn-${process.pid}-${side}.scope`;
+    const load = () => readFileSync("/proc/loadavg", "utf8").trim();
+
+    async function launchSide(side) {
+      const dir = join(root, side);
+      for (const name of ["home", "tmp"]) {
+        mkdirSync(join(dir, name), { recursive: true });
+      }
+      const measure = [
+        "systemd-run",
+        "--scope",
+        "--quiet",
+        `--unit=${unit(side)}`,
+        `--description=${description}`,
+        "-p",
+        `AllowedCPUs=${cpus[side]}`,
+        "-p",
+        "CPUWeight=10",
+        "-p",
+        "IOWeight=10",
+        "-p",
+        "MemoryMax=24G",
+        "nice",
+        "-n",
+        "10",
+        "ionice",
+        "-c3",
+        "env",
+        `HOME=${join(dir, "home")}`,
+        `OPENCLAW_HOME=${join(dir, "home")}`,
+        `TMPDIR=${join(dir, "tmp")}`,
+        "node",
+        "--enable-source-maps",
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/perf/reconnect-read-wave-measure.ts",
+        "--root",
+        join(dir, "state"),
+        "--output",
+        join(dir, "output"),
+        "--entry",
+        entries[side],
+        "--clients",
+        "65",
+        "--port",
+        String(ports[side]),
+        "--sync",
+        prefix,
+        "--side",
+        side,
+      ];
+      if (retention) {
+        measure.push("--retention");
+      }
+      return await launch(
+        "/bin/sh",
+        ["-c", 'renice 0 -p "$$" >/dev/null && exec "$@"', "pair", ...measure],
+        {
+          cwd: checkout,
+          file: join(dir, "measure.log"),
+        },
+      );
+    }
+
+    async function stopSide(side, child) {
+      const scope = unit(side);
+      const options = { stdio: stdio("ignore"), timeout: 5000, killSignal: "SIGKILL" };
+      const capture = stdio("ignore");
+      capture[1] = "pipe";
+      const ownsScope = () =>
+        spawnSync("systemctl", ["show", "--property=Description", "--value", scope], {
+          ...options,
+          stdio: capture,
+          encoding: "utf8",
+        }).stdout?.trim() === description;
+      const killScope = (signal) => {
+        if (ownsScope()) {
+          spawnSync("systemctl", ["kill", `--signal=${signal}`, scope], options);
+        }
+      };
+      killScope("SIGTERM");
+      await stopChild(child, { teardownGraceMs: 20_000, onForceKill: () => killScope("SIGKILL") });
+      killScope("SIGKILL");
+    }
+
+    async function runPair() {
+      const meta = { pair, slot, startEpochMs: Date.now(), cpus, retention, ports, sync: [] };
+      const children = new Map();
+      const monitors = [];
+      let failure;
+      try {
+        monitors.push(
+          await launch(guard, ["watch", String(process.pid)], { file: join(root, "guard.log") }),
+        );
+        try {
+          monitors.push(
+            await launch("mpstat", ["-P", bank.join(","), "1"], {
+              file: join(root, "outside-load.log"),
+            }),
+          );
+        } catch (error) {
+          if (error.code !== "ENOENT") {
+            throw error;
+          }
+          meta.outsideLoad = "mpstat unavailable; /proc/loadavg at start/end only";
+        }
+        meta.loadStart = load();
+        for (const side of order) {
+          interrupt.signal.throwIfAborted();
+          children.set(side, await launchSide(side));
+        }
+        for (let wave = 0; wave < (retention ? 5 : 1); wave++) {
+          const files = sides.map((side) => `${prefix}.wave-${wave}.${side}.ready`);
+          await until(
+            () => {
+              if (files.every((f) => statSync(f, { throwIfNoEntry: false })?.isFile())) {
+                return true;
+              }
+              for (const [side, child] of children) {
+                assert(running(child), `${side} exited before wave ${wave} ready`);
+              }
+              return false;
+            },
+            180_000,
+            "pair startup/wave synchronization timed out",
+          );
+          const startEpochMs = Date.now() + 2500;
+          const go = `${prefix}.wave-${wave}.go`;
+          writeFileSync(go + ".tmp", String(startEpochMs));
+          renameSync(go + ".tmp", go);
+          meta.sync.push({ wave, startEpochMs, ready: files.map(read) });
+        }
+        for (const [side, child] of children) {
+          await until(() => !running(child), 240_000, `${side} measurement timed out`);
+          assert(
+            child.exitCode === 0,
+            `${side} exited ${child.exitCode ?? child.signalCode}; keep entire failed pair as setup evidence`,
+          );
+        }
+      } catch (error) {
+        failure = error;
+      } finally {
+        const stopped = await Promise.allSettled([
+          ...Array.from(children, ([side, child]) => stopSide(side, child)),
+          ...monitors.map((monitor) => stopChild(monitor)),
+        ]);
+        failure ??=
+          interrupt.signal.reason ?? stopped.find((result) => result.status === "rejected")?.reason;
+        meta.valid = !failure;
+        if (failure) {
+          meta.error = failure.message;
+        }
+        meta.endEpochMs = Date.now();
+        meta.loadEnd = load();
+        writeFileSync(join(root, "pair.json"), JSON.stringify(meta, null, 2) + "\n");
+      }
+      if (failure) {
+        throw failure;
+      }
+    }
+
+    try {
+      await admit();
+      await runPair();
+    } finally {
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onInt);
+      closeSync(discard);
+    }
+  } finally {
+    closeSync(lockFd);
+  }
+}
+
+if (import.meta.main)
+  runSessionRowChurnPair("/srv/perf-sandbox", process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    console.error("[session-row-churn-pair] FAILED (exit 1)");
+    process.exitCode = 1;
+  });

@@ -4947,12 +4947,14 @@ node --enable-source-maps --import ./scripts/tsx.mjs \
   --sync /path/to/pair/start --side base
 ```
 
-`session-row-churn-pair.py` coordinates one prepared pair on the campaign host.
+`session-row-churn-pair.mjs` coordinates one prepared pair on the campaign host.
 Create `<run>/base/state` and `<run>/fix/state` first, then run it under the
-host's preparation wrapper:
+host's preparation wrapper. When moving an external wrapper to this entry point,
+qualify its guard, inherited lock and assigned CPU banks on that host before
+switching the campaign command:
 
 ```sh
-python3 scripts/perf/session-row-churn-pair.py \
+node scripts/perf/session-row-churn-pair.mjs \
   --checkout /path/to/source --root /srv/perf-sandbox/<task>/results/pair-1 \
   --pair 1 --slot b --base-entry /path/to/base-dist/entry.js \
   --fix-entry /path/to/fix-dist/entry.js
@@ -4973,9 +4975,10 @@ A sequential campaign can retain one slot lock across pairs. Its parent opens
 and exclusively locks the selected slot file, adds `--lock-fd <descriptor>` to
 each pair command, and passes that descriptor through Python's
 `subprocess.run(..., pass_fds=(lock.fileno(),), check=True)`. The pair runner
-duplicates the inherited descriptor, verifies its device/inode against the
-selected slot file, and still calls `flock(LOCK_EX)` on that shared open file
-description. Each pair retains its own guard wait/watch and swapped CPU sides.
+checks the inherited descriptor’s device and inode against the selected slot
+file, then takes an exclusive lock on the same open file description with the
+Linux util-linux `flock` command. Guards and measured children do not inherit
+that descriptor. Each pair retains its own guard wait/watch and swapped CPU sides.
 Generate only the next pair's two fixtures sequentially; after a successful
 pair preserve its result/profile artifacts and delete only its fixture state
 before generating the next pair. Abort the campaign and close the parent lock
