@@ -455,7 +455,14 @@ export function gatherLegacyArchiveCoverage(
       selectedStorePaths.add(storePath);
     }
     for (const record of records) {
-      if (!record.transcriptPath) {
+      const excluded =
+        storeTargets.length > 0 &&
+        storeTargets.every(
+          (candidate) =>
+            "filterRecords" in candidate &&
+            !isLegacySessionRecordOwnedByTarget(cfg, candidate, record.sessionKey),
+        );
+      if (!record.transcriptPath || excluded) {
         continue;
       }
       for (const source of [

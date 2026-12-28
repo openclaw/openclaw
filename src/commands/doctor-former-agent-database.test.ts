@@ -293,6 +293,26 @@ it("does not import another agent's chats from the list", async () => {
   });
 });
 
+it("archives the folder when another agent's chat has its own transcript", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const chat = (sessionId: string) => ({ sessionId, updatedAt: Date.now() });
+    fs.writeFileSync(
+      path.join(sessions, "sessions.json"),
+      JSON.stringify({ "agent:scribe:listed": chat("listed"), "agent:former:legacy": chat("old") }),
+    );
+    const header = { type: "session", version: 3, id: "old", cwd: stateDir };
+    const transcript = `${JSON.stringify({ ...header, timestamp: new Date().toISOString() })}\n`;
+    fs.writeFileSync(path.join(sessions, "old.jsonl"), transcript);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+    const kept = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const name = fs.readdirSync(kept).find((entry) => entry.includes("old.jsonl"));
+    expect(fs.readFileSync(path.join(kept, name!), "utf8")).toBe(transcript);
+  });
+});
+
 it("keeps the folder while a deferred transcript is still beside the database", async () => {
   await withFormerStore(async ({ stateDir, former }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");

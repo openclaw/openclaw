@@ -839,7 +839,9 @@ async function inspectOrMigrateTarget(params: {
     });
   }
   const referencedTranscriptFiles = new Set(
-    allRecords.flatMap((record) => (record.transcriptPath ? [record.transcriptPath] : [])),
+    (ownerFiltered ? records : allRecords).flatMap((record) =>
+      record.transcriptPath ? [record.transcriptPath] : [],
+    ),
   );
   Object.assign(report, {
     legacyEntries: records.length,
