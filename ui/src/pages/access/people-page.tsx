@@ -180,7 +180,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           current.link.nodeInvites?.some(
             (invite) => invite.status === "pending" && `node:${invite.inviteId}` === wanted,
           ));
-    return listed ? "shown" : observer?.refreshing ? "loading" : "hidden";
+    return listed ? "shown" : observer?.refreshing && !latest(readError) ? "loading" : "hidden";
   };
   onSettled(() => {
     const go = () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true });

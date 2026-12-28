@@ -922,3 +922,22 @@ it("leaves a join request to the popup when its link opens a request that is gon
     expect(accessPageView.requestView("?request=member%3Agone")).toBe("hidden"),
   );
 });
+
+it("leaves a join request to the popup after a failed refresh even while another one runs", async () => {
+  const { list, emit, container } = setup();
+  const added = "?request=member%3Ainv-new";
+  await waitForSolid(() =>
+    expect(accessPageView.requestView("?request=member%3Ainv-a")).toBe("shown"),
+  );
+  const first = Promise.withResolvers<never>();
+  list.mockReturnValueOnce(first.promise);
+  list.mockReturnValueOnce(new Promise<never>(() => {}));
+  emit();
+  await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
+  emit();
+  expect(accessPageView.requestView(added)).toBe("loading");
+  first.reject(new Error("unavailable"));
+  await waitForSolid(() => expect(list).toHaveBeenCalledTimes(3));
+  expect(button(container, "Retry")).toBeDefined();
+  expect(accessPageView.requestView(added)).toBe("hidden");
+});
