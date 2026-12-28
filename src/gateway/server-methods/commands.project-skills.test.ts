@@ -327,6 +327,9 @@ test("bundle commands shadowed by a plugin command are listed only under /skill"
           .filter((command) => command.name === "voice")
           .map(({ source, description }) => ({ source, description }));
         expect(voices).toEqual([{ source: "plugin", description: "Talk voices" }]);
+        expect(skillCommands(await listCommands(cfg, { scope: "both" }))).toEqual([
+          { name: "voice", description: "Brand voice: $ARGUMENTS" },
+        ]);
         const invocation = resolveSkillCommandInvocation({
           commandBodyNormalized: "/skill voice draft",
           skillCommands: await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] }),
