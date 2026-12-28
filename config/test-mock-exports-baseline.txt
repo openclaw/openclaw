@@ -874,8 +874,6 @@
 ["extensions/whatsapp/src/auto-reply/monitor/process-message.audio-preflight.test.ts","./audio-preflight.runtime.js","fcc83db6f785ff8efc96e87d089e1f7a2af749d9e5a4db86ffe4cc267e5a60a1",1]
 ["extensions/whatsapp/src/auto-reply/monitor/process-message.audio-preflight.test.ts","./last-route.js","d13ebf54e8a995b6d00ecf92eb28d45eea2d6ef0397dfa6f3a4cff8828072cdb",1]
 ["extensions/whatsapp/src/auto-reply/monitor/process-message.test.ts","openclaw/plugin-sdk/plugin-runtime","8d5b3fefeb960e25799ed47dd38715aca039bc2877b7b47e9eb9f21a14aa179e",1]
-["extensions/whatsapp/src/auto-reply/monitor/reactions.test.ts","../../send.js","cce0b79659f32ae04bc4007abd9f6bedf5361d129f2c84ba244cafe0ed022a00",1]
-["extensions/whatsapp/src/auto-reply/monitor/reactions.test.ts","./group-activation.js","a774dea5eaba0138316e55d7b2ece8fe1f25d21852581a98dc89884711a3cd8e",1]
 ["extensions/whatsapp/src/channel-outbound.test.ts","./runtime.js","744721a2944b5866950197cc2e9522d40ec248d503d9f09d18c3657e0ebdf436",1]
 ["extensions/whatsapp/src/channel-outbound.test.ts","./send.js","f367a71aeb5556720f025b7914b28d2c3f3773fd2d00c51ab019b92587c8b118",1]
 ["extensions/whatsapp/src/channel-runtime-loader.test.ts","./auth-store.js","68dd342f5406b6b150692fa7d83ec33a41077ccad9fab68bfbfb55fd20b0e88d",1]
