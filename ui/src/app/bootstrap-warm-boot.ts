@@ -7,7 +7,6 @@ import {
   sameBootRecordOwner,
   subscribeBootRecordChanges,
   readOfflineStorageScope,
-  needsConfirmation,
   persistBootRecord,
   resolveBootRecordAuth,
   type BootRecord,
@@ -89,7 +88,7 @@ export function subscribeWarmBootConnection(
       retainedScope = undefined;
       admittedOwner = undefined;
     }
-    if (needsConfirmation(pendingBoot) && !snapshot.lastErrorAuthReason) {
+    if (pendingBoot?.proxy && !snapshot.lastErrorAuthReason) {
       if (!snapshot.client && snapshot.phase === "stopped") {
         onRejected();
       } else if (

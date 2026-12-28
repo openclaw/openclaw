@@ -35,7 +35,6 @@ import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
 import { finishBootFrame, retireBootComposer } from "./boot-composer.ts";
-import { needsConfirmation } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -164,6 +163,7 @@ export function bootstrapApplication(
   const router = createApplicationRouter();
   const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
   const bootRecord = early ? early.pending() : initial.bootRecord;
+  const protectedBoot = Boolean(bootRecord?.proxy);
   const retireDraftIf = (rejected: boolean) => rejected && retireBootComposer();
   retireDraftIf(Boolean(early && !bootRecord));
   let warmBoot = bootRecord !== null;
@@ -174,7 +174,7 @@ export function bootstrapApplication(
   }
   const stopWarmBootConnection = ownsWarmBoot
     ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-        retireDraftIf(warmBoot && needsConfirmation(bootRecord));
+        retireDraftIf(warmBoot && protectedBoot);
         warmBoot = false;
         finishBootFrame();
       })
@@ -307,7 +307,7 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord: needsConfirmation(bootRecord) ? null : bootRecord,
+    bootRecord: protectedBoot ? null : bootRecord,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot

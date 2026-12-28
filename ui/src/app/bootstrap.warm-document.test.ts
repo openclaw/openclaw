@@ -1,5 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as browserGateway from "../api/gateway.ts";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
@@ -110,45 +110,51 @@ function selectExternalAccount() {
   localStorage.setItem(key, bytes);
 }
 
-it.each(["same account", "changed account", "rejected", "stopped"])(
-  "holds a queued draft through an automatic sign-in retry: %s",
-  (outcome) => {
-    selectExternalAccount();
-    const { runtime, opts } = open("/chat/main");
-    const box = document.createElement("textarea");
-    box.id = "openclaw-boot-composer";
-    document.body.append(box);
-    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-    adoptBootComposer(true);
-    box.value = "Review the outline";
-    box.setAttribute("data-submit-queued", "");
-    opts.onClose?.({
-      code: 1013,
-      reason: "Retry sign-in",
-      willRetry: true,
-      error: {
-        code: "UNAVAILABLE",
-        message: "Retry sign-in",
-        retryable: true,
-        details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
-      },
-    });
-    expect(bootComposerElement()).toBe(box);
-    expect(runtime.context.gateway.snapshot.lastError).toBeNull();
-    expect(runtime.context.sessions.state.groupSettings).toEqual([]);
-    if (outcome === "stopped") {
-      runtime.context.gateway.stop();
-    } else if (outcome === "rejected") {
-      reject(opts, "Sign-in rejected");
-    } else {
-      admit(opts, outcome === "same account" ? "main-device" : "other-device");
-    }
-    if (outcome === "same account") {
-      expect(takeBootComposer()).toMatchObject({ text: "Review the outline", submit: true });
-    }
-    expect(takeBootComposer()).toBeNull();
-  },
-);
+describe.each([
+  ["operator access", { code: "OPERATOR_ACCESS_UNAVAILABLE" }],
+  ["restart", { reason: "gateway-restarting" }],
+  ["suspension", { reason: "gateway-suspending", phase: "prepared" }],
+] as const)("startup retry during %s", (_, details) => {
+  it.each(["same account", "changed account", "rejected", "stopped"])(
+    "holds a queued draft until sign-in settles: %s",
+    (outcome) => {
+      selectExternalAccount();
+      const { runtime, opts } = open("/chat/main");
+      const box = document.createElement("textarea");
+      box.id = "openclaw-boot-composer";
+      document.body.append(box);
+      document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+      adoptBootComposer(true);
+      box.value = "Review the outline";
+      box.setAttribute("data-submit-queued", "");
+      opts.onClose?.({
+        code: 1013,
+        reason: "Retry sign-in",
+        willRetry: true,
+        error: {
+          code: "UNAVAILABLE",
+          message: "Retry sign-in",
+          retryable: true,
+          details,
+        },
+      });
+      expect(bootComposerElement()).toBe(box);
+      expect(runtime.context.gateway.snapshot.lastError).toBeNull();
+      expect(runtime.context.sessions.state.groupSettings).toEqual([]);
+      if (outcome === "stopped") {
+        runtime.context.gateway.stop();
+      } else if (outcome === "rejected") {
+        reject(opts, "Sign-in rejected");
+      } else {
+        admit(opts, outcome === "same account" ? "main-device" : "other-device");
+      }
+      if (outcome === "same account") {
+        expect(takeBootComposer()).toMatchObject({ text: "Review the outline", submit: true });
+      }
+      expect(takeBootComposer()).toBeNull();
+    },
+  );
+});
 
 it.each([false, true])("handles peer boot retirement with Loader transport=%s", (loader) => {
   const root = document.documentElement;

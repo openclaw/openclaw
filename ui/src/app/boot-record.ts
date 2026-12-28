@@ -53,7 +53,7 @@ export type BootRecord = {
   groups: SessionGroupSettings[];
   sectionOrder: string[];
 };
-export const needsConfirmation = (rec: BootRecord | null) => rec?.proxy || rec?.credential === "";
+const needsConfirmation = (rec: BootRecord | null) => rec?.proxy || rec?.credential === "";
 
 function notifyBootRecordChange(change: BootRecordChange): void {
   notifyListeners(retirementListeners, change, (error) =>

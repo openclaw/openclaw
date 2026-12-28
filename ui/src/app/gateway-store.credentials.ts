@@ -8,7 +8,6 @@ import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import {
   bootRecordOwner,
   clearBootRecords,
-  needsConfirmation,
   readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
@@ -34,21 +33,26 @@ export function readCredentialBootRecord(
   >,
   pendingRead?: { record?: BootRecord },
 ) {
-  return !connection.bootstrapToken && !connection.password
-    ? readBootRecord(
-        gatewayCredentialScope(connection.gatewayUrl),
-        (method) =>
-          method === "token"
-            ? connection.token
-            : connection.token.trim()
-              ? null
-              : method === "device-token"
-                ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
-                : "",
-        undefined,
-        pendingRead,
-      )
-    : null;
+  const boot =
+    !connection.bootstrapToken && !connection.password
+      ? readBootRecord(
+          gatewayCredentialScope(connection.gatewayUrl),
+          (method) =>
+            method === "token"
+              ? connection.token
+              : connection.token.trim()
+                ? null
+                : method === "device-token"
+                  ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
+                  : "",
+          undefined,
+          pendingRead,
+        )
+      : null;
+  if (boot?.credential === "") {
+    boot.proxy = true;
+  }
+  return boot;
 }
 
 export function createGatewayCredentials(
@@ -83,7 +87,7 @@ export function createGatewayCredentials(
             ? pending
             : readCredentialBootRecord(connection, pendingRead)
           : null;
-      awaiting = boot && needsConfirmation(boot) ? boot : undefined;
+      awaiting = boot?.proxy ? boot : undefined;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
