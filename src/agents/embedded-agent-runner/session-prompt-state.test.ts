@@ -1325,8 +1325,10 @@ describe("session tool surface", () => {
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
     parameterCount?: number,
   ) {
-    const input = searchAttempt(lean, toolSearch);
-    const attempt = parameterCount === undefined ? input : sizedAttempt(parameterCount, toolSearch);
+    const attempt =
+      parameterCount === undefined
+        ? searchAttempt(lean, toolSearch)
+        : sizedAttempt(parameterCount, toolSearch);
     const runtime = createAgentHarnessToolSurfaceRuntimeCore({
       ...attempt,
       modelProvider: attempt.provider,
@@ -1480,6 +1482,13 @@ describe("session tool surface", () => {
     expect(entries).toHaveLength(1);
   });
 
+  function persistDetachedSurface(sessionManager: SessionManager, route: string) {
+    fixture.prepare("Base.", [], route).commit();
+    return persistSessionSystemPrompt(fixture.state, (type, data) =>
+      sessionManager.appendCustomEntryAsync(type, data),
+    );
+  }
+
   function searchFlush(
     sessionManager: SessionManager,
     input: ReturnType<typeof searchAttempt> | ReturnType<typeof sizedAttempt>,
@@ -1498,10 +1507,7 @@ describe("session tool surface", () => {
   it("rejects a detached flush pin for different equal-limit placement", async () => {
     const sessionManager = SessionManager.inMemory();
     searchTurn(false, [], undefined, 7_000_000_000);
-    fixture.prepare("Base.", [], searchRoute).commit();
-    await persistSessionSystemPrompt(fixture.state, (type, data) =>
-      sessionManager.appendCustomEntryAsync(type, data),
-    );
+    await persistDetachedSurface(sessionManager, searchRoute);
     fixture.reload();
     expect(searchFlush(sessionManager, sizedAttempt(20_000_000_000))?.memoryFlushPin.prefix).toBe(
       "Base.",
@@ -1514,10 +1520,7 @@ describe("session tool surface", () => {
     async (lean) => {
       const sessionManager = SessionManager.inMemory();
       searchTurn(lean, []);
-      fixture.prepare("Base.", [], searchRoute).commit();
-      await persistSessionSystemPrompt(fixture.state, (type, data) =>
-        sessionManager.appendCustomEntryAsync(type, data),
-      );
+      await persistDetachedSurface(sessionManager, searchRoute);
       const flush = (currentLean: boolean, supportsTools = true) =>
         searchFlush(sessionManager, {
           ...searchAttempt(currentLean),
@@ -1532,7 +1535,7 @@ describe("session tool surface", () => {
   );
 
   const preLimitToolPolicy = "7a2d5c3f017b26bc99f12b36c39fb00c8502b1b9ea1b192bfe3123354d8a6c0d";
-  function preLimitCheckpoint(tools: AnyAgentTool[], route = searchRoute) {
+  function preLimitCheckpoint(tools: ReturnType<typeof definitions>, route = searchRoute) {
     const prefix = "Legacy instruction.\n\n## Skills\nKeep this section.";
     return {
       ...entryMetadata,
@@ -1547,7 +1550,7 @@ describe("session tool surface", () => {
         historyId: null,
         restart: true,
         toolPolicy: preLimitToolPolicy,
-        tools: structuredClone(definitions(tools)),
+        tools: structuredClone(tools),
       },
     } satisfies SessionEntry;
   }
@@ -1572,7 +1575,7 @@ describe("session tool surface", () => {
         null,
         null,
       ];
-      const saved = preLimitCheckpoint([tool("read")], JSON.stringify(parts));
+      const saved = preLimitCheckpoint(definitions([tool("read")]), JSON.stringify(parts));
       const original = JSON.stringify(saved);
       const entries: SessionEntry[] = [saved];
       const direct = wireModel === route.model;
@@ -1612,21 +1615,12 @@ describe("session tool surface", () => {
     expect(runtime.plan.toolSearchControlsEnabled).toBe(true);
     expect(runtime.plan.toolSearchConfig.searchDefaultLimit).toBe(8);
     const built = runtime.compactTools([tool("read"), tool("write")]).tools;
-    const stored = preLimitCheckpoint(built);
+    const stored = preLimitCheckpoint(definitions(built));
     const serialized = JSON.stringify(stored);
     const entries: SessionEntry[] = [structuredClone(stored)];
     const sessionManager = SessionManager.inMemory();
     await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
-    const flush = () =>
-      prepareMemoryFlushPrefix(
-        {
-          ...attempt,
-          sessionManager,
-          sessionPersistence: "detached",
-          prompt: "Save.",
-        } as EmbeddedRunAttemptParams,
-        "main",
-      );
+    const flush = () => searchFlush(sessionManager, attempt);
     fixture.reload();
     expect(readToolSurfaceCheckpoint(entries)).toMatchObject({
       prefix: stored.data.prefix,
@@ -1717,26 +1711,14 @@ describe("session tool surface", () => {
         surface: "direct",
       });
       const built = runtime.compactTools([tool("read"), tool("write")]).tools;
-      const stored = preLimitCheckpoint(built, route);
       const directTools = definitions(built);
       const savedTools = directTools.map((definition) => ({ ...definition, mcpIdentity: null }));
-      if (withIdentity) {
-        stored.data.tools = structuredClone(savedTools);
-      }
+      const stored = preLimitCheckpoint(withIdentity ? savedTools : directTools, route);
       const serialized = JSON.stringify(stored);
       const entries: SessionEntry[] = [structuredClone(stored)];
       const sessionManager = SessionManager.inMemory();
       await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
-      const flush = () =>
-        prepareMemoryFlushPrefix(
-          {
-            ...attempt,
-            sessionManager,
-            sessionPersistence: "detached",
-            prompt: "Save.",
-          } as EmbeddedRunAttemptParams,
-          "main",
-        )?.memoryFlushPin;
+      const flush = () => searchFlush(sessionManager, attempt)?.memoryFlushPin;
       const initial = flush();
       expect(initial?.prefix).toBe(stored.data.prefix);
       expect(initial?.tools).toEqual(stored.data.tools);
@@ -1870,10 +1852,7 @@ describe("session tool surface", () => {
         : selectSessionToolPolicyDigest(attempt(1234), "main", undefined, () => false);
       const tools = direct ? [tool("read"), tool("write")] : [tool("exec"), tool("wait")];
       surface(tools, [], route, policy);
-      fixture.prepare("Base.", [], route).commit();
-      await persistSessionSystemPrompt(fixture.state, (type, data) =>
-        sessionManager.appendCustomEntryAsync(type, data),
-      );
+      await persistDetachedSurface(sessionManager, route);
       const flush = (timeoutMs: number) => prepareMemoryFlushPrefix(attempt(timeoutMs), "main");
       expect(flush(1234)?.memoryFlushPin.prefix).toBe("Base.");
       expect(flush(5678)?.memoryFlushPin.prefix).toBe(direct ? "Base." : undefined);
