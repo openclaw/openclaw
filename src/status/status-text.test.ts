@@ -1183,15 +1183,19 @@ describe("prepared status", () => {
     );
   });
 
-  it.each([true, false])(
-    "keeps quota on Auth after a fallback reply with prepared catalog %s",
-    async (available) => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const)(
+    "keeps quota on Auth after a fallback reply with prepared catalog %s and explicit model %s",
+    async (available, explicitModel) => {
       const status = await googleStatus(available);
       mocks.usage.mockResolvedValue(usageSummary());
       await expectText(
         status("google:third", "user", {
-          providerOverride: "google",
-          modelOverride: "gemini-4-neon",
+          ...(explicitModel ? { providerOverride: "google", modelOverride: "gemini-4-neon" } : {}),
           modelProvider: "anthropic",
           model: "claude-opus-4-6",
           ...notice({

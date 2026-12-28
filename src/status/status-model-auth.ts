@@ -109,7 +109,6 @@ export function createStatusModelResolver(params: StatusModelContext) {
           isCurrent: owner.isCurrent,
           preferredProfileId: sessionEntry?.authProfileOverride,
           pinnedProfileId,
-          profileProvider: sessionEntry?.providerOverride ?? sessionEntry?.modelProvider,
         })
       : undefined;
   return async (selection: {
