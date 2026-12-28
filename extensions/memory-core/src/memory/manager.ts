@@ -331,10 +331,8 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   private async inspectPendingSources(): Promise<void> {
-    if (this.sourceInspectionPending) {
-      await this.inspectDiagnosticSourceState();
-      this.sourceInspectionPending = false;
-    }
+    await this.inspectDiagnosticSourceState();
+    this.sourceInspectionPending = false;
   }
 
   async sync(params?: MemorySyncParams): Promise<void> {
@@ -355,7 +353,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return;
       }
-      await this.inspectPendingSources();
+      if (this.sourceInspectionPending) {
+        await this.inspectPendingSources();
+      }
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
         return await this.sessionSyncQueue.enqueue(params);
       }
@@ -619,7 +619,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       if (options?.includeCounts === false) {
         return this.publishedStatus();
       }
-      await this.inspectPendingSources();
+      if (this.sourceInspectionPending) {
+        await this.inspectPendingSources();
+      }
       const { agentId, path: databasePath } = this.publishedDatabase.writeOptions ?? {};
       if (!agentId || !databasePath) {
         throw new Error("Memory status requires its captured database target");
