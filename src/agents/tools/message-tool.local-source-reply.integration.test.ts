@@ -300,6 +300,31 @@ async function withLocalSource(
   );
 }
 
+it("does not take the turn's progress slot for a send to another conversation", async () => {
+  await withLocalSource("message_tool_only", async ({ tool }) => {
+    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+    operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+    let acquires = 0;
+    operation.acquireSourceReplySendSlot = async () => {
+      acquires += 1;
+      return () => {};
+    };
+    try {
+      await tool.execute("other", {
+        action: "send",
+        message: "Elsewhere.",
+        target: "99999",
+        final: true,
+      });
+      expect(acquires).toBe(0);
+      await tool.execute("current", { action: "send", message: "Here.", final: true });
+      expect(acquires).toBe(1);
+    } finally {
+      operation.complete();
+    }
+  });
+});
+
 it("holds a turn's progress slot through acceptance and releases it on failed final sends", async () => {
   await withLocalSource("message_tool_only", async ({ tool, handleAction }) => {
     const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
