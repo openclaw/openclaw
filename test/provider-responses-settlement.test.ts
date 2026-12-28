@@ -1,5 +1,5 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
-import type { AssistantHistoryMessage, ToolCall } from "@openclaw/llm-core";
+import type { AssistantHistoryMessage, AssistantMessageEvent, ToolCall } from "@openclaw/llm-core";
 import {
   copyAssistantEventTimes,
   createAssistantMessageEventStream,
@@ -2255,6 +2255,122 @@ it.each(
     });
   },
 );
+
+it.each(
+  ["live", "seed", "end"].flatMap((source) =>
+    [
+      "accepted",
+      "revised",
+      "other",
+      "dropped",
+      "error",
+      "interrupted",
+      "result",
+      "result revised",
+      "async",
+      "length",
+      "stop",
+    ].map((ending) => ({ source, ending })),
+  ),
+)("read-only tool timing: $source / $ending", async ({ source, ending }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const tool: ToolCall = {
+    type: "toolCall",
+    id: "read-id",
+    name: "read",
+    arguments: { q: "draft" },
+  };
+  const accepted = ending === "accepted" || ending === "result" || ending === "async";
+  const rejected = ending === "error";
+  const interrupted = ending === "interrupted";
+  const retained: ToolCall = {
+    ...tool,
+    id: ending === "other" ? "new-id" : tool.id,
+    arguments: ending.endsWith("revised") ? { q: "final" } : tool.arguments,
+    ...(ending === "async" ? { async: true } : {}),
+  };
+  const reason =
+    ending === "length" || ending === "async"
+      ? "length"
+      : ending === "stop" || ending === "dropped"
+        ? "stop"
+        : "toolUse";
+  const partial = makeAssistantMessageFixture({ content: [tool] });
+  const message = makeAssistantMessageFixture({
+    stopReason: rejected ? "error" : reason,
+    content: rejected
+      ? []
+      : [...(ending === "dropped" ? [] : [retained]), { type: "text", text: "live" }],
+  });
+  const readResult = vi.fn(async () => message);
+  const readonly = Object.freeze({
+    result: readResult,
+    async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
+      clock.mockReturnValue(start + 60);
+      if (source === "live") {
+        yield Object.freeze({
+          type: "toolcall_delta" as const,
+          contentIndex: 0,
+          partial,
+          delta: JSON.stringify(tool.arguments),
+        });
+      } else if (source === "seed") {
+        yield { type: "toolcall_start", contentIndex: 0, partial, buffered: true };
+      } else {
+        yield { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool };
+      }
+      if (rejected) {
+        clock.mockReturnValue(start + 100);
+        yield { type: "error", reason: "error", error: message };
+        return;
+      }
+      clock.mockReturnValue(start + 80);
+      yield { type: "text_delta", contentIndex: 1, delta: "live" };
+      clock.mockReturnValue(start + 100);
+      if (!ending.startsWith("result")) {
+        yield { type: "done", reason, message };
+      }
+    },
+  });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => readonly, {
+    runId: "readonly",
+    provider: openRouterModel.provider,
+    model: openRouterModel.id,
+    api: openRouterModel.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => "model",
+  })(openRouterModel, { messages: [] });
+  const seen = [];
+  for await (const event of stream) {
+    seen.push(event.type);
+    if (interrupted) {
+      break;
+    }
+  }
+  expect(seen).toEqual([
+    source === "live" ? "toolcall_delta" : source === "seed" ? "toolcall_start" : "toolcall_end",
+    ...(interrupted
+      ? []
+      : rejected
+        ? ["error"]
+        : ending.startsWith("result")
+          ? ["text_delta"]
+          : ["text_delta", "done"]),
+  ]);
+  if (interrupted) {
+    expect(readResult).not.toHaveBeenCalled();
+  } else {
+    expect(await stream.result()).toBe(message);
+  }
+  const first =
+    rejected || interrupted ? undefined : !accepted ? 80 : source === "live" ? 60 : undefined;
+  expect(await exportedTiming()).toEqual({
+    first,
+    bound: interrupted || (accepted && source !== "live") ? 60 : undefined,
+    generation: first === undefined ? undefined : (ending.startsWith("result") ? 80 : 100) - first,
+  });
+});
 
 it.each(["name", "id"])("SDK retained preview: replaced %s before error", async (field) => {
   const source = createAssistantMessageEventStream();

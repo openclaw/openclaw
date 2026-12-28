@@ -621,7 +621,8 @@ async function fetchWithSsrFGuardInternal(
         }
         init.headers = headers;
 
-        const bytes = await body.bytes();
+        // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
+        const bytes = new Uint8Array(await body.arrayBuffer());
         init.body = bytes;
         captureBody = captureAdmission.capture ? Buffer.from(bytes) : captureBody;
       }

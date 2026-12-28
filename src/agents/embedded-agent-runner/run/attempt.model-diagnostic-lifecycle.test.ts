@@ -434,7 +434,15 @@ describe("model diagnostic lifecycle", () => {
     async ({ terminal, ...kind }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
-      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const toolDelta = kind.type === "toolcall_delta";
+      const partial = makeAssistantMessageFixture(
+        toolDelta
+          ? {
+              stopReason: "toolUse",
+              content: [{ type: "toolCall", id: "call", name: "read", arguments: { q: "ab" } }],
+            }
+          : { stopReason: "stop" },
+      );
       const source: StreamFn = async (model, _context, options) => {
         await options?.onResponse?.({ status: 429, headers: {} }, model);
         const resume = getModelTransportContext()?.onRateLimitWait?.(now + 15);
@@ -450,12 +458,22 @@ describe("model diagnostic lifecycle", () => {
             yield { type: "start", partial } as const;
             yield { ...kind, contentIndex: 0, delta: "", partial };
             now += 40;
-            yield { ...kind, contentIndex: 0, delta: "a", partial };
+            yield { ...kind, contentIndex: 0, delta: toolDelta ? '{"q":"a' : "a", partial };
             now += 30;
-            yield { ...kind, contentIndex: 0, delta: "b", partial, buffered: true };
+            yield {
+              ...kind,
+              contentIndex: 0,
+              delta: toolDelta ? 'b"}' : "b",
+              partial,
+              buffered: true,
+            };
             if (terminal) {
               now += 10;
-              yield { type: "done", reason: "stop", message: partial } as const;
+              yield {
+                type: "done",
+                reason: toolDelta ? "toolUse" : "stop",
+                message: partial,
+              } as const;
             }
           },
           async result() {
@@ -817,7 +835,12 @@ describe("model diagnostic lifecycle", () => {
     async (type) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
-      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
+      const partial = makeAssistantMessageFixture(
+        type === "toolcall_start" || type === "toolcall_end"
+          ? { stopReason: "toolUse", content: [tool, { type: "text", text: "live" }] }
+          : { stopReason: "stop" },
+      );
       const events = await collect(async () => {
         const source = createAssistantMessageEventStream();
         const stream = await wrap(() => source)(responsesModel(), { messages: [] });
@@ -828,7 +851,7 @@ describe("model diagnostic lifecycle", () => {
           source.push({
             type,
             contentIndex: 0,
-            toolCall: { type: "toolCall", id: "call", name: "read", arguments: {} },
+            toolCall: tool,
             partial,
           });
         } else {
@@ -1886,6 +1909,28 @@ describe("model diagnostic lifecycle", () => {
       const requestSerialized = vi.fn(() => ({ request: "synthetic" }));
       const chunkSerialized = vi.fn(() => ({ response: "synthetic" }));
       const resultSerialized = vi.fn(() => ({ result: "synthetic" }));
+      const argumentRead = vi.fn(() => "ready");
+      const preview = makeAssistantMessageFixture({
+        content: [
+          {
+            type: "toolCall",
+            name: "read",
+            id: "call",
+            arguments: {
+              get q() {
+                return argumentRead();
+              },
+            },
+          },
+        ],
+      });
+      const previewRead = vi.fn(() => preview.content);
+      const partial = {
+        ...preview,
+        get content() {
+          return previewRead();
+        },
+      };
       const assistant = Object.assign(
         makeAssistantMessageFixture({ stopReason: "stop", errorMessage: undefined }),
         { toJSON: resultSerialized },
@@ -1898,6 +1943,20 @@ describe("model diagnostic lifecycle", () => {
           const stream = createAssistantMessageEventStream();
           const start = { type: "start" as const, partial: assistant, toJSON: chunkSerialized };
           stream.push(start);
+          stream.push({
+            type: "toolcall_start",
+            contentIndex: 0,
+            buffered: true,
+            partial,
+          });
+          for (const delta of ['{"q":', '"ready"', "}"]) {
+            stream.push({
+              type: "toolcall_delta",
+              contentIndex: 0,
+              delta,
+              partial,
+            });
+          }
           stream.push({ type: "done", reason: "stop", message: assistant });
           stream.end(assistant);
           return stream;
@@ -1910,6 +1969,10 @@ describe("model diagnostic lifecycle", () => {
       expect(await stream.result()).toBe(assistant);
 
       expect(promptInspected).toBe(false);
+      expect({
+        partialReads: previewRead.mock.calls.length,
+        argumentReads: argumentRead.mock.calls.length,
+      }).toEqual({ partialReads: 0, argumentReads: 0 });
       expect(requestSerialized).not.toHaveBeenCalled();
       expect(chunkSerialized).not.toHaveBeenCalled();
       expect(resultSerialized).not.toHaveBeenCalled();

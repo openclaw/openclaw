@@ -16,6 +16,10 @@ import { emitCoreSemanticRunProgressDiagnosticEvent } from "../../../infra/diagn
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../../usage.js";
+import {
+  ModelToolPreviews,
+  isNormalizedToolCall,
+} from "./attempt.model-diagnostic-tool-previews.js";
 
 type ModelCallRequestContext = Partial<Parameters<StreamFn>[1]>;
 
@@ -43,9 +47,16 @@ type ModelCallObservationState = {
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
   retainedTools?: Map<number, string>;
+  previews?: ModelToolPreviews;
   pendingTools?: Map<
-    { confirmed?: boolean } | number,
-    { elapsed: number; buffered: boolean; snapshotsSeen?: number; contentIndex: number }
+    { confirmed?: boolean },
+    {
+      elapsed: number;
+      buffered: boolean;
+      snapshotsSeen?: number;
+      contentIndex: number;
+      toolEnd: boolean;
+    }
   >;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
@@ -224,6 +235,7 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       state.providerProcessingMs = asNonNegativeFiniteNumber(timing.details.processingMs);
     }
     const stopReason = value.stopReason;
+    state.previews?.settle(value);
     if (
       value.role === "assistant" &&
       (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse")
@@ -342,8 +354,13 @@ function observeModelResponse(
     timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
       ? timing.snapshotAt
       : undefined;
-  const toolSnapshot =
-    toolIndex !== undefined && typeof timing?.pendingOutput === "object" ? snapshotAt : undefined;
+  const decision =
+    captureByteStats && toolIndex !== undefined && isRecord(value)
+      ? typeof timing?.pendingOutput === "object"
+        ? timing.pendingOutput
+        : (state.previews ??= new ModelToolPreviews()).observe(value, toolIndex)
+      : undefined;
+  const toolSnapshot = decision ? snapshotAt : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
     if (
@@ -364,16 +381,14 @@ function observeModelResponse(
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
     if (toolIndex !== undefined && isRecord(value)) {
-      const decision = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : toolIndex;
       const observed = state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs;
       const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
       if (
+        decision &&
         (observed === undefined || arrival < observed) &&
         ((value.type === "toolcall_delta" &&
           typeof value.delta === "string" &&
-          (typeof decision === "number"
-            ? value.delta.length > 0
-            : value.delta.trim().length > 0)) ||
+          value.delta.trim().length > 0) ||
           (value.type === "toolcall_start" && value.buffered === true) ||
           (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
       ) {
@@ -388,6 +403,7 @@ function observeModelResponse(
               value.buffered === true,
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
+            toolEnd: value.type === "toolcall_end",
           });
         }
       }
@@ -417,19 +433,6 @@ function observeModelResponse(
     }
   }
   return elapsed;
-}
-
-function isNormalizedToolCall(value: unknown): boolean {
-  if (!isRecord(value) || value.type !== "toolCall") {
-    return false;
-  }
-  return (
-    typeof value.id === "string" &&
-    value.id.trim().length > 0 &&
-    typeof value.name === "string" &&
-    value.name.trim().length > 0 &&
-    isRecord(value.arguments)
-  );
 }
 
 function modelCallResultOutput(
@@ -622,11 +625,17 @@ export function createModelObserver(params: {
       };
       let selectedToolAt: number | undefined;
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
-        const confirmed = typeof acceptance === "number" || acceptance.confirmed;
-        if (!eligible(candidate.contentIndex) || confirmed === false || (settled && !confirmed)) {
+        if (!eligible(candidate.contentIndex)) {
           continue;
         }
-        if (!settled && typeof acceptance !== "number") {
+        const confirmed =
+          !settled && request.requireToolAdmission && candidate.toolEnd
+            ? true
+            : acceptance.confirmed;
+        if (confirmed === false || (settled && !confirmed)) {
+          continue;
+        }
+        if (!settled) {
           interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
         } else if (selectedToolAt === undefined || candidate.elapsed < selectedToolAt) {
           selectedToolAt = candidate.elapsed;
