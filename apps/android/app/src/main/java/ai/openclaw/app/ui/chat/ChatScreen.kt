@@ -131,6 +131,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -1946,21 +1947,13 @@ private fun ChatMessageList(
               rememberChatCodeReaderForRow(messages, streamingAssistant, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
-              state = readerScroll.listState,
-              reverseLayout = true,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-              contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+            ChatHistoryList(
+              reader = readerScroll,
+              paging = historyPaging,
+              enabled = !gatewayOffline,
+              showBoundary = timeline.items.isNotEmpty(),
+              onLoadPage = onLoadHistoryPage,
             ) {
-              if (historyPaging.hasNewer) {
-                item(key = "history-newer") {
-                  HistoryPageControl(historyPaging, older = false, enabled = !gatewayOffline) {
-                    readerScroll.navigation.pause()
-                    onLoadHistoryPage(false)
-                  }
-                }
-              }
               itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { _, item ->
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
@@ -2121,18 +2114,6 @@ private fun ChatMessageList(
                   }
                 }
               }
-              item(key = "history-older") {
-                // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
-                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
-                  val retry = readerScroll.retryReadingRestore
-                  if (historyPaging.failed && retry != null) {
-                    retry()
-                  } else {
-                    readerScroll.navigation.pause()
-                    onLoadHistoryPage(true)
-                  }
-                }
-              }
             }
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
@@ -2152,6 +2133,47 @@ private fun ChatMessageList(
       }
     },
   )
+}
+
+@Composable
+internal fun ChatHistoryList(
+  reader: ChatReaderScrollController,
+  paging: ChatHistoryPaging,
+  enabled: Boolean,
+  showBoundary: Boolean,
+  onLoadPage: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+  messages: LazyListScope.() -> Unit,
+) {
+  val retry = reader.retryReadingRestore?.takeIf { paging.failed }
+
+  fun loadPage(older: Boolean) {
+    reader.navigation.pause()
+    onLoadPage(older)
+  }
+
+  Column(modifier) {
+    if (retry != null) HistoryPageControl(paging, older = true, enabled = enabled, onClick = retry)
+    LazyColumn(
+      modifier = Modifier.fillMaxSize().nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+      state = reader.listState,
+      reverseLayout = true,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+    ) {
+      if (paging.hasNewer) {
+        item(key = "history-newer") {
+          HistoryPageControl(paging, older = false, enabled = enabled) { loadPage(false) }
+        }
+      }
+      messages()
+      item(key = "history-older") {
+        if (retry == null) {
+          ChatHistoryOlderBoundary(paging, enabled = enabled, showBoundary = showBoundary) { loadPage(true) }
+        }
+      }
+    }
+  }
 }
 
 @Composable

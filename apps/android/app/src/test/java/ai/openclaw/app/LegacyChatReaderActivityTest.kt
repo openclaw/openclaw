@@ -1,11 +1,13 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.ui.ShellNavigation
 import ai.openclaw.app.ui.Tab
+import ai.openclaw.app.ui.chat.ChatHistoryList
 import ai.openclaw.app.ui.chat.ChatReaderScrollController
 import ai.openclaw.app.ui.chat.ChatTimeline
 import ai.openclaw.app.ui.chat.ChatTimelineItem
@@ -19,6 +21,8 @@ import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.provisionalMessageIndex
 import ai.openclaw.app.ui.chat.rememberChatReaderScrollController
 import ai.openclaw.app.ui.chat.restoreResults
+import ai.openclaw.app.ui.chat.retryOlderMessages
+import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -39,7 +43,14 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import org.junit.Assert.assertEquals
@@ -399,6 +410,9 @@ class LegacyChatReaderActivityTest {
   @Test
   fun aFailedPageKeepsTheProvisionalPositionUntilRetryFindsTheMessage() = checkPreviousMessage(exact = true, pageAttempts = 2)
 
+  @Test
+  fun scrollingAfterAPageFailureMakesTheNextLoadManual() = checkPreviousMessage(exact = true, manual = true, pageAttempts = 2)
+
   private fun checkPreviousMessage(
     imageGap: Boolean = false,
     exact: Boolean = false,
@@ -411,6 +425,7 @@ class LegacyChatReaderActivityTest {
     var messages by mutableStateOf(emptyList<ChatMessage>())
     var cached by mutableStateOf(true)
     var loads by mutableStateOf(0)
+    var manualLoads = 0
 
     fun ComponentActivity.showMessages(initial: PreviousChatReader?) {
       setContent {
@@ -430,9 +445,22 @@ class LegacyChatReaderActivityTest {
             ownerKey = checkNotNull(previous.state.ownerSessionKey),
             previousReader = initial,
           )
-        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
-          items(timeline.items, key = ::chatTimelineItemKey) { item ->
-            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+        ClawDesignTheme {
+          ChatHistoryList(
+            reader = reader,
+            paging = ChatHistoryPaging(hasOlder = shortPage, failed = failed),
+            enabled = true,
+            showBoundary = visible.isNotEmpty(),
+            onLoadPage = { older ->
+              check(older)
+              manualLoads++
+              loads++
+            },
+            modifier = Modifier.height(300.dp),
+          ) {
+            items(timeline.items, key = ::chatTimelineItemKey) { item ->
+              BasicText(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+            }
           }
         }
       }
@@ -458,7 +486,7 @@ class LegacyChatReaderActivityTest {
         assertEquals(10, reader.listState.firstVisibleItemIndex)
         assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
       }
-      if (manual) {
+      if (manual && pageAttempts == 0) {
         reader.navigation.launch(activity.get().lifecycleScope) { list.scrollToItem(12, 41) }
         advanceFrames()
         val selected = list.layoutInfo.visibleItemsInfo
@@ -483,8 +511,31 @@ class LegacyChatReaderActivityTest {
         assertEquals(1, loads)
         assertEquals(15, list.firstVisibleItemIndex)
         assertEquals(23, list.firstVisibleItemScrollOffset)
-        checkNotNull(reader.retryReadingRestore).invoke()
+        val retry = composeRule.onNodeWithText("Load older messages")
+        if (manual) {
+          retry.assertIsDisplayed().assertIsEnabled()
+          val transcript = composeRule.onNode(hasScrollAction())
+          transcript.performTouchInput { swipeDown() }
+          advanceFrames()
+          assertNull(reader.retryReadingRestore)
+          assertEquals(1, loads)
+          transcript.performScrollToIndex(list.layoutInfo.totalItemsCount - 1)
+          advanceFrames()
+        }
+        val priorRows = list.layoutInfo.visibleItemsInfo
+        val position = priorRows.first().key
+        val offset = list.firstVisibleItemScrollOffset
+        composeRule.retryOlderMessages()
         advanceFrames()
+        assertEquals(if (manual) 1 else 0, manualLoads)
+        assertEquals(2, loads)
+        retry.assertDoesNotExist()
+        if (manual) {
+          val currentRows = list.layoutInfo.visibleItemsInfo
+          assertEquals(position, currentRows.first().key)
+          assertEquals(offset, list.firstVisibleItemScrollOffset)
+          return
+        }
       }
       assertEquals(pageAttempts, loads)
       val expected =

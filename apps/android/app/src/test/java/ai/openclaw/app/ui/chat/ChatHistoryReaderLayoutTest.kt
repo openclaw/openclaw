@@ -469,11 +469,15 @@ class ChatHistoryReaderLayoutTest {
         )
       readerScope = rememberCoroutineScope()
       ClawDesignTheme {
-        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        ChatHistoryList(
+          reader,
+          paging,
+          enabled = true,
+          showBoundary = true,
+          onLoadPage = { error("Expected a restore retry") },
+          modifier = Modifier.height(300.dp),
+        ) {
           items(history.items, key = ::chatTimelineItemKey) { item -> Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp)) }
-          item(key = "history-older") {
-            ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = true) { checkNotNull(reader.retryReadingRestore).invoke() }
-          }
         }
       }
     }
@@ -481,12 +485,8 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     restarted = true
     restoration.emulateSavedInstanceStateRestore()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
-    composeRule.runOnIdle {
-      assertTrue(reader.showJumpToLatest)
-      checkNotNull(reader.retryReadingRestore).invoke()
-    }
+    composeRule.runOnIdle { assertTrue(reader.showJumpToLatest) }
+    composeRule.retryOlderMessages()
     composeRule.waitForIdle()
     assertEquals(2, attempts)
     composeRule.onNodeWithText("message:row-20").assertIsDisplayed()
