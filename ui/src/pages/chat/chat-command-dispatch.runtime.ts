@@ -53,6 +53,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -247,8 +248,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   if (result.trackRunId && targetIsCurrent()) {
-    host.chatRunId = result.trackRunId;
-    host.chatStream = "";
+    adoptStartedChatRun(host, result.trackRunId, submittedAt);
   }
 
   if (result.action === "refresh" && targetIsCurrent()) {
