@@ -1305,14 +1305,18 @@ describe("qa mock openai server", () => {
     const other = await respondOpenAi(server, [rendered], otherSession);
     expectNoTool(other);
     expect(outputText(other)).not.toBe(marker);
-    const pending = result({ status: "waiting", runId: "guest-run" });
-    const failed = await respondOpenAi(
-      server,
-      [{ ...pending, is_error: false, isError: true }],
-      options,
-    );
-    expectNoTool(failed);
-    expect(outputText(failed)).toBe("");
+    const waiting = { status: "waiting", runId: "guest-run" };
+    const pending = result(waiting);
+    for (const failed of [
+      { ...pending, is_error: false, isError: true },
+      result({ ...waiting, is_error: false, isError: true }),
+      result({ ...waiting, isError: false, is_error: true }),
+      result({ ...waiting, error: "write failed" }),
+    ]) {
+      const response = await respondOpenAi(server, [failed], options);
+      expectNoTool(response);
+      expect(outputText(response)).toBe("");
+    }
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
@@ -1883,6 +1887,40 @@ describe("qa mock openai server", () => {
       }
     },
   );
+
+  it("starts a fresh self-yield even with a late result from an identical task", async () => {
+    const server = await startMockServer();
+    const options = { tools: [SESSIONS_YIELD_TOOL] };
+    const prompt = "Subagent self yield QA worker.";
+    const start = async () =>
+      findToolCall(await respond(server, prompt, options), "sessions_yield");
+    const returned = (call: Record<string, unknown>) =>
+      toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
+    const old = await start();
+    const late = userInputs(prompt, returned(old));
+    expectNoTool(await respond(server, late, options));
+    const current = await start();
+    findToolCall(await respond(server, late, options), "sessions_yield");
+    expectNoTool(await respond(server, userInputs(prompt, returned(current)), options));
+  });
+
+  it("keeps a yield valid when a spawn fails on a continuation", async () => {
+    const server = await startMockServer();
+    const prompt = "Subagent direct fallback QA check.";
+    const yieldOptions = { tools: [SESSIONS_YIELD_TOOL] };
+    const pending = userInputs(prompt, makeToolOutput('{"status":"accepted"}'));
+    const call = findToolCall(await respond(server, pending, yieldOptions), "sessions_yield");
+    const continuation = userInputs(prompt, "Continue.");
+    const retry = await respond(server, continuation, { tools: [SESSIONS_SPAWN_TOOL] });
+    const spawn = findToolCall(retry, "sessions_spawn");
+    await respond(
+      server,
+      [...continuation, spawn, toolResult(callIdOf(spawn, "spawn"), '{"status":"error"}')],
+      { tools: [] },
+    );
+    const result = toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
+    expectNoTool(await respond(server, [...pending, result], yieldOptions));
+  });
 
   it("ignores an earlier batch's yield when waiting for new fanout workers", async () => {
     const server = await startMockServer();

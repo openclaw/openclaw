@@ -184,7 +184,6 @@ type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "p
 export type MockToolPlan = MockCallIdentity &
   Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName"> & {
     wait?: MockCallIdentity;
-    supersededYield?: true;
   };
 
 export type FindMockToolPlan = (callId: string) => MockToolPlan | undefined;
@@ -398,6 +397,7 @@ export type MockScenarioState = {
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;
   subagentHandoffSpawned: boolean;
+  subagentYields: WeakSet<MockToolPlan>;
   repeatedRequestRecoveryAttempts: number;
   stalledTurnRecoveryAttempts: number;
   toolLoopReadAttempts: number;

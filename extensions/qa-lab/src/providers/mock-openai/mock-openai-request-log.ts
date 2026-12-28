@@ -63,22 +63,14 @@ export function createMockOpenAiRequestLog() {
         return retained;
       }
       let pendingCallId = callId;
-      let laterSpawn = false;
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
         const request = plans[index];
-        // Follow wait aliases to the original yield. A new batch starts with
-        // a spawn, while multiple yields for the same workers remain valid.
-        if (request?.outcome === "success" && request.plannedToolName === "sessions_spawn") {
-          laterSpawn = true;
-        }
         if (!request || !matchesCall(request, pendingCallId)) {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
-          return laterSpawn && request.plannedToolName === "sessions_yield"
-            ? { ...request, supersededYield: true as const }
-            : request;
+          return request;
         }
         pendingCallId = request.toolOutputCallId;
       }

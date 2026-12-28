@@ -160,6 +160,8 @@ import {
   resolveMockSubagentTurn,
   splitMockConversationContext,
   isMockSubagentSettledWake,
+  hasReceiptError,
+  isContinuationUserText,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputStructuredError,
@@ -425,7 +427,10 @@ async function buildResponsesPayload(
       ? buildAssistantEvents(QA_STALLED_TURN_RECOVERY_MARKER)
       : buildFailedResponseEvents();
   }
-  if (codeModeControlJson?.status === "waiting" && !options.allowCodeModeWait) {
+  if (
+    codeModeControlJson?.status === "waiting" &&
+    (!options.allowCodeModeWait || hasReceiptError(codeModeControlJson))
+  ) {
     return buildAssistantEvents("");
   }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
@@ -553,7 +558,10 @@ async function buildResponsesPayload(
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
   // A child can finish before the requester yields. A matching result, including
   // nothing_pending, must not start another wait for the same work.
-  const { hasCompletedYield } = options.completion;
+  const { yieldPlan } = options.completion;
+  const hasCompletedYield =
+    completedToolName === "sessions_yield" &&
+    (!yieldPlan || scenarioState.subagentYields.has(yieldPlan));
   const canCallSessionsYield =
     !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
@@ -1866,11 +1874,25 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
+      subagentYields: new WeakSet(),
       repeatedRequestRecoveryAttempts: 0,
       stalledTurnRecoveryAttempts: 0,
       toolLoopReadAttempts: 0,
       rateLimitInjected: false,
     };
+    // A new request can start work without a spawn, and a spawn can fail.
+    // Keep all yields for this task without extending the request log's lifetime.
+    if (
+      previousState &&
+      requestKind === "agent-initial" &&
+      currentPrompt &&
+      subagentTurn?.kind !== "completion" &&
+      subagentTurn?.kind !== "settled" &&
+      !isContinuationUserText(currentPrompt)
+    ) {
+      scenarioState.subagentYields = new WeakSet();
+    }
+    const subagentYields = scenarioState.subagentYields;
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
       allInputText,
@@ -2072,6 +2094,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           : toolOutputCallId) || undefined,
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
+    if (plan.plannedToolName === "sessions_yield" && recorded.outcome === "success") {
+      subagentYields.add(recorded);
+    }
     if (scenarioState.compactionRetryActive && recorded.outcome === "success") {
       if (plan.plannedToolName === "write") {
         scenarioState.compactionRetryWrite = plan;

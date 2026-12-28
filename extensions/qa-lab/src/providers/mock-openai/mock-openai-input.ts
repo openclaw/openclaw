@@ -351,7 +351,7 @@ function isUserTurn(item: ResponsesInputItem) {
   );
 }
 
-function isContinuationUserText(text: string) {
+export function isContinuationUserText(text: string) {
   const current = splitMockConversationContext(text).current;
   const requestHeader = "\n\nCurrent user request:\n";
   const requestStart = current.indexOf(requestHeader);
@@ -505,10 +505,14 @@ export function extractToolOutput(input: ResponsesInputItem[]) {
 export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
   findCurrentToolOutput(input)?.output;
 
+// An error in either spelling wins, even on a contradictory result.
+export function hasReceiptError(item: Record<string, unknown>) {
+  return item.is_error === true || item.isError === true || "error" in item;
+}
+
 export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
   const item = findCurrentToolOutput(input);
-  // An error in either spelling wins, even on a contradictory result.
-  if (item?.is_error === true || item?.isError === true) {
+  if (item && hasReceiptError(item)) {
     return true;
   }
   return item?.is_error === false || item?.isError === false ? false : undefined;

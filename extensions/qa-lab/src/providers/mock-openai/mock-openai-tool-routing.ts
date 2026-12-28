@@ -25,6 +25,7 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
   parseCodeModeOutput,
@@ -199,13 +200,18 @@ function findGeneratedCodeModeWaitTarget(
     return undefined;
   }
   for (const item of input) {
-    if (!isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
+    if (
+      !isResponsesToolCallOutput(item) ||
+      typeof item.call_id !== "string" ||
+      hasReceiptError(item)
+    ) {
       continue;
     }
     const native = parseNativeCodeModeOutput(item.output);
     const parsed = native ?? parseToolOutputJson(stringifyScenarioToolOutput(item.output));
     if (
       parsed?.status === "waiting" &&
+      !hasReceiptError(parsed) &&
       (("cellId" in parsed && parsed.cellId === waitId) ||
         ("runId" in parsed && parsed.runId === waitId))
     ) {
@@ -329,7 +335,11 @@ export function buildPendingCodeModeWait(
   toolDeclarationBody: Record<string, unknown>,
   codeModeControlJson: ReturnType<typeof readScenarioToolCompletion>["codeModeControlJson"],
 ) {
-  if (codeModeControlJson?.status === "waiting" && hasToolDefinition(toolDeclarationBody, "wait")) {
+  if (
+    codeModeControlJson?.status === "waiting" &&
+    !hasReceiptError(codeModeControlJson) &&
+    hasToolDefinition(toolDeclarationBody, "wait")
+  ) {
     if ("cellId" in codeModeControlJson && typeof codeModeControlJson.cellId === "string") {
       return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
     }
@@ -397,7 +407,7 @@ export function readScenarioToolCompletion(
     codeModeControlJson,
     toolOutput,
     completedToolName,
-    hasCompletedYield: completedToolName === "sessions_yield" && !plan?.supersededYield,
+    yieldPlan: completedToolName === "sessions_yield" ? plan : undefined,
     hasCurrentWriteCall:
       completedToolCall?.type === "function_call" &&
       completedToolCall.name === "write" &&
