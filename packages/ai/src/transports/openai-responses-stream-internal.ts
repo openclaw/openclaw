@@ -308,7 +308,12 @@ export async function processResponsesStream<TApi extends Api>(
     if (streamingToolCall) {
       settleArguments(streamingToolCall, validated);
       if (streamingToolCall.timingSource) {
-        outputs.completeSnapshot(streamingToolCall.timingSource, identity, validated);
+        outputs.completeSnapshot(
+          streamingToolCall.timingSource,
+          identity,
+          validated,
+          streamingToolCall.contentIndex,
+        );
       }
       streamingToolCalls.forget(streamingToolCall);
       for (const slot of outputSlots.values()) {

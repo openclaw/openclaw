@@ -51,7 +51,12 @@ export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
   retainedTextEndAt?: number;
   snapshotOrdinal?: number;
-  snapshot?: { kind: "buffered" | "initial" | "subsequent"; timestamp: number; projected?: true };
+  snapshot?: {
+    kind: "buffered" | "initial" | "subsequent";
+    timestamp: number;
+    projected?: true;
+    toolIndex?: number;
+  };
 };
 
 const observationKey = Symbol.for("openclaw.providerRequestObservation");

@@ -2135,6 +2135,364 @@ it.each([true, false].flatMap((seed) => [true, false].map((accepted) => ({ seed,
   },
 );
 
+const terminalToolCases = (["anthropic", "bedrock", "google"] as const).flatMap((provider) =>
+  (["accepted", "length", "rejected", "interrupted"] as const).flatMap((outcome) =>
+    [true, false].map((text) => ({ provider, outcome, text })),
+  ),
+);
+
+it.each(terminalToolCases)(
+  "terminal tool eligibility: $provider / $outcome / surviving text=$text",
+  async ({ provider, outcome, text }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { signal } = new AbortController();
+    const host = getAiTransportHost();
+    const args = { q: "ready" };
+    const rejected = outcome === "rejected";
+    const interrupted = outcome === "interrupted";
+    const truncated = outcome === "length";
+    const preview =
+      provider === "anthropic" && rejected ? '{"q":"incomplete' : JSON.stringify(args);
+    const google = makeProviderModelFixture<"google-interactions">({
+      api: "google-interactions",
+      provider: "google",
+      id: "fixture",
+      baseUrl: "https://example.test/v1beta",
+    });
+    const bedrock = bedrockModel();
+    const model =
+      provider === "google"
+        ? google
+        : provider === "bedrock"
+          ? bedrock
+          : { ...anthropicModel, reasoning: false };
+    const encoder = new TextEncoder();
+    let input: ReadableStreamDefaultController<Uint8Array>;
+    const wire = new ReadableStream<Uint8Array>({
+      start(controller) {
+        input = controller;
+      },
+    });
+    const send = (type: string, fields: Record<string, unknown> = {}) => {
+      const frame = provider === "google" ? { event_type: type, ...fields } : { type, ...fields };
+      input.enqueue(
+        encoder.encode(
+          (provider === "google" ? "" : "event: " + type + "\n") +
+            "data: " +
+            JSON.stringify(frame) +
+            "\n\n",
+        ),
+      );
+    };
+    const finish = () => {
+      clock.mockReturnValue(start + 100);
+      if (interrupted) {
+        input.error(new Error("interrupted"));
+        return;
+      }
+      if (provider === "google") {
+        if (!rejected) {
+          send("step.stop");
+        }
+        send("interaction.completed", {
+          interaction: {
+            id: "resp",
+            status: rejected ? "failed" : truncated ? "incomplete" : "requires_action",
+          },
+        });
+      } else {
+        if (text) {
+          send("content_block_stop", { index: 1 });
+        }
+        send("message_delta", {
+          delta: { stop_reason: truncated ? "max_tokens" : "tool_use" },
+          usage: { output_tokens: 2 },
+        });
+        send("message_stop");
+      }
+      input.close();
+    };
+    const times = [20, 30, 60, 70, ...(text ? [80, 90] : []), 100];
+    const stopClock =
+      provider === "bedrock"
+        ? onLlmRequestActivity(signal, () => clock.mockReturnValue(start + (times.shift() ?? 100)))
+        : undefined;
+    try {
+      if (provider === "bedrock") {
+        mockStream([
+          startEvent,
+          {
+            contentBlockStart: {
+              contentBlockIndex: 0,
+              start: { toolUse: { toolUseId: "call", name: "read" } },
+            },
+          },
+          { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: preview } } } },
+          { contentBlockStop: { contentBlockIndex: 0 } },
+          ...(text
+            ? [
+                { contentBlockDelta: { contentBlockIndex: 1, delta: { text: "visible" } } },
+                { contentBlockStop: { contentBlockIndex: 1 } },
+              ]
+            : []),
+          ...(interrupted
+            ? []
+            : [
+                {
+                  messageStop: {
+                    stopReason: rejected
+                      ? "guardrail_intervened"
+                      : truncated
+                        ? "max_tokens"
+                        : "tool_use",
+                  },
+                },
+              ]),
+        ]);
+      } else {
+        configureAiTransportHost({
+          ...host,
+          buildModelFetch: () => async () =>
+            new Response(wire, { headers: { "content-type": "text/event-stream" } }),
+        });
+      }
+      const context = { messages: [{ role: "user" as const, content: "test", timestamp: 1 }] };
+      const source: StreamFn =
+        provider === "google"
+          ? () => streamGoogleInteractions(google, context, { apiKey: "synthetic" })
+          : provider === "bedrock"
+            ? (_model, ctx, opts) =>
+                streamBedrockForTest(bedrock, ctx, { ...opts, region: "us-east-1" })
+            : createAnthropicMessagesTransportStreamFn();
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(source, {
+        runId: "eligibility",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      });
+      const stream = await call(model, context, { apiKey: "synthetic", signal });
+      const delivered = [];
+      const calls = [];
+      if (provider === "anthropic") {
+        send("message_start", { message: { id: "msg", usage: { input_tokens: 1 } } });
+      }
+      for await (const event of stream) {
+        if (event.type === "toolcall_delta") {
+          delivered.push(event.delta);
+        }
+        if (event.type === "text_delta") {
+          delivered.push(event.delta);
+        }
+        if (event.type === "toolcall_end") {
+          calls.push(event.toolCall.arguments);
+        }
+        if (provider === "bedrock") {
+          continue;
+        }
+        if (event.type === "start") {
+          clock.mockReturnValue(start + 30);
+          if (provider === "google") {
+            send("step.start", {
+              step: { type: "function_call", id: "call", name: "read", arguments: {} },
+            });
+          } else {
+            send("content_block_start", {
+              index: 0,
+              content_block: { type: "tool_use", id: "call", name: "read", input: {} },
+            });
+          }
+        } else if (event.type === "toolcall_start") {
+          clock.mockReturnValue(start + 60);
+          if (provider === "google") {
+            send("step.delta", { delta: { type: "arguments_delta", arguments: preview } });
+          } else {
+            send("content_block_delta", {
+              index: 0,
+              delta: { type: "input_json_delta", partial_json: preview },
+            });
+          }
+        } else if (event.type === "toolcall_delta") {
+          if (provider === "anthropic") {
+            send("content_block_stop", { index: 0 });
+          }
+          if (text) {
+            clock.mockReturnValue(start + 80);
+            if (provider === "google") {
+              send("step.delta", { delta: { type: "text", text: "visible" } });
+            } else {
+              send("content_block_start", { index: 1, content_block: { type: "text", text: "" } });
+              send("content_block_delta", {
+                index: 1,
+                delta: { type: "text_delta", text: "visible" },
+              });
+            }
+          } else {
+            finish();
+          }
+        } else if (event.type === "text_delta") {
+          finish();
+        }
+      }
+      const reply = await stream.result();
+      expect(delivered).toEqual(text ? [preview, "visible"] : [preview]);
+      expect(reply.stopReason, reply.errorMessage).toBe(
+        rejected || interrupted ? "error" : truncated ? "length" : "toolUse",
+      );
+      expect(calls).toEqual(
+        (!rejected && !interrupted) || (provider === "google" && text) ? [args] : [],
+      );
+      expect(reply.content.filter((x) => x.type === "text").map((x) => x.text)).toEqual(
+        text ? ["visible"] : [],
+      );
+      const first = interrupted ? undefined : outcome === "accepted" ? 60 : text ? 80 : undefined;
+      expect(await exportedTiming()).toEqual({
+        first,
+        bound: interrupted ? 60 : undefined,
+        generation: first === undefined || rejected ? undefined : 100 - first,
+      });
+    } finally {
+      stopClock?.();
+      configureAiTransportHost(host);
+    }
+  },
+);
+
+it.each(
+  [false, true].flatMap((asyncTool) =>
+    [false, true].flatMap((seeded) =>
+      ["none", "before", "after"].map((order) => ({ asyncTool, seeded, order })),
+    ),
+  ),
+)(
+  "Responses output limit / async=$asyncTool / seed=$seeded / text=$order",
+  async ({ asyncTool, seeded, order }) => {
+    const text = order !== "none";
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const model = makeProviderModelFixture({
+      api: "openai-responses",
+      provider: "synthetic",
+      id: "fixture",
+      baseUrl: "https://example.test/v1",
+    });
+    const tool = {
+      type: "function_call",
+      id: "t",
+      call_id: "call",
+      name: "read",
+      arguments: '{"q":"ready"}',
+      async: asyncTool,
+      status: "completed",
+    };
+    const answer = {
+      type: "message",
+      id: "m",
+      role: "assistant",
+      content: [{ type: "output_text", text: "visible", annotations: [] }],
+    };
+    async function* wire() {
+      now = start + 30;
+      yield {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { ...tool, arguments: seeded ? tool.arguments : "", status: "in_progress" },
+      };
+      if (!seeded) {
+        now = start + 60;
+        yield {
+          type: "response.function_call_arguments.delta",
+          output_index: 0,
+          item_id: "t",
+          delta: tool.arguments,
+        };
+      }
+      if (order !== "before") {
+        now = start + 70;
+        yield { type: "response.output_item.done", output_index: 0, item: tool };
+      }
+      if (text) {
+        now = start + 80;
+        yield {
+          type: "response.output_item.added",
+          output_index: 1,
+          item: { ...answer, content: [] },
+        };
+        yield {
+          type: "response.output_text.delta",
+          output_index: 1,
+          item_id: "m",
+          content_index: 0,
+          delta: "visible",
+        };
+        yield { type: "response.output_item.done", output_index: 1, item: answer };
+      }
+      if (order === "before") {
+        now = start + 90;
+        yield { type: "response.output_item.done", output_index: 0, item: tool };
+      }
+      now = start + 100;
+      yield {
+        type: "response.incomplete",
+        response: {
+          id: "response",
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          output: text ? [tool, answer] : [tool],
+        },
+      };
+    }
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      async (_model, _ctx, options) => {
+        const source = createAssistantMessageEventStream();
+        const message = makeAssistantMessageFixture({
+          content: [],
+          stopReason: "stop",
+          errorMessage: undefined,
+        });
+        const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+          requestObservation: providerRequestObservation.get(options),
+          asyncToolExecution: true,
+        });
+        finalizeTransportStream({ stream: source, output: message, terminalAt });
+        return source;
+      },
+      {
+        runId: "limit",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(model, { messages: [] });
+    const delivered = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_end") {
+        delivered.push(event.toolCall);
+      }
+    }
+    const result = await stream.result();
+    expect(result.stopReason).toBe("length");
+    expect(delivered).toMatchObject([{ type: "toolCall", arguments: { q: "ready" } }]);
+    expect(delivered[0]?.async === true).toBe(asyncTool);
+    expect(result.content).toMatchObject([
+      ...delivered,
+      ...(text ? [{ type: "text", text: "visible" }] : []),
+    ]);
+    const first = asyncTool ? (seeded ? undefined : 60) : text ? 80 : undefined;
+    expect(await exportedTiming()).toEqual({
+      first,
+      generation: first === undefined ? undefined : 100 - first,
+      bound: asyncTool && seeded ? 30 : undefined,
+    });
+  },
+);
+
 const liveRewrites = [
   {
     prefix: "live delete first",

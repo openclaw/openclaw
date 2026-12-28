@@ -88,6 +88,7 @@ type Snapshot = {
   projected?: true;
   previewAt?: number | null;
   toolArguments?: boolean;
+  toolIndex?: number;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -292,6 +293,7 @@ export function createResponsesOutputTracker(
       options.requestObservation.snapshot = next && {
         kind: next.kind,
         timestamp: next.timestamp,
+        ...(next.toolIndex !== undefined ? { toolIndex: next.toolIndex } : {}),
         ...(next.projected ? { projected: true } : {}),
       };
     }
@@ -480,6 +482,7 @@ export function createResponsesOutputTracker(
             seed &&
             retainsResponsesToolArguments(seed, raw, content.arguments)
           ) {
+            candidate.toolIndex = contentIndex;
             candidate.confirmed = true;
             hasConfirmedSnapshot = true;
           } else {
@@ -601,7 +604,7 @@ export function createResponsesOutputTracker(
           if (selected || pendingOutput || (options?.requestObservation && "delta" in event)) {
             recordAssistantEventSnapshot(
               outgoing,
-              selected?.previewAt === null
+              selected?.toolArguments || selected?.previewAt === null
                 ? undefined
                 : (selected?.previewAt ?? selected?.timestamp),
               !selected?.confirmed,

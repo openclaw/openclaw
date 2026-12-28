@@ -493,6 +493,7 @@ export const streamGoogleInteractions: StreamFunction<
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let toolTiming: { confirmed?: boolean } | undefined;
+      const toolDecisions: { confirmed?: boolean }[] = [];
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
       const usage: Record<string, number | undefined> = {};
@@ -539,16 +540,20 @@ export const streamGoogleInteractions: StreamFunction<
             "decode",
           );
           delete currentBlock.partialJson;
-          if (settleTiming && toolTiming) {
-            toolTiming.confirmed = true;
-            toolTiming = undefined;
-          }
-          stream.push({
-            type: "toolcall_end",
+          const completion = {
+            type: "toolcall_end" as const,
             contentIndex: currentBlockIndex,
             toolCall: currentBlock,
             partial: output,
-          });
+          };
+          if (toolTiming) {
+            if (settleTiming) {
+              toolTiming.confirmed = true;
+            }
+            recordAssistantEventSnapshot(completion, undefined, true, toolTiming);
+            toolTiming = undefined;
+          }
+          stream.push(completion);
         } else {
           if (currentBlock.type === "thinking") {
             if (!currentBlock.thinkingSignature && latestThoughtSignature) {
@@ -630,6 +635,7 @@ export const streamGoogleInteractions: StreamFunction<
         };
         output.content.push(toolCall);
         toolTiming = {};
+        toolDecisions.push(toolTiming);
         const start = {
           type: "toolcall_start" as const,
           contentIndex: currentBlockIndex,
@@ -828,6 +834,9 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
+            for (const decision of toolDecisions) {
+              decision.confirmed = false;
+            }
             throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }

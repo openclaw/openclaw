@@ -38,13 +38,14 @@ type ModelCallObservationState = {
   lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
-  bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
+  bufferedResponse?: { observedAtMs?: number; outputObserved: boolean; toolIndex?: number };
   pendingSnapshotAtMs?: number;
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
+  retainedTools?: Set<number>;
   pendingTools?: Map<
-    { confirmed?: boolean },
-    { elapsed: number; buffered: boolean; snapshotsSeen?: number }
+    { confirmed?: boolean } | number,
+    { elapsed: number; buffered: boolean; snapshotsSeen?: number; contentIndex: number }
   >;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
@@ -229,6 +230,25 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
     ) {
       state.terminalSucceeded = true;
       state.terminalReason = stopReason;
+      if (
+        stopReason !== "toolUse" &&
+        (stopReason === "length" || state.pendingTools) &&
+        Array.isArray(value.content)
+      ) {
+        const retained = new Set<number>();
+        let hasTools = false;
+        for (const [index, item] of value.content.entries()) {
+          if (isRecord(item) && item.type === "toolCall") {
+            hasTools = true;
+            if (item.async === true) {
+              retained.add(index);
+            }
+          }
+        }
+        if (stopReason === "length" || hasTools) {
+          state.retainedTools = retained;
+        }
+      }
     }
     if (value.role === "assistant" && (stopReason === "error" || stopReason === "aborted")) {
       state.terminalReason = stopReason;
@@ -274,11 +294,9 @@ function observeOutputMessageContent(
     if (
       state.timeToFirstTokenMs === undefined &&
       state.timeToFirstTokenUpperBoundMs === undefined &&
-      (((type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
-        typeof chunk.content === "string" &&
-        chunk.content.trim().length > 0) ||
-        (type === "toolcall_start" && chunk.buffered === true) ||
-        (type === "toolcall_end" && isNormalizedToolCall(chunk.toolCall)))
+      (type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
+      typeof chunk.content === "string" &&
+      chunk.content.trim().length > 0
     ) {
       state.timeToFirstTokenUpperBoundMs = elapsed;
     }
@@ -311,6 +329,15 @@ function observeModelResponse(
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
+  const toolIndex =
+    kind === "chunk" &&
+    isRecord(value) &&
+    typeof value.contentIndex === "number" &&
+    (value.type === "toolcall_start" ||
+      value.type === "toolcall_delta" ||
+      value.type === "toolcall_end")
+      ? value.contentIndex
+      : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
     if (
@@ -319,7 +346,11 @@ function observeModelResponse(
       timing.snapshotAt <= timing.first &&
       (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === timing.snapshotAt)
     ) {
-      state.bufferedResponse ??= { observedAtMs: timing.snapshotAt, outputObserved: true };
+      state.bufferedResponse ??= {
+        observedAtMs: timing.snapshotAt,
+        outputObserved: true,
+        toolIndex,
+      };
     }
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
@@ -327,26 +358,38 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    if (timing?.pendingOutput && isRecord(value)) {
+    if (toolIndex !== undefined && isRecord(value)) {
+      const decision = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : toolIndex;
+      if (
+        state.timeToFirstTokenMs === undefined &&
+        state.timeToFirstTokenUpperBoundMs === undefined &&
+        ((value.type === "toolcall_delta" &&
+          typeof value.delta === "string" &&
+          (typeof decision === "number"
+            ? value.delta.length > 0
+            : value.delta.trim().length > 0)) ||
+          (value.type === "toolcall_start" && value.buffered === true) ||
+          (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
+      ) {
+        const tools = (state.pendingTools ??= new Map());
+        if (!tools.has(decision)) {
+          tools.set(decision, {
+            elapsed,
+            buffered: value.type !== "toolcall_delta" || value.buffered === true,
+            snapshotsSeen: timing?.snapshotsSeen,
+            contentIndex: toolIndex,
+          });
+        }
+      }
+    } else if (timing?.pendingOutput && isRecord(value)) {
       const text = value.type === "text_end" ? value.content : value.delta;
       if (
         state.timeToFirstTokenMs === undefined &&
         state.timeToFirstTokenUpperBoundMs === undefined &&
-        ((typeof text === "string" && text.trim()) ||
-          (value.type === "toolcall_start" && value.buffered === true))
+        typeof text === "string" &&
+        text.trim()
       ) {
-        if (typeof timing.pendingOutput === "object") {
-          const tools = (state.pendingTools ??= new Map());
-          if (!tools.has(timing.pendingOutput)) {
-            tools.set(timing.pendingOutput, {
-              elapsed,
-              buffered: value.buffered === true,
-              snapshotsSeen: timing.snapshotsSeen,
-            });
-          }
-        } else {
-          state.pendingOutputBoundMs ??= elapsed;
-        }
+        state.pendingOutputBoundMs ??= elapsed;
       }
     } else {
       observeOutputMessageContent(state, value, elapsed);
@@ -390,8 +433,11 @@ function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | unde
     ) {
       return undefined;
     }
-    const hasExecutableToolCall =
-      result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
+    const hasExecutableToolCall = result.content.some(
+      (block: unknown) =>
+        isNormalizedToolCall(block) &&
+        (result.stopReason === "toolUse" || (isRecord(block) && block.async === true)),
+    );
     if (
       hasExecutableToolCall ||
       result.content.some(
@@ -461,6 +507,7 @@ export function createModelObserver(params: {
       );
       if (
         !output ||
+        (isRecord(chunk) && chunk.type === "toolcall_delta") ||
         (timing?.pendingOutput && !timing.liveAppend) ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
@@ -473,7 +520,7 @@ export function createModelObserver(params: {
         return;
       }
       if (
-        state.bufferedResponse ||
+        (state.bufferedResponse && state.bufferedResponse.toolIndex === undefined) ||
         (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true)
       ) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
@@ -544,13 +591,16 @@ export function createModelObserver(params: {
       const settled = completed && state.terminalSucceeded;
       let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
       let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
+      const eligible = (index: number | undefined) =>
+        index === undefined || !state.retainedTools || state.retainedTools.has(index);
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
-        if (acceptance.confirmed === false) {
+        const confirmed = typeof acceptance === "number" || acceptance.confirmed;
+        if (!eligible(candidate.contentIndex) || confirmed === false || (settled && !confirmed)) {
           continue;
         }
-        if (!settled) {
+        if (!settled && typeof acceptance !== "number") {
           interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
-        } else if (acceptance.confirmed) {
+        } else {
           snapshotsAtFirstLive = candidate.snapshotsSeen;
           timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
           timeToFirstTokenUpperBoundMs = candidate.buffered ? candidate.elapsed : undefined;
@@ -560,7 +610,7 @@ export function createModelObserver(params: {
       const snapshot =
         settled && request.retainedTextEndAt !== undefined
           ? { kind: "subsequent", timestamp: request.retainedTextEndAt, projected: true }
-          : settled || !request.snapshot?.projected
+          : (settled || !request.snapshot?.projected) && eligible(request.snapshot?.toolIndex)
             ? request.snapshot
             : undefined;
       const snapshotBeforeLive =
@@ -572,7 +622,7 @@ export function createModelObserver(params: {
               snapshot.timestamp < startedAt + timeToFirstTokenMs) ||
             snapshot.timestamp === state.pendingSnapshotAtMs;
       const buffered =
-        state.bufferedResponse ??
+        (eligible(state.bufferedResponse?.toolIndex) ? state.bufferedResponse : undefined) ??
         (snapshot && snapshotBeforeLive
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);
