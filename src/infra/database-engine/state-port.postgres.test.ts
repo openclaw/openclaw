@@ -71,7 +71,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
         (operation_id, principal_id, chat_digest, intent_digest, expires_at_ms, granted_at_ms, held_seconds, stop_requested)
         VALUES ('1000:held', 'guest', '${"a".repeat(64)}', '${"b".repeat(64)}', 1801000, 2000, 1800, 1);
       INSERT INTO state_leases VALUES ('test', 'lease', 'synthetic', 2, 1, NULL, 1, 1);
-      INSERT INTO secret_store_entries VALUES ('team', '', 'synthetic', 'retained', 'secret', 1, 1, NULL, NULL, NULL);
+      INSERT INTO secret_store_entries VALUES ('team', '', 'synthetic', 'retained', 'secret', 1, 1, NULL, NULL, NULL, NULL);
       INSERT INTO plugin_blob_entries VALUES ('test', 'test', 'ttl', '{}', X'00ff80', 1, 2);
       INSERT INTO plugin_blob_entries VALUES ('test', 'test', 'durable', '{}', X'00ff80', 1, NULL);
       INSERT INTO user_profiles VALUES ('profile', 'Café 🦞', NULL, X'00ff80', NULL, NULL, NULL, NULL, 1, 1);

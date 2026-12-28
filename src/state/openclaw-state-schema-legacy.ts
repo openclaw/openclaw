@@ -8,5 +8,5 @@ export function withLegacySubagentMaintenanceProtected(schema: string): string {
 }
 
 export function withLegacySecretStoreInjection(schema: string): string {
-  return schema.replace("  injection TEXT,\n", "");
+  return schema.replace("  injection TEXT,\n", "").replace('  "injection" text COLLATE "C",\n', "");
 }

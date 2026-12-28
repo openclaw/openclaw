@@ -106,7 +106,7 @@ describe.skipIf(!connection)("Git backup secret exclusion across engines", () =>
               `);
               source
                 .prepare(
-                  "INSERT INTO secret_store_entries VALUES ('team', '', 'fixture', ?, 'secret', 1, 1, NULL, NULL, NULL)",
+                  "INSERT INTO secret_store_entries VALUES ('team', '', 'fixture', ?, 'secret', 1, 1, NULL, NULL, NULL, NULL)",
                 )
                 .run(secret);
               const pluginInsert = source.prepare(

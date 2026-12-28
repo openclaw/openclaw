@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import { inspectDatabasePort } from "../infra/database-engine/port.worker.js";
 import { recordPostgresSchema } from "../infra/database-engine/postgres-schema.js";
+import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
@@ -136,6 +138,25 @@ describe.skipIf(!connection)("PostgreSQL columns added within a schema version",
       await store.reopenInProcess();
       expect(await store.column()).toEqual([{ collation: "C" }]);
       opened.close();
+    } finally {
+      await store.cleanup();
+    }
+  });
+
+  it("inspects a store that lacks the column for a database port", async () => {
+    const store = await seedStoreWithoutInjection("added_column_port");
+    try {
+      const identity = await store.client.query(
+        `SELECT store_id FROM "${store.namespace}".openclaw_schema_meta`,
+      );
+      const inspected = await inspectDatabasePort(
+        { engine: "postgres", db: store.client, namespace: store.namespace },
+        await loadStatePortDescriptor(),
+        String(identity.rows[0]?.store_id),
+        true,
+      );
+      expect(inspected.tables).toHaveProperty("secret_store_entries");
+      expect(await store.column()).toEqual([]);
     } finally {
       await store.cleanup();
     }

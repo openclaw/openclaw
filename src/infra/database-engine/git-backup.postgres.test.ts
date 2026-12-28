@@ -150,7 +150,7 @@ describe.skipIf(!connection)("PostgreSQL Git backup discovery and verification",
       INSERT INTO config_machine_state VALUES ('state.schema.contentVersion','${OPENCLAW_STATE_SCHEMA_VERSION}',1);
       INSERT INTO config_machine_state VALUES ('authProfiles.fixture','"synthetic-config-credential"',1);
       INSERT INTO config_machine_state VALUES ('ordinary.fixture','"retained"',1);
-      INSERT INTO secret_store_entries VALUES ('team','','synthetic','synthetic-retained-secret','secret',1,1,NULL,NULL,NULL);
+      INSERT INTO secret_store_entries VALUES ('team','','synthetic','synthetic-retained-secret','secret',1,1,NULL,NULL,NULL,NULL);
       INSERT INTO plugin_state_entries (plugin_id,namespace,entry_key,value_json,created_at)
         VALUES ('matrix','fixture','retained','{"marker":"matrix retained"}',1);`;
     const fixtures = [

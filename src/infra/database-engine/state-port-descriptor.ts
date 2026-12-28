@@ -33,6 +33,7 @@ import { withLegacyWorkerLossRecovery } from "../../state/openclaw-state-db-sche
 import { withLegacyStateIndexesV42 } from "../../state/openclaw-state-db-schema-v43-indexes.js";
 import { listOpenClawStateFeatureSchemas } from "../../state/openclaw-state-feature-schema.js";
 import { RETAINED_STATE_TABLES } from "../../state/openclaw-state-schema-compatibility.js";
+import { withLegacySecretStoreInjection } from "../../state/openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
 import manifest from "../../state/postgres-schema.generated/manifest.json" with { type: "json" };
 import { statePostgresRuntime } from "../../state/postgres-schema.generated/runtime.js";
@@ -70,12 +71,28 @@ function legacyTemplateCatalogValue(value: unknown): unknown {
 export async function loadStatePortDescriptor(
   sourceVersion = OPENCLAW_STATE_SCHEMA_VERSION,
 ): Promise<PortDescriptor> {
-  return createStatePortDescriptor(sourceVersion);
+  const descriptor = createStatePortDescriptor(sourceVersion);
+  return {
+    ...descriptor,
+    selectSourceLayout: (hasColumn) => {
+      const layout = descriptor.selectSourceLayout?.(hasColumn) ?? descriptor;
+      if (
+        !hasColumn("secret_store_entries", "name") ||
+        hasColumn("secret_store_entries", "injection")
+      ) {
+        return layout;
+      }
+      const deferred =
+        sourceVersion === 39 ? hasColumn("workspace_setup_state", "bootstrap_deferred") : undefined;
+      return createStatePortDescriptor(sourceVersion, deferred, false);
+    },
+  };
 }
 
 function createStatePortDescriptor(
   sourceVersion: number,
   hasBootstrapDeferred = sourceVersion >= 39,
+  hasSecretInjection = true,
 ): PortDescriptor {
   if (sourceVersion !== OPENCLAW_STATE_SCHEMA_VERSION) {
     const backup = stateEngineSchema.postgresMigrations?.find(
@@ -130,6 +147,10 @@ function createStatePortDescriptor(
         fact.table !== "operator_approvals" ||
         !isColumn(fact) ||
         fact.value.name !== "requested_by_profile_id") &&
+      (hasSecretInjection ||
+        fact.table !== "secret_store_entries" ||
+        !isColumn(fact) ||
+        fact.value.name !== "injection") &&
       (hasBootstrapDeferred ||
         fact.table !== "workspace_setup_state" ||
         !isColumn(fact) ||
@@ -185,7 +206,8 @@ function createStatePortDescriptor(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
   );
   const sourceSql = (sql: string, schemaSql = sql) => {
-    const indexed = legacyIndexesV42 ? withLegacyStateIndexesV42(sql) : sql;
+    const injection = hasSecretInjection ? sql : withLegacySecretStoreInjection(sql);
+    const indexed = legacyIndexesV42 ? withLegacyStateIndexesV42(injection) : injection;
     const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(indexed) : indexed;
     const approval = legacyApprovalProfile ? withLegacyApprovalProfile(loss) : loss;
     const bootstrap = hasBootstrapDeferred
