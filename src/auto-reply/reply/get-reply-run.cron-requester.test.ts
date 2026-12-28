@@ -1,10 +1,14 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import { createCronTool } from "../../agents/tools/cron-tool.js";
+import * as gatewayTool from "../../agents/tools/gateway.js";
 import {
   createHostIngressFixture,
   ingressInput,
   ingressMessage,
 } from "../../channels/message-access/host-ingress.test-support.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
@@ -103,6 +107,34 @@ it("restores only the original verified human’s personal edits on a queued run
   expect(resume?.("queued", source("bob", ["operator.admin"]))).toBeUndefined();
   expect(resume?.("queued", source("alice", ["operator.read"]))).toBeUndefined();
   expect(resume?.("queued")).toBeUndefined();
+});
+
+it("tells a queued owner to ask again instead of blaming tool policy", async () => {
+  const authority = createTestOperatorAuthority({
+    profileId: "alice",
+    canonicalIdentity: { profileId: "alice" },
+    scopes: ["operator.admin"],
+  });
+  const editor = bindQueuedPersonalCronEditor("alice")?.("queued", authority);
+  if (!editor) {
+    throw new Error("Expected a queued editor");
+  }
+  setRuntimeConfigSnapshot({});
+  onTestFinished(clearRuntimeConfigSnapshot);
+  using gateway = vi.spyOn(gatewayTool, "callGatewayTool").mockResolvedValue({ entries: [] });
+  await runWithCronCreatorAuthorityCapability(editor, async () => {
+    const tool = createCronTool({ runId: "queued", config: {} });
+    for (const action of ["plan", "add", "remove"]) {
+      await expect(tool.execute(action, { action, jobId: "job" })).rejects.toThrow(
+        `OpenClaw did not run the automation ${action} action. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle.`,
+      );
+    }
+    expect(gateway).not.toHaveBeenCalled();
+    for (const action of ["run", "runs"]) {
+      await tool.execute(action, { action, jobId: "job" });
+    }
+    expect(gateway.mock.calls.map(([method]) => method)).toEqual(["cron.run", "cron.runs"]);
+  });
 });
 
 it.each([undefined, "", "   ", "123"])("rejects an unbound Telegram sender %s", (senderId) => {

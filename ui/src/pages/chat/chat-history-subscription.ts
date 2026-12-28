@@ -276,6 +276,10 @@ async function synchronizeSelectedSessionMessageSubscription(
           if (!(await openingDispatch) || !isCurrent()) {
             return null;
           }
+          if (!state.connected && !client.canPipelineHistory) {
+            delete paneRequests.openingSubscription;
+            return null;
+          }
         }
         const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)

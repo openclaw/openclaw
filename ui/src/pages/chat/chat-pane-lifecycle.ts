@@ -395,7 +395,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
     pageState.reviewQueuedMessageEdit = () => this.reviewQueuedMessageEdit(pageState);
-    pageState.createChatSession = (newCommandText) => this.createSession(undefined, newCommandText);
+    pageState.createChatSession = (newCommandText, newCommandAttachments) =>
+      this.createSession(undefined, newCommandText, newCommandAttachments);
     pageState.forkChatSession = (title) => this.forkConversation(title);
     pageState.confirmConversationReset = () => this.confirmConversationReset();
     pageState.exportCurrentChat = () =>
@@ -712,9 +713,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.state.updateSidebarLayout(layout, { geometryOnly: true });
       }
     }
-    this.setConversationVisible(
-      Boolean(
-        this.state &&
+    if (this.state) {
+      this.setConversationVisible(
         this.isSlotShown(
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
@@ -723,8 +723,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           }),
           "conversation",
         ),
-      ),
-    );
+      );
+    }
     void this.startPresentedWelcome();
   }
 

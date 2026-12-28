@@ -73,6 +73,7 @@ public struct OpenClawChatView: View {
     @State private var fullMessageRequest: ChatFullMessageReaderRequest?
     @State private var reactionPickerMessage: OpenClawChatMessage?
     #if os(iOS)
+    @Environment(\.openClawChatArtifactStage) private var artifactStage
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
     @State private var focusAfterTextSelection = false
@@ -211,7 +212,10 @@ public struct OpenClawChatView: View {
             speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
         #if os(iOS)
-        .modifier(ChatBlockReaderPresenter())
+        .modifier(ChatBlockReaderPresenter(
+            stage: self.artifactStage,
+            viewModel: self.viewModel,
+            includesThinking: self.displayOptions.contains(.reasoning)))
         #endif
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
@@ -387,6 +391,14 @@ extension OpenClawChatView {
         #endif
         #if os(iOS)
         .environment(\.chatWidgetPages, self.widgetPages)
+        .environment(\.chatArtifactStage, self.artifactStage)
+        .onChange(of: self.inlineWidgetScope) { _, _ in self.artifactStage?.close() }
+        .onChange(of: self.viewModel.appliedTranscriptCuts) { _, _ in self.artifactStage?.close() }
+        .onChange(of: self.browserUnavailableReason) { _, reason in
+            guard reason != nil else { return }
+            self.artifactStage?.closeWidget()
+            self.widgetPages.removeAll()
+        }
         .onChange(
             of: self.isOnScreen && self.browserUnavailableReason == nil ? self.inlineWidgetScope : nil,
             initial: true) { _, scope in self.widgetPages.scope = scope }
@@ -431,6 +443,8 @@ extension OpenClawChatView {
                     self.$dismissedProgressCards,
                     sheet: self.$activitySheet)
                 #if os(iOS)
+                ChatQueuedMessagesStrip(viewModel: self.viewModel) { self.composerFocusRequest += 1 }
+                    .chatColumn(column)
                 ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
@@ -825,11 +839,19 @@ extension OpenClawChatView {
         }
         .onChange(of: self.viewModel.localSendRevision) { _, _ in
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
+            let messages = self.viewModel.transcriptMessages
+            if let sent = messages.last(where: { $0.role.lowercased() == "user" }),
+               self.viewModel.messageQueue.holds(sent.id)
+            {
+                _ = ChatSendEntrance.takeComposerSend()
+                return
+            }
             self.scroll.releaseHistory()
             self.scroll.hasNewerContentBelow = false
-            self.scroll.readingPosition.turnSent(
-                in: self.viewModel.transcriptMessages,
-                keyboardUp: self.isKeyboardVisible)
+            self.scroll.readingPosition.turnSent(in: messages, keyboardUp: self.isKeyboardVisible)
+        }
+        .onChange(of: self.viewModel.messageQueue.held.map(\.id)) { previous, held in
+            self.queuedMessageJoinedTranscript(previous: previous, held: held)
         }
         .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
@@ -918,6 +940,10 @@ extension OpenClawChatView {
             #else
             if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
             self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
+            #endif
+        } else if phase == .idle {
+            #if os(iOS)
+            self.scroll.readingPosition.touchEnded()
             #endif
         }
     }
@@ -1141,7 +1167,7 @@ extension OpenClawChatView {
             ChatToolGroupRow(work: work, liveTools: live) { self.selectedWork = .work(work) }
         #endif
         case let .completedWork(work):
-            ChatCompletedWorkDisclosure(work: work) { message in
+            let row = { (message: OpenClawChatMessage) in
                 self.messageRow(
                     for: message,
                     metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
@@ -1151,6 +1177,11 @@ extension OpenClawChatView {
                         .environment(\.openClawChatBlockReply, .init(row: .row(message.id)))
                     #endif
             }
+            #if os(iOS)
+            ChatCompletedWorkDisclosure(work: work, displayOptions: self.displayOptions, messageContent: row)
+            #else
+            ChatCompletedWorkDisclosure(work: work, messageContent: row)
+            #endif
         }
     }
 
@@ -1660,8 +1691,13 @@ extension OpenClawChatView {
         } else {
             base = messages
         }
+        #if os(iOS)
+        let shown = self.viewModel.messageQueue.transcript(base)
+        #else
+        let shown = base
+        #endif
         let inputs = TranscriptPresentation.Inputs(
-            base,
+            shown,
             model: self.viewModel,
             displayOptions: self.displayOptions,
             searchActive: self.isSearchPresented,
@@ -1684,6 +1720,23 @@ extension OpenClawChatView {
         }
         return false
     }
+
+    #if os(iOS)
+    /// The reply ahead ended and the next queued message left the strip: it arrives in the transcript the way a
+    /// sent message does (`ChatReadingPosition.turnSent`), unless the reader is elsewhere in the history.
+    private func queuedMessageJoinedTranscript(previous: [UUID], held: [UUID]) {
+        let left = Set(previous).subtracting(held).filter { self.viewModel.outboxState(for: $0)?.isFailed != true }
+        guard !left.isEmpty, self.hasPerformedInitialScroll, self.searchMessageID == nil,
+              self.scroll.pinnedHistory == nil, self.scroll.isAtLiveEdge,
+              let joined = self.viewModel.transcriptMessages.last(where: { left.contains($0.id) })
+        else { return }
+        self.scroll.readingPosition.turnSent(
+            joined.presentationID,
+            rest: .aboveComposer(reserve: ChatReadingPosition.replyRoom),
+            follows: self.isKeyboardVisible,
+            travels: false)
+    }
+    #endif
 
     private var jumpToLatestButton: some View {
         Button {
@@ -1798,7 +1851,7 @@ extension OpenClawChatView {
         guard let presenter = self.toastPresenter,
               let text = chatErrorToastText(errorText, transcriptHasContent: transcriptHasContent)
         else { return }
-        presenter.post(.failure(text))
+        presenter.post(.failure(text, retry: self.viewModel.catchUpRetry(for: errorText)))
         // Cleared so the same failure posts again next time.
         self.viewModel.errorText = nil
     }
@@ -2026,8 +2079,9 @@ extension OpenClawChatView {
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
-        guard !self.scroll.revealReplyOriginal(messageID) else { return }
-        self.moveScrollPosition(to: messageID, anchor: .top)
+        let rowID = ChatReplyAttribution.displayedRow(for: messageID, in: self.transcriptPresentation.rows)
+        guard !self.scroll.revealReplyOriginal(rowID) else { return }
+        self.moveScrollPosition(to: rowID, anchor: .top)
     }
 
     #if !os(iOS)

@@ -160,6 +160,7 @@ export async function fetchClaudeWebUsage(
   return {
     provider: "anthropic",
     displayName: PROVIDER_LABELS.anthropic,
+    usageSource: "provider",
     windows,
   };
 }

@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { cronFailureDetailLines } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -29,6 +30,7 @@ import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJob,
   CronWebhookDeliveryOutcome,
 } from "../cron/types.js";
@@ -588,6 +590,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           ) {
             throw resolved.error;
           }
+          // A last-route alert can resolve to either a channel or a private
+          // conversation. Reserve only after we know which write will happen.
+          if (params.beforeOwnerPost && !(await params.beforeOwnerPost())) {
+            return { status: "not-requested" as const };
+          }
           const committed = await commitCronConversationResult({
             config: runtimeConfig,
             agentId,
@@ -595,13 +602,17 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
             conversation: { sessionKey: conversationKey },
+            displayOnly: params.displayOnly,
+            onCommitAttempt: () => onDeliveryState("unknown"),
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,
           });
           if (!committed.ok) {
+            onDeliveryState("not-delivered");
             throw new Error(committed.reason);
           }
+          onDeliveryState("delivered");
           return { status: "sent" as const };
         }
         return await sendCronAnnouncePayloadStrict({
@@ -612,6 +623,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
+          displayOnly: params.displayOnly,
           payload,
           inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
             jobId: params.job.id,
@@ -632,6 +644,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         },
       },
     );
+    if (result.status === "not-requested") {
+      return { kind: "settled", outcome: { status: "not-requested" } };
+    }
     if (result.status === "sent") {
       return { kind: "settled", outcome: { delivered: true, status: "delivered" } };
     }
@@ -666,6 +681,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   job?: CronJob;
   runNotStarted?: boolean;
   hadPotentialSideEffects?: boolean;
+  onRenewalNoticeMissed?: () => Promise<void>;
+  failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -673,9 +690,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   webhookToken?: unknown;
   ssrfPolicy?: SsrFPolicy;
 }): void {
+  const renewal =
+    params.failureNotificationDetail?.kind === "missing-creator-channel"
+      ? params.failureNotificationDetail
+      : undefined;
   if (
     params.job &&
     params.resolveCronAgent &&
+    (!renewal || params.onRenewalNoticeMissed) &&
     !params.quietTrigger &&
     !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&
@@ -688,7 +710,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;
-    void runWithGatewayIndependentRootWorkContinuation(async () => {
+    let mayHavePosted = false;
+    const post = async () => {
       const { agentId, cfg } = resolveCronAgent(job.owner?.agentId ?? job.agentId);
       const sessionKey = job.owner?.sessionKey ?? resolveCronDeliverySessionKey(job);
       if (
@@ -696,7 +719,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         params.evt.runAtMs === undefined ||
         (params.evt.status === "skipped" && params.evt.triggerFired === false)
       ) {
-        return;
+        return params.onRenewalNoticeMissed?.();
       }
       const { entry } = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg,
@@ -707,6 +730,18 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         throw new Error("Automation owner conversation is unavailable");
       }
       const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const text = [
+        params.hadPotentialSideEffects
+          ? `Automation "${job.name}" ${params.evt.status === "skipped" ? "skipped" : "failed"}\n${params.evt.triggerFired ? "The trigger ran. " : ""}This run may have made changes. Check Automation history to see what happened before taking further action.`
+          : renewal
+            ? `Automation "${job.name}" did not start.`
+            : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+        ...(renewal
+          ? cronFailureDetailLines(undefined, renewal, {
+              endedOneTime: job.schedule.kind === "at" && job.state.oneShotEnded,
+            })
+          : []),
+      ].join("\n");
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
@@ -716,26 +751,33 @@ export function dispatchGatewayCronFinishedNotifications(params: {
           ? `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`
           : undefined,
         conversation: { sessionKey },
-        payloads: [
-          {
-            text: redactSensitiveText(
-              params.hadPotentialSideEffects
-                ? `Automation "${job.name}" ${params.evt.status === "skipped" ? "skipped" : "failed"}\n${params.evt.triggerFired ? "The trigger ran. " : ""}This run may have made changes. Check Automation history to see what happened before taking further action.`
-                : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
-            ),
-          },
-        ],
+        payloads: [{ text: redactSensitiveText(text) }],
+        ...(renewal ? { displayOnly: true } : {}),
+        onCommitAttempt: () => {
+          mayHavePosted = true;
+        },
         deliveryAttemptFence: null,
       });
       if (!result.ok) {
+        mayHavePosted = false;
         throw new Error(result.reason);
       }
-    }, "cron:run-outcome-notice").catch((error: unknown) => {
+    };
+    const failed = async (error: unknown) => {
       params.logger.warn(
         { jobId: job.id, err: formatErrorMessage(error) },
         "cron: run outcome notice failed",
       );
-    });
+      // An exception after the write began can mean only the acknowledgement was lost.
+      if (!mayHavePosted) {
+        await params.onRenewalNoticeMissed?.();
+      }
+    };
+    // Settle the reminder before releasing Gateway work. Admission itself can also fail.
+    void runWithGatewayIndependentRootWorkContinuation(
+      () => post().catch(failed),
+      "cron:run-outcome-notice",
+    ).catch(failed);
   }
   const webhookToken = normalizeOptionalString(params.webhookToken);
   const redactedWebhookEvent = redactCommandCronEventForExternalDelivery(params.evt, params.job);

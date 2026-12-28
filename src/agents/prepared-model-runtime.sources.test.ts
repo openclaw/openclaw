@@ -65,9 +65,10 @@ afterEach(() => {
 const providerId = "prepared-source-fixture";
 const pluginId = "prepared-source-owner";
 const endpoint = "https://prepared.example.invalid/v1";
-const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: pluginId, providers: [providerId] }],
-});
+const createSourceMetadataSnapshot = () =>
+  createPluginMetadataSnapshotFixture({
+    plugins: [{ id: pluginId, providers: [providerId] }],
+  });
 
 const model = (id: string) =>
   modelDefinition(id, { reasoning: false, contextWindow: 32000, maxTokens: 2048 });
@@ -83,7 +84,7 @@ const catalogJson = (provider: ModelProviderConfig, generated = false) =>
 const registryFrom = (options: Parameters<typeof ModelRegistry.create>[2]) =>
   ModelRegistry.create(AuthStorage.inMemory({}), "captured:models.json", {
     pluginCatalogs: [],
-    pluginMetadataSnapshot: metadata,
+    pluginMetadataSnapshot: createSourceMetadataSnapshot(),
     ...options,
   });
 const runtimeModel = (id: string) => ({
@@ -118,7 +119,7 @@ function fixture(mode: "merge" | "replace" = "merge") {
     models: [model("curated-only"), { ...model("shared"), maxTokens: 8192 }],
   };
   const generation = {
-    pluginMetadataSnapshot: metadata,
+    pluginMetadataSnapshot: createSourceMetadataSnapshot(),
     inlineProviderModels: [],
     remoteCatalog: null,
     configuredCatalogEntries: [],

@@ -3,10 +3,12 @@ import { stubManualIntersectionObserver } from "./components/chat-media-observer
 import {
   hydrateLinkFavicons,
   releaseLinkFavicons,
+  rememberLinkFaviconSlots,
   resolveChatLinkFaviconFetcher,
 } from "./link-favicon-loader.ts";
 
 afterEach(() => {
+  window.localStorage.clear();
   releaseLinkFavicons(document.body);
   document.body.replaceChildren();
   vi.restoreAllMocks();
@@ -44,6 +46,17 @@ it("defers offscreen links and releases their shared URL after the last image le
   releaseLinkFavicons(document.body);
   expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:visible-favicon");
   expect(second.hasAttribute("src")).toBe(false);
+});
+
+it("keeps the last known favicon layout until the setting is known again", () => {
+  const slots = (automaticallyFetchFavicons?: boolean, basePath = "") =>
+    rememberLinkFaviconSlots({ automaticallyFetchFavicons }, basePath);
+  expect(slots()).toBe(false);
+  expect(slots(true)).toBe(true);
+  expect(slots()).toBe(true);
+  expect(slots(undefined, "/other")).toBe(false);
+  expect(slots(false)).toBe(false);
+  expect(slots()).toBe(false);
 });
 
 function appendPlaceholder(): HTMLImageElement {
