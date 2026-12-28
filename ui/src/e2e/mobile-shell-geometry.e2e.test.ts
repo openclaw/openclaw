@@ -983,7 +983,9 @@ suite.define(() => {
       expect(
         await page.evaluate(() => {
           const frame = document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]");
-          if (!frame?.contentWindow) throw new Error("Proof iframe must remain available");
+          if (!frame?.contentWindow) {
+            throw new Error("Proof iframe must remain available");
+          }
           return {
             mainBinding: "openclawDrawerHistoryReceipt" in window,
             mainObserver: "openclawStopDrawerHistoryObservation" in window,
