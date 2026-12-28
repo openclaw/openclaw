@@ -1811,46 +1811,88 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         (parameter === executor.parameters[0] && (onIdle || raced.has(call))))
     );
   }
-  function cancellation(callback: ts.Expression | undefined) {
-    if (!callback) {
-      return false;
+  function callbackIdentity(callback: ts.Expression | undefined) {
+    const value = callback && unwrapExpression(callback);
+    return value && ts.isIdentifier(value)
+      ? (resolveObjectInitializer(value) ??
+          checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve() ??
+          value.text)
+      : value;
+  }
+  function timerIntent(
+    handler: ReturnType<typeof callbackIdentity>,
+    idle?: { receiver: ts.Expression; server: boolean },
+  ): "deadline" | "possible" | "delay" {
+    if (!handler || typeof handler === "string") {
+      return "delay";
     }
-    const handler = boundValue(callback);
     if (ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler)) {
-      return isPromiseSettlement(handler);
+      return isPromiseSettlement(handler, Boolean(idle)) ? "deadline" : "delay";
     }
-    if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
-      return false;
+    if (
+      (!ts.isArrowFunction(handler) &&
+        !ts.isFunctionExpression(handler) &&
+        !ts.isFunctionDeclaration(handler)) ||
+      !handler.body
+    ) {
+      return "delay";
     }
-    function cancels(node: ts.Node): boolean | undefined {
+    const socket = idle?.server ? handler.parameters[0] : undefined;
+    let possible = false;
+    function provesDeadline(node: ts.Node): true | undefined {
       if (ts.isFunctionLikeDeclaration(node)) {
         return undefined;
       }
       if (ts.isCallExpression(node)) {
-        const target = node.expression;
-        if (isPromiseSettlement(target)) {
+        const target = unwrapExpression(node.expression);
+        if (isPromiseSettlement(target, Boolean(idle))) {
           return true;
         }
         if (
           ts.isPropertyAccessExpression(target) &&
-          target.name.text === "abort" &&
-          ts.isIdentifier(target.expression)
+          /^(?:abort|cancel|destroy|close|end|kill|terminate)$/u.test(target.name.text)
         ) {
-          const controller = resolveObjectInitializer(target.expression);
-          if (
-            controller &&
-            ts.isNewExpression(controller) &&
-            ts.isIdentifier(controller.expression) &&
-            controller.expression.text === "AbortController" &&
-            !checker.getSymbolAtLocation(controller.expression)?.declarations?.length
-          ) {
-            return true;
+          possible = true;
+          const name = target.name.text;
+          const owner = unwrapExpression(target.expression);
+          if (ts.isIdentifier(owner)) {
+            const value = resolveObjectInitializer(owner);
+            if (
+              name === "abort" &&
+              value &&
+              ts.isNewExpression(value) &&
+              ts.isIdentifier(value.expression) &&
+              value.expression.text === "AbortController" &&
+              !checker.getSymbolAtLocation(value.expression)?.declarations?.length
+            ) {
+              return true;
+            }
+            if (idle && /^(?:abort|destroy|close|end)$/u.test(name)) {
+              if (
+                (socket &&
+                  checker.getSymbolAtLocation(owner)?.valueDeclaration?.resolve() === socket) ||
+                (!idle.server && value === idle.receiver)
+              ) {
+                return true;
+              }
+            } else if (!idle && (name === "abort" || name === "destroy")) {
+              const wire = deadlineReceiver(owner);
+              const api = wire && importedMember(wire.expression);
+              if (
+                api &&
+                (name === "destroy"
+                  ? !api.endsWith(".createServer")
+                  : /^https?\.(?:request|get|ClientRequest)$/u.test(api))
+              ) {
+                return true;
+              }
+            }
           }
         }
       }
-      return node.forEachChild(cancels);
+      return node.forEachChild(provesDeadline);
     }
-    return Boolean(cancels(handler.body));
+    return provesDeadline(handler.body) ? "deadline" : possible ? "possible" : "delay";
   }
   function enforcesDeadline(node: ts.CallExpression, name: ts.Identifier) {
     const receiver = deadlineReceiver(name);
@@ -1860,7 +1902,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     const api = importedMember(receiver.expression) ?? "";
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
-    const callbacks: (ts.Node | string)[] = [];
+    const callbacks: NonNullable<ReturnType<typeof callbackIdentity>>[] = [];
     let uncertain = false;
     const block = blockOf(node);
     const owner = functionOwner(node);
@@ -1877,12 +1919,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       if (!ts.isPropertyAccessExpression(method)) {
         continue;
       }
-      const key =
-        callback && ts.isIdentifier(callback)
-          ? (resolveObjectInitializer(callback) ??
-            checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve() ??
-            callback.text)
-          : callback;
+      const key = callbackIdentity(callback);
       const direct =
         registration === node ||
         (ts.isExpressionStatement(registration.parent) &&
@@ -1929,54 +1966,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     if (!callbacks.length) {
       return server && !uncertain;
     }
-    return callbacks.some((handler) => {
-      if (typeof handler === "string") {
-        return false;
-      }
-      if (
-        (ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler)) &&
-        isPromiseSettlement(handler, true)
-      ) {
-        return true;
-      }
-      if (
-        (!ts.isArrowFunction(handler) &&
-          !ts.isFunctionExpression(handler) &&
-          !ts.isFunctionDeclaration(handler)) ||
-        !handler.body
-      ) {
-        return false;
-      }
-      const socket = server ? handler.parameters[0] : undefined;
-      function terminates(child: ts.Node): boolean | undefined {
-        if (ts.isFunctionLikeDeclaration(child)) {
-          return undefined;
-        }
-        if (ts.isCallExpression(child)) {
-          const target = child.expression;
-          if (isPromiseSettlement(target, true)) {
-            return true;
-          }
-          if (
-            ts.isPropertyAccessExpression(target) &&
-            ts.isIdentifier(target.expression) &&
-            /^(?:abort|destroy|close|end)$/u.test(target.name.text)
-          ) {
-            if (
-              socket &&
-              checker.getSymbolAtLocation(target.expression)?.valueDeclaration?.resolve() === socket
-            ) {
-              return true;
-            }
-            if (!server && resolveObjectInitializer(target.expression) === receiver) {
-              return true;
-            }
-          }
-        }
-        return child.forEachChild(terminates);
-      }
-      return Boolean(terminates(handler.body));
-    });
+    return callbacks.some((handler) => timerIntent(handler, { receiver, server }) === "deadline");
   }
   function playwrightOwner(node: ts.Expression): string | undefined {
     const value = ts.isIdentifier(node) ? resolveObjectInitializer(node) : node;
@@ -2223,8 +2213,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           api === "src/utils/timer-delay.js.setSafeTimeout" ||
           (callee.endsWith("setTimeout") &&
             !checker.getSymbolAtLocation(target)?.declarations?.length);
-        if (cancellation(node.arguments[0])) {
-          check(callee, node.arguments[1], !clock);
+        const intent = timerIntent(callbackIdentity(node.arguments[0]));
+        if (intent !== "delay") {
+          check(callee, node.arguments[1], !clock || intent === "possible");
         }
       }
     }
@@ -2297,57 +2288,60 @@ export async function findNewFixedTimeouts(
   using resources = new DisposableStack();
   let compiler: API | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
+  async function scan(file: string, source: string): Promise<TimeoutHit[]> {
+    if (!/timeout|--max-time/iu.test(source)) {
+      return [];
+    }
+    if (!jsSource.test(file)) {
+      const shell =
+        file.endsWith(".sh") || file === "Dockerfile"
+          ? (bash ??= await shellScanner(resources))
+          : undefined;
+      const args =
+        shell && (file === "Dockerfile" ? dockerfileArguments(source, shell) : shell(source));
+      return nativeTimeouts(file, source, args);
+    }
+    compiler ??= resources.use(
+      new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
+    );
+    const fileName = resolve(root, file);
+    using snapshot = compiler.createSnapshot({
+      fileSystem: createFileSystem([[fileName, source]]),
+      createPrograms: [
+        {
+          rootFiles: [fileName],
+          compilerOptions: {
+            allowJs: true,
+            experimentalDecorators: true,
+            jsx: JsxEmit.Preserve,
+            noLib: true,
+            noResolve: true,
+            types: [],
+            target: ts.ScriptTarget.ESNext,
+            moduleDetection: ModuleDetectionKind.Force,
+          },
+        },
+      ],
+    });
+    const [program] = snapshot.operation.createdPrograms;
+    const parsed = program.getSourceFile(fileName);
+    if (!parsed) {
+      throw new Error(`Native TypeScript did not parse ${fileName}`);
+    }
+    return fixedTimeouts(parsed, program.getProject().checker, file);
+  }
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
       continue;
     }
-    const text = after?.get(file) ?? readFileSync(path, "utf8");
-    if (!/timeout|--max-time/iu.test(text)) {
+    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"));
+    if (!hits.length) {
       continue;
     }
     const prior = previous && before.get(previous);
-    const shell =
-      file.endsWith(".sh") || file === "Dockerfile"
-        ? (bash ??= await shellScanner(resources))
-        : undefined;
-    const scan = async (source: string): Promise<TimeoutHit[]> => {
-      if (!jsSource.test(file)) {
-        const args =
-          shell && (file === "Dockerfile" ? dockerfileArguments(source, shell) : shell(source));
-        return nativeTimeouts(file, source, args);
-      }
-      compiler ??= resources.use(
-        new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
-      );
-      const fileName = resolve(path);
-      using snapshot = compiler.createSnapshot({
-        fileSystem: createFileSystem([[fileName, source]]),
-        createPrograms: [
-          {
-            rootFiles: [fileName],
-            compilerOptions: {
-              allowJs: true,
-              experimentalDecorators: true,
-              jsx: JsxEmit.Preserve,
-              noLib: true,
-              noResolve: true,
-              types: [],
-              target: ts.ScriptTarget.ESNext,
-              moduleDetection: ModuleDetectionKind.Force,
-            },
-          },
-        ],
-      });
-      const [program] = snapshot.operation.createdPrograms;
-      const parsed = program.getSourceFile(fileName);
-      if (!parsed) {
-        throw new Error(`Native TypeScript did not parse ${fileName}`);
-      }
-      return fixedTimeouts(parsed, program.getProject().checker, file);
-    };
-    const existing = prior ? await scan(prior) : [];
-    for (const hit of await scan(text)) {
+    const existing = previous && prior ? await scan(previous, prior) : [];
+    for (const hit of hits) {
       const index = existing.findIndex(
         (old) => old.key === hit.key && old.advisory === hit.advisory,
       );

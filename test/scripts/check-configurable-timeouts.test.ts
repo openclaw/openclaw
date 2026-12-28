@@ -16,11 +16,119 @@ function timeoutFixture() {
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], {
       cwd: root,
       env: createNestedGitEnv(),
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
     });
   git("init");
   return { root, write, git };
 }
+
+const gatewayJob = (module: string, ...durations: number[]) =>
+  [
+    `import { callGateway } from "${module}";`,
+    "export async function runJob(method, params) {",
+    "  const request = { method, params };",
+    ...durations.map((ms) => `  await callGateway({ ...request, timeoutMs: ${ms} });`),
+    "  return request;",
+    "}",
+    "",
+  ].join("\n");
+
+it.each([
+  [
+    "moved import",
+    "src/tasks/job.ts",
+    "src/tasks/nested/job.ts",
+    gatewayJob("../gateway/call.js", 5000),
+    gatewayJob("../../gateway/call.js", 5000),
+    [],
+  ],
+  [
+    "changed literal",
+    "src/tasks/job.ts",
+    "src/tasks/nested/job.ts",
+    gatewayJob("../gateway/call.js", 5000, 6000),
+    gatewayJob("../../gateway/call.js", 5000, 7000),
+    ["5 fixed timeoutMs: 7000"],
+  ],
+  [
+    "added occurrence",
+    "src/tasks/job.ts",
+    "src/tasks/nested/job.ts",
+    gatewayJob("../gateway/call.js", 5000),
+    gatewayJob("../../gateway/call.js", 5000, 5000),
+    ["5 fixed timeoutMs: 5000"],
+  ],
+  [
+    "changed import owner",
+    "src/tasks/nested/job.ts",
+    "src/tasks/job.ts",
+    gatewayJob("../gateway/call.js", 5000),
+    gatewayJob("../gateway/call.js", 5000),
+    ["4 fixed timeoutMs: 5000"],
+  ],
+  [
+    "test becomes production",
+    "src/tasks/job.test.ts",
+    "src/tasks/job.ts",
+    "AbortSignal.timeout(5000)",
+    "AbortSignal.timeout(5000)",
+    ["1 fixed AbortSignal.timeout: 5000"],
+  ],
+  [
+    "JSX becomes an expression",
+    "src/tasks/job.tsx",
+    "src/tasks/job.ts",
+    "const value = <Result>request; AbortSignal.timeout(5000);",
+    "const value = <Result>request; AbortSignal.timeout(5000);",
+    ["1 fixed AbortSignal.timeout: 5000"],
+  ],
+  [
+    "Python becomes shell",
+    "scripts/job.py",
+    "scripts/job.sh",
+    "curl --max-time=30 example.test",
+    "curl --max-time=30 example.test",
+    ["1 fixed --max-time=30"],
+  ],
+  [
+    "shell becomes Dockerfile",
+    "scripts/job.sh",
+    "Dockerfile",
+    "RUN curl --max-time=30 example.test",
+    "RUN curl --max-time=30 example.test",
+    ["1 fixed --max-time=30"],
+  ],
+  [
+    "Dockerfile becomes shell",
+    "Dockerfile",
+    "scripts/job.sh",
+    "curl --max-time=30 example.test",
+    "curl --max-time=30 example.test",
+    ["1 fixed --max-time=30"],
+  ],
+] as const)(
+  "compares a detected rename at its original and current paths: %s",
+  async (_scenario, previous, file, before, after, expected) => {
+    const { root, write, git } = timeoutFixture();
+    write(previous, before);
+    git("add", ".");
+    git("commit", "-m", "base");
+    git("rm", previous);
+    write(file, after);
+    git("add", ".");
+    expect(git("diff", "--find-renames", "--name-status", "HEAD").trim().split("\t")).toEqual([
+      expect.stringMatching(/^R\d+$/u),
+      previous,
+      file,
+    ]);
+    const warnings: string[] = [];
+    expect(
+      await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => warnings.push(message)),
+    ).toEqual(expected.map((hit) => file + ":" + hit));
+    expect(warnings).toEqual([]);
+  },
+);
 
 it("only blocks native timeout operands in code, not examples beside them", async () => {
   const { root, write, git } = timeoutFixture();
@@ -1178,6 +1286,73 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       "gateway-call",
       'import {callGateway as send} from "../src/gateway/call.js";send({timeoutMs:5000})',
       true,
+    ],
+    [
+      "ts",
+      "unverified-abort",
+      "function stopLater(job) { setTimeout(() => job.abort(), 5000) }",
+      false,
+    ],
+    [
+      "ts",
+      "unverified-destroy",
+      'import { setTimeout as schedule } from "node:timers"; function arm(job) { schedule(() => job.stream.destroy(), 5000) }',
+      false,
+    ],
+    [
+      "ts",
+      "declared-abort",
+      "function schedule(task) { function stop() { task.abort() } setTimeout(stop, 5000) }",
+      false,
+    ],
+    [
+      "ts",
+      "unverified-before-proven",
+      "const gate = new AbortController(); function arm(job) { setTimeout(() => { job.abort(); gate.abort() }, 5000) }",
+      true,
+    ],
+    [
+      "ts",
+      "unverified-after-proven",
+      "const gate = new AbortController(); function arm(job) { setTimeout(() => { gate.abort(); job.abort() }, 5000) }",
+      true,
+    ],
+    [
+      "ts",
+      "mixed-rejection",
+      "new Promise((ok, fail) => setTimeout(() => { unknown.close(); fail(Error()) }, 5000))",
+      true,
+    ],
+    [
+      "ts",
+      "clock-transport",
+      'import { request } from "node:https"; const req = request(url); setTimeout(() => req.destroy(), 5000)',
+      true,
+    ],
+    ["ts", "bare-notification", "setTimeout(() => notify('abort', () => job.abort()), 5000)", null],
+    [
+      "ts",
+      "deferred-notification",
+      "const gate = Promise.withResolvers(); setTimeout(() => { notify(); gate.resolve() }, 5000); await gate.promise",
+      null,
+    ],
+    [
+      "ts",
+      "request-completion",
+      'import { request } from "node:https"; const req = request(url); setTimeout(() => req.end(), 5000)',
+      false,
+    ],
+    [
+      "ts",
+      "unsupported-transport-abort",
+      'import { connect } from "node:net"; const stream = connect(port); setTimeout(() => stream.abort(), 5000)',
+      false,
+    ],
+    [
+      "ts",
+      "replaced-controller",
+      "function arm(job) { const gate = new AbortController(); job = gate; job = supplied; setTimeout(() => job.abort(), 5000) }",
+      false,
     ],
     ["ts", "sleep", "await new Promise(resolve => setTimeout(resolve, 5000))", null],
     ["ts", "wrapped-sleep", "await new Promise(end => setTimeout(() => end(), 5000))", null],
