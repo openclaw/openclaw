@@ -1067,7 +1067,7 @@ export class GatewayBrowserClient {
         ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
           ? timeoutMs
           : FIRST_REPLY_TIMEOUT_MS
-        : (options?.detachedCommand && this.#supportsReceipts()) ||
+        : (options?.detachedCommand && this.#supportsReceipts(receipt)) ||
             (browserHistory && options?.signal && timeoutMs === undefined)
           ? FIRST_REPLY_TIMEOUT_MS
           : timeoutMs,

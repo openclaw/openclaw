@@ -539,26 +539,29 @@ describe("authenticated WebSocket request trace dispatch", () => {
     }
   });
 
-  it("negotiates model pull receipts per socket and still delivers the final response", async () => {
-    const cap = "long-operation-receipts-v1";
+  it("negotiates model pull and speech receipts independently per socket", async () => {
+    const pullCap = "long-operation-receipts-v1";
+    const speechCap = "tts-speak-receipt";
     const method = "ollama.pull.start";
     const { server, port, token } = await startTraceServer(method, ({ respond }) => {
       respond(true, { outcome: "succeeded" });
     });
     try {
-      for (const offered of [true, false]) {
+      for (const caps of [[], [pullCap], [speechCap], [pullCap, speechCap]]) {
         const ws = new WebSocket(`ws://127.0.0.1:${port}`);
         trackConnectChallengeNonce(ws);
         try {
           await once(ws, "open");
-          const hello = await connectOk(ws, { token, caps: offered ? [cap] : [] });
-          expect(hello).toMatchObject({
-            features: {
-              capabilities: offered
-                ? expect.arrayContaining([cap])
-                : expect.not.arrayContaining([cap]),
-            },
-          });
+          const hello = await connectOk(ws, { token, caps });
+          for (const receipt of [pullCap, speechCap]) {
+            expect(hello).toMatchObject({
+              features: {
+                capabilities: caps.includes(receipt)
+                  ? expect.arrayContaining([receipt])
+                  : expect.not.arrayContaining([receipt]),
+              },
+            });
+          }
           const frames: unknown[] = [];
           const finished = onceMessage<{
             type: string;
@@ -583,7 +586,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
           );
           await finished;
           expect(frames).toEqual([
-            ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
+            ...(caps.includes(pullCap) ? [{ ok: true, payload: { status: "accepted" } }] : []),
             { ok: true, payload: { outcome: "succeeded" } },
           ]);
         } finally {

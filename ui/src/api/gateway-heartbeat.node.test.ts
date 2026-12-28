@@ -598,6 +598,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   it.each([
     { caps: [] },
     { caps: ["long-operation-receipts-v1"] },
+    { caps: ["tts-speak-receipt"] },
     { caps: ["long-operation-receipts-v1", "tts-speak-receipt"] },
   ])("waits for slow Read aloud audio alongside compaction with $caps", async ({ caps }) => {
     const client = createClient();
