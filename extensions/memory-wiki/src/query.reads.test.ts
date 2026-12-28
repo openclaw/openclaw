@@ -135,29 +135,36 @@ describe("wiki query page reads", () => {
     },
   );
 
-  it("reads IDs and claims after a dash-prefixed key with body-only snippets", async () => {
-    const { config, get, search, targetPath, relativePath } = await createReadVault();
-    await fs.writeFile(
-      targetPath,
-      [
-        "---",
-        "tags: [example]",
-        "---draft: true",
-        "id: source.release",
-        "title: Release checklist",
-        "claims:",
-        "  - id: claim.release",
-        "    text: Ready to ship.",
-        "---",
-        "# Release",
-      ].join("\r\n"),
-    );
-    const page = { id: "source.release", title: "Release checklist", path: relativePath };
-    await expect(get(page.id)).resolves.toMatchObject({ ...page, content: "# Release" });
-    await expect(search("example")).resolves.toMatchObject([{ ...page, snippet: "# Release" }]);
-    await compileMemoryWikiVault(config);
-    await expect(get("claim:claim.release")).resolves.toMatchObject(page);
-  });
+  it.each(["\r\n", "\r", "\n"])(
+    "reads IDs and claims after a dash-prefixed key with body-only snippets (%j)",
+    async (eol) => {
+      const { config, get, search, targetPath, relativePath } = await createReadVault();
+      await fs.writeFile(
+        targetPath,
+        [
+          "---",
+          "tags: [example]",
+          "---draft: true",
+          "id: source.release",
+          "title: Release checklist",
+          "claims:",
+          "  - id: claim.release",
+          "    text: Ready to ship.",
+          "---",
+          eol === "\n" ? "# Release\rReady for review." : `# Release${eol}Ready for review.`,
+        ].join(eol),
+      );
+      const page = { id: "source.release", title: "Release checklist", path: relativePath };
+      await expect(get(page.id, 1, 1)).resolves.toMatchObject({
+        ...page,
+        content: "# Release",
+        totalLines: 2,
+      });
+      await expect(search("example")).resolves.toMatchObject([{ ...page, snippet: "# Release" }]);
+      await compileMemoryWikiVault(config);
+      await expect(get("claim:claim.release")).resolves.toMatchObject(page);
+    },
+  );
 
   it("preserves compiled claim precedence over a matching canonical page path", async () => {
     const { page, config, get, relativePath } = await createReadVault();

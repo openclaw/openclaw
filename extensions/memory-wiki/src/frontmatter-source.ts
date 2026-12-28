@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
 
-export const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+export const FRONTMATTER_PATTERN =
+  /^\uFEFF?---(?:\r\n|\r(?!\n)|\n)([\s\S]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/;
 const NUMERIC_FRONTMATTER_TAGS = new Set(["tag:yaml.org,2002:int", "tag:yaml.org,2002:float"]);
 type FrontmatterNumericSource = { value: number; source: string };
 
@@ -32,7 +33,7 @@ export function renderWikiFrontmatter(
 
 function readFrontmatterDocument(source: string): Document.Parsed | null {
   const numericSources = new WeakMap<Scalar, FrontmatterNumericSource>();
-  const document = YAML.parseDocument(source, {
+  const document = YAML.parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
     keepSourceTokens: true,
     prettyErrors: false,
     customTags: (tags) =>

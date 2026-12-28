@@ -48,6 +48,7 @@ it("groups wiki pages by kind and surfaces claims, questions, and contradictions
     "# Mariano\rPrefers short summaries.\rMore notes.",
   );
 
+  await fs.writeFile(entity, (await fs.readFile(entity, "utf8")).replaceAll("\n", "\r"));
   await compileMemoryWikiVault(config);
   await Promise.all([synthesis, source, entity].map((file) => fs.unlink(file)));
 

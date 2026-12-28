@@ -136,7 +136,8 @@ export function parseWikiMarkdown(
   content: string,
   format: "wiki" | "okf" = "wiki",
 ): ParsedWikiMarkdown {
-  const match = content.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
+  const source = format === "wiki" ? content.replace(/\r(?!\n)/g, "\n") : content;
+  const match = source.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
   if (!match) {
     return { hasFrontmatter: false, frontmatter: {}, body: content };
   }
@@ -148,7 +149,7 @@ export function parseWikiMarkdown(
   return {
     hasFrontmatter: true,
     frontmatter: parsed,
-    body: content.slice(match[0].length),
+    body: source.slice(match[0].length),
   };
 }
 
