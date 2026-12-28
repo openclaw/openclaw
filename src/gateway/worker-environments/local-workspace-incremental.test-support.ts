@@ -306,6 +306,9 @@ export async function proveMissingSkillFolderWaitsForReuseCheck(owner: LocalWork
   });
   await expectMissing(copy, "skills");
   await expectText(copy, "source.txt", "guest edit\n");
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "guest edit\n");
+  using settled = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  await expectText(settled.workspaceDir, "source.txt", "guest edit\n");
 }
 
 export async function proveReuseCheckSurvivesEndedTurn(owner: LocalWorkspaceOwner) {
