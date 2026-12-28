@@ -661,7 +661,7 @@ test("reports upstream failures without exposing exception details or bot tokens
   });
   t.after(() => proxy.close());
 
-  const response = await fetch(`${proxy.apiRoot}/bot123:ABC/deleteWebhook`, {
+  const response = await fetch(`${proxy.apiRoot}/bot123:ABC/sendMessage`, {
     method: "POST",
     body: "{}",
   });
@@ -669,7 +669,7 @@ test("reports upstream failures without exposing exception details or bot tokens
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), {
     ok: false,
-    description: "Telegram Test Server proxy failed.",
+    description: "Telegram Test Server proxy upstream sendMessage failed.",
   });
   assert.equal(diagnostic.mock.calls.length, 1);
   const line = diagnostic.mock.calls[0]?.arguments[0];
@@ -677,7 +677,7 @@ test("reports upstream failures without exposing exception details or bot tokens
   assert.deepEqual(JSON.parse(line), {
     event: "telegram_test_api_proxy_failure",
     phase: "upstream-fetch",
-    method: "deleteWebhook",
+    method: "sendMessage",
     errorClass: "TypeError",
     errorCode: "ECONNRESET",
   });
