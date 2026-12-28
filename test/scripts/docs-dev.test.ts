@@ -114,6 +114,11 @@ it("serves the publisher's routes and assets over loopback", async () => {
     const cached = await fetch(`${base}/assets/site.mjs`, { headers });
     expect(cached.status).toBe(304);
     expect(await cached.text()).toBe("");
+    const invalidDate = await fetch(`${base}/assets/site.mjs`, {
+      headers: { "If-Modified-Since": "2099" },
+    });
+    expect(invalidDate.status).toBe(200);
+    expect(await invalidDate.text()).toBe("export default 1;");
     expect(
       (
         await fetch(`${base}/assets/site.mjs`, {
