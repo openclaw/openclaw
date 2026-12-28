@@ -89,6 +89,22 @@ async function resolveClaudeCliStatusAuth(
   }
 }
 
+export function shouldUseCodexStatusUsage(
+  provider: string,
+  effectiveHarness: string | undefined,
+  sessionEntry?: SessionEntry,
+) {
+  // A manual runtime switch supersedes the last turn's harness. Automatic fallback keeps it.
+  return shouldUseCodexSyntheticUsageForRuntime({
+    provider,
+    effectiveHarness,
+    sessionHarnessId:
+      sessionEntry?.agentRuntimeOverrideSource === "user"
+        ? undefined
+        : sessionEntry?.agentHarnessId,
+  });
+}
+
 export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
@@ -130,11 +146,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
     if (
       isRecord(appServer) &&
       appServer.homeScope === "user" &&
-      shouldUseCodexSyntheticUsageForRuntime({
-        provider,
-        effectiveHarness: runtimeId,
-        sessionHarnessId: sessionEntry?.agentHarnessId,
-      })
+      shouldUseCodexStatusUsage(provider, runtimeId, sessionEntry)
     ) {
       const native = owner?.authModes?.codex;
       const mode = typeof native === "object" ? native.mode : "native";

@@ -91,12 +91,11 @@ import { estimateAggregateUsageCostAsync, formatUsd } from "../utils/usage-forma
 import {
   buildCodexSyntheticUsageAuth,
   resolveUsageCredentialType,
-  shouldUseCodexSyntheticUsageForRuntime,
 } from "./codex-synthetic-usage.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver } from "./status-model-auth.js";
+import { createStatusModelResolver, shouldUseCodexStatusUsage } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -456,11 +455,7 @@ export async function buildStatusReplyParts(
   const selectedUsageCredentialType = resolveUsageCredentialType(selectedModelAuth);
   const useCodexSyntheticUsage =
     selectedUsageCredentialType !== "api_key" &&
-    shouldUseCodexSyntheticUsageForRuntime({
-      provider: usageStatusProvider,
-      effectiveHarness,
-      sessionHarnessId: sessionEntry?.agentHarnessId,
-    });
+    shouldUseCodexStatusUsage(usageStatusProvider, effectiveHarness, sessionEntry);
   const resolveCodexSyntheticUsageAuthProfileId = async (): Promise<string | undefined> => {
     const normalizedProfileId = sessionEntry?.authProfileOverride?.trim();
     if (!normalizedProfileId) {

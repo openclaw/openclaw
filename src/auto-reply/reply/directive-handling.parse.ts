@@ -63,7 +63,7 @@ type DirectiveMatch = { cleaned: string; hasDirective: boolean };
 function scanSessionDirectives<TModel extends DirectiveMatch>(
   body: string,
   options: SessionDirectiveOptions | undefined,
-  parseModel: (value: string, originalBody: string) => TModel,
+  parseModel: (value: string) => TModel,
 ) {
   const invocation = options?.command;
   const textExec =
@@ -90,6 +90,8 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
     hasAnyDirective ||= parsed.hasDirective;
     return parsed;
   };
+  // A quoted model or account ID can contain the spelling of another directive.
+  const model = parseScopedDirective("model", parseModel);
   const think = parseScopedDirective("think", extractThinkDirective);
   const verbose = parseScopedDirective("verbose", extractVerboseDirective);
   const trace = parseScopedDirective("trace", extractTraceDirective);
@@ -103,7 +105,6 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
-  const model = parseScopedDirective("model", (value) => parseModel(value, body));
   const queue = parseScopedDirective("queue", extractQueueDirective);
   return {
     cleaned,
@@ -135,9 +136,8 @@ export function parseInlineSessionDirectives(body: string, options?: SessionDire
     hasStatusDirective,
     model,
     queue,
-  } = scanSessionDirectives(body, options, (value, originalBody) =>
+  } = scanSessionDirectives(body, options, (value) =>
     extractModelDirective(value, {
-      originalBody,
       aliases: options?.modelAliases,
       isKnownInlineModel: options?.isKnownInlineModel,
       onRemove: options?.onRemove,

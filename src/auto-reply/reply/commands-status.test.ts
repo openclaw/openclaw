@@ -452,6 +452,32 @@ describe("buildStatusReply subagent summary", () => {
     },
   );
 
+  it("uses the selected account after switching from native Codex to OpenClaw", async () => {
+    registerStatusCodexHarness();
+    mockSelectedProviderUsage();
+    await withTempHome(async (dir) => {
+      saveStatusTestAuthProfiles(dir, true);
+      const text = await renderStatus({
+        cfg: {
+          ...codexRuntimeConfig,
+          plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+        },
+        sessionEntry: {
+          ...statusDefaults.sessionEntry,
+          agentHarnessId: "codex",
+          agentRuntimeOverride: "openclaw",
+          agentRuntimeOverrideSource: "user",
+          authProfileOverride: "openai:status",
+          authProfileOverrideSource: "user",
+        },
+      });
+      expectText(text, ["oauth (openai:status)", "5h 91% left"], ["native (codex)"]);
+      const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
+      expect(call?.auth).toBeUndefined();
+      expect(call?.requiredAuthProfileId).toBe("openai:status");
+    });
+  });
+
   it("does not query an unrelated Codex account for a missing manual selection", async () => {
     registerStatusCodexHarness();
     await withTempHome(async (dir) => {

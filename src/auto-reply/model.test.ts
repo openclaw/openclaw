@@ -25,6 +25,17 @@ it.each([
 });
 
 describe("extractModelDirective", () => {
+  it("preserves sibling directive text inside the selected account ID", () => {
+    expect(
+      parseInlineSessionDirectives('/model @"google:team /think high ops" /verbose on'),
+    ).toMatchObject({
+      rawModelProfile: "google:team /think high ops",
+      hasThinkDirective: false,
+      hasVerboseDirective: true,
+      cleaned: "",
+    });
+  });
+
   it.each(["    ", "\t"])("keeps same-line spacing out of Markdown indentation: %j", (gap) => {
     const first = "/model @google:work";
     const second = "/model @google:key";

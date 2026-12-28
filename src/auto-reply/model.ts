@@ -61,16 +61,16 @@ function profileSelectionKind(reference?: string) {
 function findDirective(
   text: string,
   pattern: RegExp,
-  options?: { originalBody?: string; start?: number; accept?: (match: RegExpExecArray) => boolean },
+  options?: { start?: number; accept?: (match: RegExpExecArray) => boolean },
 ) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
-  const commandStart = options?.originalBody?.search(/\S/u);
+  const commandStart = text.search(/\S/u);
   for (const match of text.matchAll(pattern)) {
     if (match.index < (options?.start ?? 0) || (options?.accept && !options.accept(match))) {
       continue;
     }
     if (
-      (match.index === commandStart && options?.originalBody?.startsWith(match[0], commandStart)) ||
+      match.index === commandStart ||
       !isInsideCode(match.index, (code ??= findCodeRegions(text)))
     ) {
       return match;
@@ -79,12 +79,10 @@ function findDirective(
   return undefined;
 }
 
-export function scanModelDirective(body: string, originalBody = body) {
-  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN, { originalBody });
+export function scanModelDirective(body: string) {
+  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN);
   const options =
-    directive && !directive[1]
-      ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN, { originalBody })
-      : null;
+    directive && !directive[1] ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN) : null;
   const modelOptionsOnlyMatch = options?.index === directive?.index ? options : null;
   const match = modelOptionsOnlyMatch ?? directive;
   return {
@@ -98,7 +96,6 @@ export function scanModelDirective(body: string, originalBody = body) {
 export function extractModelDirective(
   body = "",
   options?: {
-    originalBody?: string;
     aliases?: string[];
     isKnownInlineModel?: (raw: string) => boolean;
     onRemove?: DirectiveRemoval;
@@ -114,8 +111,7 @@ export function extractModelDirective(
   hasDirective: boolean;
   source?: "alias" | "model";
 } {
-  const originalBody = options?.originalBody ?? body;
-  const scanned = scanModelDirective(body, originalBody);
+  const scanned = scanModelDirective(body);
   const { match: modelMatch, modelOptionsOnlyMatch } = scanned;
   const modelReference = modelOptionsOnlyMatch ? undefined : modelMatch?.[1];
   const quotedModel = modelReference?.startsWith('"')
@@ -169,7 +165,6 @@ export function extractModelDirective(
       }) ||
       (aliasPattern &&
         findDirective(body, aliasPattern, {
-          originalBody,
           accept: (match) => match.index < (modelMatch?.index ?? 0) || match.index >= modelEnd,
         }))
     : tail.includes("@") &&
@@ -189,7 +184,7 @@ export function extractModelDirective(
       scopeConflict: false,
     };
   }
-  const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern, { originalBody }));
+  const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
