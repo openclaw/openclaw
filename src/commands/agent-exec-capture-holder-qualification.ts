@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { raceWithTimeout } from "@openclaw/retry";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -126,7 +127,9 @@ async function runFixture(
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", tool.encoded],
     { timeout: remaining, maxBuffer: 16_384, windowsHide: true, encoding: "utf8" },
   );
-  const closed = new Promise<void>((resolve) => run.child.once("close", () => resolve()));
+  const closed = new Promise<void>((resolve) => {
+    run.child.once("close", () => resolve());
+  });
   let tail = "";
   run.child.stderr?.on("data", (chunk: string | Buffer) => {
     const lines = (tail + chunk.toString()).split("\n");
@@ -172,46 +175,50 @@ export async function prepareOwnedCaptureAssembly(
   const target = path.join(directory, "capture-reader.dll");
   const original = await identity(directory, true);
   let produced: string | undefined;
-  let settled = true;
+  let output: Result<{ assembly: string; digest: string }, unknown>;
   try {
-    try {
-      await compile(target);
-    } catch (error) {
-      settled = !(error instanceof UnsettledCaptureChild);
-      throw error;
-    }
+    await compile(target);
     stage("artifact");
     if ((await identity(directory, true)) !== original) {
       throw new ChangedCaptureIdentity();
     }
     produced = await identity(target, false);
     const bytes = await readBoundFile(target, produced, 65_536);
-    return { assembly: bytes.toString("base64"), digest: hash(bytes) };
-  } finally {
+    output = ok({ assembly: bytes.toString("base64"), digest: hash(bytes) });
+  } catch (error) {
+    output = err(error);
+  }
+  if (!output.ok && output.error instanceof UnsettledCaptureChild) {
+    stage("compile-cleanup");
+    throw output.error;
+  }
+  try {
+    if ((await identity(directory, true)) !== original) {
+      throw new ChangedCaptureIdentity();
+    }
     try {
-      if (!settled) {
-        throw new UnsettledCaptureChild();
-      }
-      if ((await identity(directory, true)) !== original) {
+      const current = await identity(target, false);
+      if (produced && current !== produced) {
         throw new ChangedCaptureIdentity();
       }
-      try {
-        const current = await identity(target, false);
-        if (produced && current !== produced) {
-          throw new ChangedCaptureIdentity();
-        }
-        await fs.unlink(target);
-      } catch (error) {
-        if (!isRecord(error) || error.code !== "ENOENT") {
-          throw error;
-        }
-      }
-      await fs.rmdir(directory);
+      await fs.unlink(target);
     } catch (error) {
-      stage("compile-cleanup");
-      throw error;
+      if (!isRecord(error) || error.code !== "ENOENT") {
+        throw error;
+      }
     }
+    await fs.rmdir(directory);
+  } catch (error) {
+    stage("compile-cleanup");
+    if (!output.ok) {
+      throw new AggregateError([output.error, error], "Capture preparation and retirement failed");
+    }
+    throw error;
   }
+  if (!output.ok) {
+    throw output.error;
+  }
+  return output.value;
 }
 
 async function prepareNativeCaptureQuery(
@@ -301,8 +308,9 @@ function rows(value: unknown, limit: number): Array<{ pid: number; born: string 
 
 export function observeExecCaptureHolder(
   { physicalRoot, initial }: Awaited<ReturnType<typeof witnessExecCaptureRoot>>,
-  native?: NativeQuery,
+  testQuery?: NativeQuery,
 ) {
+  let native = testQuery;
   let prepStage: Stage = "tool-identity";
   let prepReason: CaptureHolder["reason"] = "failed";
   let preparation: Promise<boolean> | undefined;

@@ -106,13 +106,19 @@ it("refuses an oversized compiler output and never unlinks an unrelated linked a
   expect(await fs.readdir(root)).toEqual([]);
   const outside = path.join(root, "untouched");
   await fs.writeFile(outside, "sentinel");
+  const compileError = new Error("case compiler failed");
+  const stages: string[] = [];
   await expect(
     prepareOwnedCaptureAssembly(
       root,
-      (target) => fs.link(outside, target),
-      () => {},
+      async (target) => {
+        await fs.link(outside, target);
+        throw compileError;
+      },
+      (stage) => stages.push(stage),
     ),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject({ errors: [compileError, expect.any(Error)] });
+  expect(stages).toEqual(["compile-cleanup"]);
   expect(await fs.readFile(outside, "utf8")).toBe("sentinel");
   expect((await fs.lstat(outside)).nlink).toBe(2);
 });
