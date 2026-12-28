@@ -48,7 +48,8 @@ const service = vi.hoisted(() => ({
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(async () => null),
 }));
-vi.mock("../../bootstrap/node-startup-env.js", () => ({
+vi.mock("../../bootstrap/node-startup-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bootstrap/node-startup-env.js")>()),
   resolveNodeStartupTlsEnvironment: resolveNodeStartupTlsEnvironmentMock,
 }));
 vi.mock("../../process/exec.js", async (importOriginal) => ({

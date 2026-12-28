@@ -13,7 +13,7 @@ import { ProviderUsagePanel } from "../../components/solid/provider-usage.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
@@ -21,6 +21,7 @@ import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import {
   formatAnalysisCost,
   formatDayLabel,
+  formatRate,
   formatTotalCost,
   formatUsageTokens,
   unpricedCostLabel,
@@ -69,7 +70,7 @@ function SummaryStat(props: {
           { "usage-summary-value--compact": props.compactValue },
         ]}
       >
-        {typeof props.value === "number" ? props.value.toLocaleString() : props.value}
+        {typeof props.value === "number" ? props.value.toLocaleString(getLocale()) : props.value}
       </div>
       <div class="usage-summary-sub">{props.sub}</div>
     </div>
@@ -212,7 +213,7 @@ export function UsageInsights(props: {
       : 0;
     const cacheBase = measuredPromptTokens(totals);
     const cacheHitRate = cacheBase > 0 ? totals.cacheRead / cacheBase : 0;
-    const cacheHitLabel = cacheBase > 0 ? `${(cacheHitRate * 100).toFixed(1)}%` : empty;
+    const cacheHitLabel = cacheBase > 0 ? formatRate(cacheHitRate, 1) : empty;
     const errorRatePct = stats.errorRate * 100;
     const throughputLabel =
       stats.throughputTokensPerMin !== undefined
@@ -235,9 +236,9 @@ export function UsageInsights(props: {
       .slice(0, 5)
       .map((day) => ({
         label: formatDayLabel(day.date),
-        value: `${((day.errors / day.messages) * 100).toFixed(2)}%`,
+        value: formatRate(day.errors / day.messages, 2),
         weight: day.errors / day.messages,
-        sub: `${day.errors.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${day.messages.toLocaleString()} ${t("usage.overview.messagesAbbrev")} · ${formatUsageTokens(day.tokens)}`,
+        sub: `${day.errors.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${day.messages.toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")} · ${formatUsageTokens(day.tokens)}`,
       }));
 
     const costAttribution = (
@@ -254,7 +255,7 @@ export function UsageInsights(props: {
         formatUsageTokens(entryTotals.totalTokens),
         count === undefined
           ? null
-          : `${count.toLocaleString()} ${t("usage.overview.messagesAbbrev")}`,
+          : `${count.toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")}`,
       ]
         .filter((part): part is string => part !== null)
         .join(" · "),
@@ -302,7 +303,7 @@ export function UsageInsights(props: {
       );
     const topTools = aggregates.tools.tools.slice(0, 6).map((tool) => ({
       label: tool.name,
-      value: `${tool.count.toLocaleString()} ${t("usage.overview.calls")}`,
+      value: `${tool.count.toLocaleString(getLocale())} ${t("usage.overview.calls")}`,
       weight: tool.count,
     }));
     const topAgents = aggregates.byAgent
@@ -348,7 +349,7 @@ export function UsageInsights(props: {
                   hint={false}
                   metric="messages"
                   value={insights().aggregates.messages.total}
-                  sub={`${insights().aggregates.messages.user.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.user"))} · ${insights().aggregates.messages.assistant.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.assistant"))}`}
+                  sub={`${insights().aggregates.messages.user.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.user"))} · ${insights().aggregates.messages.assistant.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.assistant"))}`}
                 />
                 <SummaryStat
                   hintId="throughput"
@@ -362,7 +363,7 @@ export function UsageInsights(props: {
                   hint={false}
                   metric="toolCalls"
                   value={insights().aggregates.tools.totalCalls}
-                  sub={`${insights().aggregates.tools.uniqueTools} ${t("usage.overview.toolsUsed")}`}
+                  sub={`${insights().aggregates.tools.uniqueTools.toLocaleString(getLocale())} ${t("usage.overview.toolsUsed")}`}
                 />
                 <SummaryStat
                   hintId="average-tokens"
@@ -370,7 +371,7 @@ export function UsageInsights(props: {
                   metric="avgTokens"
                   value={insights().avgTokensLabel}
                   sub={t("usage.overview.acrossMessages", {
-                    count: (insights().aggregates.messages.total || 0).toLocaleString(),
+                    count: (insights().aggregates.messages.total || 0).toLocaleString(getLocale()),
                   })}
                 />
                 <SummaryStat
@@ -393,8 +394,8 @@ export function UsageInsights(props: {
                   hintId="error-rate"
                   metric="errorRate"
                   hint={t("usage.overview.errorHint")}
-                  value={`${insights().errorRatePct.toFixed(2)}%`}
-                  sub={`${insights().aggregates.messages.errors} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${insights().avgDurationLabel} ${t("usage.overview.avgSession")}`}
+                  value={formatRate(props.stats.errorRate, 2)}
+                  sub={`${insights().aggregates.messages.errors.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${insights().avgDurationLabel} ${t("usage.overview.avgSession")}`}
                   tone={
                     insights().errorRatePct > 5
                       ? "bad"

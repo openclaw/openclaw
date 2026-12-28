@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { on } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
-import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
+import { visitDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readJsonIfExists } from "../infra/json-files.js";
@@ -16,6 +17,7 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { renameStagedNpmPackageRoot, type RenameWait } from "../infra/package-update-filesystem.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
@@ -70,10 +72,10 @@ export async function allocateStaging(
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
 }
 
-export async function publishStaging(staging: Staging): Promise<string> {
+export async function publishStaging(staging: Staging, wait?: RenameWait): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
   const found: string[] = [];
-  visitDirectoryTreeStrictSync(
+  await visitDirectoryTreeStrict(
     staging.releaseRoot,
     ({ relativePath, dirent }) => {
       if (dirent.isSymbolicLink()) {
@@ -93,7 +95,7 @@ export async function publishStaging(staging: Staging): Promise<string> {
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
-  await fs.rename(staging.path, destination);
+  await renameStagedNpmPackageRoot(staging.path, destination, process.platform, wait);
   const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
   for (const link of links) {
     await fs.unlink(moved(link.path));
@@ -119,6 +121,33 @@ export async function atomicWrite(file: string, data: string, mode = 0o600): Pro
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJsonIfExists<Trial>(path.join(prefix, "releases", ".trial"));
+}
+
+type TrialWait = { signal: AbortSignal; prefix: string };
+export async function launcherTrial(request: { buildId: string | null } | TrialWait) {
+  const send = new AbortController();
+  const signal = "signal" in request ? request.signal : send.signal;
+  await using frames = on(process, "message", { signal, close: ["disconnect"] });
+  if ("buildId" in request) {
+    const ready = { type: "openclaw.ready", buildId: request.buildId };
+    process.send!(ready, (error) => error && send.abort(error));
+  } else {
+    const current = await readTrial(request.prefix);
+    if (!process.connected || current?.phase !== "trial") {
+      return current;
+    }
+  }
+  for await (const [frame] of frames) {
+    const message = asNullableRecord(frame);
+    if (message?.type === "openclaw.trial" && "trial" in message) {
+      // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
+      return message.trial as Trial | null;
+    }
+    if (message?.type === "openclaw.stop" && "signal" in request) {
+      break;
+    }
+  }
+  return null;
 }
 
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {

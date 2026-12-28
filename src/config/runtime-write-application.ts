@@ -8,6 +8,7 @@ import {
   notifyRuntimeConfigWriteListeners,
   type ConfigWriteAfterWrite,
   type RuntimeConfigWritePreparedCandidate,
+  type RuntimeConfigSnapshotRefreshOptions,
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
@@ -24,6 +25,7 @@ export type RuntimeConfigWriteApplicationStatus =
   | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
+  verifiedSshDestinations?: RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"];
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
   acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
@@ -164,6 +166,9 @@ export function publishRuntimeConfigWrite(params: {
           fingerprint: hashRuntimeConfigValue(runtimeConfig),
           sourceFingerprint: hashRuntimeConfigValue(params.sourceConfig),
         };
+  const runtimeRefresh = { ...params.writeOptions?.runtimeRefresh };
+  delete runtimeRefresh.assertPreflightCurrent;
+  delete runtimeRefresh.prepareSecrets;
   notifyRuntimeConfigWriteListeners(
     copyRuntimeConfigWriteApplication(params.writeOptions, {
       configPath: params.configPath,
@@ -175,9 +180,7 @@ export function publishRuntimeConfigWrite(params: {
       fingerprint: metadata.fingerprint,
       sourceFingerprint: metadata.sourceFingerprint,
       afterWrite: params.afterWrite ?? params.writeOptions?.afterWrite,
-      ...(params.writeOptions?.runtimeRefresh
-        ? { runtimeRefresh: params.writeOptions.runtimeRefresh }
-        : {}),
+      ...(params.writeOptions?.runtimeRefresh ? { runtimeRefresh } : {}),
       ...(preparedCandidatesByOwner.size > 0 ? { preparedCandidatesByOwner } : {}),
     }),
   );

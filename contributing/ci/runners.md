@@ -399,10 +399,13 @@ Backend routing still applies. Hybrid retries and fork retries retain their
 hosted routes. Ordinary manual CI dispatches remain hosted in hybrid mode;
 Full Release Validation's existing frozen-target lint exception remains separate.
 Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
-before any compute job can run. Its build and test jobs are prepared to use
-`boat-xlarge` (16 vCPU, 32 GiB) when `OPENCLAW_CI_RUNNER_BACKEND=boat`, while
+before any compute job can run. With `OPENCLAW_CI_RUNNER_BACKEND=boat`,
+the dependency check uses `boat-large` (8 vCPU, 16 GiB). Other build and test
+jobs use `boat-xlarge` (16 vCPU, 32 GiB). Both routes honor runner groups while
 retaining the explicit `use_github_hosted_runners` option exposed by Full Release
-Validation as `npm_preflight_use_github_hosted_runners`. The final npm
+Validation as `npm_preflight_use_github_hosted_runners`. Scheduled main
+validation on Boat sets that option for the nine npm build and check jobs.
+Manual dispatch keeps the existing default. The final npm
 qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
 It validates and seals the existing artifacts without rerunning builds or tests.
 
@@ -445,6 +448,14 @@ revision used by both callers. Update that allowlist entry together with both
 caller pins. The watcher checks out the caller's pinned tooling and admitted
 verifier.
 
+Target resolution admits the release source. It does not reserve runners.
+For each new allocation the hosted recovery step first reconciles earlier
+attempts, then checks whether GitHub can schedule the job on the runner group.
+If GitHub cannot confirm access, provisioning stops before creating a VM.
+Check the group's repository access and the exact watcher revision or nightly
+branch. If the lookup failed during an outage, retry provisioning when GitHub
+recovers. The release plan and any existing child checks stay in place.
+
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
 Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
@@ -469,8 +480,9 @@ An in-place provisioning retry resumes the same immutable execution plan and its
 existing child checks. Cancelling the parent does not cancel independent child
 runs. Before abandoning it and starting a replacement parent, use
 `pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
-reused or borrowed checks remain untouched. If automatic cancellation fails, use
-that same controller and confirm **Remove Boat watcher** finishes before retrying.
+reused or borrowed checks remain untouched. GitHub can accept a cancellation
+request while a watcher stays queued. If the run does not stop, use that same
+controller and confirm **Remove Boat watcher** finishes before retrying.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
@@ -526,7 +538,12 @@ Mantis scenario dispatch and QA actor/ref validation also use `ubuntu-24.04`.
 The QA controls honor their `runner_group` input. Reusable live/E2E and QA
 profile runtime jobs are prepared to use Boat when
 `OPENCLAW_CI_RUNNER_BACKEND=boat`. Existing source and actor admission still
-apply. Live/E2E jobs using the xlarge selector and repo E2E jobs use
+apply. The full Node Gateway build uses `boat-large` (8 vCPU, 16 GiB)
+for both scheduled and manual validations. On a machine with 15.61 GiB of
+usable memory, the private QA build took 435 seconds and peaked at 9.91 GiB.
+Packing took 15 seconds. Gateway tests stay on `boat-xlarge` as a group
+because the sequencer redistributes files across shards by estimated runtime.
+The remaining repo E2E jobs and live/E2E jobs with the xlarge selector use
 `boat-xlarge` (16 vCPU, 32 GiB). Medium live/E2E and QA profile jobs use
 `boat` (4 vCPU, 8 GiB). Explicit hosted overrides and
 runner groups retain their precedence, and other backend settings retain their
@@ -696,12 +713,10 @@ route. Rerunning all jobs creates a new GitHub-hosted plan.
 
 ### Scheduled Android CodeQL routing
 
-Android Critical Security uses `boat-xlarge` for scheduled runs on canonical
-`openclaw/openclaw` main when `OPENCLAW_CI_RUNNER_BACKEND=boat`, including retries.
-Manual dispatches use GitHub-hosted `ubuntu-24.04`, including retries and branch
-runs. Other scheduled refs and backend modes retain `blacksmith-8vcpu-ubuntu-2404`.
-The CodeQL configuration, security permissions,
-build commands, and 45-minute deadline stay unchanged.
+Android Critical Security uses GitHub-hosted `ubuntu-24.04` for scheduled and
+manual runs. Schedules run only in `openclaw/openclaw`. The job completed in
+9 minutes 29 seconds against its 45-minute deadline in the
+[December 25 hosted run](https://github.com/openclaw/openclaw/actions/runs/51716627851).
 
 ### RunsOn qualification
 

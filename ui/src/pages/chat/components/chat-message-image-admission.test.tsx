@@ -422,10 +422,11 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   const opened = onOpenImage.mock.calls[0]![0];
   expect(opened.src).toBe(preview);
   const pending = opened.loadDisplayImage!();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
-    480, 960,
-  ]);
+  await vi.waitFor(() =>
+    expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
+      480, 960,
+    ]),
+  );
   const signal = resolveArtifactDownload.mock.calls[1]![1]!;
   expect(signal.aborted).toBe(false);
 

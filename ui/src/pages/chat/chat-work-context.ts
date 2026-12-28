@@ -1,4 +1,5 @@
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { isSessionRouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -58,7 +59,7 @@ export function buildHomeWorkContext(
   sessionKey: string,
   agentId: string,
 ): ChatWorkContext {
-  if (!isSessionRouteId(page) || !sessionKey) {
+  if (!isSessionRouteId(page) || !sessionKey || isIncognitoSessionKey(sessionKey)) {
     return { page };
   }
   const defaults = {

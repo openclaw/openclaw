@@ -153,6 +153,12 @@ match with a group-state read-back. An inconclusive search or deletion retains a
 `uncertain-creation` record with the title, creation timestamp, and tester user
 ID in the summary. Cleanup failure retains the lease state for recovery; do not
 treat an absent ID or an empty search as proof that creation never happened.
+A 400, a 403 or a rate limit such as `429 retry after 60` is different: Telegram has
+answered and no request is still running. If the search then succeeds and finds no such
+chat, cleanup reports `not-created` and releases the credential. These stay uncertain:
+`Invalid result received`, `RANDOM_ID_DUPLICATE`, and a retry delay of 1, 2, 4, 8, 16, 32
+or 64 seconds, which TDLib uses for its own retries after lost connections.
+`creationError` keeps Telegram's answer.
 A successful deletion awaiting a fresh read-back is saved separately as
 `deletion-pending-verification`, including its deletion receipt. Retrying cleanup
 only verifies that recorded deletion; it does not delete the group again.
@@ -302,6 +308,11 @@ the virtual-environment launcher's `realpath` access to shared temporary
 ancestors under filesystem confinement. Keep the confinement policy intact.
 Prepare TDLib before leasing and select that read-only binary with
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
+
+Without an explicit library path, the Python driver checks the host's pinned
+TDLib cache for its own platform. Downloads use the run's private cache. An
+offline cache check proves path selection. Verify authorization and delivery
+with a separate leased Test Server session.
 
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
 `login --qr` is an owner-repair action for a session that cannot be restored; it

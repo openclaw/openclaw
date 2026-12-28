@@ -128,6 +128,7 @@ async function steerWithTranscriptLifecycle(
 ): Promise<void> {
   const {
     abortSignal,
+    withdrawalSignal,
     onQueueAccepted,
     onQueueSettled,
     waitForTranscriptCommit,
@@ -143,7 +144,7 @@ async function steerWithTranscriptLifecycle(
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     let accepted = false;
-    let abortRequested = abortSignal?.aborted === true;
+    let abortRequested = abortSignal?.aborted === true || withdrawalSignal?.aborted === true;
     let acceptanceReported = false;
     let cancellation: Promise<boolean> | undefined;
     let acceptanceOpen = true;
@@ -168,8 +169,9 @@ async function steerWithTranscriptLifecycle(
       notifyQueueObserver(unsubscribe);
       notifyQueueObserver(unsubscribePersistenceFailure);
       abortSignal?.removeEventListener("abort", onAbort);
+      withdrawalSignal?.removeEventListener("abort", onAbort);
       closedSignal?.removeEventListener("abort", onClosed);
-      notifyQueueObserver(onQueueSettled);
+      notifyQueueObserver(() => onQueueSettled?.(err, closedSignal?.reason));
       if (err !== undefined) {
         reject(toErrorObject(err, "Non-Error rejection"));
         return;
@@ -185,6 +187,7 @@ async function steerWithTranscriptLifecycle(
       const mail =
         runtimeReason === "steering_closed" &&
         accepted &&
+        !withdrawalSignal &&
         waitForTranscriptCommit === false &&
         userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
           ? admission?.withdrawnMail
@@ -358,6 +361,7 @@ async function steerWithTranscriptLifecycle(
       );
     }
     abortSignal?.addEventListener("abort", onAbort, { once: true });
+    withdrawalSignal?.addEventListener("abort", onAbort, { once: true });
     closedSignal?.addEventListener("abort", onClosed, { once: true });
     if (closedSignal?.aborted) {
       onClosed();

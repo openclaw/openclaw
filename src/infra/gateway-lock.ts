@@ -338,7 +338,9 @@ async function readVerifiedGatewayLockIdentity(
     ownerStatus !== "dead" &&
     (ownerStatus === "unknown" || (!opts.includeEmbedded && !payload.port))
   ) {
-    throw new GatewayLockError("Gateway lock owner identity could not be verified");
+    throw new GatewayLockError(
+      "Gateway lock owner identity could not be verified. Check the lock with openclaw gateway recover-lock --json, using the same account, profile, state directory and config as this command. Only after verifying that every listed holder has stopped, on every host and in every container sharing this state, clear it with openclaw gateway recover-lock --confirm <confirmation>, then retry",
+    );
   }
   if (ownerStatus !== "alive" || (!opts.includeEmbedded && !payload.port)) {
     return undefined;

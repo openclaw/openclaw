@@ -7,6 +7,7 @@ import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gatew
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { hasUnsettledCronDescendants } from "./delivery-subagent-registry.runtime.js";
 import { listDescendantRunsForRequester } from "./run-subagent-registry.runtime.js";
 
@@ -144,6 +145,11 @@ export async function waitForDescendantSubagentSummary(params: {
     return initialReply;
   }
 
+  const watchdogWait = getCurrentSessionControllerOwner()?.watchdog.beginWait({
+    kind: "runtime_owned",
+    releaseStartsSemanticWindow: true,
+    isCurrent: () => performance.now() < deadline && !params.abortSignal?.aborted,
+  });
   try {
     const initialParentReply = await readLatestAssistantReply({
       sessionKey: params.sessionKey,
@@ -201,5 +207,7 @@ export async function waitForDescendantSubagentSummary(params: {
       return undefined;
     }
     throw error;
+  } finally {
+    watchdogWait?.close();
   }
 }

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { resolvePreviewPython } from "../../scripts/lib/docs-preview-python.mjs";
+import { createDocsPreviewServer } from "../../scripts/lib/docs-preview-server.mjs";
 import { files } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
@@ -51,32 +52,110 @@ it("explains missing site dependencies and rejects invalid ports before building
   expect(invalid.status).not.toBe(0);
   expect(invalid.stderr).toContain("--port must be an integer");
 });
-it.each<[NodeJS.Platform, string[], string | null]>([
-  ["win32", ["3"], "py"],
-  ["win32", ["missing", "3"], "python"],
-  ["win32", ["missing", "2", "3"], "python3"],
-  ["darwin", ["3\n"], "python3"],
-  ["win32", ["2\n", "2\n", "2\n"], null],
-])("requires Python 3 on %s with probes %j", (platform, versions, command) => {
-  const remainingVersions = [...versions];
-  const probe = vi.fn((_command: string, _args: string[]) => {
-    const version = remainingVersions.shift();
-    const status = version === "missing" ? 1 : 0;
-    return { status, stdout: version ?? "", stderr: "", pid: 1, signal: null, output: [] };
-  });
-  if (command) {
-    expect(resolvePreviewPython(platform, probe)).toEqual({
-      command,
-      args: command === "py" ? ["-3"] : [],
-    });
-  } else {
-    expect(() => resolvePreviewPython(platform, probe)).toThrow("Python 3 is required");
-    expect(probe).toHaveBeenCalledTimes(3);
+
+it("serves the publisher's routes and assets over loopback", async () => {
+  const site = createTempDir("openclaw-docs-output-");
+  const { write } = files(site);
+  write("index.html", "<p>Home</p>");
+  write("a page/index.html", "<p>Published page</p>");
+  write("other/index.htm", "<p>Other page</p>");
+  write("assets/site.mjs", "export default 1;");
+  write("assets/guide.pdf", "%PDF-1.7");
+  const media = { "intro.mp4": "video/mp4", "clip.webm": "video/webm", "diagram.bmp": "image/bmp" };
+  for (const file of Object.keys(media)) {
+    write(`assets/${file}`, "asset");
   }
-  expect(probe.mock.calls.map((call) => call[0])).toEqual(
-    (platform === "win32" ? ["py", "python", "python3"] : ["python3"]).slice(
-      0,
-      probe.mock.calls.length,
-    ),
-  );
+  write("assets/Guide & Notes.txt", "notes");
+  if (process.platform !== "win32") {
+    write("linked/content", "<p>Linked page</p>");
+    fs.symlinkSync("content", path.join(site, "linked", "index.html"));
+  }
+  const server = await createDocsPreviewServer(site);
+  const accessLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("expected TCP listener");
+    }
+    const base = `http://127.0.0.1:${address.port}`;
+    expect(await (await fetch(`${base}/`)).text()).toBe("<p>Home</p>");
+    const route = await fetch(`${base}/a%20page?view=local`, { redirect: "manual" });
+    expect(route.status).toBe(301);
+    expect(route.headers.get("Location")).toBe("/a%20page/?view=local");
+    const rendered = await fetch(`${base}/a%20page?view=local`);
+    expect(rendered.url).toBe(`${base}/a%20page/?view=local`);
+    expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(await rendered.text()).toBe("<p>Published page</p>");
+    const encoded = await fetch(`${base}/a%20page%2F?view=local`, { redirect: "manual" });
+    expect(encoded.status).toBe(301);
+    expect(encoded.headers.get("Location")).toBe("/a%20page%2F/?view=local");
+    expect(await (await fetch(`${base}/other/`)).text()).toBe("<p>Other page</p>");
+    const listing = await fetch(`${base}/assets/`);
+    expect(listing.status).toBe(200);
+    expect(await listing.text()).toContain('href="Guide%20%26%20Notes.txt">Guide &amp; Notes.txt');
+    expect(await (await fetch(`${base}//a%20page/`)).text()).toBe("<p>Published page</p>");
+    expect((await fetch(`${base}/assets/guide.pdf`)).headers.get("content-type")).toBe(
+      "application/pdf",
+    );
+    for (const [file, type] of Object.entries(media)) {
+      const response = await fetch(`${base}/assets/${file}`, { method: "HEAD" });
+      expect(response.headers.get("content-type")).toBe(type);
+    }
+    const asset = await fetch(`${base}/assets/site.mjs`, { method: "HEAD" });
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toMatch(/javascript/);
+    expect(Number(asset.headers.get("content-length"))).toBe("export default 1;".length);
+    expect(await asset.text()).toBe("");
+    const modified = fs.statSync(path.join(site, "assets/site.mjs")).mtime.toUTCString();
+    expect(asset.headers.get("last-modified")).toBe(modified);
+    const headers = { "If-Modified-Since": modified };
+    const cached = await fetch(`${base}/assets/site.mjs`, { headers });
+    expect(cached.status).toBe(304);
+    expect(await cached.text()).toBe("");
+    const invalidDate = await fetch(`${base}/assets/site.mjs`, {
+      headers: { "If-Modified-Since": "2099" },
+    });
+    expect(invalidDate.status).toBe(200);
+    expect(await invalidDate.text()).toBe("export default 1;");
+    expect(
+      (
+        await fetch(`${base}/assets/site.mjs`, {
+          headers: { ...headers, "If-None-Match": '"old"' },
+        })
+      ).status,
+    ).toBe(200);
+    if (process.platform !== "win32") {
+      const linked = await fetch(`${base}/linked/`);
+      expect(linked.headers.get("content-type")).toMatch(/^text\/html/);
+      expect(await linked.text()).toBe("<p>Linked page</p>");
+    }
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      write("unreadable.txt", "private fixture");
+      const unreadable = path.join(site, "unreadable.txt");
+      fs.chmodSync(unreadable, 0);
+      try {
+        for (const method of ["GET", "HEAD"]) {
+          const unavailable = await fetch(`${base}/unreadable.txt`, { method, headers });
+          expect(unavailable.status).toBe(404);
+          expect(await unavailable.text()).toBe("");
+        }
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+      }
+    }
+    expect((await fetch(`${base}/missing`)).status).toBe(404);
+    expect((await fetch(`${base}/%FF`)).status).toBe(400);
+    expect((await fetch(`${base}/%00`)).status).toBe(400);
+    expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
+    expect(accessLog).toHaveBeenCalledWith("%s %d", '"GET /missing HTTP/1.1"', 404);
+    expect(accessLog).toHaveBeenCalledWith("%s %d", '"HEAD /assets/site.mjs HTTP/1.1"', 200);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+      server.closeAllConnections();
+    });
+    accessLog.mockRestore();
+  }
 });

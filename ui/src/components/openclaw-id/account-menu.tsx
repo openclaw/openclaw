@@ -16,7 +16,7 @@ import type {
   OpenClawIdSignedIn,
   OpenClawIdStatusResult,
 } from "../../lib/openclaw-id/types.ts";
-import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
+import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import { accessPageHref } from "../../pages/access/access-location.ts";
@@ -26,6 +26,7 @@ import { Icon, type IconName } from "../solid/icon.tsx";
 import type { MenuEntry } from "../solid/menu.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
+import { openDialog } from "./open-dialog.ts";
 
 registerEnglishCatalog(registerOpenClawIdEnglish);
 const VALUE_PREFIX = "openclaw-id:";
@@ -83,8 +84,10 @@ export function openClawIdMenuIdentity(status: OpenClawIdStatusResult) {
       : null;
   }
   if (account) {
-    const email = identity?.kind === "local" ? identity.accountEmail : null;
-    const name = identity?.kind === "local" ? identity.accountName : null;
+    const unlinkedV2 = status.protocol?.active === null && status.protocol.offered === "v2";
+    const local = identity?.kind === "local" ? identity : null;
+    const email = unlinkedV2 ? account.email : local?.accountEmail;
+    const name = unlinkedV2 ? account.name : local?.accountName;
     return {
       name: name || email || t("openclawId.accountFallback"),
       detail: email ? `${email} · ${t("openclawId.localOperator")}` : t("openclawId.localOperator"),
@@ -142,6 +145,20 @@ function makeReachableBlocker(status: OpenClawIdStatusResult): string | undefine
   return status.services.loaderDomain ? undefined : t("openclawId.needsLoaderDomain");
 }
 
+const SETUP_SETTINGS: Record<string, string> = {
+  issuerUrl: "openclawId.settingIssuerUrl",
+  discoveryUrl: "openclawId.settingDiscoveryUrl",
+  loaderDomain: "openclawId.settingLoaderDomain",
+  relayUrl: "openclawId.settingRelayUrl",
+};
+
+function missingSettings(status: OpenClawIdStatusResult) {
+  const names = (status.status.missing ?? []).flatMap((key) => SETUP_SETTINGS[key] ?? []);
+  return names.length
+    ? t("openclawId.needsSettings", { settings: names.map((name) => t(name)).join(", ") })
+    : t("openclawId.needsLoaderDomain");
+}
+
 function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
   const offered =
     status.protocol?.active === null &&
@@ -153,7 +170,7 @@ function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
   }
   const blocker =
     status.status.state === "unconfigured"
-      ? t("openclawId.needsLoaderDomain")
+      ? missingSettings(status)
       : ((status.status.state === "failed" ? status.status.reason : undefined) ??
         makeReachableBlocker(status));
   return blocker ? [statusRow("remote-setup", t("openclawId.remoteSetup"), "radio", blocker)] : [];
@@ -505,16 +522,6 @@ export function openClawIdSignOutEntries(status: OpenClawIdStatusResult | null):
         },
       ]
     : [];
-}
-
-function openDialog(open: () => Promise<unknown>, context: OpenClawIdErrorContext = "open") {
-  open().catch((error: unknown) =>
-    showToast({
-      severity: "error",
-      message: openClawIdUiError(error, context).message,
-      durationMs: 12_000,
-    }),
-  );
 }
 
 function startMakeReachable(

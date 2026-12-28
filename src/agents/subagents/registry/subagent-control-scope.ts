@@ -1,4 +1,5 @@
 import { resolveSubagentLabel } from "../../../auto-reply/reply/subagents-utils.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -30,6 +31,7 @@ import {
 } from "./subagent-exec-request-ownership.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
 import { captureSubagentListReadContext, type SubagentListReadContext } from "./subagent-list.js";
+import { readPendingSubagentResults } from "./subagent-pending-results.js";
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import {
   getCurrentSubagentRunOwner,
@@ -67,6 +69,7 @@ export async function prepareSessionSubagentKillSelection(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
+  storePath?: string;
   assertCurrent?: () => void;
 }) {
   const controller = { controllerSessionKey: params.sessionKey, controllerAgentId: params.agentId };
@@ -79,6 +82,19 @@ export async function prepareSessionSubagentKillSelection(params: {
       ...listSubagentRunsForRequester(params.sessionKey, { requesterAgentId: params.agentId }),
       ...listRunsForControllerFromRuns(subagentRuns, params.sessionKey, params.agentId),
     ].map((entry) => [entry.runId, entry]),
+  );
+  const requesterStorePath =
+    params.storePath && resolvePhysicalSessionStorePath({ ...params, storePath: params.storePath });
+  const resultRuns = [...runs.values()].filter(
+    (entry) =>
+      entry.requesterStorePath === undefined ||
+      (requesterStorePath
+        ? entry.requesterStorePath === requesterStorePath
+        : isSystemEventStoreCurrent(
+            entry.requesterSessionKey,
+            entry.requesterStorePath,
+            entry.requesterAgentId,
+          )),
   );
   const preparationErrors: string[] = [];
   const hasRetainedWork = captureSubagentRetainedWork();
@@ -129,6 +145,7 @@ export async function prepareSessionSubagentKillSelection(params: {
     cfg: params.cfg,
     assertCurrent: params.assertCurrent,
     runs: runs.values(),
+    resultRuns,
     ownsRoot,
     suppressTaskDelivery: true,
     preparationErrors,
@@ -371,6 +388,7 @@ export function isSubagentRunVisibleToSession(
 }
 
 export type ControlledSubagentRunsReadContext = {
+  pendingResults?: ReturnType<typeof readPendingSubagentResults>;
   runs: SubagentRunRecord[];
   list: SubagentListReadContext;
   getExecutionObservation(entry: SubagentRunRecord): ReturnType<typeof observeSubagentExecution>;
@@ -448,8 +466,15 @@ export async function buildControlledSubagentRunsReadContext(
   return withSubagentSessionListRead([key], select, (selection, snapshot, readIndex) => {
     const visibleIds = new Set(selection.runIds);
     const runs = [...snapshot.values()].filter((entry) => visibleIds.has(entry.runId));
-    const list = captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes);
+    const index = readIndex();
+    const list = captureSubagentListReadContext(runs, index, snapshot, recentMinutes);
     return {
+      pendingResults: readPendingSubagentResults({
+        sessionKey: key,
+        agentId,
+        config: cfg,
+        runs: index.inputs.runs.values(),
+      }),
       runs: list.view.latest,
       list,
       getExecutionObservation: (entry: SubagentRunRecord) =>
