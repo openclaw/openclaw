@@ -404,12 +404,7 @@ it.each(["saved environment", "root argv"] as const)(
       ].join("\r\n"),
     );
     const files = redirectReads((file) => (file === scriptPath ? launcher : file));
-    const sessions = await import("../../src/daemon/schtasks-definition-session.js");
-    const inventory = vi.spyOn(sessions, "openScheduledTaskDefinitionSession").mockResolvedValue({
-      tasks: [task],
-      readClosing: async () => [task],
-      [Symbol.asyncDispose]: async () => {},
-    });
+    const inventory = vi.spyOn(schtasksProbe, "listScheduledTasks").mockReturnValue([task]);
     const probe = vi
       .spyOn(schtasksProbe, "probeScheduledTaskState")
       .mockImplementation((name) =>
