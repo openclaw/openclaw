@@ -574,7 +574,8 @@ async function createSkillsFixture() {
     root,
     skillFile,
     skillsWorkspaceDir,
-    staging: path.join(path.dirname(backend.workdir), ".sandbox-skills"),
+    staging: path.join(live, ".staging"),
+    scriptArgs: (stageName: string) => [path.dirname(backend.workdir), live, stageName],
     readSkill: (reader: typeof backend) =>
       reader.createFsBridge!({
         sandbox: {
@@ -625,65 +626,71 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       }
     });
 
-    it("leaves an unchanged tree in place and repairs a modified one", async () => {
+    it("leaves unchanged skills in place and repairs modified ones", async () => {
       const fixture = await createSkillsFixture();
-      const before = await fs.stat(fixture.live);
-      const copies = await fs.readdir(fixture.staging);
+      const skills = path.join(fixture.live, "skills");
+      const before = await fs.stat(skills);
       await run(fixture.backend);
-      expect((await fs.stat(fixture.live)).ino).toBe(before.ino);
-      expect(await fs.readdir(fixture.staging)).toEqual(copies);
+      expect((await fs.stat(skills)).ino).toBe(before.ino);
+      expect(await fs.readdir(fixture.staging)).toEqual([]);
 
       await fs.writeFile(fixture.liveSkillFile, "FIRST VERSION");
       await run(fixture.backend);
       await expectText(fixture.liveSkillFile, "first version");
     });
 
-    it("retires the previous tree when skills are edited and removed", async () => {
+    it("retires the previous skills when they are edited and removed", async () => {
       const fixture = await createSkillsFixture();
       const removed = path.join(fixture.skillsWorkspaceDir, "skills", "old", "SKILL.md");
       await writeFile(removed, "removed later");
       await run(fixture.backend);
-      const reader = await fs.stat(fixture.live);
+      const [root, reader] = await Promise.all([
+        fs.stat(fixture.live),
+        fs.stat(path.join(fixture.live, "skills")),
+      ]);
       await fs.rm(path.dirname(removed), { recursive: true });
       await fs.writeFile(fixture.skillFile, "second version");
       await run(fixture.backend);
 
       await expectText(fixture.liveSkillFile, "second version");
+      expect((await fs.stat(fixture.live)).ino).toBe(root.ino);
       expect(await fs.readdir(path.join(fixture.live, "skills"))).toEqual(["demo"]);
       const retired = (await fs.readdir(fixture.staging)).map((name) =>
-        path.join(fixture.staging, name),
+        path.join(fixture.staging, name, "skills"),
       );
       const inodes = await Promise.all(retired.map(async (dir) => (await fs.stat(dir)).ino));
       const held = retired[inodes.indexOf(reader.ino)]!;
-      await expectText(path.join(held, "skills", "demo", "SKILL.md"), "first version");
-      await expectText(path.join(held, "skills", "old", "SKILL.md"), "removed later");
-      expect((await fs.stat(fixture.staging)).mode & 0o777).toBe(0o700);
+      await expectText(path.join(held, "demo", "SKILL.md"), "first version");
+      await expectText(path.join(held, "old", "SKILL.md"), "removed later");
     });
 
-    it("empties the remote tree when the local copy is gone", async () => {
+    it("removes remote skills when the local copy is gone", async () => {
       const fixture = await createSkillsFixture();
       await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
       await run(fixture.backend);
-      expect(await fs.readdir(fixture.live)).toEqual([]);
+      expect(await fs.readdir(fixture.live)).toEqual([".staging"]);
     });
 
     it("refuses a symlinked staging directory without touching its target", async () => {
       const fixture = await createSkillsFixture();
       const outside = path.join(fixture.root, "outside");
-      await fs.mkdir(outside);
+      await fs.mkdir(path.join(outside, "retired-old"), { recursive: true });
       await fs.rm(fixture.staging, { recursive: true });
       await fs.symlink(outside, fixture.staging);
       await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
       await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
       await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
-      expect(await fs.readdir(outside)).toEqual([]);
+      const args = fixture.scriptArgs("upload-current");
+      for (const script of [CLEANUP_REMOTE_SKILLS_STAGE, PUBLISH_REMOTE_SKILLS]) {
+        expect((await runPython(laterBy(1200, script), ...args)).exitCode).not.toBe(0);
+      }
+      expect(await fs.readdir(outside)).toEqual(["retired-old"]);
       await expectText(fixture.liveSkillFile, "first version");
     });
 
-    it("keeps the live tree and drops the stage when an upload fails halfway", async () => {
+    it("keeps the live skills and drops the stage when an upload fails halfway", async () => {
       const fixture = await createSkillsFixture();
       await fs.writeFile(fixture.skillFile, "second version");
-      const copies = await fs.readdir(fixture.staging);
       const interrupted = await fixture.createBackend({
         uploadDirectory: async (params) => {
           await fixture.localSession.uploadDirectory(params);
@@ -693,80 +700,82 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       });
       await expect(run(interrupted)).rejects.toThrow("connection lost");
       await expectText(fixture.liveSkillFile, "first version");
-      expect(await fs.readdir(fixture.staging)).toEqual(copies);
+      expect(await fs.readdir(fixture.staging)).toEqual([]);
     });
 
     it.each(process.platform === "linux" ? [0o555, 0o111] : [0o555])(
-      "updates in place when the parent directory has mode %o",
+      "refreshes when the directories above the skills have mode %o",
       async (mode) => {
         const fixture = await createSkillsFixture();
-        await writeFile(path.join(fixture.live, "skills", "stale", "SKILL.md"), "stale");
         await fs.writeFile(fixture.skillFile, "second version");
-        const before = await fs.stat(fixture.live);
-        const parent = path.dirname(fixture.live);
-        await fs.chmod(parent, mode);
+        const parents = [path.dirname(fixture.live), path.dirname(fixture.backend.workdir)];
+        await Promise.all(parents.map((dir) => fs.chmod(dir, mode)));
         try {
           await run(fixture.backend);
+          await expectText(fixture.liveSkillFile, "second version");
         } finally {
-          await fs.chmod(parent, 0o755);
+          await Promise.all(parents.map((dir) => fs.chmod(dir, 0o755)));
         }
-        expect((await fs.stat(fixture.live)).ino).toBe(before.ino);
-        await expectText(fixture.liveSkillFile, "second version");
-        expect(await fs.readdir(path.join(fixture.live, "skills"))).toEqual(["demo"]);
       },
     );
 
-    it("does not follow a live directory replaced during an in-place update", async () => {
+    it("replaces skills by rename when the atomic exchange is unavailable", async () => {
+      const fixture = await createSkillsFixture();
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
+        "second version",
+      );
+      const script = `import ctypes\nctypes.CDLL = lambda *args, **kwargs: object()\n${PUBLISH_REMOTE_SKILLS}`;
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).toBe(0);
+      await expectText(fixture.liveSkillFile, "second version");
+      const retired = path.join(fixture.staging, "retired-upload-current", ".replaced-skills");
+      await expectText(path.join(retired, "demo", "SKILL.md"), "first version");
+    });
+
+    it("stays inside the opened skills directory when its path is replaced", async () => {
       const fixture = await createSkillsFixture();
       const outside = path.join(fixture.root, "outside");
-      await writeFile(path.join(outside, "keep.txt"), "keep");
+      await writeFile(path.join(outside, "skills", "keep.txt"), "keep");
       const stage = path.join(fixture.staging, "upload-current");
       await writeFile(path.join(stage, "skills", "demo", "SKILL.md"), "second version");
       const script = [
         "import ctypes, os",
+        "load = ctypes.CDLL",
         "def replace_live(*args, **kwargs):",
-        "    os.rename('sandbox-skills', 'moved')",
-        `    os.symlink(${JSON.stringify(outside)}, 'sandbox-skills')`,
+        `    os.rename(${JSON.stringify(fixture.live)}, ${JSON.stringify(`${fixture.live}-moved`)})`,
+        `    os.symlink(${JSON.stringify(outside)}, ${JSON.stringify(fixture.live)})`,
+        "    return load(*args, **kwargs)",
         "ctypes.CDLL = replace_live",
         PUBLISH_REMOTE_SKILLS,
       ].join("\n");
-      const result = await runPython(script, stage, fixture.live);
-      expect(result.exitCode).not.toBe(0);
-      expect(await fs.readdir(outside)).toEqual(["keep.txt"]);
-      expect(await fs.readdir(fixture.staging)).not.toContain("upload-current");
+      await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(await fs.readdir(outside)).toEqual(["skills"]);
+      await expectText(path.join(outside, "skills", "keep.txt"), "keep");
+      await expectText(
+        path.join(`${fixture.live}-moved`, "skills", "demo", "SKILL.md"),
+        "second version",
+      );
     });
 
     it("collects expired copies without touching recent uploads", async () => {
       const fixture = await createSkillsFixture();
-      const publish = async (elapsedSeconds: number) => {
-        const stage = path.join(fixture.staging, "upload-current");
-        await fs.mkdir(stage);
-        await runPython(laterBy(elapsedSeconds, PUBLISH_REMOTE_SKILLS), stage, fixture.live);
-      };
+      const args = fixture.scriptArgs("upload-current");
+      const present = async () => (await fs.readdir(fixture.staging)).toSorted();
       for (const name of ["retired-old", "upload-slow", "unrelated"]) {
         await fs.mkdir(path.join(fixture.staging, name));
       }
-      const present = async () =>
-        (await fs.readdir(fixture.staging)).filter((name) => !name.startsWith("retired-upload-"));
-      await publish(300);
-      expect((await present()).toSorted()).toEqual(["retired-old", "unrelated", "upload-slow"]);
-      await publish(1200);
-      expect((await present()).toSorted()).toEqual(["unrelated", "upload-slow"]);
-      await publish(172_800);
+      await runPython(laterBy(300, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
+      expect(await present()).toEqual(["retired-old", "unrelated", "upload-slow"]);
+      await fs.mkdir(path.join(fixture.staging, "upload-current"));
+      await runPython(laterBy(1200, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
+      expect(await present()).toEqual(["unrelated", "upload-slow"]);
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
+        "first version",
+      );
+      await runPython(laterBy(172_800, PUBLISH_REMOTE_SKILLS), ...args);
       expect(await present()).toEqual(["unrelated"]);
-    });
-
-    it("reclaims expired copies after a failed upload, but not through a symlink", async () => {
-      const fixture = await createSkillsFixture();
-      const expired = path.join(fixture.staging, "retired-old");
-      await fs.mkdir(expired);
-      const linked = path.join(fixture.root, "linked");
-      await fs.symlink(fixture.staging, linked);
-      const cleanup = laterBy(1200, CLEANUP_REMOTE_SKILLS_STAGE);
-      await runPython(cleanup, path.join(linked, "upload-failed"));
-      expect(await fs.readdir(fixture.staging)).toContain("retired-old");
-      await runPython(cleanup, path.join(fixture.staging, "upload-failed"));
-      expect(await fs.readdir(fixture.staging)).toEqual([]);
     });
   },
 );

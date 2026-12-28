@@ -255,7 +255,7 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
-        await this.cleanupRemoteStage(session, stagingRoot);
+        await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [stagingRoot]);
       }
       await session.dispose();
     }
@@ -341,11 +341,9 @@ class RemoteShellSandboxBackendImpl {
         const hasSkills = await isExistingDirectory(skillsWorkspaceDir);
         signal?.throwIfAborted();
         this.params.createParams.assertRuntimeCurrent?.();
-        const stagingDir = path.posix.join(
-          runtimeRootDir,
-          ".sandbox-skills",
-          `upload-${randomUUID()}`,
-        );
+        const stageName = `upload-${randomUUID()}`;
+        const stagingDir = path.posix.join(remoteSkillsWorkspaceDir, ".staging", stageName);
+        const scriptArgs = [runtimeRootDir, remoteSkillsWorkspaceDir, stageName];
         if (hasSkills) {
           try {
             await session.uploadDirectory({
@@ -357,8 +355,8 @@ class RemoteShellSandboxBackendImpl {
           } catch (error) {
             await this.cleanupRemoteStage(
               session,
-              stagingDir,
               CLEANUP_REMOTE_SKILLS_STAGE,
+              scriptArgs,
               AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
             );
             throw error;
@@ -371,20 +369,18 @@ class RemoteShellSandboxBackendImpl {
             "/bin/sh",
             "-c",
             [
-              ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
               ...(hasSkills
-                ? ['[ -d "$3" ] || { echo "uploaded skills are missing: $3" >&2; exit 1; }']
+                ? ['[ -d "$1" ] || { echo "uploaded skills are missing: $1" >&2; exit 1; }']
                 : []),
-              'set -- "$3" "$2" "$1" "$4"',
-              "umask 077",
               ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
-              'exec python3 -c "$4" "$1" "$3"',
+              'script="$3"; shift 3',
+              'exec python3 -c "$script" "$@"',
             ].join("\n"),
             "openclaw-sandbox-skills-publish",
-            remoteSkillsWorkspaceDir,
-            runtimeRootDir,
             stagingDir,
+            runtimeRootDir,
             PUBLISH_REMOTE_SKILLS,
+            ...scriptArgs,
           ]),
           signal,
         });
@@ -394,13 +390,13 @@ class RemoteShellSandboxBackendImpl {
 
   private async cleanupRemoteStage(
     session: RemoteShellSandboxSession,
-    stagingRoot: string,
-    script = CLEANUP_REMOTE_WORKSPACE_STAGE,
+    script: string,
+    args: string[],
     signal?: AbortSignal,
   ): Promise<void> {
     await session
       .runCommand({
-        remoteCommand: buildRemoteCommand(["python3", "-c", script, stagingRoot]),
+        remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
         allowFailure: true,
         signal,
       })

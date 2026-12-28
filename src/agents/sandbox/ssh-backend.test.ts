@@ -479,7 +479,7 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
     expectUpload(0, "/tmp/workspace", "/workspace");
     expectUpload(1, "/tmp/agent", "/agent");
-    expectUpload(2, skillsWorkspaceDir, "/.sandbox-skills/upload-");
+    expectUpload(2, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
 
     await finalize(backend, execSpec);
     expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledTimes(2);
@@ -606,12 +606,11 @@ describe("ssh sandbox backend", () => {
       "skills upload params",
     );
     expect(skillsUploadParams.localDir).toBe(skillsWorkspaceDir);
-    expect(skillsUploadParams.remoteDir).toMatch(
-      new RegExp(
-        `^${path.posix.dirname(runtimePaths.remoteWorkspaceDir)}/\\.sandbox-skills/upload-`,
+    expect(
+      String(skillsUploadParams.remoteDir).startsWith(
+        `${runtimePaths.remoteSkillsWorkspaceDir}/.staging/upload-`,
       ),
-    );
-    expect(commandAt(1).remoteCommand).toContain(runtimePaths.remoteSkillsWorkspaceDir);
+    ).toBe(true);
     expect(requirePreparedSshInvocation().stdin).toContain(skillsWorkdir);
     await finalize(backend, execSpec);
   });
@@ -649,7 +648,7 @@ describe("ssh sandbox backend", () => {
     });
 
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
-    expectUpload(0, skillsWorkspaceDir, "/.sandbox-skills/upload-");
+    expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
     await finalize(backend, firstExec);
     await finalize(backend, secondExec);
   });
