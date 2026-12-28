@@ -689,6 +689,88 @@ describe("automatic phone reply ownership", () => {
     }
   });
 
+  it.each(["interrupted stream", "completed stream", "native carrier"] as const)(
+    "continues an explicit prompt after %s playback",
+    async (kind) => {
+      const call = await startCall(kind !== "native carrier");
+      const stream =
+        kind === "native carrier" ? undefined : await call.openStream("stream-explicit-prompt");
+      const playback = stream ? useStreamPlayback(call, stream) : undefined;
+      await call.speech("A question before the explicit prompt.");
+      const first = await responseAt(0);
+      const listening = vi.spyOn(call.provider, "startListening");
+      const prompt = `Please answer the ${kind} prompt.`;
+      let settled: Awaited<ReturnType<CallManager["continueCall"]>> | undefined;
+      const continuation = call.manager.continueCall(call.callId, prompt).then((result) => {
+        settled = result;
+        return result;
+      });
+      try {
+        if (playback && stream) {
+          await playback.firstMark;
+          if (kind === "interrupted stream") {
+            stream.callbacks.onPartial?.("wait");
+          } else {
+            await playback.acknowledge();
+          }
+          await playback.returned;
+        }
+        await vi.waitFor(() =>
+          expect(listening.mock.calls.length > 0 || settled !== undefined).toBe(true),
+        );
+        expect({
+          listening: listening.mock.calls.length,
+          state: call.manager.getCall(call.callId)?.state,
+          settled,
+        }).toEqual({ listening: 1, state: "listening", settled: undefined });
+        const listeningResult = listening.mock.results[0];
+        if (!listeningResult || listeningResult.type !== "return") {
+          throw new Error("Expected listening to start");
+        }
+        await listeningResult.value;
+        expect(settled).toBeUndefined();
+        expect(call.manager.getCall(call.callId)?.state).toBe("listening");
+        const turnToken = call.provider.startListeningCalls[0]?.turnToken;
+        if (stream) {
+          expect(turnToken).toBeTypeOf("string");
+          await call.speech("Uncorrelated answer.", true, "missing-token");
+          await call.speech("Wrong turn answer.", true, "wrong-token", "wrong-turn");
+          expect(settled).toBeUndefined();
+          expect(
+            call.manager
+              .getCall(call.callId)
+              ?.transcript.some((entry) => entry.text.endsWith("answer.")),
+          ).toBe(false);
+        } else {
+          expect(turnToken).toBeUndefined();
+        }
+        await call.speech("Accepted caller answer.", true, "accepted-answer", turnToken);
+        expect(await continuation).toEqual({
+          success: true,
+          transcript: "Accepted caller answer.",
+        });
+        await first.finish("Obsolete automatic answer.");
+        expect(call.provider.stopListeningCalls).toHaveLength(1);
+        expect(call.manager.getCall(call.callId)?.state).toBe("listening");
+        expect(
+          call.manager
+            .getCall(call.callId)
+            ?.transcript.filter((entry) => entry.speaker === "bot")
+            .map((entry) => entry.text),
+        ).toEqual(kind === "interrupted stream" ? [] : [prompt]);
+        if (playback) {
+          expect(playback.playback.mock.calls.map(([input]) => input.text)).toEqual([prompt]);
+        } else {
+          call.expectPlayback(prompt);
+        }
+        expect(mocks.generate).toHaveBeenCalledOnce();
+      } finally {
+        await call.manager.endCall(call.callId);
+        await continuation;
+      }
+    },
+  );
+
   it.each(["end", "stop", "disconnect"] as const)("settles a held answer on %s", async (action) => {
     const call = await startCall(true);
     const { callbacks, audio, ws } = await call.openStream("stream-held-shutdown");

@@ -334,10 +334,21 @@ export async function speak(
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
-    if (playback && playback.interrupted) {
+    const interrupted = playback && playback.interrupted;
+    if (interrupted && options?.isCurrent) {
       return { success: false, error: "Speech playback interrupted" };
     }
-    if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
+    if (
+      !(await updateCall(ctx, call, (next) => {
+        if (interrupted) {
+          if (next.state === "speaking") {
+            transitionState(next, "listening");
+          }
+        } else {
+          addTranscriptEntry(next, "bot", text);
+        }
+      }))
+    ) {
       return { success: false, error: "Call has ended" };
     }
 
