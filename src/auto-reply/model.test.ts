@@ -13,6 +13,7 @@ it.each([
   ["google/gemini-4-neon", false, true],
   ["google/gemini-4-argon@google:work", true, true],
   ["google/gemini-4-neon@google:work+team", true, true],
+  ["google/gemini-4-neon@google:ops!", true, true],
   ['google/gemini-4-neon@"google:team/work"', true, true],
   ["google/gemini-4-neon@", true, true],
   ["sample/model@20260101", false, true],
@@ -83,6 +84,8 @@ describe("extractModelDirective", () => {
     });
     const conflict = `/model ${ref} /model @sample:work summarize this`;
     expect(extractModelDirective(conflict)).toMatchObject({ rawProfile: "", cleaned: conflict });
+    const later = `/model ${ref} /model sample/other /model @sample:work summarize this`;
+    expect(extractModelDirective(later)).toMatchObject({ rawProfile: "", cleaned: later });
   });
 
   it("allows whitespace before an explicit account selection", () => {

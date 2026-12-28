@@ -79,6 +79,10 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import {
+  readSessionInputProfileId,
+  type SessionParticipantInputContext,
+} from "../sessions/session-participant-input.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
@@ -95,7 +99,11 @@ import {
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver, resolveCodexStatusUsage } from "./status-model-auth.js";
+import {
+  createStatusModelResolver,
+  resolveCodexStatusUsage,
+  withStatusUsageAccount,
+} from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -254,7 +262,7 @@ export async function buildStatusText(params: BuildStatusTextParams): Promise<st
 }
 
 export async function buildStatusReplyParts(
-  params: BuildStatusTextParams,
+  params: BuildStatusTextParams & { ctx?: SessionParticipantInputContext },
 ): Promise<StatusMessageParts> {
   const {
     cfg,
@@ -511,19 +519,27 @@ export async function buildStatusReplyParts(
               : null;
           try {
             const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
-            const usageSummary = await loadProviderUsageSummary({
-              timeoutMs: usageSummaryTimeoutMs,
-              providers: [currentUsageProvider],
+            const usageSummary = await withStatusUsageAccount(
               requiredAuthProfileId,
-              allowProviderScopedUsage: true,
-              agentDir: statusAgentDir,
-              workspaceDir: statusWorkspaceDir,
-              config: cfg,
-              auth: useCodexSyntheticUsage
-                ? [buildCodexSyntheticUsageAuth({ authProfileId: requiredAuthProfileId })]
+              !isGroup && params.modelSelectionContext === "chat" && params.ctx
+                ? readSessionInputProfileId(params.ctx)
                 : undefined,
-            });
-            const usageEntry = usageSummary.providers[0];
+              (authStore) =>
+                loadProviderUsageSummary({
+                  authStore,
+                  timeoutMs: usageSummaryTimeoutMs,
+                  providers: [currentUsageProvider],
+                  requiredAuthProfileId,
+                  allowProviderScopedUsage: true,
+                  agentDir: statusAgentDir,
+                  workspaceDir: statusWorkspaceDir,
+                  config: cfg,
+                  auth: useCodexSyntheticUsage
+                    ? [buildCodexSyntheticUsageAuth({ authProfileId: requiredAuthProfileId })]
+                    : undefined,
+                }),
+            );
+            const usageEntry = usageSummary?.providers[0];
             const summaryLine = usageEntry && formatUsageWindowSummary(usageEntry);
             const label = usageEntry?.usageSource === "provider" ? "Provider usage" : "Usage";
             return summaryLine ? `📊 ${label}: ${summaryLine}` : unavailable;

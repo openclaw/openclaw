@@ -25,6 +25,9 @@ import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import * as logger from "../../logger.js";
 import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
+import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
+import { connectUserModelAccount } from "../../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import * as statusText from "../../status/status-text.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildStatusPluginsReply, buildStatusReply, buildStatusText } from "./commands-status.js";
@@ -336,6 +339,50 @@ describe("buildStatusReply subagent summary", () => {
       },
       { env: { OPENAI_API_KEY: "status-env-key-placeholder", OPENAI_OAUTH_TOKEN: undefined } },
     );
+  });
+
+  it("reads a personal allowance only for the linked participant in a private chat", async () => {
+    await withTempHome(async () => {
+      const owner = ensureProfileForEmail("owner@example.test");
+      const other = ensureProfileForEmail("other@example.test");
+      const { authProfileId } = connectUserModelAccount({
+        ownerProfileId: owner.id,
+        credential: {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+        assertCurrent() {},
+      });
+      const status = async (id: string, isGroup = false) => {
+        const input = buildCommandTestParams("/status", baseCfg);
+        prepareSessionParticipantInput(input.ctx, { type: "profile", id });
+        const reply = await buildStatusReply({
+          ...input,
+          ...statusDefaults,
+          isGroup,
+          resolvedHarness: "openclaw",
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            authProfileOverride: authProfileId,
+            authProfileOverrideSource: "user",
+          },
+        });
+        return reply?.text;
+      };
+      mockSelectedProviderUsage();
+      expect.soft(await status(other.id)).not.toContain("5h 91% left");
+      expect.soft(await status(owner.id, true)).not.toContain("5h 91% left");
+      expect.soft(providerUsageMock.loadProviderUsageSummary).not.toHaveBeenCalled();
+      const text = await status(owner.id);
+      expect(text).toContain("oauth (personal account)");
+      expect(text).toContain("5h 91% left");
+      const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls.at(-1) ?? [];
+      expect(call?.requiredAuthProfileId).toBe(authProfileId);
+      expect(Object.keys(call?.authStore?.profiles ?? {})).toEqual([authProfileId]);
+    });
   });
 
   it("uses the first turn's automatic Claude account when status is the first command", async () => {

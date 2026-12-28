@@ -11,7 +11,8 @@ export type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 const QUOTED_ATOM_PATTERN = String.raw`"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"`;
 const QUOTED_ATOM_RE = new RegExp(`^${QUOTED_ATOM_PATTERN}$`);
 const QUOTED_MODEL_PREFIX_RE = new RegExp(`^${QUOTED_ATOM_PATTERN}`, "i");
-const UNQUOTED_TOKEN_PATTERN = String.raw`[A-Za-z0-9_.:@+-]+`;
+// Compact picks must validate the whole saved ID, including punctuation after @.
+const UNQUOTED_TOKEN_PATTERN = String.raw`(?:[A-Za-z0-9_.:+-]*@[^\s"\\/\u0000-\u001f]*|[A-Za-z0-9_.:+-]+)`;
 const UNQUOTED_MODEL_REF_PATTERN = String.raw`${UNQUOTED_TOKEN_PATTERN}(?:\/${UNQUOTED_TOKEN_PATTERN})*`;
 const ACCOUNT_REF_PATTERN = String.raw`@(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_TOKEN_PATTERN})(?=$|\s)`;
 const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
@@ -152,6 +153,12 @@ export function extractModelDirective(
     modelReference?.endsWith("@") ||
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection && (/^\S/.test(tail) || INCOMPLETE_RUNTIME_OPTION.test(tail)));
+  const competingProfile = () =>
+    tail.includes("@") &&
+    findDirective(body, MODEL_DIRECTIVE_PATTERN, {
+      start: modelEnd,
+      accept: (match) => Boolean(profileSelectionKind(match[1])),
+    });
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
         start: modelEnd,
@@ -178,16 +185,10 @@ export function extractModelDirective(
         findDirective(body, aliasPattern, {
           accept: (match) => match.index < (modelMatch?.index ?? 0) || match.index >= modelEnd,
         }))
-    : tail.includes("@") &&
-      findDirective(body, MODEL_DIRECTIVE_PATTERN, {
-        start: modelEnd,
-        accept: (match) => Boolean(profileSelectionKind(match[1])),
-      });
+    : competingProfile();
   // Only defer to the profile store when the date is the sole possible account.
   const numericProfileConflict =
-    profileSelection === "numeric-suffix" &&
-    competingSelection &&
-    !profileSelectionKind(competingSelection[1]);
+    profileSelection === "numeric-suffix" && competingSelection && !competingProfile();
   if (invalidReference || (competingSelection && !numericProfileConflict)) {
     return {
       cleaned: body,

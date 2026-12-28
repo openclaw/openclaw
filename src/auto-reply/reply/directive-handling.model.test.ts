@@ -3,14 +3,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as fc from "fast-check";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOAuthRefreshCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { createRunEntryCandidatePlanner } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { createLifecycleHarness } from "../../agents/harness/lifecycle.test-support.js";
 import { prepareModelCatalogAuthLabels } from "../../agents/model-catalog-auth-labels.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import * as runtimeAliases from "../../agents/model-runtime-aliases.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -723,8 +726,42 @@ describe("/model chat UX", () => {
     },
   );
 
+  it("rejects a compact account pick before persisting a harness that cannot enforce operator policy", async () => {
+    const cfg = baseConfig();
+    setAuthProfiles({ "openai:work": { type: "api_key", provider: "openai", key: "test-key" } });
+    const sessionEntry = createSessionEntry();
+    const before = { ...sessionEntry };
+    const input = createInlineDirectiveParams({
+      body: "/model openai/gpt-4o@openai:work",
+      channel: "webchat",
+      cfg,
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "limited",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/gpt-4o"] } }),
+      }),
+      allowedModels: [{ provider: "openai", id: "gpt-4o", name: "GPT" }],
+      sessionEntry,
+    });
+    vi.mocked(preparePublishedModelRuntimeChoice).mockResolvedValueOnce({
+      kind: "ready",
+      runtimeId: "agents-api",
+      harness: createLifecycleHarness({ id: "agents-api" }),
+      validate: () => undefined,
+    });
+    const result = await applyInlineDirectiveOverrides(input);
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { isError: true, text: expect.stringContaining("cannot enforce") },
+    });
+    expect(sessionEntry).toEqual(before);
+    expect(queueMocks.refreshQueuedFollowupSession).not.toHaveBeenCalled();
+    expect(stickyModelMock.persistBestEffort).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["webchat", "openai:work", "", undefined],
+    ["webchat", "openai:ops!", "", undefined],
     ["webchat", OPENAI_DATE_PROFILE_ID, "", undefined],
     ["webchat", "openai:work", " -a", "agent"],
     ["webchat", "openai:work", " -g", "defaults"],

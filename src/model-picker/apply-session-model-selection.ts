@@ -12,6 +12,7 @@ import {
   createModelVisibilityPolicy,
   type ModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
+import { resolveAgentHarnessOperatorPolicyError } from "../agents/operator-access-program.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
@@ -275,6 +276,7 @@ export async function applySessionModelSelectionInternal(
   const validateSelection = () =>
     validateOperatorSelection() ??
     params.validateAuthProfileSelection?.() ??
+    resolveAgentHarnessOperatorPolicyError(prepared.harness, operatorAuthority) ??
     prepared.validateRuntimeSelection?.();
   const authProfileError = validateSelection();
   if (authProfileError) {

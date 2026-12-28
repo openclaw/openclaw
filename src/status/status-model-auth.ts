@@ -4,9 +4,11 @@ import {
   describeIneligibleProviderAuth,
   INELIGIBLE_PROVIDER_AUTH_LABELS,
 } from "../agents/auth-profiles/order.js";
+import { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { createEmptyAuthProfileStore } from "../agents/auth-profiles/runtime-snapshot-owner.js";
 import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   CliExecutionAuthProfileError,
   readCliExecutionAuthSelection,
@@ -24,6 +26,7 @@ import {
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import { shouldUseCodexSyntheticUsageForRuntime } from "./codex-synthetic-usage.js";
 import { formatModelEndpointUrl } from "./status-model-endpoint.js";
 
@@ -42,6 +45,35 @@ type StatusModelAuth = {
   nativeCodexHome?: boolean;
   unavailableReason?: string;
 };
+
+// A session pin identifies the account, but only the current participant can authorize its use.
+export async function withStatusUsageAccount<T>(
+  authProfileId: string | undefined,
+  requesterProfileId: string | undefined,
+  load: (store?: AuthProfileStore) => Promise<T>,
+): Promise<T | undefined> {
+  if (!authProfileId || !isUserModelAuthProfileId(authProfileId)) {
+    return load();
+  }
+  if (!requesterProfileId) {
+    return undefined;
+  }
+  const account = await prepareUserModelAccountAuthority({
+    profileId: requesterProfileId,
+    authProfileId,
+  });
+  if (!account?.isCurrent()) {
+    return undefined;
+  }
+  return withPersonalAuthProfileStore(authProfileId, async (owner) => {
+    const store = await owner.read();
+    if (!account.isCurrent() || store.profiles[authProfileId]?.provider !== account.provider) {
+      return undefined;
+    }
+    const usage = await load(store);
+    return account.isCurrent() ? usage : undefined;
+  });
+}
 
 async function resolveClaudeCliStatusAuth(
   params: StatusModelContext,
