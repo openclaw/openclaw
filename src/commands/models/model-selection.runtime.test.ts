@@ -113,23 +113,40 @@ it("rejects unknown alias providers without changing config", async () => {
   expect(fs.readFileSync(configPath, "utf8")).toBe(before);
 });
 
-it("reports the system agent's model using its workspace aliases after a global set", async () => {
+it.each([
+  ["demo/short", "demo/long"],
+  ["work-short", "openai/work-short"],
+])("reports the system agent's %s as %s after a global set", async (primary, expected) => {
   const workspace = path.join(root, "probe");
   const dir = path.join(workspace, ".openclaw", "extensions", "workspace-alias");
   fs.mkdirSync(dir, { recursive: true });
   writeJson(path.join(dir, "openclaw.plugin.json"), {
     id: "workspace-alias",
-    providers: ["demo"],
-    modelIdNormalization: { providers: { demo: { aliases: { short: "long" } } } },
+    providers: ["demo", "openai"],
+    modelIdNormalization: {
+      providers: {
+        demo: { aliases: { short: "long" } },
+        openai: { aliases: { "work-short": "work-long" } },
+      },
+    },
     configSchema: { type: "object", properties: {} },
   });
   fs.writeFileSync(path.join(dir, "index.js"), "");
-  config.agents!.entries = { probe: { workspace, model: "demo/short" }, other: {} };
+  config.agents!.entries = { probe: { workspace, model: primary }, other: {} };
+  config.models = {
+    providers: {
+      openai: {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [modelDefinition("work-short"), modelDefinition("other-model")],
+      },
+    },
+  };
   writeConfig();
 
-  await setModel("fixture/current");
+  await setModel("openai/other-model");
   expect(runtime.log).toHaveBeenCalledWith(
-    "Agent override: probe uses demo/long (agents.entries.probe.model)",
+    `Agent override: probe uses ${expected} (agents.entries.probe.model)`,
   );
 });
 

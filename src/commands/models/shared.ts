@@ -42,8 +42,8 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
-import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
@@ -275,9 +275,9 @@ export function resolveModelsTargetAgent(
 
 export function formatAgentModelOverride(
   cfg: OpenClawConfig,
-  scope?: { agentId: string; metadataSnapshot: PluginMetadataSnapshot },
+  scopedAgentId?: string,
 ): string | undefined {
-  const agentId = scope?.agentId ?? tryResolveAmbientOwnerAgentId(cfg);
+  const agentId = scopedAgentId ?? tryResolveAmbientOwnerAgentId(cfg);
   if (!agentId) {
     return undefined;
   }
@@ -285,26 +285,25 @@ export function formatAgentModelOverride(
   if (!primary) {
     return undefined;
   }
-  const manifestPlugins =
-    scope?.metadataSnapshot ??
-    loadManifestMetadataSnapshot({
-      config: cfg,
-      workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
-    });
-  const resolved = resolveConfiguredPrimaryModelRef(
-    {
-      cfg,
-      agentId,
-      defaultProvider: DEFAULT_PROVIDER,
-      allowPluginNormalization: false,
-      manifestPlugins,
-    },
-    primary,
-  );
-  const detail = resolved
-    ? `uses ${buildModelCatalogRef(resolved.provider, resolved.model)}`
-    : `has an unresolved primary "${primary}"`;
-  return terminalText`${agentId} ${detail} (agents.entries.${agentId}.model)`;
+  const format = () => {
+    const resolved = resolveConfiguredPrimaryModelRef(
+      { cfg, agentId, defaultProvider: DEFAULT_PROVIDER, allowPluginNormalization: false },
+      primary,
+    );
+    const detail = resolved
+      ? `uses ${buildModelCatalogRef(resolved.provider, resolved.model)}`
+      : `has an unresolved primary "${primary}"`;
+    return terminalText`${agentId} ${detail} (agents.entries.${agentId}.model)`;
+  };
+  if (scopedAgentId) {
+    return format();
+  }
+  const context = {
+    config: cfg,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    env: process.env,
+  };
+  return withPluginMetadataSnapshotScope(loadManifestMetadataSnapshot(context), format, context);
 }
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;

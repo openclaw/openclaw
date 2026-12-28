@@ -1152,8 +1152,7 @@ async function runModelsStatusCommand(
       logField("Config", shortenHomePath(configPath), theme.info);
       logField("Agent dir", shortenHomePath(agentDir), theme.info);
       logField("Default", displayDefault, theme.success, modelConfig?.defaultSource);
-      const override =
-        !agentId && formatAgentModelOverride(cfg, { agentId: workspaceAgentId, metadataSnapshot });
+      const override = !agentId && formatAgentModelOverride(cfg, workspaceAgentId);
       if (override) {
         logField("Agent override", override, theme.info);
       }
