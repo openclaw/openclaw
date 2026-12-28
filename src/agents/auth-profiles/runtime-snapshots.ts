@@ -17,7 +17,10 @@ import {
   resolveRuntimeStoreKey,
 } from "./mutation-lineage.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
-import { captureAuthProfileOwnerScope } from "./path-resolve.js";
+import {
+  captureAuthProfileOwnerScope,
+  getPreparedSharedAuthStoreOwnership,
+} from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { removePersonalAuthProfileReferences } from "./runtime-external-profile-references.js";
 import { createRuntimeAuthProfileFileObservation } from "./runtime-file-observation.js";
@@ -58,7 +61,10 @@ import type {
 
 const runtimeAuthStoreSnapshots = new Map<string, OwnedRuntimeSnapshot>();
 
-export function readRuntimeAuthProfileCredential(agentDir: string, profileId: string) {
+export function readRuntimeAuthProfileCredential(agentDir: string | undefined, profileId: string) {
+  if (!agentDir && !getPreparedSharedAuthStoreOwnership(process.env)) {
+    return undefined;
+  }
   const store = runtimeAuthStoreSnapshots.get(resolveRuntimeStoreKey(agentDir))?.store;
   const credential = store?.profiles[profileId];
   if (!store || !credential) {

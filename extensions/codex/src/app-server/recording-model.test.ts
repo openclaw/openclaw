@@ -48,7 +48,7 @@ it.each([false, true])(
         request,
       });
       await listCodexThreadModels(client, request);
-      expect(codexModelExcludesAudio(client, before)).toBe(true);
+      expect(codexModelExcludesAudio(client, before)).toBeUndefined();
       expect(await excludes("first")).toBe(!audio);
       expect(requests).toBe(5);
     } finally {

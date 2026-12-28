@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   resolveCompatibleCyberAccessProgram,
   resolveTurnCyberAccessProgram,
@@ -334,10 +335,13 @@ export async function prepareCodexAttemptTurnRequest(
         ? JSON.stringify(value)
         : "";
     const accountKey = keyForAccount(account);
-    const confirmRecordingAccount = async (key: string, signal = runAbortController.signal) => {
+    const confirmRecordingAccount = async (
+      previous: CodexGetAccountResponse | undefined,
+      signal = runAbortController.signal,
+    ) => {
       const verified = await verifyAccount(signal);
       assertTurnCurrent();
-      if (keyForAccount(verified.account) !== key) {
+      if (!isDeepStrictEqual(verified.account, previous)) {
         throw recordingAccountChanged();
       }
     };
@@ -363,7 +367,7 @@ export async function prepareCodexAttemptTurnRequest(
         });
         assertTurnCurrent();
         if (verifyRecording) {
-          await confirmRecordingAccount(accountKey);
+          await confirmRecordingAccount(account);
         }
         catalog = { account: accountKey, models: listed.models, ...listing, isCurrent };
         turnCatalog = catalog;
@@ -397,8 +401,12 @@ export async function prepareCodexAttemptTurnRequest(
         }
       }
     }
-    const resolveRecordingModel = (key: string, signal = runAbortController.signal) =>
-      resolveCodexRecordingModel({
+    const resolveRecordingModel = (
+      previous: CodexGetAccountResponse | undefined,
+      signal = runAbortController.signal,
+    ) => {
+      const key = keyForAccount(previous);
+      return resolveCodexRecordingModel({
         client: turnClient,
         model: selectedModel,
         account: key,
@@ -412,10 +420,11 @@ export async function prepareCodexAttemptTurnRequest(
             signal,
             timeoutMs: params.timeoutMs,
           });
-          await confirmRecordingAccount(key, signal);
+          await confirmRecordingAccount(previous, signal);
           return page;
         },
       });
+    };
     assertTurnCurrent();
     if (cyberAccessProgram === undefined) {
       delete turnStartParams.cyberAccessProgram;
@@ -578,22 +587,24 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
-      const recordingModel = verifyRecording
-        ? await resolveRecordingModel(accountKey)
-        : selectedModel;
+      const recordingModel = verifyRecording ? await resolveRecordingModel(account) : selectedModel;
       assertTurnCurrent();
       const checkDestination = (selection: typeof recordingModel, key: string) => {
         if (params.recordingAccount) {
           assertCodexRecordingLogin(turnClient, params.recordingAccount);
         }
-        if (
-          codexModelExcludesAudio(
-            turnClient,
-            selection,
-            turnCatalog?.account === key ? turnCatalog : undefined,
-            key ? currentCatalog(key) : readCodexAccessProgramCatalog(turnClient),
-          )
-        ) {
+        const excluded = codexModelExcludesAudio(
+          turnClient,
+          selection,
+          turnCatalog?.account === key ? turnCatalog : undefined,
+          key ? currentCatalog(key) : readCodexAccessProgramCatalog(turnClient),
+        );
+        if (excluded === undefined) {
+          throw codexRecordingRefusal(
+            "Could not verify audio support because the Codex model list changed. Try sending the recording again.",
+          );
+        }
+        if (excluded) {
           throw codexRecordingRefusal(
             "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
           );
@@ -614,7 +625,9 @@ export async function prepareCodexAttemptTurnRequest(
             ? await readAccount(signal)
             : undefined);
         const key = keyForAccount(destination);
-        const selection = verified ? await resolveRecordingModel(key, signal) : recordingModel;
+        const selection = verified
+          ? await resolveRecordingModel(destination, signal)
+          : recordingModel;
         assertTurnCurrent();
         verified?.assertCurrent();
         if (!verified && turnClient.getModelCatalogRevision() !== admittedRevision) {

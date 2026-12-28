@@ -152,10 +152,10 @@ it("applies an owned key's recording restriction to its alias, not a different k
   });
   const authStore = modelAuthStore({
     [work]: profile("one"),
-    [backup]: profile("one"),
+    [backup]: profile("o\u200Bne"),
     other: profile("two"),
     ref: profile("one", "TEST_ONE"),
-    alias: profile("one", "TEST_TWO"),
+    alias: profile("o\u200Bne", "TEST_TWO"),
     separate: profile("two", "TEST_THREE"),
   });
   const row = {

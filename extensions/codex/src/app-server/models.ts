@@ -133,7 +133,7 @@ export function codexModelExcludesAudio(
       })
     | undefined
   )[]
-): boolean {
+): boolean | undefined {
   const model = typeof selection === "string" ? selection : selection.id;
   const current = threadAudioInput(client, model);
   const unverified =
@@ -149,7 +149,7 @@ export function codexModelExcludesAudio(
     }
   }
   if (unverified && (!input || newerCodexModelListing(unverified, input))) {
-    return true;
+    return undefined;
   }
   return Boolean(
     input?.excludesAudio && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS,

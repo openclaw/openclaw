@@ -6,6 +6,7 @@ import { resolveOpenAICodexRecordingIdentity } from "../../plugin-sdk/provider-o
 import { secretRefKey } from "../../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
 import { findActiveDegradedSecretOwner } from "../../secrets/runtime-degraded-state.js";
+import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { resolveRuntimeAuthProfileAgentDir } from "./runtime-scope.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
@@ -42,7 +43,7 @@ export function resolvePublishedProfileCredential(
   });
   const runtimeProfile =
     setupProfile === undefined
-      ? agentDir && storedProfile.type === "token"
+      ? storedProfile.type === "api_key" || (agentDir && storedProfile.type === "token")
         ? readRuntimeAuthProfileCredential(agentDir, profileId)
         : getRuntimeAuthProfileStoreSnapshotCore(agentDir)?.profiles[profileId]
       : setupProfile;
@@ -106,7 +107,7 @@ export function sameRecordingApiKey(
   }
   const effectiveKey = (profile: typeof first, id: string, ref: string | undefined) => {
     if (!ref) {
-      return profile.key?.trim();
+      return normalizeOptionalSecretInput(profile.key);
     }
     const { published, degraded, cred } = resolvePublishedProfileCredential(
       profile,
@@ -115,7 +116,7 @@ export function sameRecordingApiKey(
       defaults,
     );
     return published && !degraded && cred.type === "api_key" && !parseSecretRef(cred.key, defaults)
-      ? cred.key?.trim()
+      ? normalizeOptionalSecretInput(cred.key)
       : undefined;
   };
   const key = effectiveKey(first, firstId, left);
