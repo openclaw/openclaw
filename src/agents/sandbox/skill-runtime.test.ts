@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { LINUX_NODE_RUNTIME_TARGETS } from "../../shared/node-runtime-release.js";
+import { sandboxNodeGeneration } from "../../shared/sandbox-node-runtime.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
 import * as mounts from "./mount-plan.js";
@@ -126,20 +127,18 @@ it.each(["node", "bun"] as const)(
   "preserves a capable installed %s without staging",
   async (family) => {
     const f = setup();
-    f.run
-      .mockReset()
-      .mockResolvedValue({
-        code: 0,
-        stderr: Buffer.alloc(0),
-        stdout: Buffer.from(
-          JSON.stringify({
-            platform: "linux",
-            supported: true,
-            family,
-            executable: `/usr/bin/${family}`,
-          }),
-        ),
-      });
+    f.run.mockReset().mockResolvedValue({
+      code: 0,
+      stderr: Buffer.alloc(0),
+      stdout: Buffer.from(
+        JSON.stringify({
+          platform: "linux",
+          supported: true,
+          family,
+          executable: `/usr/bin/${family}`,
+        }),
+      ),
+    });
     expect(await admitSandboxSkillRuntime({ ...f.input, implicitDefault: false })).toMatchObject({
       kind: "installed",
       family,
@@ -158,4 +157,126 @@ it("leaves an incapable custom runtime pending", async () => {
     kind: "pending",
   });
   expect(f.stage).not.toHaveBeenCalled();
+});
+
+it.each(["node", "bun"] as const)(
+  "qualifies the exact retained %s invocation without PATH discovery",
+  async (family) => {
+    const f = setup();
+    const requiredRuntime = {
+      kind: "installed" as const,
+      family,
+      executable: `/opt/retained runtime/bin/${family}`,
+    };
+    f.run.mockReset().mockResolvedValue({
+      code: 0,
+      stderr: Buffer.alloc(0),
+      stdout: Buffer.from(
+        JSON.stringify({ platform: "linux", supported: true, ...requiredRuntime }),
+      ),
+    });
+    expect(await admitSandboxSkillRuntime({ ...f.input, requiredRuntime })).toMatchObject({
+      kind: "installed",
+      ...requiredRuntime,
+    });
+    expect(f.run).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ args: [requiredRuntime.executable] }),
+    );
+    expect(f.run.mock.calls[0]![0].script).not.toContain("command -v");
+    expect(f.stage).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["unavailable", "other-path", "other-family"] as const)(
+  "keeps a retained invocation pending when %s",
+  async (mode) => {
+    const f = setup();
+    const requiredRuntime = {
+      kind: "installed" as const,
+      family: "bun" as const,
+      executable: "/opt/prior/bin/bun",
+    };
+    f.run.mockReset().mockResolvedValue({
+      code: mode === "unavailable" ? 127 : 0,
+      stderr: Buffer.alloc(0),
+      stdout: Buffer.from(
+        JSON.stringify({
+          platform: "linux",
+          supported: true,
+          family: mode === "other-family" ? "node" : "bun",
+          executable: mode === "other-path" ? "/usr/bin/bun" : requiredRuntime.executable,
+        }),
+      ),
+    });
+    expect(await admitSandboxSkillRuntime({ ...f.input, requiredRuntime })).toMatchObject({
+      kind: "pending",
+    });
+    expect(f.stage).not.toHaveBeenCalled();
+  },
+);
+
+it("does not stage a runtime without a verified source's staging authority", async () => {
+  const f = setup();
+  expect(await admitSandboxSkillRuntime({ ...f.input, stage: undefined })).toMatchObject({
+    kind: "pending",
+  });
+  expect(f.stage).not.toHaveBeenCalled();
+});
+
+it.each([
+  "valid",
+  "missing",
+  "digest",
+  "arch",
+  "version",
+  "writable",
+  "path",
+  "host-missing",
+  "host-digest",
+] as const)("rechecks a cold retained packaged runtime: %s", async (mode) => {
+  const f = setup();
+  const requiredRuntime = {
+    kind: "bundled" as const,
+    family: "node" as const,
+    executable: `/workspace/skills/.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
+  };
+  if (mode === "path") requiredRuntime.executable = "/other/bin/node";
+  if (mode === "writable") f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
+  f.run.mockReset().mockResolvedValue({
+    code: mode === "missing" ? 127 : 0,
+    stderr: Buffer.alloc(0),
+    stdout: Buffer.from(
+      JSON.stringify({
+        platform: "linux",
+        arch: mode === "arch" ? "arm64" : "x64",
+        version: mode === "version" ? "22.0.0" : "24.24.0",
+        sha256:
+          mode === "digest" ? "0".repeat(64) : LINUX_NODE_RUNTIME_TARGETS.x64.executableSha256,
+      }),
+    ),
+  });
+  const verifyExisting = vi.fn(async () => {
+    if (mode === "host-missing" || mode === "host-digest") {
+      throw new Error("Retained bytes unavailable");
+    }
+    return `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`;
+  });
+  const result = await admitSandboxSkillRuntime({
+    ...f.input,
+    stage: undefined,
+    verifyExisting,
+    requiredRuntime,
+  }).catch((error: unknown) => error);
+  if (mode === "valid") {
+    expect(result).toMatchObject({ kind: "bundled", executable: requiredRuntime.executable });
+    expect(f.compare).toHaveBeenCalledTimes(2);
+    expect(verifyExisting).toHaveBeenCalledExactlyOnceWith("x64");
+  } else if (mode === "path" || mode === "missing") {
+    expect(result).toMatchObject({ kind: "pending" });
+  } else {
+    expect(result).toBeInstanceOf(Error);
+  }
+  expect(f.stage).not.toHaveBeenCalled();
+  if (mode === "host-missing" || mode === "host-digest") expect(f.run).not.toHaveBeenCalled();
+  expect(f.run.mock.calls.every(([request]) => !request.script.includes("command -v"))).toBe(true);
 });

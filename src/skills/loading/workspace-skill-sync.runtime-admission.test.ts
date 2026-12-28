@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
@@ -43,7 +44,9 @@ async function createFixture() {
     .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
     .mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
   const pending = vi.fn();
-  const selection = { contextKey: "a".repeat(64) };
+  const selection: { contextKey: string; backend?: SandboxBackendHandle } = {
+    contextKey: "a".repeat(64),
+  };
   const sync = (skillFilter?: string[]) =>
     syncWorkspaceSkills({
       sourceWorkspaceDir: workspace,
@@ -57,6 +60,7 @@ async function createFixture() {
         implicitDefault: true,
         guestSkillsDir: "/workspace/skills",
         contextKey: selection.contextKey,
+        backend: selection.backend,
         onPending: pending,
         onSelection: vi.fn(),
       },
@@ -115,21 +119,104 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
   await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("projects the winning Bun invocation instead of an incapable Node example", async () => {
-  const f = await createFixture();
-  f.admission.mockResolvedValue({
-    kind: "installed",
-    image: "image",
-    container: "container",
-    family: "bun",
-    executable: "/opt/custom runtime/bin/bun",
-  });
-  const [usage] = await f.sync();
-  expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-    "run JavaScript helpers with `'/opt/custom runtime/bin/bun' --no-install`",
-  );
-  expect(usage!.sourceRevision).toBe(f.revision);
-});
+it.each(["node", "bun"] as const)(
+  "projects the winning %s invocation over host instructions",
+  async (family) => {
+    const f = await createFixture();
+    const document = path.join(f.skill, "SKILL.md");
+    await fs.writeFile(
+      document,
+      (await fs.readFile(document, "utf8")).replace("Run node", "Run bun --no-install"),
+    );
+    const sourceRevision = await f.publish();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family,
+      executable: `/opt/custom runtime/bin/${family}`,
+    });
+    const [usage] = await f.sync();
+    expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
+      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-install" : ""}\``,
+    );
+    expect(usage!.sourceRevision).toBe(sourceRevision);
+  },
+);
+
+it.each(["missing", "changed"] as const)(
+  "does not admit a runtime for an unverified %s source",
+  async (kind) => {
+    const f = await createFixture();
+    if (kind === "missing") {
+      await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    } else {
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), "unpublished source");
+    }
+    expect(await f.sync()).toEqual([]);
+    expect(f.admission).not.toHaveBeenCalled();
+    expect(f.pending).toHaveBeenCalled();
+  },
+);
+
+it.each(["node", "bun", "bundled"] as const)(
+  "qualifies the retained %s invocation when publication is unavailable",
+  async (kind) => {
+    const f = await createFixture();
+    const family = kind === "bun" ? "bun" : "node";
+    const executable =
+      kind === "bundled"
+        ? "/workspace/skills/.openclaw-runtime/qualified/bin/node"
+        : `/opt/prior runtime/bin/${family}`;
+    const admitted =
+      kind === "bundled"
+        ? {
+            kind: "bundled" as const,
+            image: "image",
+            container: "container",
+            arch: "arm64" as const,
+            version: "24.24.0",
+            executable,
+          }
+        : {
+            kind: "installed" as const,
+            image: "image",
+            container: "container",
+            family,
+            executable,
+          };
+    f.admission.mockResolvedValue(admitted);
+    const [original] = await f.sync();
+    f.selection.backend = {
+      id: "docker",
+      runtimeId: "new-container",
+      runtimeLabel: "fixture",
+      workdir: "/workspace",
+      buildExecSpec: vi.fn(),
+      runShellCommand: vi.fn(),
+    };
+    await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+    f.admission
+      .mockClear()
+      .mockResolvedValue({ kind: "pending", reason: "Prior invocation unavailable." });
+    expect(await f.sync()).toEqual([]);
+    expect(f.admission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requiredRuntime: { kind: admitted.kind, family, executable },
+        stage: undefined,
+      }),
+    );
+    expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
+    f.admission.mockClear().mockResolvedValue(admitted);
+    expect(await f.sync()).toEqual([original]);
+    expect(f.admission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        requiredRuntime: { kind: admitted.kind, family, executable },
+        stage: undefined,
+      }),
+    );
+  },
+);
 
 it("retains the committed generation across interrupted publication and prunes it on revocation", async () => {
   const f = await createFixture();

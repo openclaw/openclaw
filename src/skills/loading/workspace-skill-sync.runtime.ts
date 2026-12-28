@@ -13,7 +13,10 @@ import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { SANDBOX_NODE_DIRECTORY } from "../../shared/sandbox-node-runtime.js";
+import {
+  SANDBOX_NODE_DIRECTORY,
+  type SandboxSkillRuntimeInvocation,
+} from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import {
@@ -348,49 +351,65 @@ export async function syncWorkspaceSkills(params: {
       params.sandboxRuntime?.onSelection();
     }
     if (params.sandboxRuntime && runtimeSources.size > 0) {
-      const packagedSource = runtimeSources.values().next().value!;
-      const admission = await admitSandboxSkillRuntime({
-        ...params.sandboxRuntime,
-        rootIdentity: sha256Hex(
-          JSON.stringify([
-            target.directory,
-            target.identity.realPath,
-            target.identity.dev.toString(),
-            target.identity.ino.toString(),
-          ]),
-        ),
-        stage: async (arch) => {
-          const staged = await filesystem({
-            operation: "stage-node",
-            target,
-            packageRoot: packagedSource.packageRoot,
-            arch,
-          });
-          if (!staged || !("executable" in staged)) {
-            throw new Error("Sandbox runtime staging returned no executable.");
+      const sandboxRuntime = params.sandboxRuntime;
+      const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
+      const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>
+        admitSandboxSkillRuntime({
+          ...sandboxRuntime,
+          rootIdentity: sha256Hex(
+            JSON.stringify([
+              target.directory,
+              target.identity.realPath,
+              target.identity.dev.toString(),
+              target.identity.ino.toString(),
+            ]),
+          ),
+          requiredRuntime,
+          verifyExisting: async (arch) => {
+            const verified = await filesystem({ operation: "verify-node", target, arch });
+            if (!verified || !("executable" in verified)) {
+              throw new Error("Sandbox runtime verification returned no executable.");
+            }
+            return verified.executable;
+          },
+          stage:
+            packagedSource && !requiredRuntime
+              ? async (arch) => {
+                  const staged = await filesystem({
+                    operation: "stage-node",
+                    target,
+                    packageRoot: packagedSource.packageRoot,
+                    arch,
+                  });
+                  if (!staged || !("executable" in staged)) {
+                    throw new Error("Sandbox runtime staging returned no executable.");
+                  }
+                  return staged.executable;
+                }
+              : undefined,
+        }).catch((error: unknown) => {
+          assertCurrent?.();
+          params.sandboxRuntime?.signal?.throwIfAborted();
+          if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+            throw error;
           }
-          return staged.executable;
-        },
-      }).catch((error: unknown) => {
-        assertCurrent?.();
-        params.sandboxRuntime?.signal?.throwIfAborted();
-        if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
-          throw error;
-        }
-        skillsLogger.warn("Sandbox skill runtime admission failed", { error });
-        return {
-          kind: "pending" as const,
-          reason:
-            "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
-        };
-      });
+          skillsLogger.warn("Sandbox skill runtime admission failed", { error });
+          return {
+            kind: "pending" as const,
+            reason:
+              "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
+          };
+        });
+      // Unverified declarations cannot materialize a fresh runtime. A retained
+      // generation instead qualifies the exact invocation recorded with its bytes.
+      const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
       for (const plan of plans) {
         const source = runtimeSources.get(plan.entry);
         if (!source || !plan.destinationPath) {
           continue;
         }
-        if (admission.kind === "pending" || source.kind === "pending") {
+        if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
           const previous = generations.findLast(
             (generation) =>
@@ -398,11 +417,16 @@ export async function syncWorkspaceSkills(params: {
               generation.contextKey === params.sandboxRuntime!.contextKey,
           );
           const usage = previous && (await readSyncedSkillGeneration(targetSkillsDir, previous));
+          const retainedAdmission =
+            previous && usage && params.sandboxRuntime.backend
+              ? await admit(previous.runtime)
+              : undefined;
           assertCurrent?.();
           if (
             previous &&
             usage &&
-            (!params.sandboxRuntime.backend || admission.kind !== "pending")
+            (!params.sandboxRuntime.backend ||
+              (retainedAdmission && retainedAdmission.kind !== "pending"))
           ) {
             plan.destinationPath = path.join(targetSkillsDir, previous.destination);
             retainedUsage.set(plan.identity, usage);
@@ -419,20 +443,18 @@ export async function syncWorkspaceSkills(params: {
             runtimePending =
               source.kind === "pending"
                 ? source.reason
-                : admission.kind === "pending"
+                : admission?.kind === "pending"
                   ? admission.reason
                   : "Sandbox skill runtime is unavailable.";
           }
           continue;
         }
-        const files = projectSandboxSkillFiles(
-          source.files,
-          admission.kind === "bundled"
-            ? { executable: admission.executable, family: "node" }
-            : admission.family === "bun"
-              ? admission
-              : undefined,
-        );
+        const runtime: SandboxSkillRuntimeInvocation = {
+          kind: admission.kind,
+          executable: admission.executable,
+          family: admission.kind === "bundled" ? "node" : admission.family,
+        };
+        const files = projectSandboxSkillFiles(source.files, runtime);
         const revision = prepareSkillBundle(files).revision;
         runtimeFiles.set(plan.identity, files);
         const destination = `${path.basename(plan.destinationPath)}-${revision}`;
@@ -445,6 +467,7 @@ export async function syncWorkspaceSkills(params: {
           revision,
           sourceRevision: source.revision,
           skillName: plan.entry.skill.name,
+          runtime,
         };
         selectedRuntime.set(plan.identity, generation);
         const previousIndex = generations.findIndex(

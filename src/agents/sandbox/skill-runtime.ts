@@ -6,6 +6,11 @@ import {
   NODE_RUNTIME_VERSION,
   type LinuxNodeRuntimeArch,
 } from "../../shared/node-runtime-release.js";
+import {
+  SANDBOX_NODE_DIRECTORY,
+  sandboxNodeGeneration,
+  type SandboxSkillRuntimeInvocation,
+} from "../../shared/sandbox-node-runtime.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
@@ -63,7 +68,9 @@ export async function admitSandboxSkillRuntime(params: {
   implicitDefault: boolean;
   rootIdentity: string;
   signal?: AbortSignal;
-  stage: (arch: LinuxNodeRuntimeArch) => Promise<string>;
+  requiredRuntime?: SandboxSkillRuntimeInvocation;
+  stage?: (arch: LinuxNodeRuntimeArch) => Promise<string>;
+  verifyExisting?: (arch: LinuxNodeRuntimeArch) => Promise<string>;
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
@@ -83,7 +90,13 @@ export async function admitSandboxSkillRuntime(params: {
     params.guestSkillsDir,
   ]);
   const admitted = params.implicitDefault ? admittedRuntimes.get(admissionKey) : undefined;
-  if (admitted) {
+  if (
+    admitted &&
+    (!params.requiredRuntime ||
+      (params.requiredRuntime.kind === "bundled" &&
+        params.requiredRuntime.family === "node" &&
+        params.requiredRuntime.executable === admitted.executable))
+  ) {
     return admitted;
   }
   const inspectImage = async () => {
@@ -112,43 +125,57 @@ export async function admitSandboxSkillRuntime(params: {
       return undefined;
     }
   };
-  // A named runtime alone does not establish the bundled helpers' API contract.
-  // Reject each incapable candidate inside the loop so a capable Bun can win
-  // over an older Node without changing the guest's PATH.
-  const installedProbe = [
-    'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-    'const supported=fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
-    'process.stdout.write(JSON.stringify({platform:process.platform,supported,family:process.versions.bun?"bun":"node",executable:process.execPath}));if(!supported)process.exitCode=3;',
-  ].join(";");
-  const installed = await backend.runShellCommand({
-    script: `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; result=$("$runtime" -e '${installedProbe}' 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; exit 3`,
-    allowFailure: true,
-    signal,
-  });
-  owner.assertCurrent();
-  if (installed.code === 0) {
-    const actual = parseReply(installed.stdout);
-    if (
-      isRecord(actual) &&
-      actual.platform === "linux" &&
-      actual.supported === true &&
-      (actual.family === "node" || actual.family === "bun") &&
-      typeof actual.executable === "string" &&
-      /^\/[^`\r\n\0]+$/u.test(actual.executable)
-    ) {
-      if ((await inspectImage()) !== image) {
-        throw new Error("Sandbox image changed during runtime admission.");
+  if (params.requiredRuntime?.kind !== "bundled") {
+    // A named runtime alone does not establish the bundled helpers' API contract.
+    // Reject each incapable candidate inside the loop so a capable Bun can win
+    // over an older Node without changing the guest's PATH.
+    const installedProbe = [
+      'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
+      'const supported=fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+      'process.stdout.write(JSON.stringify({platform:process.platform,supported,family:process.versions.bun?"bun":"node",executable:process.execPath}));if(!supported)process.exitCode=3;',
+    ].join(";");
+    // Retained instructions name one invocation. A different preferred runtime
+    // cannot qualify those bytes, even when it can execute the same helper API.
+    const installed = await backend.runShellCommand({
+      script: params.requiredRuntime
+        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" -e '${installedProbe}'`
+        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; result=$("$runtime" -e '${installedProbe}' 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; exit 3`,
+      args: params.requiredRuntime ? [params.requiredRuntime.executable] : undefined,
+      allowFailure: true,
+      signal,
+    });
+    owner.assertCurrent();
+    if (installed.code === 0) {
+      const actual = parseReply(installed.stdout);
+      if (
+        isRecord(actual) &&
+        actual.platform === "linux" &&
+        actual.supported === true &&
+        (actual.family === "node" || actual.family === "bun") &&
+        typeof actual.executable === "string" &&
+        /^\/[^`\r\n\0]+$/u.test(actual.executable) &&
+        (!params.requiredRuntime ||
+          (actual.executable === params.requiredRuntime.executable &&
+            actual.family === params.requiredRuntime.family))
+      ) {
+        if ((await inspectImage()) !== image) {
+          throw new Error("Sandbox image changed during runtime admission.");
+        }
+        return {
+          kind: "installed",
+          image,
+          container: owner.containerId,
+          family: actual.family,
+          executable: actual.executable,
+        };
       }
-      return {
-        kind: "installed",
-        image,
-        container: owner.containerId,
-        family: actual.family,
-        executable: actual.executable,
-      };
     }
   }
-  if (!params.implicitDefault) {
+  if (
+    params.requiredRuntime?.kind === "installed" ||
+    !params.implicitDefault ||
+    (!params.requiredRuntime && !params.stage)
+  ) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   const platform = await execContainer(
@@ -186,10 +213,37 @@ export async function admitSandboxSkillRuntime(params: {
   ) {
     throw new Error("Sandbox helper runtime requires the current protected skills mount.");
   }
-  const relativeExecutable = await params.stage(arch);
+  const executable = params.requiredRuntime
+    ? params.requiredRuntime.executable
+    : path.posix.join(params.guestSkillsDir, await params.stage!(arch));
   owner.assertCurrent();
   signal.throwIfAborted();
-  const executable = path.posix.join(params.guestSkillsDir, relativeExecutable);
+  // A cold retained packaged runtime must pass the same protected mount and
+  // pinned-byte admission as first use, without materializing missing bytes.
+  if (
+    params.requiredRuntime &&
+    (params.requiredRuntime.family !== "node" ||
+      executable !==
+        path.posix.join(
+          params.guestSkillsDir,
+          SANDBOX_NODE_DIRECTORY,
+          sandboxNodeGeneration(arch),
+          "bin/node",
+        ))
+  ) {
+    return { kind: "pending", reason: RUNTIME_PENDING };
+  }
+  if (params.requiredRuntime) {
+    if (!params.verifyExisting) {
+      return { kind: "pending", reason: RUNTIME_PENDING };
+    }
+    const verified = await params.verifyExisting(arch);
+    owner.assertCurrent();
+    signal.throwIfAborted();
+    if (path.posix.join(params.guestSkillsDir, verified) !== executable) {
+      throw new Error("Retained sandbox runtime did not match its verified path.");
+    }
+  }
   const probe = await backend.runShellCommand({
     script:
       'unset NODE_OPTIONS NODE_PATH; exec "$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SandboxSkillRuntimeInvocation } from "../../shared/sandbox-node-runtime.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   decodeSkillLibraryFile,
@@ -16,6 +17,7 @@ export type SyncedSkillGeneration = {
   revision: string;
   sourceRevision: string;
   skillName: string;
+  runtime: SandboxSkillRuntimeInvocation;
 };
 
 export type SyncedSkillRuntime = {
@@ -41,7 +43,13 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
         typeof generation.sourceRevision !== "string" ||
         !/^[a-f0-9]{64}$/u.test(generation.sourceRevision) ||
         typeof generation.skillName !== "string" ||
-        !generation.skillName,
+        !generation.skillName ||
+        !isRecord(generation.runtime) ||
+        (generation.runtime.kind !== "installed" && generation.runtime.kind !== "bundled") ||
+        (generation.runtime.family !== "node" && generation.runtime.family !== "bun") ||
+        (generation.runtime.kind === "bundled" && generation.runtime.family !== "node") ||
+        typeof generation.runtime.executable !== "string" ||
+        !/^\/[^`\r\n\0]+$/u.test(generation.runtime.executable),
     )
   ) {
     return undefined;
@@ -82,11 +90,8 @@ export async function readSyncedSkillGeneration(
 
 export function projectSandboxSkillFiles(
   files: Awaited<ReturnType<typeof readSkillBundleTree>>,
-  runtime: { executable: string; family: "node" | "bun" } | undefined,
+  runtime: SandboxSkillRuntimeInvocation,
 ) {
-  if (!runtime) {
-    return files;
-  }
   const invocation = `${shellEscape(runtime.executable)}${runtime.family === "bun" ? " --no-install" : ""}`;
   return files.map((file) =>
     file.path === "SKILL.md"

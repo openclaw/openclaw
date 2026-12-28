@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { gzipSync, zstdCompressSync } from "node:zlib";
+import { root } from "@openclaw/fs-safe/root";
 import { Header } from "tar/raw";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -21,6 +23,9 @@ vi.mock("../../src/shared/node-runtime-release.js", async (importOriginal) => ({
 const { readOfficialSandboxNodePayload } =
   await import("../../scripts/package-sandbox-runtime.mts");
 const { readSandboxNodePayload } = await import("../../src/shared/sandbox-node-runtime-files.js");
+const { verifyExistingSandboxNode } =
+  await import("../../src/skills/loading/sandbox-node-files.js");
+const { sandboxNodeGeneration } = await import("../../src/shared/sandbox-node-runtime.js");
 const directories = useAutoCleanupTempDirTracker(afterEach);
 const prefix = "node-v24.24.0-linux-x64/";
 const executable = Buffer.from("node-fixture");
@@ -106,4 +111,28 @@ it.each([
 ] as const)("rejects a %s payload even inside a pinned source archive", (_name, entries) => {
   const file = archive(entries());
   expect(() => readOfficialSandboxNodePayload(file, "x64")).toThrow();
+});
+
+it("verifies retained bytes without creating or repairing a generation", async () => {
+  const directory = directories.make("sandbox-node-retained-");
+  const targetRoot = await root(directory);
+  const current = vi.fn();
+  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).rejects.toThrow();
+  expect(await fs.readdir(directory)).toEqual([]);
+  const relative = `.openclaw-runtime/${sandboxNodeGeneration("x64")}`;
+  await fs.mkdir(path.join(directory, relative, "bin"), { recursive: true });
+  await fs.writeFile(path.join(directory, relative, "bin/node"), executable);
+  await fs.writeFile(path.join(directory, relative, "LICENSE"), license);
+  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).resolves.toBe(
+    `${relative}/bin/node`,
+  );
+  expect(current).toHaveBeenCalledOnce();
+  await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
+  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).rejects.toThrow(
+    "bytes changed",
+  );
+  expect(await fs.readFile(path.join(directory, relative, "bin/node"), "utf8")).toBe(
+    "node-tamper!",
+  );
+  expect(current).toHaveBeenCalledOnce();
 });

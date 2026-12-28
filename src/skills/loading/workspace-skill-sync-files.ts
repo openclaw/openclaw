@@ -22,7 +22,7 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
 } from "../library/bundle.js";
-import { stageSandboxNode } from "./sandbox-node-files.js";
+import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
@@ -47,6 +47,7 @@ type SkillsSyncCopyBatchEntry = {
 type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
+  | { operation: "verify-node"; target: SkillsSyncTarget; arch: LinuxNodeRuntimeArch }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
   | { operation: "retire-generations"; target: SkillsSyncTarget }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
@@ -130,6 +131,8 @@ export async function runSkillsSyncFilesystem(
   const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
+    case "verify-node":
+      return { executable: await verifyExistingSandboxNode(target, request.arch, assertCurrent) };
     case "stage-node":
       return {
         executable: await stageSandboxNode(

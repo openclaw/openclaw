@@ -24,6 +24,7 @@ it.each(["background", "persistent"] as const)(
       revision: "b".repeat(64),
       sourceRevision: "c".repeat(64),
       skillName: "demo",
+      runtime: { kind: "installed", family: "node", executable: "/usr/bin/node" },
     });
     for (const child of ["old", "current"]) {
       await fs.mkdir(path.join(directory, child), { recursive: true });
