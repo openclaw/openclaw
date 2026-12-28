@@ -398,10 +398,10 @@ export function createSessionPrefetch(
         agentId ??
         source.sessions.state.result?.sessions.find((row) => row.key === sessionKey)?.agentId,
     });
-    return (
-      Boolean(getSessionCacheValue(cache, snapshotKey)) ||
-      snapshotStore.warm(snapshotKey).then((snapshot) => snapshot !== null)
-    );
+    const cached = getSessionCacheValue(cache, snapshotKey);
+    return cached
+      ? cached.snapshot.messages.length > 0
+      : snapshotStore.warm(snapshotKey).then((snapshot) => Boolean(snapshot?.messages.length));
   }
 
   function clearSubscriptions(): void {

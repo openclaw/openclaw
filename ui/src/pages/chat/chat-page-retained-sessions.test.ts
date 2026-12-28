@@ -1051,9 +1051,12 @@ describe("chat page retained sessions", () => {
       expect(covered()).toBe(false);
     });
 
-    it("leaves the previous chat uncovered when the picked one opens from its stored snapshot", async () => {
+    it.each([
+      ["opens from saved messages", snapshot(), false],
+      ["has a saved snapshot without messages", { ...snapshot(), messages: [] }, true],
+    ])("covers the switch only when the picked chat %s", async (_case, stored, covered) => {
       registerTestCleanup(() => void vi.restoreAllMocks());
-      vi.spyOn(SessionSnapshotStore.prototype, "warm").mockResolvedValue(snapshot());
+      vi.spyOn(SessionSnapshotStore.prototype, "warm").mockResolvedValue(stored);
       const { paneFor } = await mountRetainedPage("agent:main:a", "agent:main:a");
       const source = Object.assign(expectDefined(paneFor("agent:main:a"), "agent:main:a"), {
         transcriptSettled: true,
@@ -1061,7 +1064,7 @@ describe("chat page retained sessions", () => {
       const commit = vi.fn(() => true);
       window.dispatchEvent(navigationIntent("agent:main:b", "chat", commit));
       await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
-      expect(source.hasAttribute("data-outgoing")).toBe(false);
+      expect(source.hasAttribute("data-outgoing")).toBe(covered);
     });
 
     it("waits for the last chat picked, not one that finishes loading first", async () => {
