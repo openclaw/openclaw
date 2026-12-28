@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+const help = [
+  "Summarize CodexBar local cost logs by model.",
+  "Usage: node model_usage.mjs [--provider codex|claude] [--mode current|all]",
+  "       [--model NAME] [--input FILE|-] [--days N] [--format text|json] [--pretty]",
+].join("\n");
+
+function options() {
+  const { values } = parseArgs({
+    options: {
+      provider: { type: "string", default: "codex" },
+      mode: { type: "string", default: "current" },
+      model: { type: "string" },
+      input: { type: "string" },
+      days: { type: "string" },
+      format: { type: "string", default: "text" },
+      pretty: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) return values;
+  for (const [key, allowed] of [
+    ["provider", ["codex", "claude"]],
+    ["mode", ["current", "all"]],
+    ["format", ["text", "json"]],
+  ]) {
+    if (!allowed.includes(values[key])) throw new Error(`--${key} must be ${allowed.join(" or ")}`);
+  }
+  if (
+    values.days !== undefined &&
+    (!/^\+?\d+$/.test(values.days) ||
+      !Number.isSafeInteger(Number(values.days)) ||
+      Number(values.days) < 1)
+  ) {
+    throw new Error("--days must be a positive integer");
+  }
+  return values;
+}
+
+function load({ provider, input, days }) {
+  let raw;
+  if (input) {
+    raw = readFileSync(input === "-" ? 0 : input, "utf8");
+  } else {
+    const args = ["cost", "--format", "json", "--provider", provider];
+    if (days) args.push("--days", String(Number(days)));
+    const result = spawnSync("codexbar", args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+      maxBuffer: Infinity,
+    });
+    if (result.error?.code === "ENOENT")
+      throw new Error("codexbar not found on PATH. Install CodexBar CLI first.");
+    if (result.error) throw result.error;
+    if (result.status !== 0)
+      throw new Error(`codexbar cost failed (${result.signal || `exit ${result.status}`}).`);
+    raw = result.stdout;
+  }
+  const data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  if (!input && !Array.isArray(data)) throw new Error("Expected codexbar cost JSON array.");
+  if (Array.isArray(data)) {
+    const selected = data.find((entry) => entry?.provider === provider);
+    if (selected) return selected;
+  } else if (data && typeof data === "object") {
+    if (!Object.hasOwn(data, "provider") || data.provider === provider) return data;
+  } else {
+    throw new Error("Unsupported JSON input format.");
+  }
+  throw new Error(`Provider '${provider}' not found in codexbar payload.`);
+}
+
+function calendarDay(value) {
+  if (typeof value !== "string") return NaN;
+  const parts = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  if (!parts) return NaN;
+  const [, year, month, day] = parts.map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return year > 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? date.getTime()
+    : NaN;
+}
+
+function finiteCost(value) {
+  if (typeof value === "string") {
+    const decimal = value.trim();
+    if (
+      !/^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?$/i.test(
+        decimal,
+      )
+    ) {
+      return null;
+    }
+    value = Number(decimal.replaceAll("_", ""));
+  }
+  return Number.isFinite(value) ? value : null;
+}
+
+function breakdowns(row) {
+  return Array.isArray(row.modelBreakdowns) ? row.modelBreakdowns : [];
+}
+
+function summarize(payload, { provider, days, mode, model }) {
+  const now = new Date();
+  const cutoff = days
+    ? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - (Number(days) - 1) * 86_400_000
+    : null;
+  const rows = (Array.isArray(payload.daily) ? payload.daily : []).filter(
+    (row) =>
+      row &&
+      typeof row === "object" &&
+      !Array.isArray(row) &&
+      (cutoff === null || calendarDay(row.date) >= cutoff),
+  );
+  const totals = new Map();
+  for (const row of rows) {
+    for (const item of breakdowns(row)) {
+      const cost = finiteCost(item?.cost);
+      if (typeof item?.modelName === "string" && cost !== null) {
+        totals.set(item.modelName, (totals.get(item.modelName) ?? 0) + cost);
+      }
+    }
+  }
+  if (mode === "all") {
+    if (!totals.size) return;
+    const models = Array.from(totals, ([model, totalCostUSD]) => ({ model, totalCostUSD })).sort(
+      (a, b) => b.totalCostUSD - a.totalCostUSD,
+    );
+    return { provider, mode, models };
+  }
+  const newest = rows
+    .toSorted((a, b) => {
+      const left = a.date || "";
+      const right = b.date || "";
+      return left < right ? -1 : left > right ? 1 : 0;
+    })
+    .reverse();
+  let latestModelDate = null;
+  if (!model) {
+    for (const row of newest) {
+      let highest = -Infinity;
+      for (const item of breakdowns(row)) {
+        const cost = finiteCost(item?.cost);
+        if (typeof item?.modelName === "string" && cost !== null && cost > highest) {
+          model = item.modelName;
+          highest = cost;
+        }
+      }
+      if (highest === -Infinity) {
+        model = Array.isArray(row.modelsUsed) ? row.modelsUsed.at(-1) : undefined;
+      }
+      if (typeof model === "string") {
+        latestModelDate = typeof row.date === "string" ? row.date : null;
+        break;
+      }
+      model = undefined;
+    }
+  }
+  if (!model) return;
+  let latestDayCostUSD = null;
+  let latestDayCostDate = null;
+  for (const row of newest) {
+    const item = breakdowns(row).find((entry) => entry?.modelName === model);
+    if (item) {
+      latestDayCostDate = typeof row.date === "string" ? row.date : null;
+      latestDayCostUSD = finiteCost(item.cost);
+      break;
+    }
+  }
+  return {
+    provider,
+    mode,
+    model,
+    latestModelDate,
+    totalCostUSD: totals.get(model) ?? null,
+    latestDayCostUSD,
+    latestDayCostDate,
+    dailyRowCount: rows.length,
+  };
+}
+
+const dollars = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  roundingMode: "halfEven",
+});
+function usd(amount) {
+  if (amount === null) return "—";
+  const exact = Number.isInteger(amount)
+    ? amount === 0
+      ? amount
+      : BigInt(amount)
+    : amount.toFixed(100);
+  return `$${dollars.format(exact)}`;
+}
+
+function render(result, { format, pretty }) {
+  if (format === "json") {
+    const keys = pretty
+      ? [
+          "dailyRowCount",
+          "latestDayCostDate",
+          "latestDayCostUSD",
+          "latestModelDate",
+          "mode",
+          "model",
+          "models",
+          "provider",
+          "totalCostUSD",
+        ]
+      : undefined;
+    return JSON.stringify(result, keys, pretty ? 2 : undefined);
+  }
+  const lines = [`Provider: ${result.provider}`];
+  if (result.mode === "all") {
+    lines.push(
+      "Models:",
+      ...result.models.map(({ model, totalCostUSD }) => `- ${model}: ${usd(totalCostUSD)}`),
+    );
+  } else {
+    lines.push(`Current model: ${result.model}`);
+    if (result.latestModelDate) lines.push(`Latest model date: ${result.latestModelDate}`);
+    lines.push(`Total cost (rows): ${usd(result.totalCostUSD)}`);
+    if (result.latestDayCostDate)
+      lines.push(`Latest day cost: ${usd(result.latestDayCostUSD)} (${result.latestDayCostDate})`);
+    lines.push(`Daily rows: ${result.dailyRowCount}`);
+  }
+  return lines.join("\n");
+}
+
+function main() {
+  let args;
+  try {
+    args = options();
+  } catch (error) {
+    console.error(error.message);
+    return 2;
+  }
+  if (args.help) {
+    console.log(help);
+    return 0;
+  }
+  try {
+    const result = summarize(load(args), args);
+    if (!result) {
+      console.error(
+        args.mode === "all"
+          ? "No model breakdowns found in codexbar cost payload."
+          : "No model data found in codexbar cost payload.",
+      );
+      return 2;
+    }
+    console.log(render(result, args));
+    return 0;
+  } catch (error) {
+    console.error(error.message);
+    return 1;
+  }
+}
+process.exitCode = main();

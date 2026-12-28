@@ -1,0 +1,181 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { createScriptTestHarness } from "./test-helpers.js";
+
+const node = resolveTestNodeExecPath();
+const helper = path.resolve("skills/model-usage/scripts/model_usage.mjs");
+const { createTempDir } = createScriptTestHarness();
+
+function run(args: string[], input = "", cwd = createTempDir("openclaw-model-usage-")) {
+  return spawnSync(node, [helper, ...args], {
+    cwd,
+    encoding: "utf8",
+    input,
+    env: { ...process.env, PATH: cwd },
+  });
+}
+const report = {
+  provider: "claude",
+  daily: [
+    { date: "2026-04-01", modelBreakdowns: [{ modelName: "older", cost: 8 }] },
+    {
+      date: "2026-04-02",
+      modelBreakdowns: [
+        { modelName: "café", cost: " 2.50 " },
+        { modelName: "tie", cost: 2.5 },
+        { modelName: "ignored", cost: true },
+      ],
+    },
+    { date: "2026-04-03", modelsUsed: ["older", "café"] },
+  ],
+};
+
+describe("bundled model-usage helper", () => {
+  it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
+    const result = run(
+      ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],
+      "\uFEFF" + JSON.stringify([report]),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      provider: "claude",
+      mode: "current",
+      model: "café",
+      latestModelDate: "2026-04-03",
+      totalCostUSD: 2.5,
+      latestDayCostUSD: 2.5,
+      latestDayCostDate: "2026-04-02",
+      dailyRowCount: 3,
+    });
+    expect(result.stdout).toContain('\n  "dailyRowCount": 3');
+  });
+  it("renders finite costs in descending order with stable ties from a file", () => {
+    const root = createTempDir("openclaw-cost-input-");
+    const file = path.join(root, "input with spaces.json");
+    fs.writeFileSync(file, JSON.stringify(report));
+    const result = run(["--provider", "claude", "--input", file, "--mode", "all"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "Provider: claude\nModels:\n- older: $8.00\n- café: $2.50\n- tie: $2.50",
+    );
+  });
+  it("chooses the first highest model in the last matching row and preserves unusable latest cost", () => {
+    const data = {
+      daily: [
+        { date: "2026-04-02", modelBreakdowns: [{ modelName: "ignored", cost: "Infinity" }] },
+        {
+          date: "2026-04-02",
+          modelBreakdowns: [
+            { modelName: "chosen", cost: "4e0" },
+            { modelName: "other", cost: 4 },
+          ],
+        },
+        { date: "2026-04-03", modelBreakdowns: [{ modelName: "chosen", cost: null }] },
+      ],
+    };
+    const result = run(["--input", "-", "--format", "json"], JSON.stringify(data));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      model: "chosen",
+      latestModelDate: "2026-04-02",
+      latestDayCostUSD: null,
+      latestDayCostDate: "2026-04-03",
+      totalCostUSD: 4,
+    });
+  });
+  it("applies the local calendar day limit and allows an explicitly named model", () => {
+    const today = new Date();
+    const day = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    const result = run(
+      ["--days", "1", "--model", "chosen", "--input", "-", "--format", "json"],
+      JSON.stringify({
+        daily: [
+          { date: day, modelBreakdowns: [{ modelName: "chosen", cost: "1.25" }] },
+          { date: "2000-01-01" },
+          { date: "2099-02-31" },
+        ],
+      }),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      dailyRowCount: 1,
+      model: "chosen",
+      latestModelDate: null,
+      latestDayCostDate: day,
+      totalCostUSD: 1.25,
+    });
+  });
+  it.skipIf(process.platform === "win32")(
+    "passes the provider and requested day count to CodexBar",
+    () => {
+      const cwd = createTempDir("openclaw-codexbar-");
+      const date = new Date();
+      const day = [
+        date.getFullYear(),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0"),
+      ].join("-");
+      const payload = [{ provider: "claude", daily: [{ date: day, modelsUsed: ["local"] }] }];
+      fs.writeFileSync(
+        path.join(cwd, "codexbar"),
+        `#!/bin/sh\nprintf '%s\\n' "$@" > args.txt\nprintf '%s\\n' '${JSON.stringify(payload)}'\n`,
+        { mode: 0o755 },
+      );
+      const result = run(["--provider", "claude", "--days", "1", "--format", "json"], "", cwd);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).model).toBe("local");
+      expect(fs.readFileSync(path.join(cwd, "args.txt"), "utf8").trim().split("\n")).toEqual([
+        "cost",
+        "--format",
+        "json",
+        "--provider",
+        "claude",
+        "--days",
+        "1",
+      ]);
+    },
+  );
+  it("rounds the underlying binary cost to cents", () => {
+    const result = run(
+      ["--input", "-", "--mode", "all"],
+      JSON.stringify({
+        daily: [
+          {
+            modelBreakdowns: [
+              { modelName: "a", cost: 2.675 },
+              { modelName: "b", cost: 0.125 },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("Provider: codex\nModels:\n- a: $2.67\n- b: $0.12");
+  });
+  it.each([
+    [["--input", "-"], '{"provider":"claude"}', 1, "Provider 'codex' not found"],
+    [["--input", "-"], "{", 1, ""],
+    [["--input", "-"], "{}", 2, "No model data"],
+    [
+      ["--input", "-", "--mode", "all"],
+      '{"daily":[{"modelBreakdowns":[{"modelName":"x","cost":false}]}]}',
+      2,
+      "No model breakdowns",
+    ],
+    [["--input", "-", "--days", "0"], "{}", 2, "--days"],
+    [[], "", 1, "codexbar not found on PATH"],
+  ] as const)("preserves diagnostics for %j and input %s", (args, input, code, message) => {
+    const result = run([...args], input);
+    expect(result.status).toBe(code);
+    expect(result.stderr.trim()).not.toBe("");
+    expect(result.stderr).toContain(message);
+    expect(result.stdout).toBe("");
+  });
+});
