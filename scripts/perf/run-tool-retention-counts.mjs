@@ -192,7 +192,18 @@ function summarize({ snapshot, nodes, edges, strings }) {
     }
     return node;
   };
-  const label = (edge) => strings.at(edges.unsignedAt(edge * edgeWidth + edgeFields.name_or_index));
+  const label = (edge, type) => {
+    const index = edges.unsignedAt(edge * edgeWidth + edgeFields.name_or_index);
+    // V8 serializes element and hidden edges with numeric indices instead of string IDs.
+    if (type === "element" || type === "hidden") {
+      return "";
+    }
+    const value = strings.at(index);
+    if (typeof value !== "string") {
+      throw new Error("Unknown heap snapshot edge name");
+    }
+    return value;
+  };
   const starts = new Uint32Array(count + 1);
   let shallowBytes = 0;
   for (let node = 0; node < count; node++) {
@@ -224,22 +235,24 @@ function summarize({ snapshot, nodes, edges, strings }) {
       const key = `${type}:${nodeName}`;
       knownTypes[key] = (knownTypes[key] ?? 0) + 1;
     }
-    if (type !== "object") {
-      continue;
-    }
-    const fields = new Map();
+    const fields = type === "object" ? new Map() : undefined;
     for (let edge = starts[node]; edge < starts[node + 1]; edge++) {
-      if (edgeKind(edge) !== "property") {
+      const edgeType = edgeKind(edge);
+      const child = target(edge);
+      const field = label(edge, edgeType);
+      if (!fields || edgeType !== "property") {
         continue;
       }
-      const field = label(edge);
       if (field.includes("openclaw.beforeToolCallWrapped")) {
         tools.add(node);
-        markers.add(target(edge));
+        markers.add(child);
       }
       if (properties.has(field)) {
-        fields.set(field, target(edge));
+        fields.set(field, child);
       }
+    }
+    if (!fields) {
+      continue;
     }
     const validate = fields.get("validate");
     if (validate !== undefined && fields.has("toolCallId") && kind(validate) === "closure") {
@@ -297,8 +310,7 @@ function toolPaths({ count, starts, edgeKind, target, label, name }, tools) {
       if (type === "weak" || type === "shortcut" || parents[child] !== count) {
         continue;
       }
-      // Element and hidden edges carry an integer index, never a string ID.
-      if (type !== "element" && type !== "hidden" && label(edge).includes("part of key")) {
+      if (label(edge, type).includes("part of key")) {
         continue;
       }
       parents[child] = node;

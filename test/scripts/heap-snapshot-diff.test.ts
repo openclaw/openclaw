@@ -285,6 +285,7 @@ it("validates the whole saved JSON document across array batches and property or
   const oneEdge = JSON.parse(
     snapshot([[1, "synthetic-only root", 32, properties({ 0: "openclaw.beforeToolCallWrapped" })]]),
   );
+  const ignored = JSON.parse(snapshot([[1, "synthetic-only root", 32, refs(0)]]));
   for (const invalid of [
     reordered.slice(0, -1),
     reordered.replace(',"last"]', ",]"),
@@ -295,6 +296,9 @@ it("validates the whole saved JSON document across array batches and property or
     JSON.stringify({ ...oneEdge, edges: oneEdge.edges.slice(0, -1) }),
     JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], 1] }),
     JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], null] }),
+    JSON.stringify({ ...ignored, edges: [0, ignored.edges[1], null] }),
+    JSON.stringify({ ...ignored, edges: [1, ignored.strings.length, 0] }),
+    JSON.stringify({ ...ignored, nodes: [1, 1, 1, 32, 1], edges: [4, null, 0] }),
     JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], oneEdge.nodes.length] }),
     JSON.stringify({ ...oneEdge, edges: [edgeTypes.length, oneEdge.edges[1], 0] }),
     JSON.stringify({ ...oneEdge, nodes: [nodeTypes.length, 1, 1, 32, 1] }),
