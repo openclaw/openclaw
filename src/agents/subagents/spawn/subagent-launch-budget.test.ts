@@ -85,6 +85,17 @@ it("serializes the last slot across nested parents and preserves it for a recove
   });
 });
 
+it("allows the first child after an unspent root resumes", async () => {
+  await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+  await bindLaunchTurn(
+    { agentId: parent.agentId, resumesRunId: "original" },
+    { ...parent, runId: "wake" },
+  );
+  const first = await launch(parent, "wake", "first");
+  assert("origin" in first);
+  expect(first.origin.taskId).toBe("original");
+});
+
 it("does not recreate a missing origin after history eviction or session replacement", async () => {
   const scope = { agentId: "main", sessionKey: "agent:main:history" };
   const entry = { sessionId: "old", updatedAt: 1 };
@@ -100,6 +111,9 @@ it("does not recreate a missing origin after history eviction or session replace
   const fresh = await reserveTaskLaunch(request);
   assert("origin" in fresh);
   fresh.dispatch();
+  const pruned = await read({ ...scope, sessionId: entry.sessionId });
+  expect(pruned).toMatchObject({ subagentLaunchHistoryPruned: true });
+  expect(projectPublicSessionEntry(pruned)).not.toHaveProperty("subagentLaunchHistoryPruned");
   const evicted = { ...fresh.origin, taskId: "0" };
   const continuation = {
     ...request,
@@ -111,6 +125,16 @@ it("does not recreate a missing origin after history eviction or session replace
   expect(await reserveTaskLaunch(continuation)).toEqual({
     error: expect.stringContaining("could not verify"),
   });
+  await bindLaunchTurn(
+    { agentId: scope.agentId, resumesRunId: "0" },
+    { ...scope, sessionId: entry.sessionId, runId: "resume-of-0" },
+  );
+  const resumed = await reserveTaskLaunch({
+    ...request,
+    entry: await read({ ...scope, sessionId: entry.sessionId }),
+    turnId: "resume-of-0",
+  });
+  expect(resumed).toEqual({ error: expect.stringContaining("could not verify") });
   await replaceSessionEntry(scope, { sessionId: "new", updatedAt: 2 });
   expect(await reserveTaskLaunch({ ...request, requestId: "late" })).toEqual({
     error: expect.stringContaining("could not verify"),

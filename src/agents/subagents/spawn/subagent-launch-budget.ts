@@ -64,13 +64,6 @@ export async function bindLaunchTurn(
       if ("resumesRunId" in source) {
         const { agentId, resumesRunId } = source;
         const inherited = inheritedOrigin(entry, agentId, turn.sessionKey, resumesRunId);
-        if (
-          !inherited &&
-          !entry.subagentTaskLaunches?.some((task) => task.taskId === resumesRunId)
-        ) {
-          bound = true;
-          return null;
-        }
         origin = inherited ?? {
           agentId,
           sessionKey: turn.sessionKey,
@@ -96,6 +89,7 @@ export async function bindLaunchTurn(
       }
       bound = true;
       return {
+        ...(next.length < turns.length ? { subagentLaunchHistoryPruned: true as const } : {}),
         subagentLaunchTurns: [...next, { runId: turn.runId, origin, updatedAt: Date.now() }],
       };
     },
@@ -154,7 +148,15 @@ export async function reserveTaskLaunch(params: {
     (current) => {
       const tasks = current.subagentTaskLaunches ?? [];
       const task = tasks.find((row) => row.taskId === origin.taskId);
-      if (current.sessionId !== origin.sessionId || (inherited && !task)) {
+      const missingContinuation = !task && (inherited || resumes);
+      if (
+        current.sessionId !== origin.sessionId ||
+        (missingContinuation &&
+          (current.subagentLaunchHistoryPruned ||
+            origin.sessionId !== sessionId ||
+            origin.agentId !== agentId ||
+            origin.sessionKey !== sessionKey))
+      ) {
         return null;
       }
       const requests = task?.requests ?? [];
@@ -163,17 +165,20 @@ export async function reserveTaskLaunch(params: {
         denial = admission.error;
         return null;
       }
-      const next = retainReplayable(
-        tasks.filter((row) => row !== task),
-        (row) => row.taskId,
-      );
+      const others = tasks.filter((row) => row !== task);
+      const next = retainReplayable(others, (row) => row.taskId);
       if (next.length >= DEDUPE_MAX) {
         denial = historyFull;
         return null;
       }
-      next.push({ taskId: origin.taskId, updatedAt: Date.now(), requests: [...requests, request] });
       denial = undefined;
-      return { subagentTaskLaunches: next };
+      return {
+        ...(next.length < others.length ? { subagentLaunchHistoryPruned: true as const } : {}),
+        subagentTaskLaunches: [
+          ...next,
+          { taskId: origin.taskId, updatedAt: Date.now(), requests: [...requests, request] },
+        ],
+      };
     },
     writeOptions,
   );

@@ -49,6 +49,7 @@ import {
 import {
   bindSubagentSpawnOperatorAuthority,
   callNativeSubagentGateway,
+  confirmedSubagentNonStart,
   readGatewayRunId,
 } from "./subagent-spawn-gateway.js";
 import { buildSubagentLaunchRequest } from "./subagent-spawn-launch-request.js";
@@ -135,6 +136,8 @@ export async function spawnSubagentDirect(
   let cleanupUnlaunchedSession: (() => Promise<boolean>) | undefined;
   let contextEnginePreparation: PreparedContextEngineSubagentSpawn | undefined;
   let taskLaunch: TaskLaunch | undefined;
+  let launchAttempts = 0;
+  let confirmedNonStart = false;
   try {
     const delegation = prepareNativeDelegatedToolPolicy({
       config: cfg,
@@ -446,7 +449,12 @@ export async function spawnSubagentDirect(
             ),
             {
               authorization: childLaunch.authorization,
-              onDispatch: taskLaunch?.dispatch,
+              onDispatch:
+                taskLaunch &&
+                (() => {
+                  launchAttempts++;
+                  taskLaunch?.dispatch();
+                }),
               gatewayContextResolver,
               requester,
               preparedLaunch: launchContext.preparedLaunch,
@@ -519,7 +527,10 @@ export async function spawnSubagentDirect(
         recordRequesterParticipation();
         return { runId: readGatewayRunId(launch.response) ?? childIdem };
       },
-      async cleanupOnFailure({ phase, state }) {
+      async cleanupOnFailure({ phase, state, error }) {
+        if (phase === "dispatch" && launchAttempts === 1 && !acceptedChildRunId) {
+          confirmedNonStart = confirmedSubagentNonStart(error);
+        }
         if (phase === "initialize") {
           await cleanupFailedSpawn();
           return;
@@ -718,7 +729,7 @@ export async function spawnSubagentDirect(
       preparationHold.finish();
       admissionReservation?.release();
       if (taskLaunch) {
-        await taskLaunch.releaseUnsent();
+        await taskLaunch.releaseUnsent(confirmedNonStart);
       }
     }
     if (swarmReservationPending && canRetireReservation?.() !== false) {

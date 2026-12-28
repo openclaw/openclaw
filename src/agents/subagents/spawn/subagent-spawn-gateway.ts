@@ -5,6 +5,10 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  isGatewayProtocolResponseError,
+  GatewayProtocolRequestTimeoutError,
+} from "../../../../packages/gateway-client/src/protocol-request.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
 import { withInProcessAgentRuntimeIdentity } from "../../../gateway/in-process-agent-runtime-identity.js";
@@ -14,7 +18,10 @@ import {
 } from "../../../gateway/in-process-session-run.js";
 import { runWithOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
-import { isGatewayRpcUnavailableError } from "../../../gateway/transport-error.js";
+import {
+  isGatewayRpcUnavailableError,
+  isGatewayTransportError,
+} from "../../../gateway/transport-error.js";
 import type { WorkerTurnExecutionIdentity } from "../../../gateway/worker-environments/placement-turn-claim-events.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -312,6 +319,20 @@ export async function callSubagentGateway(
   return (
     await dispatchSubagentGateway(params, authorization, captureSubagentSpawnGatewayContext())
   ).response;
+}
+
+export function confirmedSubagentNonStart(error: unknown) {
+  if (isGatewayTransportError(error)) {
+    return error.requestDispatched === false;
+  }
+  if (error instanceof GatewayProtocolRequestTimeoutError) {
+    return !error.requestSent;
+  }
+  return (
+    isGatewayProtocolResponseError(error) &&
+    error.responsePayload == null &&
+    (error.gatewayCode === "FORBIDDEN" || error.gatewayCode === "INVALID_REQUEST")
+  );
 }
 
 export async function callNativeSubagentGateway(

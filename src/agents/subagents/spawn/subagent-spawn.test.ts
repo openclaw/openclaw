@@ -813,6 +813,36 @@ describe("spawnSubagentDirect seam flow", () => {
     },
   );
 
+  it.each([false, true])(
+    "refunds a definitive Gateway rejection only without an earlier uncertain attempt (timeout=%s)",
+    async (timeout) => {
+      await withTaskBudget(1, async () => {
+        const { unwrapGatewayMethodDispatchResponse } =
+          await import("../../../gateway/server-in-process-dispatch.js");
+        const agent = vi.fn();
+        if (timeout) {
+          agent.mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
+        }
+        agent.mockImplementationOnce(() =>
+          unwrapGatewayMethodDispatchResponse("agent", {
+            ok: false,
+            error: { code: "FORBIDDEN", message: "fixture admission denied" },
+          }),
+        );
+        agent.mockResolvedValue({ runId: "accepted-on-retry" });
+        mockDispatch({ agent });
+        const launch = () =>
+          spawn({ task: "review" }, { requesterTurnRunId: "root", launchRequestId: "retry" });
+        expect(await launch()).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("fixture admission denied"),
+        });
+        expect((await launch()).status).toBe(timeout ? "forbidden" : "accepted");
+        expect(agent).toHaveBeenCalledTimes(2);
+      });
+    },
+  );
+
   it("returns capacity after confirmed pre-dispatch failure and refuses missing task identity", async () => {
     await withTaskBudget(1, async () => {
       expect((await spawn({ task: "no identity" })).status).toBe("forbidden");
