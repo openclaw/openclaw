@@ -29,6 +29,15 @@ import {
   createMatrixTextMessageEvent,
 } from "./handler.test-helpers.js";
 
+const runtimePluginsMock = vi.hoisted(() => ({ registry: undefined as unknown }));
+vi.mock("../../../../../src/agents/runtime-plugins.js", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    loadAgentRuntimePluginRegistryHandle: () => runtimePluginsMock.registry,
+  };
+});
+
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await cleanup?.();
@@ -53,7 +62,12 @@ it.each([
     const cfg: OpenClawConfig = {
       session: { store: state.path("sessions.json") },
       agents: {
-        defaults: { workspace: state.workspaceDir, skipBootstrap: true, verboseDefault: "on" },
+        defaults: {
+          workspace: state.workspaceDir,
+          skipBootstrap: true,
+          verboseDefault: "on",
+          models: { "matrix/*": { agentRuntime: { id: "codex" } } },
+        },
       },
       messages: { visibleReplies: "message_tool", groupChat: { visibleReplies: "message_tool" } },
       channels: {
@@ -69,6 +83,20 @@ it.each([
     const registry = createTestRegistry([
       { pluginId: "matrix", plugin: matrixPlugin, source: "test", origin: "bundled" },
     ]);
+    registry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "runtime",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        deliveryDefaults: { visibleReplies: "message_tool", groupedToolProgress: true },
+        supports: () => ({ supported: true, priority: 100 }),
+        runAttempt: async () => {
+          throw new Error("not used");
+        },
+      },
+    });
+    runtimePluginsMock.registry = registry;
     if (hook) {
       addTestHook({
         registry,
