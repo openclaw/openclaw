@@ -5,6 +5,104 @@
       "targetVersion": "2026.12.23",
       "childRole": "productPerformance",
       "reason": "The stable patch accepts the performance exception while retaining all required correctness and installation checks."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-48 (bun)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles OpenAI)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
+    },
+    {
+      "targetVersion": "2026.12.23",
+      "targetSha": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Release management approved this exact outstanding FRV failure for the stable patch."
     }
   ]
 }
