@@ -3652,6 +3652,7 @@
     "native.apple.7966ecffe83478db": "페어링 검토",
     "native.apple.796ef2a7f92bf945": "연결 유지",
     "native.apple.797ee6028dff2201": "고정 위치가 변경되었습니다. 목록을 새로고침한 후 다시 시도하세요.",
+    "native.apple.7989288b2ee5d560": "새 메시지를 불러오지 못했습니다.",
     "native.apple.798da1ce5a3baade": "명령 팔레트 닫기",
     "native.apple.799091cc9e23b4b2 native.apple.c88984408bdbb9a7": "다시 확인",
     "native.apple.79adcac3fa11acb7": "OpenClaw는 연결된 상태에서 세션을 호스팅하는 동안 작업 사이에도 잠금 해제된 데스크톱이 절전 모드로 전환되지 않도록 유지합니다. 수동으로 잠그거나 로그아웃하면 컴퓨터 작업은 계속해서 중지됩니다. 이 설정을 끄면 일반적인 유휴 상태 동작으로 돌아갑니다.",

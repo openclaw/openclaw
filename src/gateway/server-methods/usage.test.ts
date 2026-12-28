@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   AsyncWorkScope,
   getAsyncWorkSignal,
@@ -387,3 +388,44 @@ it("rejects the aggregate when one agent task fails", async () => {
   );
   expect(respond).not.toHaveBeenCalled();
 });
+
+it.each(["topology retry", "cached fallback"])(
+  "discards unfinished usage from a rejected aggregate on %s",
+  async (scenario) => {
+    const config = agents("main", "opus");
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    const read = async () =>
+      usageReply(await invokeUsage("usage.cost", allAgents, config, { context }));
+    const partial = {
+      ...costSummary(2, 1),
+      cacheStatus: {
+        status: "refreshing" as const,
+        cachedFiles: 1,
+        pendingFiles: 1,
+        staleFiles: 1,
+      },
+    };
+    if (scenario === "cached fallback") {
+      loadCost.mockResolvedValue(partial);
+      expectUsage(await read(), { totals: { totalTokens: 4 } });
+    }
+    let discarded = false;
+    loadCost.mockImplementation(async ({ agentId, onPendingRefresh }) => {
+      if (agentId === "main" && !discarded) {
+        discarded = true;
+        onPendingRefresh?.({ agentId, storePath: "/discarded", sessionFiles: ["discarded"] });
+        if (scenario === "topology retry") {
+          sessionChanges.emit({ all: true, scope: "stores" });
+        }
+        return partial;
+      }
+      if (scenario === "cached fallback") {
+        throw new Error("second agent failed");
+      }
+      return costSummary(5, 1);
+    });
+    expectUsage(await read(), { totals: { totalTokens: scenario === "cached fallback" ? 4 : 10 } });
+    expect(discarded).toBe(true);
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+  },
+);

@@ -336,14 +336,30 @@ export async function loadCostUsageSummaryCached(params: {
     cacheKey,
     configRef: params.config,
     revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
-    load: () =>
-      allAgents
-        ? loadAllAgentCostUsageSummary(params)
-        : loadCostUsageSummaryFromCache({
-            ...params,
-            agentId: expectDefined(agentId, "non-aggregate usage agent id"),
-            requestRefresh: true,
-          }),
+    load: async () => {
+      const read = async () => {
+        const pending: UsageCostRefreshRequest[] = [];
+        const options = {
+          ...params,
+          onPendingRefresh: params.onPendingRefresh
+            ? (target: UsageCostRefreshRequest) => pending.push(target)
+            : undefined,
+        };
+        const summary = allAgents
+          ? await loadAllAgentCostUsageSummary(options)
+          : await loadCostUsageSummaryFromCache({
+              ...options,
+              agentId: expectDefined(agentId, "non-aggregate usage agent id"),
+              requestRefresh: true,
+            });
+        return { summary, pending };
+      };
+      const result = allAgents ? await readWithSessionStoreTopology(read) : await read();
+      for (const target of result.pending) {
+        params.onPendingRefresh?.(target);
+      }
+      return result.summary;
+    },
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });
 }
@@ -351,47 +367,45 @@ export async function loadCostUsageSummaryCached(params: {
 async function loadAllAgentCostUsageSummary(
   params: Parameters<typeof loadCostUsageSummaryCached>[0],
 ): Promise<CostUsageSummary> {
-  return readWithSessionStoreTopology(async () => {
-    const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
-      normalizeAgentId(agent.id),
-    );
-    const summaries = await runUsageAgentTasks(
-      agentIds.map(
-        (agentId) => () =>
-          loadCostUsageSummaryFromCache({
-            ...params,
-            agentId,
-            requestRefresh: true,
-          }),
-      ),
-    );
-    const dailyByDate = new Map<string, CostUsageTotals & { date: string }>();
-    const totals = createEmptyCostUsageTotals();
-    let cacheStatus: UsageCacheStatus | undefined;
-    let updatedAt = 0;
-    let days = 0;
-    for (const summary of summaries) {
-      updatedAt = Math.max(updatedAt, summary.updatedAt);
-      days = Math.max(days, summary.days);
-      addCostUsageTotals(totals, summary.totals);
-      if (summary.cacheStatus) {
-        cacheStatus = mergeUsageCacheStatus(cacheStatus, summary.cacheStatus);
-      }
-      for (const day of summary.daily) {
-        const entry = dailyByDate.get(day.date) ?? {
-          date: day.date,
-          ...createEmptyCostUsageTotals(),
-        };
-        addCostUsageTotals(entry, day);
-        dailyByDate.set(day.date, entry);
-      }
+  const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
+    normalizeAgentId(agent.id),
+  );
+  const summaries = await runUsageAgentTasks(
+    agentIds.map(
+      (agentId) => () =>
+        loadCostUsageSummaryFromCache({
+          ...params,
+          agentId,
+          requestRefresh: true,
+        }),
+    ),
+  );
+  const dailyByDate = new Map<string, CostUsageTotals & { date: string }>();
+  const totals = createEmptyCostUsageTotals();
+  let cacheStatus: UsageCacheStatus | undefined;
+  let updatedAt = 0;
+  let days = 0;
+  for (const summary of summaries) {
+    updatedAt = Math.max(updatedAt, summary.updatedAt);
+    days = Math.max(days, summary.days);
+    addCostUsageTotals(totals, summary.totals);
+    if (summary.cacheStatus) {
+      cacheStatus = mergeUsageCacheStatus(cacheStatus, summary.cacheStatus);
     }
-    return {
-      updatedAt,
-      days,
-      daily: Array.from(dailyByDate.values()).toSorted((a, b) => a.date.localeCompare(b.date)),
-      totals,
-      ...(cacheStatus ? { cacheStatus } : {}),
-    };
-  });
+    for (const day of summary.daily) {
+      const entry = dailyByDate.get(day.date) ?? {
+        date: day.date,
+        ...createEmptyCostUsageTotals(),
+      };
+      addCostUsageTotals(entry, day);
+      dailyByDate.set(day.date, entry);
+    }
+  }
+  return {
+    updatedAt,
+    days,
+    daily: Array.from(dailyByDate.values()).toSorted((a, b) => a.date.localeCompare(b.date)),
+    totals,
+    ...(cacheStatus ? { cacheStatus } : {}),
+  };
 }

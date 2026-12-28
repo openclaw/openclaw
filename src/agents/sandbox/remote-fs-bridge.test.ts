@@ -192,6 +192,73 @@ describe("remote pinned read sources", () => {
   );
 });
 
+describe.runIf(process.platform !== "win32")("remote helper failures", () => {
+  async function createVanishingRootFixture(operation: "read" | "mkdirp") {
+    const fixture = await createFixture();
+    await fixture.put("note.txt", "content");
+    const bridge = createWorkspaceBridge(fixture.workspaceDir, {
+      ...fixture.runtime,
+      async runRemoteShellScript(command) {
+        if (command.args?.[0] === operation) {
+          await fs.rm(fixture.remoteDir, { recursive: true });
+        }
+        return fixture.runtime.runRemoteShellScript(command);
+      },
+    });
+    return { ...fixture, bridge };
+  }
+
+  it("reports not found when the mount root disappears before a read", async () => {
+    const { bridge, at } = await createVanishingRootFixture("read");
+    await expect(bridge.readFile({ filePath: "note.txt" })).rejects.toMatchObject({
+      code: "ENOENT",
+      message: `Sandbox file not found: ${at("note.txt")}`,
+    });
+  });
+
+  it("reports a failed read without the helper traceback", async () => {
+    const { bridge, put, at } = await createFixture();
+    await put("note.txt", "content");
+    await fs.link(at("note.txt"), at("linked.txt"));
+    await expect(bridge.readFile({ filePath: "note.txt" })).rejects.toMatchObject({
+      message:
+        "Sandbox read failed (1): PermissionError: [Errno 1] hardlinked file is not allowed: 'note.txt'",
+    });
+  });
+
+  it("bounds oversized errors while keeping both ends", async () => {
+    const { workspaceDir, runtime, put } = await createFixture();
+    await put("note.txt", "content");
+    const bridge = createWorkspaceBridge(workspaceDir, {
+      ...runtime,
+      async runRemoteShellScript(command) {
+        return command.args?.[0] === "read"
+          ? {
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from(`first reason\n${"x".repeat(5_000)}\nconnection lost\n`),
+              code: 255,
+            }
+          : runtime.runRemoteShellScript(command);
+      },
+    });
+    const error = await bridge
+      .readFile({ filePath: "note.txt" })
+      .catch((caught: unknown) => caught);
+    const prefix = "Error: Sandbox read failed (255): ";
+    const message = String(error);
+    expect(message.startsWith(`${prefix}first reason\n`)).toBe(true);
+    expect(message.endsWith("\nconnection lost")).toBe(true);
+    expect(message.slice(prefix.length)).toHaveLength(2_000);
+  });
+
+  it("reports a failed mutation without the helper traceback", async () => {
+    const { bridge, remoteDir } = await createVanishingRootFixture("mkdirp");
+    await expect(bridge.mkdirp({ filePath: "nested" })).rejects.toMatchObject({
+      message: `mkdirp failed (1): FileNotFoundError: [Errno 2] No such file or directory: '${remoteDir}'`,
+    });
+  });
+});
+
 describe("remote sandbox fs bridge", () => {
   it.runIf(process.platform === "linux")(
     "streams file copies with the pinned mutation helper",

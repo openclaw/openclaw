@@ -173,7 +173,12 @@ export function startSessionCostUsageProjectionLifetime(params: {
         if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(target.agentId)) {
           return;
         }
-        work.run(() => requestCostUsageCacheRefresh(target));
+        const config = params.getConfig();
+        const storePath = resolveSessionStorePathForScope({ agentId: target.agentId }, config);
+        if (storePath !== target.storePath) {
+          return;
+        }
+        work.run(() => requestCostUsageCacheRefresh({ ...target, config }));
       }),
     async stop() {
       offTranscript();

@@ -140,7 +140,6 @@ export const usageCostHandler = withUsageRequestBudget(
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
       return;
     }
-    // Only transfer the final selection after the whole report succeeds within budget.
     for (const target of pending) {
       context.requestUsageBackfill?.(target);
     }

@@ -1,11 +1,13 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-tool-icons.test/"} */
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
@@ -18,10 +20,11 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("renders plugin artwork for accepted history absent from the capped session list", async () => {
+const sessionKey = "agent:main:older-chat";
+
+function mountHistory(messages: unknown[]) {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
-  const sessionKey = "agent:main:older-chat";
   const sessionInfo: GatewaySessionRow = {
     key: sessionKey,
     kind: "direct",
@@ -32,13 +35,7 @@ it("renders plugin artwork for accepted history absent from the capped session l
   const history = async () => ({
     sessionInfo,
     sessionId: sessionInfo.sessionId,
-    messages: [
-      {
-        role: "assistant",
-        timestamp: 1,
-        content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
-      },
-    ],
+    messages,
   });
   const fixture = createMountedPanes([], "main", undefined, {
     "chat.history": history,
@@ -115,6 +112,25 @@ it("renders plugin artwork for accepted history absent from the capped session l
     { container },
   );
   onTestFinished(view.unmount);
+  return { view, request, artworkRequested, fixture };
+}
+
+function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
+  const snapshot = fixture.context.gateway.snapshot;
+  fixture.pane.applyGatewaySnapshot({ ...snapshot, phase: "connecting", hello: null });
+  flush();
+  fixture.pane.applyGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello! } });
+  flush();
+}
+
+it("renders plugin artwork for accepted history absent from the capped session list", async () => {
+  const { view, request, artworkRequested, fixture } = mountHistory([
+    {
+      role: "assistant",
+      timestamp: 1,
+      content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
+    },
+  ]);
   await artworkRequested.promise;
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
@@ -124,4 +140,61 @@ it("renders plugin artwork for accepted history absent from the capped session l
   await waitForSolid(() =>
     expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull(),
   );
+  reconnect(fixture);
+  await waitForSolid(() =>
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(2),
+  );
+  expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
+});
+
+it.each([
+  {
+    label: "helper progress",
+    message: {
+      role: "user",
+      timestamp: 1,
+      content: "codex: The test run completed.",
+      provenance: { kind: "internal_system", sourceTool: "task" },
+    },
+    detail: "The test run completed.",
+  },
+  {
+    label: "subagent delivery failure",
+    message: {
+      role: "custom",
+      customType: "subagent-delivery-failed",
+      timestamp: 1,
+      content: "The result could not be delivered.",
+    },
+    detail: "The result could not be delivered.",
+  },
+])("keeps $label inventory-free across reconnect and foreground", async ({ message, detail }) => {
+  const setVisibility = mockDocumentVisibility();
+  const { view, request, fixture } = mountHistory([message]);
+  await waitForSolid(() =>
+    expect(view.container.querySelector(".chat-activity-group__summary")).not.toBeNull(),
+  );
+  await vi.dynamicImportSettled();
+  expect(
+    request.mock.calls.filter(([method]) => ["plugins.list", "tools.effective"].includes(method)),
+  ).toEqual([]);
+  view.container.querySelector<HTMLButtonElement>(".chat-activity-group__summary")!.click();
+  await waitForSolid(() => expect(view.container.textContent).toContain(detail));
+  const assertNoInventories = async () => {
+    await vi.dynamicImportSettled();
+    expect(view.container.querySelector(".chat-tool-row")).not.toBeNull();
+    expect(
+      request.mock.calls.filter(([method]) => ["plugins.list", "tools.effective"].includes(method)),
+    ).toEqual([]);
+  };
+  await assertNoInventories();
+  reconnect(fixture);
+  await waitForSolid(() => expect(view.container.textContent).toContain(detail));
+  await assertNoInventories();
+  setVisibility("hidden");
+  flush();
+  setVisibility("visible");
+  flush();
+  await waitForSolid(() => expect(view.container.textContent).toContain(detail));
+  await assertNoInventories();
 });
