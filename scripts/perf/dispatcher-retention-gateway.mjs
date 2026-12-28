@@ -122,11 +122,8 @@ async function run() {
     assert.equal(data.entry, entry);
     assert.equal(data.dispatcherModule, dispatcherModule);
     data.parentVerifiedGatewayPid = child.pid;
-    data.head = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: root,
-      env,
-      encoding: "utf8",
-    }).trim();
+    // The parent records checkout provenance with the caller's Git configuration.
+    data.head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
     // Record the observation even when the baseline violates the requested expectation.
     writeFileSync(result, JSON.stringify(data, null, 2) + "\n");
     console.log(JSON.stringify(data));

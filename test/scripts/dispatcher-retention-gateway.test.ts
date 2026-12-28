@@ -51,8 +51,9 @@ it.skipIf(process.platform === "win32")("reaps the child on either count verdict
   ] as const;
   for (const [label, expectation, code] of cases) {
     const args = [launcher, root, label, out, ...expectation];
+    const trace = path.join(root, `${label}-git-trace.jsonl`);
     const result = spawnSync(resolveTestNodeExecPath(), args, {
-      env,
+      env: { ...env, GIT_TRACE2_EVENT: trace, GIT_TRACE2_ENV_VARS: "HOME" },
       encoding: "utf8",
       timeout: 10000,
     });
@@ -68,5 +69,12 @@ it.skipIf(process.platform === "win32")("reaps the child on either count verdict
       home: path.join(out, `${label}-state`),
     });
     expect(() => process.kill(-report.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    const gitEvents = readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(gitEvents).toContainEqual(
+      expect.objectContaining({ event: "def_param", param: "HOME", value: root }),
+    );
   }
 });
