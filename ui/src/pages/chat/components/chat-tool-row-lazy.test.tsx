@@ -38,7 +38,8 @@ it("keeps card chrome through import recovery and retains the current resolved r
     vi.doUnmock("./chat-tool-card-row.solid.tsx");
   });
   const toggle = vi.fn();
-  const shown = vi.fn();
+  const pluginToolIcons = { get: () => undefined, shown: vi.fn() };
+  const stream = { isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true };
   const initialCard: ToolCard = {
     id: "exec",
     name: "tool_call",
@@ -74,7 +75,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
               card={item()}
               options={{
                 messageKey: item().id,
-                pluginToolIcons: { get: () => undefined, shown },
+                pluginToolIcons,
                 expanded: false,
                 onToggleExpanded: toggle,
                 runActive: true,
@@ -86,7 +87,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
       <GroupedMessage
         preparation={prepareChatMessageRender({ role: "toolResult", content: "Example output" })}
         messageKey="tool-message"
-        options={{ isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true }}
+        options={{ ...stream, pluginToolIcons }}
       />
       <ChatToolCard
         card={{
@@ -124,7 +125,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
   );
   const placeholder = root.container.querySelector<HTMLButtonElement>(".chat-tool-row[aria-busy]")!;
   expect(placeholder.disabled).toBe(true);
-  expect(shown).not.toHaveBeenCalled();
+  expect(pluginToolIcons.shown).not.toHaveBeenCalled();
   expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe(
     "Run echo before",
   );

@@ -159,13 +159,9 @@ describe("chat tool icon ownership", () => {
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
     const reassigned = (id: string) => ({ ...namedTool(id), pluginId: "unused" });
     setInventory([reassigned("meeting_status"), reassigned("meeting_list")]);
-    if (change === "socket") {
-      snapshot.hello = { ...snapshot.hello! };
-    } else if (change === "reader") {
-      snapshot.hello!.auth!.recoveryScope = "reader-two";
-    } else {
-      snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
-    }
+    snapshot.hello = change === "socket" ? { ...snapshot.hello! } : snapshot.hello;
+    snapshot.hello!.auth!.recoveryScope = change === "reader" ? "reader-two" : "reader-one";
+    snapshot.pluginCapabilities.generation = change === "generation" ? 2 : 1;
     update();
     previous.resolve(catalog);
     expect(icon("meeting_status", "cached")).toBeUndefined();
@@ -377,8 +373,7 @@ describe("chat tool icon ownership", () => {
     await vi.dynamicImportSettled();
     expect(icon("meeting_status", "cached")).toBeUndefined();
     expect(icon("unseen_status", "cached")).toBeUndefined();
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(request).toHaveBeenCalledTimes(4);
+    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([4, 2]);
   });
 
   it.each([true])(

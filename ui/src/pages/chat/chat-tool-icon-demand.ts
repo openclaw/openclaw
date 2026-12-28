@@ -1,13 +1,14 @@
+import { createMemo, merge } from "solid-js";
 import type { PluginToolIcons as Icons } from "./chat-tool-icon-controller.ts";
 
 export function disclosureIcons(get: Icons["get"], capture: () => Icons["open"]) {
-  const frames = new WeakMap<object, Map<object, Icons>>();
+  const groups = new WeakMap<object, WeakMap<object, Icons>>();
   const eligible = (name: string) => name.trim() && name.trim().toLowerCase() !== "progress_card";
   const open = (name: string) => eligible(name) && capture()?.(name);
   return {
     get,
     open,
-    forGroup: (group: object, frame: object) => frames.get(frame)?.get(group),
+    forGroup: (group: object, frame: object) => groups.get(group)?.get(frame),
     reveal(items: readonly object[], frame: object) {
       const request = capture();
       const seen = new Set<string>();
@@ -17,8 +18,13 @@ export function disclosureIcons(get: Icons["get"], capture: () => Icons["open"])
           request?.(name);
         }
       };
-      const icons = { get, open, shown };
-      frames.set(frame, new Map(items.map((group) => [group, icons])));
+      const claim = new WeakMap([[frame, { get, open, shown }]]);
+      items.forEach((item) => groups.set(item, claim));
     },
   };
+}
+
+export function createToolRowOptions<T extends { pluginToolIcons?: Icons }>(read: () => T) {
+  const icons = createMemo<Icons | undefined>((old) => (old?.shown ? old : read().pluginToolIcons));
+  return merge(read, () => ({ pluginToolIcons: icons() }));
 }

@@ -25,15 +25,15 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-const sessionKey = "agent:main:older-chat";
+const sessionKey = scopedSessionArtifactKey("dashboard:rainfall-example", "main");
 
-function mountHistory(messages: unknown[], key = sessionKey) {
+function mountHistory(messages: unknown[]) {
   const gate = Promise.withResolvers<void>();
   const misses: string[] = [];
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionInfo: GatewaySessionRow = {
-    key,
+    key: sessionKey,
     kind: "direct",
     updatedAt: 1,
     agentId: "main",
@@ -117,7 +117,7 @@ function mountHistory(messages: unknown[], key = sessionKey) {
   const view = mountSolid(
     () => (
       <ApplicationProvider value={fixture.context}>
-        <ChatPaneView paneId="tool-icons" sessionKey={key} active />
+        <ChatPaneView paneId="tool-icons" sessionKey={sessionKey} active />
       </ApplicationProvider>
     ),
     { container },
@@ -134,12 +134,10 @@ function mountHistory(messages: unknown[], key = sessionKey) {
     await waitForSolid(() => expect(button()?.disabled).toBe(false));
     if (button()?.getAttribute("aria-expanded") === "true") {
       button()?.click();
-      flush();
     }
     await vi.dynamicImportSettled();
     await waitForSolid(() => counts(count, images, plugins));
     button()!.click();
-    flush();
   };
   return { view, request, artworkRequested, fixture, gate, misses, revoke, counts, icon, openRow };
 }
@@ -263,13 +261,12 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
 });
 
 it("refreshes retained tool artwork when Worked reopens after reconnect", async () => {
-  const key = scopedSessionArtifactKey("dashboard:artwork-example", "main");
   const messages = [
     { role: "user", content: "Check the report", timestamp: 1_000 },
     toolResult("report", "example_tool", "Report ready", 2_000),
     openAIMessage("Done", 3_000),
   ];
-  const { view, gate, fixture, counts, icon } = mountHistory(messages, key);
+  const { view, gate, fixture, counts, icon } = mountHistory(messages);
   gate.resolve();
   const button = (selector: string) => view.container.querySelector<HTMLButtonElement>(selector);
   const work = () => button(".chat-work-group > button");
@@ -295,12 +292,9 @@ it("refreshes retained tool artwork when Worked reopens after reconnect", async 
 });
 
 const note = (name: string) => createToolCall(name, name, { markdown: name });
+const notes = createAssistantMessage(["progress_card", "mcp__openclaw__progress_card"].map(note));
 it.each([
-  {
-    label: "fixed progress receipts",
-    message: createAssistantMessage(["progress_card", "mcp__openclaw__progress_card"].map(note)),
-    detail: "Progress note updated",
-  },
+  { label: "fixed progress receipts", message: notes, detail: "Progress note updated" },
   {
     label: "helper progress",
     message: {
