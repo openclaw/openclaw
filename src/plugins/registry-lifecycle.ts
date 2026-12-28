@@ -156,6 +156,13 @@ export function isPluginRegistryGatewayViewOf(
   );
 }
 
+export function getPluginRegistrySuccessor(registry: PluginRegistry): PluginRegistry | undefined {
+  const current = getPluginRegistryGatewayOwner(registry)?.current();
+  return current && current !== registry && !isPluginRegistryGatewayViewOf(registry, current)
+    ? current
+    : undefined;
+}
+
 export function getPluginRegistryGatewayChannelRegistration(
   registry: PluginRegistry,
   channel: string,

@@ -14,7 +14,7 @@ import {
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { getPluginRegistryGatewayOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRegistrySuccessor, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
@@ -83,9 +83,7 @@ export type PluginCommandDispatch = Readonly<{
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
 
 function resolveCurrentRegistry(registry = getPluginRegistryForContext()) {
-  return registry && isPluginRegistryRetired(registry)
-    ? (getPluginRegistryGatewayOwner(registry)?.current() ?? registry)
-    : registry;
+  return registry && (getPluginRegistrySuccessor(registry) ?? registry);
 }
 
 export function isActiveRunSafePluginCommand(

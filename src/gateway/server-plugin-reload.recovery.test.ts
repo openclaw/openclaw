@@ -728,17 +728,12 @@ it.each([
   { reload: "a plugin without skills", adapter: bundled, restarts: [] },
   {
     reload: "a plugin without skills (official install)",
-    adapter: { ...official, packageName: "@openclaw/chat", packageVersion: "2026.8.1" },
+    adapter: { ...official, packageName: "@openclaw/chat" },
     restarts: [],
   },
   {
-    reload: "a plugin without skills (official install before per-use commands)",
-    adapter: { ...official, packageName: "@openclaw/chat", packageVersion: "2026.7.35" },
-    restarts: ["native"],
-  },
-  {
     reload: "a plugin without skills (vendor install)",
-    adapter: { ...official, packageName: "@vendor/chat", packageVersion: "2026.12.21" },
+    adapter: { ...official, packageName: "@vendor/chat" },
     restarts: ["native"],
   },
   { reload: "a plugin with skills", adapter: bundled, skills: ["a", "a"], restarts: ["native"] },
@@ -789,6 +784,15 @@ it.each([
     restarts: [],
   },
   {
+    reload: "a plugin without skills after a skill plugin's install record lost its version pin",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "a"],
+    installedAt: ["2026-01-01", "2026-01-01"],
+    installSpec: ["clawhub:other@1.0.0", "clawhub:other"],
+    restarts: [],
+  },
+  {
     reload: "plugin config",
     adapter: bundled,
     changedPaths: ["plugins.entries.first.config"],
@@ -810,6 +814,23 @@ it.each([
     restarts: ["native", "plain"],
   },
   {
+    reload: "a busy overlapping plugin that adds a command",
+    adapter: bundled,
+    overlap: true,
+    addsCommand: true,
+    holdsCall: true,
+    restarts: ["native", "plain"],
+  },
+  {
+    reload: "a busy overlapping plugin that adds a command and fails to start",
+    adapter: bundled,
+    overlap: true,
+    addsCommand: true,
+    holdsCall: true,
+    failure: "candidate start failed",
+    restarts: ["native", "plain"],
+  },
+  {
     reload: "an overlapping plugin that is still handling a call",
     adapter: bundled,
     overlap: true,
@@ -820,7 +841,8 @@ it.each([
   const starts: string[] = [];
   const call = heldWork();
   let firstLoads = 0;
-  let runRetained = async (): Promise<unknown> => undefined;
+  let prepareRetained = () => async (): Promise<unknown> => undefined;
+  const runRetained = () => prepareRetained()();
   const makeSnapshot = (generation: 0 | 1) => {
     const skill = row.skills?.[generation];
     const installedAt = row.installedAt?.[generation];
@@ -845,7 +867,15 @@ it.each([
       index: {
         ...snapshot.index,
         installRecords: installedAt
-          ? { [contributor.id]: { source: "archive" as const, version: "1.0.0", installedAt } }
+          ? {
+              [contributor.id]: {
+                source: "clawhub" as const,
+                clawhubPackage: contributor.id,
+                version: "1.0.0",
+                spec: row.installSpec?.[generation],
+                installedAt,
+              },
+            }
           : {},
       },
       discovery: { candidates: [], diagnostics: [] },
@@ -878,18 +908,19 @@ it.each([
           starts.push(id);
           const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
           const inStartupScope = AsyncLocalStorage.snapshot();
-          runRetained = () =>
-            inStartupScope(async () => {
+          prepareRetained = () =>
+            inStartupScope(() => {
               expect(abortSignal.aborted).toBe(false);
               expect(isActiveRunSafePluginCommand("/go", { channel: id })).toBe(true);
               const dispatch = candidate?.prepareDispatch();
               assert(dispatch?.kind === "plugin");
-              return dispatch.execute({
-                channel: id,
-                isAuthorizedSender: true,
-                commandBody: "/go",
-                config: {},
-              });
+              return () =>
+                dispatch.execute({
+                  channel: id,
+                  isAuthorizedSender: true,
+                  commandBody: "/go",
+                  config: {},
+                });
             });
           await waitForChannelAbort(abortSignal);
         };
@@ -907,7 +938,18 @@ it.each([
     if (held) {
       await call.entered;
     }
+    const preparedBefore = prepareRetained();
     const reloading = fixture.reload(undefined, undefined, row.changedPaths);
+    if (held && row.addsCommand) {
+      const { state } = observeSettlement(reloading);
+      await vi.waitFor(() =>
+        expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toBeGreaterThan(0),
+      );
+      expect(state.settled).toBe(false);
+      expect(starts).toHaveLength(2);
+      await expect(preparedBefore()).resolves.toEqual({ text: "ok" });
+      call.release();
+    }
     if (row.failure) {
       await expect(reloading).rejects.toThrow(row.failure);
       expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
@@ -916,7 +958,10 @@ it.each([
     }
     expect(starts.slice(2).toSorted()).toEqual(row.restarts);
     await expect(runRetained()).resolves.toEqual({ text: "ok" });
-    if (held) {
+    if (held && !row.addsCommand) {
+      await expect(preparedBefore()).resolves.toMatchObject({
+        text: expect.stringContaining("registry changed"),
+      });
       expect(fixture.firstStop).not.toHaveBeenCalled();
       call.release();
       await held;

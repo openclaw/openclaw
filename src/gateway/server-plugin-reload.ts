@@ -511,6 +511,19 @@ export async function reloadGatewayPlugins(
               "Plugin generation overlap registered an exclusive host resource; remove generationOverlap from its manifest and reload serially.",
             );
           }
+          if (channels.haveCommandsChanged(nextRegistry)) {
+            facts.phase = "drain";
+            facts.releaseResourceHandoff = assertResourceHandoff(
+              drainPluginIds,
+              !params.pluginLifecycle,
+            );
+            const { setReloadStatus } = pluginRuntimeGeneration;
+            await drainRetainedWork(drainPluginIds, drainSignal, setReloadStatus);
+            quiesceInstances();
+            await drainBeforeReplacement(drainPluginIds, drainSignal, setReloadStatus);
+            await checkpoint();
+            facts.phase = "activate";
+          }
         }
         const activationCleanup: Promise<void>[] = [];
         const attached = await prepareAttachedPluginRuntime(loaded, (completion) =>

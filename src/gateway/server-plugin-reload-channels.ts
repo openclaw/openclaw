@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
-import { compareOpenClawReleaseVersions } from "../infra/semver.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
+import { artifactKey } from "../plugins/installs.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -10,8 +10,6 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
-
-const FIRST_PER_INVOCATION_CHANNEL_RELEASE = "2026.8.1";
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
@@ -114,17 +112,16 @@ export function createPluginReloadChannels({
     return (
       record?.origin === "bundled" ||
       (record?.trustedOfficialInstall === true &&
-        record.packageName?.startsWith("@openclaw/") === true &&
-        (compareOpenClawReleaseVersions(
-          record.packageVersion ?? "",
-          FIRST_PER_INVOCATION_CHANNEL_RELEASE,
-        ) ?? -1) >= 0)
+        record.packageName?.startsWith("@openclaw/") === true)
     );
   };
-  const readPluginSource = (metadata: PluginMetadataSnapshot, pluginId: string) => {
+  const readSkillSource = (metadata: PluginMetadataSnapshot, pluginId: string) => {
     const record = metadata.byPluginId.get(pluginId);
     const owner = record && resolvePluginManifestInstallOwner(record);
-    return [record, owner && metadata.index.installRecords[owner]];
+    const install = owner ? metadata.index.installRecords[owner] : undefined;
+    const { rootDir, skills, agentSkillsDir, bundleCapabilities } = record ?? {};
+    const contents = [rootDir, skills, agentSkillsDir, bundleCapabilities];
+    return [contents, artifactKey(install), install?.installedAt];
   };
   const canChangeSkillCommands = (
     nextMetadata: PluginMetadataSnapshot,
@@ -137,19 +134,19 @@ export function createPluginReloadChannels({
         (skills.length > 0 || agentSkillsDir || bundleCapabilities?.includes("commands")) &&
         (changedPluginIds.has(id) ||
           !isDeepStrictEqual(
-            readPluginSource(previousMetadata, id),
-            readPluginSource(nextMetadata, id),
+            readSkillSource(previousMetadata, id),
+            readSkillSource(nextMetadata, id),
           )),
     );
+  const haveCommandsChanged = (nextRegistry: PluginRegistry) =>
+    previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
+    nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
   const collectTargets = (
     nextRegistry: PluginRegistry,
     nextMetadata: PluginMetadataSnapshot,
     changedPluginIds: ReadonlySet<string>,
   ) => {
-    if (
-      previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
-      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
-    ) {
+    if (haveCommandsChanged(nextRegistry)) {
       for (const channel of previousRegistry.channels) {
         channelTargets.add(channel.plugin.id);
       }
@@ -171,9 +168,7 @@ export function createPluginReloadChannels({
     changedPluginIds: ReadonlySet<string>,
   ) => {
     const additionalChannels = new Set<ChannelId>();
-    const commandsChanged =
-      previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
-      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
+    const commandsChanged = haveCommandsChanged(nextRegistry);
     for (const { plugin, pluginId } of [...previousRegistry.channels, ...nextRegistry.channels]) {
       if ((commandsChanged || changedPluginIds.has(pluginId)) && !channelTargets.has(plugin.id)) {
         additionalChannels.add(plugin.id);
@@ -211,6 +206,7 @@ export function createPluginReloadChannels({
   };
   return {
     channelTargets,
+    haveCommandsChanged,
     stopPrevious,
     collectTargets,
     stopAdditional,
