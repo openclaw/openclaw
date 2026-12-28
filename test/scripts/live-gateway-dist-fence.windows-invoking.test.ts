@@ -42,11 +42,13 @@ function namedSession(opening: ScheduledTaskSnapshot[], closing = opening) {
 
 it.each([
   "absent",
+  "absent percent directory",
+  "orphan percent Startup file",
   "task denied",
   "launcher denied",
   "drive-root relative",
   "incomplete UNC",
-  "nonliteral script",
+  "quoted script",
   "orphan script",
   "orphan cmd",
   "orphan vbs",
@@ -57,10 +59,16 @@ it.each([
 ] as const)("strict Windows build checks the invoking Gateway: %s", async (scenario) => {
   await withTestDir({ prefix: "gateway-invoking-" }, async (directory) => {
     const selected = "Synthetic\\Review";
+    const percent =
+      scenario === "absent percent directory" || scenario === "orphan percent Startup file";
+    const startupDirectory = percent ? path.join(directory, "QA%Team") : directory;
+    if (percent) {
+      await fs.mkdir(startupDirectory);
+    }
     const env = {
       HOME: directory,
       USERPROFILE: directory,
-      APPDATA: "C:\\Synthetic\\Roaming",
+      APPDATA: percent ? "C:\\Users\\QA%Team\\AppData\\Roaming" : "C:\\Synthetic\\Roaming",
       OPENCLAW_WINDOWS_TASK_NAME: selected,
       OPENCLAW_STATE_DIR: path.join(directory, "state"),
       OPENCLAW_TASK_SCRIPT:
@@ -68,16 +76,16 @@ it.each([
           ? "\\selected.cmd"
           : scenario === "incomplete UNC"
             ? "\\\\server"
-            : scenario === "nonliteral script"
-              ? "C:\\Synthetic\\%GATEWAY%.cmd"
+            : scenario === "quoted script"
+              ? 'C:\\Synthetic\\"selected".cmd'
               : "C:\\Synthetic\\selected.cmd",
     };
     const startupCmd = resolveStartupEntryPath(env, "cmd");
     const startupVbs = resolveStartupEntryPath(env, "vbs");
     const files = new Map([
       [env.OPENCLAW_TASK_SCRIPT, path.join(directory, "selected.cmd")],
-      [startupCmd, path.join(directory, "login.cmd")],
-      [startupVbs, path.join(directory, "login.vbs")],
+      [startupCmd, path.join(startupDirectory, "login.cmd")],
+      [startupVbs, path.join(startupDirectory, "login.vbs")],
     ]);
     const lookup = namedSession(
       [],
@@ -105,7 +113,7 @@ it.each([
         ? env.OPENCLAW_TASK_SCRIPT
         : scenario === "orphan cmd"
           ? startupCmd
-          : scenario === "orphan vbs"
+          : scenario === "orphan vbs" || scenario === "orphan percent Startup file"
             ? startupVbs
             : undefined;
     if (orphan) {
@@ -153,16 +161,17 @@ it.each([
       }
       return resolveLiveManagedGatewayDistFence(directory, { env, requireVerified: true });
     });
-    expect(result.refuse).toBe(scenario !== "absent");
+    const absent = scenario === "absent" || scenario === "absent percent directory";
+    expect(result.refuse).toBe(!absent);
     expect(lookup.open).toHaveBeenCalledExactlyOnceWith(expect.any(Number), selected);
     const firstReadOnly =
       scenario === "task denied" ||
       scenario === "launcher denied" ||
       scenario === "drive-root relative" ||
       scenario === "incomplete UNC" ||
-      scenario === "nonliteral script";
+      scenario === "quoted script";
     expect(lookup.readClosing).toHaveBeenCalledTimes(firstReadOnly ? 0 : 1);
-    if (scenario === "absent") {
+    if (absent) {
       expect(paths.mock.calls.map(([pathname]) => pathname)).toEqual(
         expect.arrayContaining([env.OPENCLAW_TASK_SCRIPT, startupCmd, startupVbs]),
       );
@@ -181,16 +190,19 @@ it.each([
   });
 });
 
-it.each(["selected", "different"] as const)(
+it.each(["selected", "different", "percent executable"] as const)(
   "uses the fresh named Scheduler observation for a %s installed command",
   async (registration) => {
     await withMockedPlatform("win32", async () => {
       const name = "Primary Gateway";
-      const exe = "C:\\Other\\openclaw.exe";
+      const exe =
+        registration === "percent executable"
+          ? "C:\\%GATEWAY%\\openclaw.exe"
+          : "C:\\Other\\openclaw.exe";
       const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
       const lookup = namedSession([
         {
-          taskPath: registration === "selected" ? name : "Another Task",
+          taskPath: registration === "different" ? "Another Task" : name,
           state: 3,
           actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
         },
@@ -230,13 +242,14 @@ it.each(["selected", "different"] as const)(
 );
 
 it.each([
-  { latency: 1, budget: undefined },
-  { latency: 31_000, budget: undefined },
-  { latency: 31_000, budget: 60_000 },
-  { latency: 31_000, budget: 120_000 },
+  { latency: 1, budget: undefined, start: 0 },
+  { latency: 31_000, budget: undefined, start: 0 },
+  { latency: 31_000, budget: 60_000, start: 0 },
+  { latency: 31_000, budget: 60_000, start: 0.00008 },
+  { latency: 31_000, budget: 120_000, start: 0 },
 ])(
-  "reads installed invoking load and runtime with $latency ms native connections and budget $budget",
-  async ({ latency, budget }) => {
+  "reads installed invoking load and runtime with $latency ms native connections, budget $budget and clock origin $start",
+  async ({ latency, budget, start }) => {
     await withMockedPlatform("win32", async () => {
       const name = "Primary Gateway";
       const exe = "C:\\Other\\openclaw.exe";
@@ -251,7 +264,8 @@ it.each([
       const registration = nativeResult(0, JSON.stringify(row));
       const lookup = namedSession([row]);
       const reads: string[] = [];
-      let elapsed = performance.now();
+      let elapsed = start;
+      const nativeTimeouts: number[] = [];
       vi.spyOn(performance, "now").mockImplementation(() => elapsed);
       lookup.open.mockImplementation(async () => {
         elapsed += latency;
@@ -267,6 +281,7 @@ it.each([
         }
         reads.push(name);
         const nativeTimeout = opts?.timeout ?? 60_000;
+        nativeTimeouts.push(nativeTimeout);
         elapsed += Math.min(nativeTimeout, latency);
         if (nativeTimeout < latency) {
           throw Object.assign(new Error("connection timed out"), { code: "ETIMEDOUT" });
@@ -289,7 +304,10 @@ it.each([
       if (budget === 60_000) {
         await expect(state).rejects.toThrow();
         expect(lookup.open).toHaveBeenCalledOnce();
-        expect(reads).toEqual([name]);
+        // Native timeouts round down to whole milliseconds. This fractional
+        // origin leaves exactly one millisecond for a final bounded probe.
+        expect(nativeTimeouts).toEqual(start === 0 ? [29_000] : [28_999, 1]);
+        expect(reads).toEqual(nativeTimeouts.map(() => name));
         expect(processRead).not.toHaveBeenCalled();
         return;
       }

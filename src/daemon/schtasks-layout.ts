@@ -103,7 +103,11 @@ function resolveScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
 export function resolveLiteralScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
   const paths = resolveScheduledTaskDefinitionPaths(env);
   for (const file of paths) {
-    assertStaticTaskPath(file);
+    // Filesystem inspection passes this path directly to lstat. A percent sign
+    // is only ambiguous when decoding a launcher command that can expand it.
+    if (!isAbsoluteTaskPath(file)) {
+      throw new Error("Scheduled Task definition path is not absolute and literal");
+    }
     if (file.startsWith("\\\\") && !path.win32.parse(file).root.startsWith("\\\\")) {
       throw new Error("Scheduled Task definition path has no UNC share.");
     }
@@ -133,8 +137,12 @@ export function resolveTaskLauncherScriptPath(env: GatewayServiceEnv, scriptPath
   return path.join(parsed.dir, `${parsed.name}.vbs`);
 }
 
+function isAbsoluteTaskPath(value: string): boolean {
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) && !/[\r\n"]/.test(value);
+}
+
 function assertStaticTaskPath(value: string): void {
-  if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(value) || /[%\r\n"]/.test(value)) {
+  if (!isAbsoluteTaskPath(value) || value.includes("%")) {
     throw new Error("Scheduled Task launcher path is not absolute and literal");
   }
 }
