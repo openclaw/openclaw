@@ -197,7 +197,7 @@ export function chatEditorHasFocus(root: HTMLElement): boolean {
   );
 }
 
-export function keyboardEventPathHasEditor(event: KeyboardEvent): boolean {
+export function eventPathHasEditor(event: Event): boolean {
   return event
     .composedPath()
     .some(

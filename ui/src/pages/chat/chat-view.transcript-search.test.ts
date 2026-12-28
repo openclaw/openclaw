@@ -171,20 +171,38 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
     expect(document.activeElement).not.toBe(composer);
   });
 
-  it.each(["the composer", "another field"])(
-    "leaves typing in %s alone while the search field has not loaded",
-    async (field) => {
+  it("puts characters typed after Cmd+F from the composer into the query", async () => {
+    const pane = await mountPagePane();
+    const composer = getComposerTextarea(pane);
+    composer.focus();
+
+    searchChunk.hold();
+    press(composer, "f", { code: "KeyF", metaKey: true });
+    await settleSearch();
+    const typed = press(composer, "v");
+
+    expect(typed.defaultPrevented).toBe(true);
+    expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("v");
+  });
+
+  it.each(["focus", "pointerdown"])(
+    "leaves typing alone after %s moves to an editor while the search field loads",
+    async (entry) => {
       const pane = await mountPagePane();
-      const target =
-        field === "the composer"
-          ? getComposerTextarea(pane)
-          : document.body.appendChild(document.createElement("input"));
+      const composer = getComposerTextarea(pane);
+      if (entry === "pointerdown") {
+        composer.focus();
+      }
 
       searchChunk.hold();
-      press(document.body, "f", { code: "KeyF", metaKey: true });
+      press(document.activeElement!, "f", { code: "KeyF", metaKey: true });
       await settleSearch();
-      target.focus();
-      const typed = press(target, "v");
+      if (entry === "focus") {
+        composer.focus();
+      } else {
+        composer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, composed: true }));
+      }
+      const typed = press(composer, "v");
 
       expect(typed.defaultPrevented).toBe(false);
       expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("");

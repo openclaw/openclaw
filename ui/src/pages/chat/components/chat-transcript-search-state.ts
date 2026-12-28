@@ -6,7 +6,8 @@ export class TranscriptSearchState {
   private readonly listeners = createChangeListeners();
   resumeEarlierHistory?: () => Promise<void>;
   private focusPending = false;
-  inputMounted = false;
+  // True from opening until the lazy field mounts or the user moves into an editor.
+  capturesTyping = false;
   private restoreFocus: (() => void) | undefined;
 
   get snapshot(): Readonly<TranscriptSearchQuery & { open: boolean }> {
@@ -17,7 +18,7 @@ export class TranscriptSearchState {
 
   reset(): void {
     this.focusPending = false;
-    this.inputMounted = false;
+    this.capturesTyping = false;
     this.restoreFocus = undefined;
     this.publish(false);
   }
@@ -29,6 +30,7 @@ export class TranscriptSearchState {
     }
     this.restoreFocus = restoreFocus;
     this.focusPending = true;
+    this.capturesTyping = true;
     this.publish(true);
   }
 
@@ -45,7 +47,7 @@ export class TranscriptSearchState {
   }
 
   focusInput(element: HTMLInputElement): void {
-    this.inputMounted = true;
+    this.capturesTyping = false;
     if (!this.focusPending) {
       return;
     }

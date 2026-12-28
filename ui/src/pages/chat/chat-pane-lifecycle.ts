@@ -57,8 +57,8 @@ import { ChatPaneSessionObservation } from "./chat-pane-session-observation.ts";
 import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-toggle.ts";
 import {
   chatEditorHasFocus,
+  eventPathHasEditor,
   focusChatComposerFromKeydown,
-  keyboardEventPathHasEditor,
   stopChatRunFromEscape,
 } from "./chat-pane-shared.ts";
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
@@ -400,9 +400,16 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   };
 
-  // The search field mounts after its lazy chunk loads. Until then, put characters
-  // typed outside an editor into the pending query instead of the composer draft.
-  // An editor keeps its own keys, so it stays usable when the chunk fails to load.
+  // An editor the user moves into while the search field loads keeps its own keys,
+  // so the composer also stays usable when the chunk fails to load.
+  private readonly releaseTranscriptSearchTyping = (event: Event) => {
+    if (eventPathHasEditor(event)) {
+      getTranscriptState(this.presentationId).search.capturesTyping = false;
+    }
+  };
+
+  // The search field mounts after its lazy chunk loads. Until then, keep typed
+  // characters out of the composer draft and put them into the pending query.
   private readonly captureTranscriptSearchTyping = (event: KeyboardEvent) => {
     const search = getTranscriptState(this.presentationId).search;
     if (
@@ -417,8 +424,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       event.ctrlKey ||
       event.altKey ||
       event.key.length !== 1 ||
-      search.inputMounted ||
-      keyboardEventPathHasEditor(event)
+      !search.capturesTyping
     ) {
       return;
     }
@@ -453,6 +459,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedTranscriptSearch));
     chatState.addCleanup(listen(window, "keydown", this.captureTranscriptSearchTyping, true));
     chatState.addCleanup(listen(document, "pointerdown", this.rememberPointerTarget, true));
+    chatState.addCleanup(listen(window, "pointerdown", this.releaseTranscriptSearchTyping, true));
+    chatState.addCleanup(listen(window, "focusin", this.releaseTranscriptSearchTyping, true));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),
