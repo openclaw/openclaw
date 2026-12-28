@@ -32,6 +32,7 @@ permissions:
 
 jobs:
   validate-target:
+    if: inputs.operation != 'snooze'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -726,7 +727,6 @@ jobs:
 
   snooze:
     if: inputs.operation == 'snooze'
-    needs: validate-target
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -744,7 +744,10 @@ jobs:
           ARTIFACT_ID: ${{ inputs.snooze_apk_artifact }}
         run: |
           set -euo pipefail
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || ! "$AFTER_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::For snooze, enter the numeric 4 KiB Android access artifact ID and its checkout SHA from the artifact name."
+            exit 2
+          fi
 
       - name: Checkout pre-feature Android source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

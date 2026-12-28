@@ -428,6 +428,8 @@ With a prebuilt Play debug APK and a retained phone AVD, run
 requires Node.js on PATH for snooze captures. The XML reader ships with the
 checkout, so this path can run offline without Python, a host compiler or
 installed JavaScript packages.
+If the offline host previously used only Python, install a Node.js version
+supported by this checkout before disconnecting, then use the same Bash command.
 
 For the hosted Android Emulator Diagnostic, choose `snooze`, set
 `snooze_apk_artifact` to the 4 KiB Android access CI artifact ID and copy the

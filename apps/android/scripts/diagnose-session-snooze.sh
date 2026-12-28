@@ -136,7 +136,7 @@ prepare_avd() {
 capture() {
   local capture_root="$inputs/checkout" tools="$inputs/bin"
   mkdir -p "$tools"
-  for tool in awk bash cat dirname find grep mkdir node ps rm sed sh sleep sort tail tr uname wc; do
+  for tool in awk bash cat date dirname find grep mkdir node ps rm sed sh sleep sort tail tr uname wc; do
     ln -s "$(type -P "$tool")" "$tools/$tool"
   done
   ln -s "$ANDROID_SDK_ROOT/platform-tools/adb" "$tools/adb"

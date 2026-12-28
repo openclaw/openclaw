@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -26,8 +27,9 @@ it.skipIf(process.platform === "win32")(
     const receipt = path.join(root, "process-status.txt");
     writeFileSync(
       receipt,
-      "serial=emulator-5554\n 42 5 Sl 01:59 /sdk/qemu-system-x86_64-headless -avd fixture\n",
+      `serial=emulator-5554\n 42 5 Sl 01:59 /sdk/qemu-system-x86_64-headless -avd fixture\nemulator_stop_deadline=${Math.floor(Date.now() / 1000) + 30}\n`,
     );
+    utimesSync(receipt, new Date(0), new Date(0));
     writeFileSync(
       path.join(root, "adb"),
       '#!/bin/sh\necho "List of devices attached"\n[ -f first ] || printf "emulator-5554\\toffline\\n"\n',
@@ -473,6 +475,7 @@ it.skipIf(process.platform === "win32").each(["before", "after"] as const)(
       "awk",
       "bash",
       "cat",
+      "date",
       "dirname",
       "find",
       "grep",

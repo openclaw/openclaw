@@ -565,10 +565,11 @@ describe("mobile release CI tools", () => {
       options: ["boot", "screenshots", "snooze"],
     });
     const snooze = workflow.jobs.snooze;
+    expect(validationJob.if).toBe("inputs.operation != 'snooze'");
     expect(job.if).toBe("inputs.operation != 'snooze'");
+    expect(snooze.needs).toBeUndefined();
     expect(snooze).toMatchObject({
       if: "inputs.operation == 'snooze'",
-      needs: "validate-target",
       env: {
         AFTER_SOURCE: "${{ inputs.target_sha }}",
         CAPTURE_SOURCE: "${{ github.workflow_sha }}",
@@ -578,6 +579,11 @@ describe("mobile release CI tools", () => {
       "timeout-minutes": 40,
     });
     expect(snooze.steps[0]?.env).toEqual({ ARTIFACT_ID: "${{ inputs.snooze_apk_artifact }}" });
+    const snoozeInputs = expectDefined(snooze.steps[0]?.run, "snooze input validation");
+    expect(bash(snoozeInputs, { ARTIFACT_ID: "", AFTER_SOURCE: "a".repeat(40) }).stdout).toContain(
+      "4 KiB Android access artifact ID",
+    );
+    expect(bash(snoozeInputs, { ARTIFACT_ID: "123", AFTER_SOURCE: "a".repeat(40) }).status).toBe(0);
     expect(
       snooze.steps.find((step) => step.name === "Build the pre-feature APK with the snooze fixture")
         ?.if,

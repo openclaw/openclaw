@@ -112,7 +112,6 @@ async function captureScene() {
     await capture("threads-no-snoozed-pill", ["Recent", "Current"], ["Snoozed"]);
   }
   await tap("Trip checklist", true);
-  // The Gateway can disable personal pins independently of the local snooze action.
   await capture("active-row-menu", after ? ["Snooze"] : ["Pin"], after ? [] : ["Snooze"]);
   await run("shell", "input", "keyevent", "4");
   if (after) {

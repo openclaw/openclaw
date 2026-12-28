@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const receipt = process.argv[2];
@@ -10,9 +10,10 @@ if (!serial || !pid) {
   throw new Error("Missing owned emulator serial or QEMU process in capture receipt");
 }
 
-// The launcher writes this receipt at the start of cleanup. Its 30-second
-// deadline includes time already spent restoring the display and stopping QEMU.
-const deadline = statSync(receipt).mtimeMs + 30_000;
+const deadline = Number(/^emulator_stop_deadline=(\d+)$/m.exec(status)?.[1]) * 1000;
+if (!Number.isSafeInteger(deadline)) {
+  throw new Error("Missing acknowledged emulator stop deadline in capture receipt");
+}
 function run(command, args) {
   const timeout = Math.floor(deadline - Date.now());
   if (timeout <= 0) {
