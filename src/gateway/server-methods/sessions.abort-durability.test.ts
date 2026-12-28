@@ -549,6 +549,18 @@ it.each(["late", "competing", "timed-out", "unclassified"] as const)(
         });
       await setImmediate();
       const earlyReply = settled;
+      const queuedEvents = () =>
+        vi
+          .mocked(context.broadcast)
+          .mock.calls.filter(
+            ([event, payload]) =>
+              event === "chat" &&
+              typeof payload === "object" &&
+              payload !== null &&
+              "runId" in payload &&
+              payload.runId === "queued",
+          );
+      const beforeSave = queuedEvents().length;
       if (mode === "late") {
         cancellation.resolve();
         await expect(result).resolves.toBeUndefined();
@@ -565,6 +577,10 @@ it.each(["late", "competing", "timed-out", "unclassified"] as const)(
         expect(response.retryable).toBe(false);
       }
       expect(earlyReply).toBe(false);
+      expect(beforeSave).toBe(0);
+      expect(queuedEvents().map(([, payload]) => payload)).toMatchObject([
+        { state: mode === "late" ? "aborted" : "error" },
+      ]);
     });
   },
 );

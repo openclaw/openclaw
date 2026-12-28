@@ -101,11 +101,25 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
   }
 }
 
-export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
+export async function waitForChatAbortAcknowledgment<T>(
+  settlement: Promise<T>,
+  sources: Iterable<RpcSourceRef> = [],
+): Promise<T> {
+  let pending = 0;
+  const settled = () => {
+    pending--;
+  };
+  for (const { adapter } of sources) {
+    if (adapter.pendingInputCancellation) {
+      pending++;
+      void adapter.pendingInputCancellation.then(settled, settled);
+    }
+  }
   if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
-    throw new Error(
+    const timeout = new Error(
       "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.",
     );
+    throw pending ? new UnconfirmedQueuedStopError(timeout) : timeout;
   }
   return await settlement;
 }

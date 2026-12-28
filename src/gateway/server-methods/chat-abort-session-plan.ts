@@ -378,7 +378,7 @@ export function prepareChatSessionAbort(
       }
     };
     const cancelInput: NonNullable<SessionStopRequest["cancelInput"]> = (input, cancel, queued) => {
-      const target = targetByInput.get(input);
+      let target = targetByInput.get(input);
       if (!target) {
         if (!controllerStop.inputs.includes(input) && !(queued && canRunLifecycleCleanup)) {
           return false;
@@ -404,7 +404,16 @@ export function prepareChatSessionAbort(
         ) {
           return false;
         }
-        return cancel();
+        if (
+          !queued ||
+          !source ||
+          source.adapter.kind !== "chat-send" ||
+          !input.protocolRunId ||
+          !isExplicitRunStopSource(params.stopSource)
+        ) {
+          return cancel();
+        }
+        target = { runId: input.protocolRunId, entry: source };
       }
       const { runId, entry } = target;
       if (!isRpcSourceRegistered(entry)) {
@@ -523,6 +532,7 @@ export function prepareChatSessionAbort(
       ];
       await waitForChatAbortAcknowledgment(
         Promise.all(pending.map((write) => write.catch(recordFailure))),
+        stoppedSources,
       ).catch(recordFailure);
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
