@@ -525,7 +525,8 @@ it("keeps the registration when the archived database is not the recorded one", 
     await closeOpenClawAgentDatabasesAsync();
     fs.renameSync(former, path.join(target, "agent", "openclaw-agent.sqlite"));
     const result = await archive(config({ scribe: {} }));
-    expect(result.warnings.join("\n")).toContain("not the database recorded");
+    expect(result.warnings.join("\n")).toContain("keep that file");
+    expect(result.warnings.join("\n")).not.toContain("delete that file");
     expect(registeredPaths()).toContain(former);
   });
 });
@@ -862,6 +863,20 @@ it("skips a linked or broken archive entry and carries on", async () => {
     fs.writeFileSync(path.join(broken, "agent"), "");
     await archive(config({ scribe: {} }));
     expect(schemaVersion(linked)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+  });
+});
+
+it.skipIf(process.platform === "win32")("leaves an archive reached through a link", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const root = path.dirname(archiveOf(stateDir, 1));
+    const moved = path.join(stateDir, "moved-archive");
+    fs.renameSync(root, moved);
+    fs.symlinkSync(moved, root);
+    const database = path.join(moved, "1", "agent", "openclaw-agent.sqlite");
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    await archive(config({ scribe: {} }));
+    expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
   });
 });
 
