@@ -21,7 +21,7 @@ import {
 export function readPackageForwardingLauncher(root: string) {
   return fs
     .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
+    .then((marker) => (marker.trim() ? fs.realpath(path.resolve(marker.trim())) : undefined))
     .catch(ignoreMissingPath);
 }
 
