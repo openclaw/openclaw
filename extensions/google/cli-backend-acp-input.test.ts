@@ -57,7 +57,15 @@ function startImageTurn(args: readonly string[]) {
     }
     return request as { id: number; params: Record<string, unknown> };
   };
-  return { session, argv, sent, agent, lastRequest, ended: () => ended, submitted: () => submitted };
+  return {
+    session,
+    argv,
+    sent,
+    agent,
+    lastRequest,
+    ended: () => ended,
+    submitted: () => submitted,
+  };
 }
 
 describe("Gemini CLI image turns", () => {

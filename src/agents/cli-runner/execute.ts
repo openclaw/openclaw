@@ -455,7 +455,8 @@ export async function executePreparedCliRun(
       const outputMode =
         inputSession?.output ??
         encodedInput?.output ??
-        (useResume ? backend.resumeOutput : undefined) ?? backend.output;
+        (useResume ? backend.resumeOutput : undefined) ??
+        backend.output;
       const initialGatewayCaptureKey =
         nodePlacement || !context.mcpDeliveryCapture ? undefined : crypto.randomUUID();
       const mcpCaptureAttempt = nodePlacement
