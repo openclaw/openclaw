@@ -268,6 +268,10 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const httpImport = 'import http, {request} from "node:http";';
   const processImport = 'import childProcess, {spawn,exec,execFile} from "node:child_process";';
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
+  const browserWait = (body: string) =>
+    'import type { Page as Tab, Locator } from "playwright-core"; function run(page: Tab, locator: Locator) {' +
+    body +
+    "}";
   const cases = [
     [
       "ts",
@@ -1175,6 +1179,63 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       'import {callGateway as send} from "../src/gateway/call.js";send({timeoutMs:5000})',
       true,
     ],
+    ["ts", "sleep", "await new Promise(resolve => setTimeout(resolve, 5000))", null],
+    ["ts", "wrapped-sleep", "await new Promise(end => setTimeout(() => end(), 5000))", null],
+    ["ts", "raced-sleep", "Promise.race([job(), new Promise(end => setTimeout(end, 5000))])", true],
+    [
+      "ts",
+      "aliased-racer",
+      "const delay = new Promise(end => { const finish = end; setTimeout(() => finish(), 5000) }); const limit = delay; Promise.race([limit, job()])",
+      true,
+    ],
+    [
+      "ts",
+      "only-racer",
+      "const delay = new Promise(end => setTimeout(end, 5000)); Promise.race([delay, delay])",
+      null,
+    ],
+    [
+      "ts",
+      "fake-race",
+      "const delay = new Promise(end => setTimeout(end, 5000)); function run(Promise) { Promise.race([job(), delay]) }",
+      null,
+    ],
+    [
+      "ts",
+      "deferred-sleep",
+      "const {resolve: end, promise} = Promise.withResolvers(); setTimeout(end, 5000); await promise",
+      null,
+    ],
+    [
+      "ts",
+      "deferred-race",
+      "const {resolve: end, promise: limit} = Promise.withResolvers(); setTimeout(() => end(), 5000); Promise.race([job(), limit])",
+      true,
+    ],
+    [
+      "ts",
+      "deferred-member",
+      "const gate = Promise.withResolvers(); setTimeout(gate.resolve, 5000); Promise.race([job(), gate.promise])",
+      true,
+    ],
+    [
+      "ts",
+      "other-deferred",
+      "const {resolve, promise} = Promise.withResolvers(); setTimeout(resolve, 5000); { const {promise} = Promise.withResolvers(); Promise.race([job(), promise]) }",
+      null,
+    ],
+    [
+      "ts",
+      "member-reject",
+      "const gate = Promise.withResolvers(); setTimeout(() => gate.reject(Error()), 5000)",
+      true,
+    ],
+    [
+      "ts",
+      "local-settlement",
+      "const gate = { reject: notify }; setTimeout(() => gate.reject(), 5000)",
+      null,
+    ],
     ["ts", "shadowed-signal", "function show(AbortSignal){AbortSignal.timeout(5000)}", false],
     [
       "ts",
@@ -1287,6 +1348,39 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       'import type { Page } from "playwright"; function run(page: Page) { page.request.post(url,{timeout:5000}) }',
       true,
     ],
+    ...(
+      [
+        ["selector", "page.waitForSelector(selector, {timeout:5000})", true],
+        ["load", "page.waitForLoadState(undefined, {timeout:5000})", true],
+        ["load-data", "page.waitForLoadState({timeout:5000})", false],
+        ["navigation", "page.waitForNavigation({timeout:5000})", true],
+        ["request-wait", "page.waitForRequest(url, {timeout:5000})", true],
+        ["response", "page.waitForResponse(predicate, {timeout:5000})", true],
+        ["url", "page.waitForURL(url, {timeout:5000})", true],
+        ["event", 'const opts = {timeout:5000}; page.waitForEvent("popup", opts)', true],
+        [
+          "event-predicate",
+          'const pred=()=>true; pred.timeout=5000; page.waitForEvent("popup", pred)',
+          false,
+        ],
+        ["page-function", "page.waitForFunction(fn, undefined, {timeout:5000})", true],
+        ["function-data", "page.waitForFunction(fn, {timeout:5000})", false],
+        ["spread-args", "page.waitForFunction(...args, arg, {timeout:5000})", false],
+        ["locator-function", "locator.waitForFunction(fn, arg, {timeout:5000})", true],
+        ["locator-wait", 'page.getByRole("button").waitFor({timeout:5000})', true],
+        ["locator-selector", "locator.waitForSelector(selector, {timeout:5000})", false],
+        ["page-locator-method", "page.waitFor(selector, {timeout:5000})", false],
+        ["unknown-method", "page.waitForMetadata(selector, {timeout:5000})", false],
+        [
+          "shadowed-page",
+          "function other(page) {page.waitForSelector(selector, {timeout:5000})}",
+          false,
+        ],
+        ["browser-delay", "page.waitForTimeout(5000)", false],
+      ] as const
+    ).map(
+      ([name, call, blocks]) => ["ts", `playwright-${name}`, browserWait(call), blocks] as const,
+    ),
     ["ts", "chain", "res.status(200).json({timeoutMs:5000})", false],
     ["ts", "chain-header", 'reply.status(200).header("x-test", "a").send({timeoutMs:5000})', false],
     ["ts", "chain-request", httpImport + "res.status(200).json(request({timeout:5000}))", true],

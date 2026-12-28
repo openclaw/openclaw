@@ -48,6 +48,20 @@ const transportOptionSlots: readonly [RegExp, number[]][] = [
   [/^axios\.(?:post|put|patch)(?:Form)?$/u, [2]],
 ];
 
+const playwrightOptionSlots: readonly [string, RegExp, number][] = [
+  ["Page", /^waitForNavigation$/u, 0],
+  [
+    "Page",
+    /^(?:goto|click|dblclick|hover|innerText|textContent|waitFor(?:Selector|Event|LoadState|Request|Response|URL))$/u,
+    1,
+  ],
+  ["Page", /^(?:fill|press|waitForFunction)$/u, 2],
+  ["Locator", /^(?:click|dblclick|hover|innerText|textContent|waitFor)$/u, 0],
+  ["Locator", /^(?:fill|press)$/u, 1],
+  ["Locator", /^waitForFunction$/u, 2],
+  ["APIRequestContext", /^(?:post|get|delete|head|patch|put)$/u, 1],
+];
+
 const gatewayClientOwner =
   /^(?:openclaw\/plugin-sdk\/gateway-runtime|src\/gateway\/client\.js|packages\/gateway-client\/src\/client\.js)\.GatewayClient$/u;
 
@@ -1257,6 +1271,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     }
     return value;
   }
+  const replacedResolverGroups = new Set<ts.Expression>();
   const writes = new Map<ts.Expression, Map<string, ts.BinaryExpression[]>>();
   const appliedWrites = new Map<ts.BinaryExpression, string>();
   const uncertainWrites = new Map<ts.BinaryExpression, string>();
@@ -1306,6 +1321,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       : ts.isStringLiteral(target.argumentExpression)
         ? target.argumentExpression.text
         : undefined;
+    if (
+      key &&
+      object &&
+      /^(?:promise|resolve|reject)$/u.test(key) &&
+      ts.isCallExpression(object) &&
+      promiseMethod(object.expression, "withResolvers")
+    ) {
+      replacedResolverGroups.add(object);
+    }
     if (!key || !object || !deadlineField.test(key)) {
       return;
     }
@@ -1532,36 +1556,96 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
   }
   const listeners = new Map<ts.Expression, ts.CallExpression[]>();
   const suspensionPoints = new Map<ts.Node, number[]>();
-  function isPromiseSettlement(name: ts.Identifier) {
-    const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
-    if (
-      parameter &&
-      ts.isBindingElement(parameter) &&
-      ts.isObjectBindingPattern(parameter.parent)
-    ) {
-      const property = parameter.propertyName ?? parameter.name;
-      const declaration = parameter.parent.parent;
-      const initializer = ts.isVariableDeclaration(declaration)
-        ? declaration.initializer
-        : undefined;
+  function boundValue(node: ts.Expression) {
+    const value = unwrapExpression(node);
+    return ts.isIdentifier(value) ? (resolveObjectInitializer(value) ?? value) : value;
+  }
+  function globalPromise(node: ts.Expression) {
+    return (
+      ts.isIdentifier(node) &&
+      node.text === "Promise" &&
+      !checker.getSymbolAtLocation(node)?.declarations?.length
+    );
+  }
+  function promiseMethod(node: ts.Expression, method: string) {
+    return (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === method &&
+      globalPromise(node.expression)
+    );
+  }
+  function resolverPart(value: ts.Expression) {
+    let key: ts.Node | undefined;
+    let owner: ts.Expression | undefined;
+    if (ts.isPropertyAccessExpression(value)) {
+      key = value.name;
+      owner = value.expression;
+    } else if (ts.isIdentifier(value)) {
+      const binding = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
       if (
-        !property ||
-        !ts.isIdentifier(property) ||
-        !["resolve", "reject"].includes(property.text) ||
-        !initializer ||
-        !ts.isCallExpression(initializer)
+        binding &&
+        ts.isBindingElement(binding) &&
+        !binding.dotDotDotToken &&
+        ts.isObjectBindingPattern(binding.parent)
       ) {
-        return false;
+        const declaration = binding.parent.parent;
+        if (
+          ts.isVariableDeclaration(declaration) &&
+          declaration.parent.flags & ts.NodeFlags.Const
+        ) {
+          key = binding.propertyName ?? binding.name;
+          owner = declaration.initializer;
+        }
       }
-      const method = initializer.expression;
+    }
+    const group = owner && boundValue(owner);
+    return key &&
+      (ts.isIdentifier(key) || ts.isStringLiteral(key)) &&
+      group &&
+      ts.isCallExpression(group) &&
+      promiseMethod(group.expression, "withResolvers") &&
+      !replacedResolverGroups.has(group)
+      ? { name: key.text, group }
+      : undefined;
+  }
+  const raced = new Set<ts.Expression>();
+  function recordRace(node: ts.CallExpression) {
+    const list = node.arguments[0] && unwrapExpression(node.arguments[0]);
+    if (!list || !ts.isArrayLiteralExpression(list)) {
+      return;
+    }
+    const participants = new Set<ts.Expression>();
+    for (const item of list.elements) {
+      const value = boundValue(item);
+      const part = resolverPart(value);
+      if (part?.name === "promise") {
+        participants.add(part.group);
+      } else if (
+        !part &&
+        ((ts.isIdentifier(value) && !isNullish(value, checker)) ||
+          ts.isPropertyAccessExpression(value) ||
+          ts.isNewExpression(value) ||
+          (ts.isCallExpression(value) && !promiseMethod(value.expression, "withResolvers")))
+      ) {
+        participants.add(value);
+      }
+    }
+    if (participants.size > 1) {
+      for (const participant of participants) {
+        raced.add(participant);
+      }
+    }
+  }
+  function isPromiseSettlement(target: ts.Expression, onIdle = false) {
+    const value = boundValue(target);
+    const part = resolverPart(value);
+    if (part) {
       return (
-        ts.isPropertyAccessExpression(method) &&
-        method.name.text === "withResolvers" &&
-        ts.isIdentifier(method.expression) &&
-        method.expression.text === "Promise" &&
-        !checker.getSymbolAtLocation(method.expression)?.declarations?.length
+        part.name === "reject" || (part.name === "resolve" && (onIdle || raced.has(part.group)))
       );
     }
+    const parameter =
+      ts.isIdentifier(value) && checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
     if (!parameter || !ts.isParameterDeclaration(parameter)) {
       return false;
     }
@@ -1569,22 +1653,19 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     const call = executor.parent;
     return (
       (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) &&
-      executor.parameters.slice(0, 2).includes(parameter) &&
       ts.isNewExpression(call) &&
       call.arguments?.[0] === executor &&
-      ts.isIdentifier(call.expression) &&
-      call.expression.text === "Promise" &&
-      !checker.getSymbolAtLocation(call.expression)?.declarations?.length
+      globalPromise(call.expression) &&
+      (parameter === executor.parameters[1] ||
+        (parameter === executor.parameters[0] && (onIdle || raced.has(call))))
     );
   }
   function cancellation(callback: ts.Expression | undefined) {
     if (!callback) {
       return false;
     }
-    const handler = ts.isIdentifier(callback)
-      ? (resolveObjectInitializer(callback) ?? callback)
-      : callback;
-    if (ts.isIdentifier(handler)) {
+    const handler = boundValue(callback);
+    if (ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler)) {
       return isPromiseSettlement(handler);
     }
     if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
@@ -1596,7 +1677,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
       if (ts.isCallExpression(node)) {
         const target = node.expression;
-        if (ts.isIdentifier(target) && isPromiseSettlement(target)) {
+        if (isPromiseSettlement(target)) {
           return true;
         }
         if (
@@ -1701,7 +1782,10 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       if (typeof handler === "string") {
         return false;
       }
-      if (ts.isIdentifier(handler) && isPromiseSettlement(handler)) {
+      if (
+        (ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler)) &&
+        isPromiseSettlement(handler, true)
+      ) {
         return true;
       }
       if (
@@ -1719,7 +1803,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         }
         if (ts.isCallExpression(child)) {
           const target = child.expression;
-          if (ts.isIdentifier(target) && isPromiseSettlement(target)) {
+          if (isPromiseSettlement(target, true)) {
             return true;
           }
           if (
@@ -1805,20 +1889,18 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         return [0, 1];
       }
     }
-    if (
-      /^(?:post|get|delete|head|patch|put|goto|click|dblclick|hover|fill|press|innerText|textContent|waitFor)$/u.test(
-        method,
-      )
-    ) {
-      const type = playwrightOwner(owner);
-      if (type === "APIRequestContext" && /^(?:post|get|delete|head|patch|put)$/u.test(method)) {
-        return [1];
-      }
+    const signature = playwrightOptionSlots.find(
+      ([type, methods]) => methods.test(method) && playwrightOwner(owner) === type,
+    );
+    if (signature) {
+      const slot = signature[2];
+      const argument = node.arguments[slot];
       if (
-        (type === "Page" || type === "Locator") &&
-        /^(?:goto|click|dblclick|hover|fill|press|innerText|textContent|waitFor)$/u.test(method)
+        argument &&
+        !node.arguments.slice(0, slot + 1).some(ts.isSpreadElement) &&
+        (method !== "waitForEvent" || ts.isObjectLiteralExpression(boundValue(argument)))
       ) {
-        return [(type === "Page" ? 1 : 0) + (/^(?:fill|press)$/u.test(method) ? 1 : 0)];
+        return [slot];
       }
     }
     return [];
@@ -1845,6 +1927,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       ) {
         const method = node.expression.name.text;
         const event = node.arguments[0];
+        if (method === "race" && globalPromise(node.expression.expression)) {
+          recordRace(node);
+        }
         const isTimer = method === "setTimeout" && node.arguments[1];
         const isListener =
           /^(?:on|once|addListener|off|removeListener|removeAllListeners)$/u.test(method) &&
@@ -1943,6 +2028,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           node.arguments[0],
           Boolean(checker.getSymbolAtLocation(node.expression.expression)?.declarations?.length),
         );
+      } else if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "waitForTimeout" &&
+        playwrightOwner(node.expression.expression) === "Page"
+      ) {
+        check(callee, node.arguments[0], true);
       } else if (position !== undefined) {
         check(callee, node.arguments[position]);
       } else if (directDeadlineNames.has(callee)) {
