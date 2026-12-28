@@ -212,11 +212,18 @@ export async function followMcpTask(
     defaults.sessionKey,
   );
   const complete = async (result: McpTaskResult) => {
-    const text = session.backgrounded ? await renderResult(result, session, call) : "";
+    const reported =
+      result.isError && finalStatus
+        ? { ...result, content: [{ type: "text" as const, text: finalStatus }, ...result.content] }
+        : result;
+    const text = session.backgrounded ? await renderResult(reported, session, call) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
       await finish(failure(text));
       return;
+    }
+    if (finalStatus) {
+      appendOutput(session, "stdout", `${finalStatus}\n`);
     }
     appendOutput(session, "stdout", `\n${text}`);
     await finish({
@@ -234,7 +241,7 @@ export async function followMcpTask(
       const result = await task.settle({
         signal: stopController.signal,
         onStatus: (message, status) => {
-          if (status === "failed") {
+          if (status === "failed" || status === "completed") {
             finalStatus = message;
           } else {
             appendOutput(session, "stdout", `${message}\n`);

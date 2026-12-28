@@ -182,54 +182,67 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
-it.each(["returned", "failed"])("shortens the %s error of a background job", async (end) => {
-  await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
-    const sessionKey = "agent:main:mcp-job";
-    const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
-    const ended = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
-    await followMcpTask(
-      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
-      (end === "returned"
-        ? { cancel: vi.fn(), settle: () => ended.promise }
-        : createFollowedMcpTask({
-            handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
-            get: async () => ({
-              taskId: "job",
-              status: "failed",
-              error: { message: long },
-              statusMessage: `Sign in again. ${long}`,
-            }),
-            cancel: vi.fn(),
-            retired: new AbortController().signal,
-          })) as Parameters<typeof followMcpTask>[1],
-      {
-        serverName: "research",
-        toolName: "report",
-        label: "report",
-        waits: false,
-        acquireLease: () => () => {},
-      },
-    );
-    const job = expectDefined(listRunningSessions()[0], "background job");
-    ended.resolve({
-      isError: true,
-      content: [
-        { type: "text", text: long },
-        { type: "image", data: PNG, mimeType: "image/png" },
-        { type: "text", text: long },
-      ],
-    });
-    await waitForExecSession(job);
-    const output = getFinishedSession(job.id)?.aggregated ?? "";
+it.each(["returned", "completed", "failed"])(
+  "shortens the %s error of a background job",
+  async (end) => {
+    await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
+      const sessionKey = "agent:main:mcp-job";
+      const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
+      const result = {
+        isError: true,
+        content: [
+          { type: "text" as const, text: long },
+          { type: "image" as const, data: PNG, mimeType: "image/png" },
+          { type: "text" as const, text: long },
+        ],
+      };
+      const ended = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
+      await followMcpTask(
+        { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+        (end === "returned"
+          ? {
+              cancel: vi.fn(),
+              settle: (options) => {
+                options?.onStatus?.("Still working.");
+                return ended.promise;
+              },
+            }
+          : createFollowedMcpTask({
+              handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+              get: async () => ({
+                taskId: "job",
+                ...(end === "failed"
+                  ? { status: "failed" as const, error: { message: long } }
+                  : { status: "completed" as const, result }),
+                statusMessage: `Sign in again. ${long}`,
+              }),
+              cancel: vi.fn(),
+              retired: new AbortController().signal,
+            })) as Parameters<typeof followMcpTask>[1],
+        {
+          serverName: "research",
+          toolName: "report",
+          label: "report",
+          waits: false,
+          acquireLease: () => () => {},
+        },
+      );
+      const job = expectDefined(listRunningSessions()[0], "background job");
+      ended.resolve(result);
+      await waitForExecSession(job);
+      const output = getFinishedSession(job.id)?.aggregated ?? "";
 
-    expect(output.length).toBeLessThanOrEqual(end === "failed" ? 2_100 : 2_300);
-    expect(output).toMatch(
-      end === "failed"
-        ? /Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u
-        : /FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
-    );
-  });
-});
+      expect(output.length).toBeLessThanOrEqual(end === "failed" ? 2_100 : 2_300);
+      expect(output).toMatch(
+        end === "failed"
+          ? /Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u
+          : end === "completed"
+            ? /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u
+            : /^Still working\.\n[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
+      );
+    });
+  },
+);
 
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {

@@ -221,17 +221,23 @@ function shortenErrorJson(
       ? rebuild(shortenJsonText(body, note, maxChars - encodedLength(prefix + suffix)))
       : text;
   }
-  const encoded = JSON.stringify(readErrorFields(value));
+  const fields = readErrorFields(value);
+  const encoded = JSON.stringify(fields);
   if (!isOversizedToolErrorText(encoded, maxChars)) {
     return text;
   }
   let shown = shortenJsonText(encoded, note, maxChars);
   if (isOversizedToolErrorText(shown, maxChars)) {
-    const reason = shortenToolErrorText(encoded, note, Math.floor(maxChars / 2));
-    shown = JSON.stringify({ error: reason });
+    const share = Math.floor(maxChars / 2 / Object.keys(fields).length);
+    const reasons = Object.entries(fields).map(([key, field]) => {
+      const fieldText = typeof field === "string" ? field : JSON.stringify(field);
+      return isOversizedToolErrorText(fieldText, share)
+        ? [key, shortenToolErrorText(fieldText, note, share)]
+        : [key, field];
+    });
+    shown = JSON.stringify(Object.fromEntries(reasons));
   }
-  const { error: _error, message: _message, ...rest } = isRecord(value) ? value : {};
-  return rebuild(JSON.stringify({ ...rest, ...JSON.parse(shown) }));
+  return rebuild(JSON.stringify({ ...value, ...JSON.parse(shown) }));
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };

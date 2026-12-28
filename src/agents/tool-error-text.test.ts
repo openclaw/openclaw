@@ -155,6 +155,15 @@ describe("presentToolErrorResult", () => {
     expect(delivered({ error: shown.error })).toBeLessThanOrEqual(2_002);
   });
 
+  it("keeps the message when a long error list has to collapse", () => {
+    const error = Array.from({ length: 500 }, (_, index) => `field_${index} is required`);
+    const shown = present({ status: "error", error, message: `Sign in again. ${long}` });
+
+    expect(shown.error).toMatch(/field_0 is required[\s\S]*\[Shortened/u);
+    expect(shown.message).toMatch(/^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened/u);
+    expect(delivered({ error: shown.error, message: shown.message })).toBeLessThanOrEqual(2_002);
+  });
+
   it("shortens a failed payload that has no error status", () => {
     const shown = present({ ok: false, error: { message: long } });
 
