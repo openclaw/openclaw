@@ -421,8 +421,9 @@ export function observeTranscriptOffset(
     }
     owner.motionSettled();
   };
-  const finishScroll = () => {
-    if (!owner.state.inputAwaitingScroll) {
+  const finishScroll = (event?: Event) => {
+    const homeInProgress = event && owner.state.inputTargetsStart && nativeOffset > 0;
+    if (!owner.state.inputAwaitingScroll && !homeInProgress) {
       owner.state.nativeInputActive = false;
     }
     if (!owner.state.touching && owner.state.touchScrolling) {

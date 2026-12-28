@@ -11,6 +11,7 @@ import {
   readlinkSync,
   realpathSync,
   statSync,
+  statfsSync,
   symlinkSync,
   writeSync,
 } from "node:fs";
@@ -18,32 +19,108 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+export function assertDependencyInstallSpace(directory) {
+  const required = 8n * 1024n ** 3n;
+  let available;
+  try {
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw Object.assign(
+      new Error(
+        `Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`,
+        { cause },
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+  if (available < required) {
+    throw Object.assign(
+      new Error(
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+}
+
 // Cache admission and recovery equivalence must select the same immutable inputs.
 // This projection grants no cache reuse: the caller still owns audit/runtime checks.
 export function projectDependencyInputs(rows, audit) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-  const codeInputs = [...audit.files, ...audit.directories];
-  const directoryPrefixes = audit.directories.map((directory) => `${directory}/`);
-  const inputs = rows.filter((row, index) => {
-    const name = names[index];
+  const directory = (path) => `${path.toLowerCase()}/`;
+  const files = new Set();
+  for (const path of audit.files) {
+    const name = path.toLowerCase();
+    files.add(name);
+    if (name.endsWith(".ts")) {
+      files.add(`${name.slice(0, -3)}.js`);
+    }
+  }
+  const directories = audit.directories.map(directory);
+  const isNativeInput = (relativePath) => {
+    const firstEntry = /^.*?\.(?:ts|mts|mjs|js|json)(?=\/|$)/is.exec(relativePath);
+    return firstEntry !== null && !/\.(?:test|spec)\./.test(firstEntry[0]);
+  };
+  const validators = (audit.validatorDirectories ?? []).map(directory);
+  const codeInputs = [...files, ...directories, ...validators];
+  const generated = (audit.generated ?? []).map(directory);
+  for (const prefix of generated) {
+    for (const slash of prefix.matchAll(/\//gu)) {
+      files.add(prefix.slice(0, slash.index));
+    }
+  }
+  let inputs = rows.filter((row, index) => {
+    const path = names[index];
+    const name = path.toLowerCase();
     return (
-      audit.files.includes(name) ||
+      files.has(name) ||
       name === "pnpm-lock.yaml" ||
       name.startsWith("patches/") ||
+      /(?:^|\/)node_modules(?:\/|$)/.test(name) ||
       /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-      (directoryPrefixes.some((prefix) => name.startsWith(prefix)) &&
-        /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
-        !/\.(?:test|spec)\./.test(name))
+      generated.some((prefix) => name.startsWith(prefix)) ||
+      directories.some(
+        (prefix) => name.startsWith(prefix) && isNativeInput(path.slice(prefix.length)),
+      ) ||
+      (validators.some((prefix) => name.startsWith(prefix)) &&
+        /\.[cm]?[jt]s$/.test(name) &&
+        !/\.test\.[^./]+$/.test(path))
     );
   });
+  if (audit.auditSha256 && !inputs.some((row) => row.startsWith("120000 "))) {
+    const candidate = inputs.filter((row) => {
+      const path = row.slice(row.indexOf("\t") + 1);
+      if (path !== "patches/README.md" && path !== "patches/.gitkeep") {
+        return true;
+      }
+      const name = path.toLowerCase();
+      return (
+        !row.startsWith("100644 blob ") ||
+        files.has(name) ||
+        inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
+      );
+    });
+    if (
+      candidate.length !== inputs.length &&
+      createHash("sha256").update(candidate.join("\0")).digest("hex") === audit.auditSha256
+    ) {
+      inputs = candidate;
+    }
+  }
+  const present = (path) => {
+    const prefix = `${path}/`;
+    return names.some((name) => name === path || name.startsWith(prefix));
+  };
   return {
     inputs,
-    presence: audit.presence.map((path) =>
-      names.some((name) => name === path || name.startsWith(`${path}/`)),
-    ),
-    hasDist: names.some((name) => name.startsWith("dist/")),
+    presence: audit.presence.map(present),
+    hasDist: names.some((name) => /^dist(?:\/|$)/iu.test(name)),
   };
 }
 

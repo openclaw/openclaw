@@ -111,6 +111,7 @@ export interface ImagesOptions {
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
 export interface SimpleStreamOptions extends StreamOptions {
+  openclawProviderRetryManaged?: boolean;
   serviceTier?: "default" | "priority";
   reasoning?: ModelThinkingLevel;
   thinkingBudgets?: ThinkingBudgets;

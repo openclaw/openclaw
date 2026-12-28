@@ -37,7 +37,7 @@ import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
-import { planCronJobMutation } from "./job-mutations.js";
+import { createCronCreatorChannelGuard, planCronJobMutation } from "./job-mutations.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { revokeCronJobStandingGrants, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
@@ -294,7 +294,6 @@ export function mutateCronJobsInWorker(
   const scheduler = input.snapshot.scheduler
     ? installCronSchedulerSnapshot(input.storeKey, input.snapshot.scheduler, database.path)
     : getCronSchedulerSnapshot(input.storeKey, database.path);
-  const mutationSnapshot = { ...scheduler?.config, nowMs: input.snapshot.nowMs };
   const preconditionJob = input.preconditionJob
     ? {
         ...input.preconditionJob,
@@ -356,7 +355,14 @@ export function mutateCronJobsInWorker(
             expectedCurrent !== undefined &&
             input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
-          const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          const plan = planCronJobMutation(previous, input.jobMutation, {
+            ...scheduler?.config,
+            nowMs: input.snapshot.nowMs,
+            requireCreatorChannels: createCronCreatorChannelGuard(
+              input.snapshot,
+              (agentId) => !isAgentDeletionBlocked(agentId, {}, db),
+            ),
+          });
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
             input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;

@@ -3530,6 +3530,7 @@
                   },
                   "gateway/portals",
                   "web/notifications",
+                  "web/remote-access",
                   "web/dashboard",
                   "web/dashboards",
                   "web/urls",

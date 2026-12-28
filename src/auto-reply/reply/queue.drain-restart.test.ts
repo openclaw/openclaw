@@ -176,15 +176,12 @@ it.each(["policy", "ingress", "cleanup", "late cleanup", "overflow", "overflow c
       await expect(work.promise).rejects.toBe(cleanup);
     }
     if (overflow) {
-      const hold = holdSessionControllerSourceWithdrawal(input);
-      try {
-        const next = createRun({ prompt: "replacement" });
-        expect(enqueueFollowupRun(key, next, settings, "none", undefined, false)).toBe(true);
-        expect(queuedState()?.items.map((item) => item.prompt)).toEqual(["replacement"]);
-        expect(input.custody.completed).toBe(true);
-      } finally {
-        hold.release();
-      }
+      input.mailbox.stalled = false;
+      input.mailbox.dispatchEnabled = false;
+      const next = createRun({ prompt: "replacement" });
+      expect(enqueueFollowupRun(key, next, settings, "none", undefined, false)).toBe(true);
+      expect(queuedState()?.items.map((item) => item.prompt)).toEqual(["replacement"]);
+      expect(input.custody.completed).toBe(true);
     } else {
       expect(holdSessionControllerSourceWithdrawal(input).commit("rpc")).toBe(true);
     }

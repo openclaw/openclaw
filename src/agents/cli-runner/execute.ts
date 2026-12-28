@@ -63,6 +63,7 @@ import { resolveCliChildEnv } from "./execution-env.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
   buildCliArgs,
+  isBundledGeminiCliBackend,
   isClaudeCliBackendId,
   prepareCliPromptImagePayload,
   resolveCliRunQueueKey,
@@ -258,24 +259,29 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCli
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
+  const imagePayloadInput = {
+    backend,
+    escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
+    geminiImageReferences: isBundledGeminiCliBackend(backendResolved),
+    imagePrompt: params.imagePrompt,
+    workspaceDir: context.workspaceDir,
+    agentId: params.agentId,
+    config: params.config,
+    images: params.images,
+    imageOrder: params.imageOrder,
+    mediaImageLayout: params.mediaImageLayout,
+    media: params.media,
+    structuredImages: Boolean(backendResolved.encodeInput),
+    ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
+  };
+  let imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
     ? { prompt, imagePaths: [] }
     : await prepareCliPromptImagePayload({
-        backend,
+        ...imagePayloadInput,
         prompt,
-        escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
-        imagePrompt: params.imagePrompt,
-        workspaceDir: context.workspaceDir,
-        agentId: params.agentId,
-        config: params.config,
-        images: params.images,
-        imageOrder: params.imageOrder,
-        mediaImageLayout: params.mediaImageLayout,
-        media: params.media,
         preparedImages: options?.promptImages,
-        structuredImages: Boolean(backendResolved.encodeInput),
-        ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
+  const promptWithoutImages = prompt;
   prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
     preparedFresh &&
@@ -298,13 +304,27 @@ export async function executePreparedCliRun(
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {
       notice = "[Some requester images exceeded the fork image budget.]";
     }
-    if (notice) {
-      promptContext.appendContext = [promptContext.appendContext, notice]
-        .filter(Boolean)
-        .join("\n\n");
+    if (localProcess && !backendResolved.encodeInput) {
+      if (notice || inherited.length) {
+        imagePayload = await prepareCliPromptImagePayload({
+          ...imagePayloadInput,
+          prompt: composeCliPromptContext(promptWithoutImages, { appendContext: notice }),
+          preparedImages:
+            options?.promptImages || inherited.length ? [...inherited, ...current] : undefined,
+        });
+        prompt = imagePayload.prompt;
+      }
+    } else {
+      if (notice) {
+        promptContext.appendContext = [promptContext.appendContext, notice]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+      if (inherited.length) {
+        promptContext.forkInputImages = [...inherited, ...current];
+      }
     }
     if (inherited.length) {
-      promptContext.forkInputImages = [...inherited, ...current];
       sentImages = inherited.flatMap((image) => context.forkImageSources?.get(image) ?? []);
     }
   }

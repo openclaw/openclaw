@@ -4,6 +4,7 @@ import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
+  ExecExitDelivery,
   SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
@@ -97,9 +98,12 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  execDelivery?: ExecExitDelivery;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  /** The unit of a restored service whose record doesn't say who started it. */
+  unitWithoutRequester?: string;
   exitWakeAfterYield?: true;
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;

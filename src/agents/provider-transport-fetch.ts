@@ -349,6 +349,9 @@ export function buildGuardedModelFetch(
       requestInit ??
       (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
     const baseSignal = baseInit?.signal ?? undefined;
+    const { headersTimeoutMs, timeoutMs: callerTimeoutMs } = getModelTransportContext() ?? {};
+    const headersController = new AbortController();
+    let headersTimer: ReturnType<typeof setTimeout> | undefined;
     const timeoutSignal =
       requestTimeoutMs === undefined
         ? undefined
@@ -370,12 +373,27 @@ export function buildGuardedModelFetch(
       dispatcherPolicy,
       ...(proxyEnv ? { proxyEnv } : {}),
       timeoutMs: requestTimeoutMs,
-      ...(baseSignal ? { signal: baseSignal } : {}),
+      signal:
+        headersTimeoutMs === undefined
+          ? baseSignal
+          : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
       onDispatch: getModelTransportContext()?.onEndpoint,
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
+        if (headersTimeoutMs !== undefined && headersTimer === undefined) {
+          const source =
+            callerTimeoutMs === undefined ? "retry.provider.timeoutMs" : "timeoutMs request option";
+          const error = Object.assign(
+            new Error(`Model response headers timed out after ${headersTimeoutMs}ms (${source}).`),
+            { code: Symbol.for("openclaw.provider_headers_timeout") },
+          );
+          headersTimer = runInDetachedAsyncContext(() =>
+            setTimeout(() => headersController.abort(error), headersTimeoutMs),
+          );
+          headersTimer.unref?.();
+        }
       },
       ...(policy ? { policy } : {}),
     };
@@ -411,7 +429,11 @@ export function buildGuardedModelFetch(
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
-        await attachLocalServiceDiagnostics(error, localServiceLease, localServiceSignal),
+        await attachLocalServiceDiagnostics(
+          error,
+          localServiceLease,
+          headersController.signal.aborted ? headersController.signal : localServiceSignal,
+        ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
       emitModelTransportError(
@@ -423,6 +445,8 @@ export function buildGuardedModelFetch(
       );
       localServiceLease?.release();
       throw remediatedError;
+    } finally {
+      clearTimeout(headersTimer);
     }
     let response = result.response;
     if (localServiceLease && !response.ok) {

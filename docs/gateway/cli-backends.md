@@ -252,6 +252,8 @@ Attached images reach Claude as native image blocks. For other backends, OpenCla
 
 With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
 
+Gemini CLI 0.69.0 through 0.74.1 skip `@` image paths, so the model doesn't see the image ([gemini-cli#30242](https://github.com/google-gemini/gemini-cli/issues/30242)).
+
 <a id="plugin-owned-defaults" />
 
 ## Bundled backends
