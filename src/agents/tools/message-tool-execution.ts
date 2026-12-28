@@ -388,11 +388,13 @@ function* createMessageToolSteps(
       ) {
         log.warn("refused send of the NO_REPLY control token");
         decisions.recordNoReplyControlTokenSuppressed();
+        // The tool is not told the run's reply expectation, and input accepted mid-run can raise
+        // it, so the text has to suit a run that owes a result and one that may end silently.
         return jsonResult({
           status: "suppressed",
           reason: NO_REPLY_SEND_SUPPRESSION_REASON,
           message:
-            "Refused to send NO_REPLY: it is a private silent-reply control token, not channel content. End the turn with NO_REPLY as the entire final answer instead of sending it.",
+            "Nothing was sent: NO_REPLY is a private silent-reply control token, not channel content. If this turn must return a reply or result, finish with that. Only if it may end silently, make NO_REPLY the entire final answer.",
         });
       }
       if (explicitTargetGuard) {

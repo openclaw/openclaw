@@ -13,6 +13,7 @@ import {
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { resolveReplyCompletion, resolveReplyExpectation } from "../reply-completion.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
@@ -76,6 +77,32 @@ describe("message tool NO_REPLY send guard", () => {
       message: expect.stringMatching(/final answer/i),
     });
     expect(received).toEqual([expect.objectContaining({ message: "Deploy finished." })]);
+  });
+
+  it.each([
+    {
+      run: "a private completion that owes a result",
+      facts: { privateCompletion: true as const },
+      silentOutcome: "missing",
+      instruction: /if this turn must return a reply or result, finish with that/i,
+    },
+    {
+      run: "an ordinary chat turn",
+      facts: { trigger: "user" as const, messageChannel: "workspace" },
+      silentOutcome: "silent",
+      instruction: /if it may end silently, make NO_REPLY the entire final answer/i,
+    },
+  ])("tells $run how to finish after the refusal", async (row) => {
+    const tool = createWorkspaceMessageTool();
+
+    const result = await tool.execute("control-token-send", {
+      action: "send",
+      message: "NO_REPLY",
+    });
+
+    const expectation = resolveReplyExpectation(row.facts);
+    expect(resolveReplyCompletion(expectation, "silent").outcome).toBe(row.silentOutcome);
+    expect(result.details).toMatchObject({ message: expect.stringMatching(row.instruction) });
   });
 
   it.each([
