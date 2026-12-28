@@ -27,6 +27,8 @@ it.skipIf(!ffmpeg || !ffprobe)("reads frames and sound in parts", async () => {
   const sound = await readVideoPart(video, { show: "sound", start: 2, end: 4, fps: 1 }, signal);
   expect(sound.sound?.toString("ascii", 0, 4)).toBe("RIFF");
   expect(sound.sound!.length).toBeGreaterThan(60_000);
+  const short = { show: "frames" as const, start: 0.05, end: 0.5, fps: 1 };
+  expect((await readVideoPart(video, short, signal)).frames).toHaveLength(1);
   await expect(readVideoPart(video, { show: "frames", start: 60, fps: 1 }, signal)).rejects.toThrow(
     "Nothing to show at 60s",
   );
@@ -45,16 +47,19 @@ it.skipIf(!ffprobe)("does not follow a playlist to another local file", async ()
   ).rejects.toThrow("Ask for an MP4 copy");
 });
 
-it("does not report local paths when the Gateway disk is full", async () => {
-  const full = Object.assign(new Error("ENOSPC: no space left, write '/private/tmp/input'"), {
-    code: "ENOSPC",
-  });
-  const write = vi.spyOn(fs, "writeFile").mockRejectedValueOnce(full);
-  try {
-    const failure = readVideoPart(Buffer.alloc(8), { show: "frames", start: 0, fps: 1 }, signal);
-    await expect(failure).rejects.toThrow("free disk space");
-    await expect(failure).rejects.not.toThrow("/private");
-  } finally {
-    write.mockRestore();
-  }
-});
+it.skipIf(!ffmpeg || !ffprobe)(
+  "does not report local paths when the Gateway disk is full",
+  async () => {
+    const full = Object.assign(new Error("ENOSPC: no space left, write '/private/tmp/input'"), {
+      code: "ENOSPC",
+    });
+    const write = vi.spyOn(fs, "writeFile").mockRejectedValueOnce(full);
+    try {
+      const failure = readVideoPart(Buffer.alloc(8), { show: "frames", start: 0, fps: 1 }, signal);
+      await expect(failure).rejects.toThrow("free disk space");
+      await expect(failure).rejects.not.toThrow("/private");
+    } finally {
+      write.mockRestore();
+    }
+  },
+);

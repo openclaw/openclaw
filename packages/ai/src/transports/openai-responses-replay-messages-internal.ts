@@ -321,7 +321,8 @@ export function resolveResponsesAudioHandoff(
 ) {
   if (
     options?.[PROVIDER_CONTEXT_HANDOFF] &&
-    supportsResponsesAudioInput(api, options[PROVIDER_MODEL_INPUT])
+    (supportsResponsesAudioInput(api, options[PROVIDER_MODEL_INPUT]) ||
+      context.tools?.some((tool) => tool.name === "video_view"))
   ) {
     return resolveProviderContext(context, options);
   }

@@ -46,7 +46,6 @@ import { withSessionManagerAppend } from "../../sessions/session-manager-append-
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
-import { withoutVideoView } from "../../tools/video-view-tool.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
 import { isRunnerAbortError } from "../abort.js";
 import {
@@ -595,7 +594,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       })
     : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
-    supportsNativeAudio ? streamFn : withoutVideoView(streamFn),
+    streamFn,
     (messages) => {
       const projected = supportsNativeAudio
         ? messages

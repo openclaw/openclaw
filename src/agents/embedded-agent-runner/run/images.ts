@@ -934,7 +934,6 @@ export async function materializeProviderContext(
 ): Promise<ProviderContext> {
   const videoView =
     params.videoViewOwner &&
-    params.supportsNativeAudio &&
     params.supportsNativeVideo !== true &&
     params.context.tools?.some((tool) => tool.name === "video_view")
       ? prepareVideoView(params.videoViewOwner)

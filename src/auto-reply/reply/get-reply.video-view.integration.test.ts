@@ -180,16 +180,35 @@ it.skipIf(!ffmpeg || !ffprobe)(
   120_000,
 );
 
-it.skipIf(!ffmpeg || !ffprobe).each([
-  { allow: false, input: ["text" as const, "image" as const, "audio" as const] },
-  { allow: true, input: ["text" as const, "image" as const] },
-])(
-  "keeps today's notice without permission or a model that sees and hears: %o",
-  async (setup) => {
-    const [request] = await converse({ ...setup, turns: [{ text: "what happens?" }] });
+it.skipIf(!ffmpeg || !ffprobe)(
+  "shows frames to a model that cannot hear",
+  async () => {
+    const requests = await converse({
+      allow: true,
+      input: ["text", "image"],
+      turns: [
+        { text: "what do you see?", call: { show: "frames" } },
+        { text: "what do you hear?", call: { show: "sound" } },
+      ],
+    });
+    expect(count(requests[1]!, "data:image/png")).toBe(4);
+    expect(requests[3]).toContain("cannot hear sound");
+    expect(requests[3]).not.toContain("input_audio");
+  },
+  120_000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "keeps today's notice until the operator allows the tool",
+  async () => {
+    const [request] = await converse({
+      allow: false,
+      input: ["text", "image", "audio"],
+      turns: [{ text: "what happens?" }],
+    });
     expect(request).not.toContain("source_ref=");
-    expect(request).toContain("video omitted");
     expect(request).not.toContain("video_view");
+    expect(request).toContain("video omitted");
   },
   120_000,
 );

@@ -38,9 +38,6 @@ async function decodePart(
   signal: AbortSignal,
 ): Promise<VideoPart> {
   const { show, start, fps } = request;
-  if (request.end !== undefined && request.end <= start) {
-    throw new VideoViewError("end must be later than start.");
-  }
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-video-view-" },
     async ({ dir }) => {
@@ -76,7 +73,7 @@ async function decodePart(
       const [output, file] =
         show === "frames"
           ? [
-              `-map 0:V:0 -frames:v ${MAX_FRAMES} -vf fps=${fps}:round=up,scale=640:640:force_original_aspect_ratio=decrease`,
+              `-map 0:V:0 -frames:v ${MAX_FRAMES} -vf fps=${fps}:start_time=0:round=up,scale=640:640:force_original_aspect_ratio=decrease`,
               "frame-%d.png",
             ]
           : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le", "sound.wav"];
@@ -121,14 +118,18 @@ async function decodePart(
 export async function readVideoPart(
   ...[bytes, request, signal]: Parameters<typeof decodePart>
 ): Promise<VideoPart> {
+  if (request.end !== undefined && request.end <= request.start) {
+    throw new VideoViewError("end must be later than start.");
+  }
+  // A missing binary reports its own install steps, so keep it outside the redaction below.
+  resolveFfprobeBin();
+  resolveFfmpegBin();
   try {
     return await decodePart(bytes, request, signal);
   } catch (error) {
     signal.throwIfAborted();
     throw error instanceof VideoViewError
       ? error
-      : new Error(
-          "The Gateway could not prepare this video. Check its free disk space and FFmpeg.",
-        );
+      : new Error("The Gateway could not prepare this video. Check its free disk space.");
   }
 }
