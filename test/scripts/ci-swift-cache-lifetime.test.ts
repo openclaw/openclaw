@@ -28,7 +28,8 @@ function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
   const output = path.join(cwd, "output");
   if (owner === metadata) {
     mkdirSync(path.join(cwd, "apps/macos/.build"), { recursive: true });
-    symlinkSync(path.resolve("scripts"), path.join(cwd, "scripts"), "dir");
+    mkdirSync(path.join(cwd, ".ci-harness"));
+    symlinkSync(path.resolve("scripts"), path.join(cwd, ".ci-harness/scripts"), "dir");
   }
   const code = owner.run!.replace(
     "<<'PYTHON'",

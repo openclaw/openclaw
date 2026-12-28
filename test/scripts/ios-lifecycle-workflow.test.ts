@@ -73,7 +73,8 @@ function runSimulatorStep(
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
     "ci-xcodebuild.mjs",
-    "swift-build-cache-metadata.py",
+    "swift-build-cache-metadata.mjs",
+    "lib/swift-build-cache-posix.c",
     "ci-collect-checks.sh",
   ]) {
     copyFileSync(path.join("scripts", file), path.join(harnessLib, "..", file));
