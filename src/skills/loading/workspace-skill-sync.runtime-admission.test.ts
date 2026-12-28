@@ -1029,7 +1029,9 @@ it.each([false, true])(
     try {
       await fs.access(legacyHelper);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
       retained = false;
     }
     expect(retained).toBe(true);
