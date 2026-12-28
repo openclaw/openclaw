@@ -43,7 +43,7 @@ openclaw --profile rescue gateway status
 openclaw --profile rescue gateway start
 ```
 
-`--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run).
+`--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run). To update each profile on its own, [give the rescue bot its own installation](#give-a-profile-its-own-installation).
 
 ## General multi-gateway setup
 
@@ -65,6 +65,24 @@ To install them as services:
 openclaw gateway install
 openclaw --profile ops gateway install --port 19789
 ```
+
+### Give a profile its own installation
+
+Profiles that share one installation can block each other's updates. After you update one profile, the shared `openclaw` command can switch to that profile's release, and updating another profile can then be refused. Give each profile you want to update on its own a separate installation.
+
+This example moves the `ops` profile. Its settings and chats stay where they are. Use the port the profile already has:
+
+```bash
+openclaw --profile ops gateway stop --force
+npm install -g --prefix ~/openclaw-ops openclaw@latest --allow-scripts=openclaw
+~/openclaw-ops/bin/openclaw --profile ops gateway install --force --port 19789
+```
+
+If you run the Gateway in a terminal, stop it there and skip the last command. Start it again with `~/openclaw-ops/bin/openclaw --profile ops gateway --port 19789`.
+
+On npm 11.15 and earlier, omit `--allow-scripts=openclaw`. On Windows, use `$HOME\openclaw-ops` as the prefix and `& "$HOME\openclaw-ops\openclaw.cmd"` as the command in PowerShell.
+
+From then on, always use this command for the profile, including for updates.
 
 ## Isolation checklist
 

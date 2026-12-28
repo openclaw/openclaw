@@ -16,7 +16,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import {
+  resolveGitReleasePrefixForRoot,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -104,18 +107,17 @@ export async function updateInstallationMismatch(
   installedRoot: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
-  const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
-  if (isDeepStrictEqual(checkout, installed)) {
+  if (isDeepStrictEqual(checkout, await resolveUpdateInstallationIdentity(installedRoot, env))) {
     return undefined;
   }
-  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
-  const entry = installedRoot.startsWith(releases + path.sep)
-    ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
-    : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry]
+  const own = path.join(await realpathOrResolve(resolvePrefix(env)), "openclaw-launcher.mjs");
+  const prefix = resolveGitReleasePrefixForRoot(installedRoot);
+  const marker = await readPackageForwardingLauncher(installedRoot);
+  const owner = marker ?? (prefix && path.join(prefix, "openclaw-launcher.mjs"));
+  const command = [process.execPath, owner === own ? own : path.join(installedRoot, "openclaw.mjs")]
     .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
     .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== own ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
@@ -125,12 +127,10 @@ export async function isNodeOnlyUpdateInstallation(
   if ((await resolveGatewayService().hasInstalledDefinition?.({ env }).catch(ig)) !== false) {
     return false;
   }
-  const savedNode = await loadNodeHostConfig(env)
-    .then((c) => Boolean(c?.gateway))
-    .catch(ig);
+  const savedNode = await loadNodeHostConfig(env).catch(ig);
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
-      (savedNode === true && !(await mayConfigureLocalGateway(env)))) &&
+      (Boolean(savedNode?.gateway) && !(await mayConfigureLocalGateway(env)))) &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ig)) === true
