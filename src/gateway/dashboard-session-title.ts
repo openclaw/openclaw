@@ -574,7 +574,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
 
   const sessionKind = autoTitleSessionKind(sessionKey);
   const dashboard = sessionKind === "dashboard";
-  let deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
+  const deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
   const sourceAcquisition = () =>
     deadline === undefined
       ? undefined
@@ -781,19 +781,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     let titleSource = sourceText ?? "";
     const openingReply = params.openingReply;
     if (openingReply) {
-      const remaining =
-        deadline !== undefined && params.deadline === undefined
-          ? remainingMonotonicMs(deadline)
-          : undefined;
-      if (remaining !== undefined && remaining <= 0) {
-        return false;
-      }
-      const reply = await awaitWithinDeadline(() => openingReply, params.deadline, monotonicNow);
+      const reply = await awaitWithinDeadline(() => openingReply, deadline, monotonicNow);
       if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
         return false;
-      }
-      if (remaining !== undefined) {
-        deadline = monotonicDeadlineAfter(remaining);
       }
       const current = await awaitWithinDeadline(
         () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),

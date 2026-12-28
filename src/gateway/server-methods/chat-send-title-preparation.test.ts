@@ -27,6 +27,7 @@ import {
 import { generateWorktreeSessionTitle } from "../dashboard-session-title.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sessionTitleRequests } from "../session-title-state.js";
+import * as transcript from "../session-transcript-title-reader.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
@@ -385,6 +386,57 @@ it.each([
       await started;
     }
   });
+});
+
+it("keeps the link excerpt when the model finishes at the scheduled opening title deadline", async () => {
+  await withTitle(
+    {
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, append, waiting, reply, start, finish }) => {
+      const link = "https://example.test/release";
+      await append(link);
+      const delivered = await reply("The release checklist is ready");
+      const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
+      const prepared = createDeferredCore();
+      const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
+      using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+      reader.mockImplementation(async (...args) => {
+        const result = await read(...args);
+        prepared.resolve();
+        return result;
+      });
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const ready = waiting();
+      const started = start(link, turn.promise);
+      try {
+        await ready;
+        await prepared.promise;
+        await vi.advanceTimersByTimeAsync(900);
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBe(true);
+        expect(generate).not.toHaveBeenCalled();
+        turn.resolve(delivered);
+        await started;
+        await vi.advanceTimersByTimeAsync(100);
+        await finish("Late model title");
+        expect.soft(loadSessionEntry(scope)?.displayName).toBeUndefined();
+        expect(generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            userMessage: `User: ${link}\nAssistant: The release checklist is ready`,
+            timeoutMs: 100,
+            deadline: 1_000,
+          }),
+        );
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBe(true);
+      } finally {
+        turn.resolve(delivered);
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 it.each([undefined, "Review original"])(

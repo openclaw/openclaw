@@ -109,7 +109,7 @@ If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` n
 | `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                                                        |
 | `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                                                    |
 
-Without a title timeout override, a title request that fails while the opening reply is running can retry after that reply finishes. Setting `timeouts.session-title` gives setup, model attempts and that retry wait one shared deadline.
+By default, a failed title request can retry after the opening reply finishes. Setting `timeouts.session-title` gives setup, model attempts and any wait for the opening reply one shared deadline. If a chat starts with only a link and the reply arrives too late, the Dashboard keeps the opening excerpt instead of generating a title.
 
 By default, worktree creation waits up to 30 seconds for a title, and opening a discussion waits up to 10 seconds. When you set `timeouts.session-title`, both wait for that budget plus 5 seconds, up to the platform timer limit. If the wait ends first, the session can still receive its title later.
 

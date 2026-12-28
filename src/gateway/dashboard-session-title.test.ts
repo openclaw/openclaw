@@ -399,39 +399,64 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     );
   });
 
-  it.each([300, 1_000])(
-    "counts %i ms of deferred title setup but not the opening turn",
-    async (elapsed) => {
+  it.each([
+    [1_000, undefined, 300, 999, 1],
+    [1_000, undefined, 300, 1_000, 0],
+    [1_000, undefined, 300, 2_000, 0],
+    [1_000, undefined, 1_000, 1_000, 0],
+    [1_000, 600, 300, 599, 1],
+    [1_000, 600, 300, 600, 0],
+    [undefined, undefined, 300, 20_000, 15_000],
+  ] as const)(
+    "shares the title budget (%s, explicit %s) across transcript at %i and opening reply at %i",
+    async (budget, explicit, transcriptAt, replyAt, modelBudget) => {
       vi.useFakeTimers();
       const transcript = createDeferredCore<{ firstUserMessage: string }>();
       const reply = createDeferredCore<string>();
       mocks.readTranscript.mockReturnValueOnce(transcript.promise);
-      mockSessionUpdate(baseEntry);
-      const pending = maybeGenerateDashboardSessionTitle({
-        ...titleParams(),
-        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      const params = titleParams();
+      const link = "https://example.test/release";
+      const settled = vi.fn();
+      const owner = maybeGenerateDashboardSessionTitle({
+        ...params,
+        cfg: budget === undefined ? cfg : { ...cfg, timeouts: { "session-title": budget } },
+        deadline: explicit,
+        userMessage: link,
         openingReply: reply.promise,
-      });
+      }).then(settled);
       try {
-        await vi.advanceTimersByTimeAsync(elapsed);
-        if (elapsed === 1_000) {
-          await expect(Promise.race([pending, Promise.resolve("still waiting")])).resolves.toBe(
-            false,
-          );
-          expect(mocks.generate).not.toHaveBeenCalled();
-          return;
+        await vi.advanceTimersByTimeAsync(transcriptAt);
+        transcript.resolve({ firstUserMessage: link });
+        await vi.advanceTimersByTimeAsync(replyAt - transcriptAt);
+        expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
+        expect(mocks.generate).not.toHaveBeenCalled();
+        if (modelBudget === 0) {
+          expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+          expect(sessionTitleRequests.get(params)).toBeUndefined();
+        } else {
+          expect(settled).not.toHaveBeenCalled();
         }
-        transcript.resolve({ firstUserMessage: "Help me plan the release" });
-        await vi.advanceTimersByTimeAsync(20_000);
         reply.resolve("Start with the release checklist");
-        await expect(pending).resolves.toBe(true);
-        expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ timeoutMs: 700 }),
-        );
+        await owner;
+        if (modelBudget === 0) {
+          expect(mocks.generate).not.toHaveBeenCalled();
+          expect(mocks.patch).toHaveBeenCalledOnce();
+          expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
+        } else {
+          expect(settled).toHaveBeenCalledExactlyOnceWith(true);
+          expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              userMessage: `User: ${link}\nAssistant: Start with the release checklist`,
+              timeoutMs: modelBudget,
+              deadline: explicit ?? budget,
+            }),
+          );
+          expect(mocks.load().displayName).toBe("Release Planning");
+        }
       } finally {
-        transcript.resolve({ firstUserMessage: "Late transcript" });
+        transcript.resolve({ firstUserMessage: link });
         reply.resolve("Late reply");
-        await pending;
+        await owner;
       }
     },
   );
@@ -1159,7 +1184,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const params = titleParams();
       const owner = maybeGenerateDashboardSessionTitle({
         ...params,
-        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        cfg: { ...cfg, timeouts: { "session-title": 5_000 } },
         userMessage: "https://example.test/release",
         openingReply: reply.promise,
       });
@@ -1184,10 +1209,69 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         await expect(joined).resolves.toBe(false);
         expect(mocks.load().displayName).toBe("Release Planning");
         expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ userMessage: expect.stringContaining("A release checklist") }),
+          expect.objectContaining({
+            userMessage: expect.stringContaining("A release checklist"),
+            deadline: 5_000,
+            timeoutMs: 3_000 - elapsed,
+          }),
         );
       } finally {
         reply.resolve("Late reply");
+        await Promise.allSettled([owner, joined]);
+      }
+    },
+  );
+
+  it.each([999, 1_000, 1_001])(
+    "retries an expired opening owner only with time left on the joiner's deadline (%i)",
+    async (joinDeadline) => {
+      vi.useFakeTimers();
+      const params = titleParams();
+      const opening = createDeferredCore<string>();
+      const owner = maybeGenerateDashboardSessionTitle({
+        ...params,
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        userMessage: "https://example.test/release",
+        openingReply: opening.promise,
+      });
+      const shared = sessionTitleRequests.get(params);
+      let joined: Promise<boolean> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(200);
+        const settled = vi.fn();
+        joined = maybeGenerateDashboardSessionTitle({
+          ...params,
+          cfg: { ...cfg, timeouts: { "session-title": joinDeadline - 200 } },
+        });
+        void joined.then(settled);
+        await vi.advanceTimersByTimeAsync(799);
+        expect(shared).toBeDefined();
+        expect(sessionTitleRequests.get(params)).toBe(shared);
+        expect(settled.mock.calls).toEqual(joinDeadline === 999 ? [[false]] : []);
+        expect(mocks.generate).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        await expect(owner).resolves.toBe(false);
+        const retried = joinDeadline > 1_000;
+        await expect(joined).resolves.toBe(retried);
+        opening.resolve("Late opening reply");
+        await vi.advanceTimersByTimeAsync(0);
+        if (retried) {
+          expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              userMessage: params.userMessage,
+              deadline: joinDeadline,
+              timeoutMs: 1,
+            }),
+          );
+          expect(mocks.load().displayName).toBe("Release Planning");
+        } else {
+          expect(mocks.generate).not.toHaveBeenCalled();
+          expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
+        }
+      } finally {
+        opening.resolve("Late opening reply");
         await Promise.allSettled([owner, joined]);
       }
     },

@@ -722,20 +722,20 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "known-options",
-      httpImport +
-        "const body=JSON.stringify({timeout:5000});const init=JSON.parse(body);http.request(init);",
+      axiosImport +
+        "const body=JSON.stringify({timeout:5000});const init=JSON.parse(body);axios.request(init);",
       true,
     ],
     [
       "ts",
       "http-custom-json",
-      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500, toJSON() { return {}; } })));',
+      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500, toJSON() { return {}; } }))).once("timeout", function(){this.destroy()});',
       false,
     ],
     [
       "ts",
       "http-plain-json",
-      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500 })));',
+      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500 }))).once("timeout", function(){this.destroy()});',
       true,
     ],
     ["ts", "opaque-send", "const payload={};payload.timeoutMs=5000;client.send(payload);", false],
@@ -787,18 +787,124 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       'import * as http2 from "node:http2"; const client = http2.connect(url); client.setTimeout(5000, () => client.close());',
       true,
     ],
-    ["ts", "callback-http", httpImport + "http.request(url, {timeout:5000}, onResponse)", true],
+    ...(
+      [
+        ["http-get", 'import * as http from "node:http";const api=http;const send=api.get;'],
+        ["http-request", 'import {request as send} from "http";'],
+        ["https-get", 'import https from "node:https";const {get:send}=https;'],
+        ["https-request", 'const {request:send}=require("node:https");'],
+      ] as const
+    ).flatMap(([name, setup]) =>
+      (
+        [
+          ["option-observe", 'const req=send(url,{timeout:5000}).once("timeout",observe);', false],
+          [
+            "option-destroy",
+            'const req=send(url,{timeout:5000}).on("timeout",()=>req.destroy());',
+            true,
+          ],
+          [
+            "timer-abort",
+            'const req=send(url).on("response",observe);const same=req;same.setTimeout(5000,()=>req.abort());',
+            true,
+          ],
+          ["timer-observe", 'send(url).once("response",observe).setTimeout(5000,observe);', false],
+        ] as const
+      ).map(([mode, body, blocks]) => ["ts", name + "-" + mode, setup + body, blocks] as const),
+    ),
+    ...(
+      [
+        [
+          "other-request",
+          'const other=request(url);const r=request({timeout:5000});r.once("timeout",()=>other.destroy());',
+          false,
+        ],
+        [
+          "other-emitter",
+          'const r=request({timeout:5000});other.once("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "other-controller",
+          'const c=new AbortController();const r=request({timeout:5000});r.on("timeout",()=>c.abort());',
+          false,
+        ],
+        ["response-action", "const r=request(url,{timeout:5000},()=>r.destroy());", false],
+        ["request-end", 'const r=request({timeout:5000});r.on("timeout",()=>r.end());', false],
+        [
+          "chained-remove",
+          'const stop=()=>r.destroy();const r=request({timeout:5000}).on("timeout",stop).off("timeout",stop);',
+          false,
+        ],
+        [
+          "maybe-remove",
+          'const r=request({timeout:5000});const stop=()=>r.destroy();r.on("timeout",stop);if(flag)r.off("timeout",stop);',
+          false,
+        ],
+        [
+          "later-install",
+          'async function run(){const r=request({timeout:5000});await ready();r.on("timeout",()=>r.destroy());}',
+          false,
+        ],
+        [
+          "replaced-duration",
+          "const r=request({timeout:5000});r.setTimeout(configured,()=>r.destroy());",
+          false,
+        ],
+        [
+          "response-slot",
+          'const r=request(url,{}, {timeout:5000});r.on("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "callback-property",
+          'const cb=()=>{};cb.timeout=5000;const r=request(url,cb);r.on("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "stops-wait",
+          'function run(){return new Promise((resolve,reject)=>request(url,{timeout:5000},resolve).once("timeout",reject))}',
+          true,
+        ],
+        [
+          "alias-listener",
+          'const r=request({timeout:5000});const same=r;same.once("timeout",()=>r.abort());',
+          true,
+        ],
+        [
+          "opaque-result",
+          'const r=request({timeout:5000}).other();r.on("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "conditional-stop",
+          'const r=request({timeout:5000});r.on("timeout",()=>{if(flag)r.destroy()});',
+          false,
+        ],
+        [
+          "unknown-client",
+          'const r=custom.get({timeout:5000});r.on("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "mixed-client",
+          'const o={timeout:5000};const a=request(o);const b=custom.get(o);b.on("timeout",()=>a.destroy());',
+          false,
+        ],
+      ] as const
+    ).map(([name, body, blocks]) => ["ts", "http-" + name, httpImport + body, blocks] as const),
+    ["ts", "callback-http", httpImport + "http.request(url, {timeout:5000}, onResponse)", false],
     [
       "ts",
       "callback-https",
       "import net from 'node:https';net.get({timeout:5000}, onResponse)",
-      true,
+      false,
     ],
     [
       "ts",
       "callback-named",
       "import {request as req} from 'node:http';req(url, {timeout:5000}, onResponse)",
-      true,
+      false,
     ],
     [
       "ts",
@@ -1029,13 +1135,15 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "exhaustive-inline",
-      httpImport + "const o={timeout:5000}; if(flag)o.timeout=a; else o.timeout=b; request(o);",
+      axiosImport +
+        "const o={timeout:5000}; if(flag)o.timeout=a; else o.timeout=b; axios.request(o);",
       false,
     ],
     [
       "ts",
       "selective-write",
-      httpImport + "const o={};o.timeout=5000;if(flag){o.timeout=a;}else{o.headers=b;}request(o);",
+      axiosImport +
+        "const o={};o.timeout=5000;if(flag){o.timeout=a;}else{o.headers=b;}axios.request(o);",
       false,
     ],
     [
@@ -1081,25 +1189,27 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "overwrite-key",
-      httpImport + 'const opts={timeout:5000};opts["timeout"]=cfg.value;request(opts)',
+      axiosImport + 'const opts={timeout:5000};opts["timeout"]=cfg.value;axios.request(opts)',
       false,
     ],
     [
       "ts",
       "overwrite-unrelated",
-      httpImport + "const opts={timeout:5000};opts.headers=headers;request(opts)",
+      axiosImport + "const opts={timeout:5000};opts.headers=headers;axios.request(opts)",
       true,
     ],
     [
       "ts",
       "read-before-write",
-      httpImport + "const opts={timeout:5000};request(opts);opts.timeout=cfg.timeout;request(opts)",
+      axiosImport +
+        "const opts={timeout:5000};axios.request(opts);opts.timeout=cfg.timeout;axios.request(opts)",
       true,
     ],
     [
       "ts",
       "overwrite-fallback",
-      httpImport + "const opts={timeout:5000};if(enabled){opts.timeout=cfg.timeout;}request(opts)",
+      axiosImport +
+        "const opts={timeout:5000};if(enabled){opts.timeout=cfg.timeout;}axios.request(opts)",
       false,
     ],
     [
@@ -1117,7 +1227,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "cjs",
       "scoped-request",
-      'function fetch() { const {request: send} = require("node:https"); send(url, {timeout:5000}) } function log() { const {request: send} = require("example"); send(url, options) }',
+      'function fetch() { const {request: send} = require("node:https"); send(url, {timeout:5000}).once("timeout", function(){this.destroy()}) } function log() { const {request: send} = require("example"); send(url, options) }',
       true,
     ],
     [
@@ -1329,7 +1439,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "http-write",
-      'import {request as write} from "node:http";const o={};o.timeout=5000;write(o);',
+      'import {request as write} from "node:http";const o={};o.timeout=5000;write(o).once("timeout", function(){this.destroy()});',
       true,
     ],
     ["py", "record", "def record_sample(**fields): pass\nrecord_sample(timeout=5000)", false],
@@ -1583,13 +1693,14 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "unknown-shared",
-      httpImport + "const p={timeout: 5000}; display(p); http.request(p);",
+      axiosImport + "const p={timeout: 5000}; display(p); axios.request(p);",
       true,
     ],
     [
       "ts",
       "custom",
-      httpImport + "function send(structuredClone){http.request(structuredClone({timeout:5400}))}",
+      axiosImport +
+        "function send(structuredClone){axios.request(structuredClone({timeout:5400}))}",
       false,
     ],
     [
@@ -1928,7 +2039,12 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ),
     ["ts", "chain", "res.status(200).json({timeoutMs:5000})", false],
     ["ts", "chain-header", 'reply.status(200).header("x-test", "a").send({timeoutMs:5000})', false],
-    ["ts", "chain-request", httpImport + "res.status(200).json(request({timeout:5000}))", true],
+    [
+      "ts",
+      "chain-request",
+      axiosImport + "res.status(200).json(axios.request({timeout:5000}))",
+      true,
+    ],
     ["sh", "curl-data", "curl --data '--timeout=30' https://example.test", false],
     ["sh", "curl-header", "curl -H '--timeout=30' https://example.test", false],
     ["sh", "curl-form", "curl --form '--timeout=30' https://example.test", false],
@@ -1955,11 +2071,11 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "http-both",
-      httpImport +
-        "const options = JSON.parse(JSON.stringify({timeout:5000}));Response.json(options);request(options);",
+      axiosImport +
+        "const options = JSON.parse(JSON.stringify({timeout:5000}));Response.json(options);axios.request(options);",
       true,
     ],
-    ["ts", "http-nested", httpImport + "Response.json(http.request({timeout:5000}))", true],
+    ["ts", "http-nested", axiosImport + "Response.json(axios.request({timeout:5000}))", true],
     [
       "rs",
       "clone",
@@ -2026,50 +2142,50 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "truthy",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value)));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value)));",
       true,
     ],
     [
       "ts",
       "boolean",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => Boolean(value))));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => Boolean(value))));",
       true,
     ],
     [
       "ts",
       "negated",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !value)));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !value)));",
       false,
     ],
     [
       "ts",
       "positive",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value > 0)));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => value > 0)));",
       true,
     ],
     [
       "ts",
       "boolean-entry",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(Boolean)));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(Boolean)));",
       true,
     ],
     [
       "ts",
       "negated-twice",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !!value)));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => !!value)));",
       true,
     ],
     [
       "ts",
       "bound-filter",
-      httpImport +
-        "request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => { return value; })));",
+      axiosImport +
+        "axios.request(Object.fromEntries(Object.entries({ timeout: 5000 }).filter(([,value]) => { return value; })));",
       true,
     ],
     [
@@ -2144,7 +2260,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "parsed-options",
-      httpImport + "const body=JSON.stringify({timeout:5000}); http.request(JSON.parse(body));",
+      axiosImport + "const body=JSON.stringify({timeout:5000}); axios.request(JSON.parse(body));",
       true,
     ],
     [
