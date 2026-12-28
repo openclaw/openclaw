@@ -14,7 +14,9 @@ export function CommandLaneRows(
         {(lane) => {
           const perSession = () => lane().concurrencyScope === "session";
           const limit = () =>
-            lane().maxConcurrent === Number.MAX_SAFE_INTEGER ? "∞" : String(lane().maxConcurrent);
+            lane().lane === "system-agent" && lane().maxConcurrent === Number.MAX_SAFE_INTEGER
+              ? "∞"
+              : lane().maxConcurrent;
           const saturated = () =>
             perSession()
               ? (lane().saturatedLaneCount ?? 0) > 0
@@ -36,7 +38,7 @@ export function CommandLaneRows(
                 {perSession()
                   ? t("debug.lanes.activePerSession", {
                       active: String(lane().activeCount),
-                      limit: limit(),
+                      limit: String(lane().maxConcurrent),
                     })
                   : `${lane().activeCount}/${limit()}`}{" "}
               </td>

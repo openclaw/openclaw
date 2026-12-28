@@ -514,11 +514,12 @@ it("disables manual Call without a selected method or a connection, then restore
   call.click();
   await waitForSolid(() => expect(h.page.textContent).toContain("connected response"));
 });
+
 it.each(["global", "session"] as const)(
-  "shows unlimited %s lane capacity without printing the sentinel",
+  "keeps %s lane capacity distinct from a configured limit",
   async (scope) => {
     const lane = {
-      lane: "system-agent",
+      lane: scope === "session" ? "subagent" : "system-agent",
       activeCount: 0,
       queuedCount: 0,
       maxConcurrent: Number.MAX_SAFE_INTEGER,
@@ -529,7 +530,9 @@ it.each(["global", "session"] as const)(
     const h = mountPage({ "diagnostics.lanes": () => ({ lanes: [lane], dynamic: null }) });
     await h.ready();
     const row = h.query(".command-lane-row");
-    expect(normalizedText(row)).toContain(scope === "session" ? "0 · ∞/session" : "0/∞");
+    expect(normalizedText(row)).toContain(
+      scope === "session" ? "0 · 9007199254740991/session" : "0/∞",
+    );
     expect(row?.classList.contains("command-lane-row--saturated")).toBe(false);
   },
 );
