@@ -236,6 +236,7 @@ export function resolveCronFallbackPolicy(
   let substitute: string | undefined;
   let nextSubscription: (() => string | undefined) | undefined;
   let recovering = false;
+  let retryableRefresh: Error | undefined;
   return {
     onAttemptFailure(attempt, error, pin) {
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
@@ -243,6 +244,10 @@ export function resolveCronFallbackPolicy(
       const failed =
         (error instanceof FailoverError ? error.profileId : undefined) ?? renewal?.profileId ?? pin;
       if (renewal && (saved || pin)) {
+        if (renewal.retryable && !renewal.reason && !recovering && error instanceof Error) {
+          retryableRefresh = error;
+          return undefined;
+        }
         if (renewal.reason && nextSubscription && pin && failed === pin && !refused.has(pin)) {
           refused.add(pin);
           if (nextSubscription()) {
@@ -309,17 +314,18 @@ export function resolveCronFallbackPolicy(
       });
       const expired = eligibility.reasonCode === "expired";
       const replacing =
-        job.inferenceBinding?.source === "auto" &&
-        current.authProfileId === recorded &&
-        !current.configuredProfileId &&
-        (!original || original.type === "api_key" || expired);
+        retryableRefresh !== undefined ||
+        (job.inferenceBinding?.source === "auto" &&
+          current.authProfileId === recorded &&
+          !current.configuredProfileId &&
+          (!original || original.type === "api_key" || expired));
       if (
         replacing &&
         candidate.configuredFallbackProfileId &&
         (!credential || credential.type === "api_key")
       ) {
         if (!nextCandidate) {
-          throw unavailable(recorded);
+          throw retryableRefresh ?? unavailable(recorded);
         }
         return null;
       }
@@ -327,7 +333,7 @@ export function resolveCronFallbackPolicy(
       if (!needsSubscription) {
         return pin;
       }
-      if (automatic) {
+      if (automatic || (retryableRefresh && !selected)) {
         const { store } = auth;
         const routes = resolveProviderModelAuthRoutes({
           provider: candidate.provider,
@@ -386,8 +392,8 @@ export function resolveCronFallbackPolicy(
         if (substitute) {
           return substitute;
         }
-        if (recovering || (expired && !nextCandidate)) {
-          throw unavailable(recorded);
+        if (recovering || ((expired || retryableRefresh) && !nextCandidate)) {
+          throw retryableRefresh ?? unavailable(recorded);
         }
         if (nextCandidate || (credential && credential.type !== "api_key")) {
           return null;

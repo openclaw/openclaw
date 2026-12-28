@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OAuthRefreshFailureError } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import {
   createOAuthRefreshFence,
   createFailedOAuthRefreshFence,
@@ -549,6 +550,35 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       });
     },
   );
+
+  it("skips a paid backup after a temporary refresh failure and uses the named subscription", async () => {
+    await saveProfiles({
+      [subscriptionId]: oauth(),
+      [claudeProfile]: { ...apiKey(), provider: "anthropic" },
+      [backupId]: { ...oauth(), accountId: "second" },
+    });
+    const cfg = config();
+    cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
+    cfg.auth!.order!.openai = [subscriptionId, backupId];
+    cfg.agents!.defaults!.model = {
+      primary: "openai/gpt-4.1",
+      fallbacks: [claudeRef, `openai/gpt-4o@${backupId}`],
+    };
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new OAuthRefreshFailureError({
+        provider: "openai",
+        profileId: subscriptionId,
+        message: "OAuth token refresh failed for openai: connection timed out.",
+        retryable: true,
+      }),
+    );
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      ["gpt-4.1", subscriptionId],
+      ["gpt-4o", backupId],
+    ]);
+  });
 
   it("continues after an unrelated provider fails to renew its automatic account", async () => {
     await saveProfiles({ [subscriptionId]: oauth(), [claudeProfile]: oauth("anthropic") });
