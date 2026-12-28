@@ -9,7 +9,7 @@ import {
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { modelKey, resolveThinkingDefault } from "../../agents/model-selection.js";
+import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -180,25 +180,23 @@ export async function handleDirectiveOnly(
       "This chat is using a temporary fallback. Choose both the model and account with /model <provider/model>@<profile-id> -s.",
     );
   }
-  const modelDirectives =
-    accountOnly && model
-      ? { ...directives, rawModelDirective: modelKey(provider, model) }
-      : directives;
-  const modelInfo = await maybeHandleModelDirectiveInfo({
-    ...params,
-    directives: modelDirectives,
-    agentDir,
-    activeAgentId,
-    currentThinkLevel: currentThinkLevel ?? "off",
-    thinkingCatalog,
-    runtimePolicySessionKey,
-  });
-  if (modelInfo) {
-    return acknowledgeIgnoredDirective(modelInfo, "hasModelDirective");
+  if (!accountOnly) {
+    const modelInfo = await maybeHandleModelDirectiveInfo({
+      ...params,
+      agentDir,
+      activeAgentId,
+      currentThinkLevel: currentThinkLevel ?? "off",
+      thinkingCatalog,
+      runtimePolicySessionKey,
+    });
+    if (modelInfo) {
+      return acknowledgeIgnoredDirective(modelInfo, "hasModelDirective");
+    }
   }
 
   const modelResolution = await resolveModelSelectionFromDirective({
-    directives: modelDirectives,
+    directives,
+    accountModel: accountOnly && model ? { provider, model } : undefined,
     cfg: params.cfg,
     agentDir,
     defaultProvider,

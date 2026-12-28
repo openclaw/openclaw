@@ -721,6 +721,47 @@ describe("/model chat UX", () => {
     },
   );
 
+  it("rejects account switches if the current model is no longer allowed", async () => {
+    setAuthProfiles({ "openai:work": { type: "api_key", provider: "openai", key: "test-key" } });
+    const params = createDirectiveHandlingParams({
+      directives: parseInlineSessionDirectives("/model @openai:work"),
+      cfg: { agents: { defaults: { modelPolicy: { allow: ["anthropic/claude-opus-4-6"] } } } },
+      provider: "openai",
+      model: "gpt-4o",
+    });
+    const reply = await handleDirectiveOnly(params);
+    expect(reply).toMatchObject({ isError: true, text: expect.stringContaining("not allowed") });
+    expect(params.sessionEntry?.authProfileOverride).toBeUndefined();
+  });
+
+  it("keeps the provider prefix of a resolved model when switching accounts", async () => {
+    const provider = "lab";
+    const model = "lab/vision";
+    const { result, sessionEntry } = await persistModelDirectiveForTest({
+      command: "/model @lab:work",
+      directiveOnly: true,
+      provider,
+      model,
+      profiles: { "lab:work": { type: "api_key", provider, key: "test-key" } },
+      allowedModelKeys: ["lab/vision", "lab/lab/vision"],
+      allowedModelCatalog: ["vision", model].map((id) => ({ provider, id, name: id })),
+      sessionEntry: createSessionEntry({
+        providerOverride: provider,
+        modelOverride: model,
+        modelOverrideSource: "user",
+        modelOverrideRouteResolution: "resolved",
+      }),
+    });
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("Auth profile set") },
+    });
+    expect(preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+      expect.objectContaining({ provider, model, requiredAuthProfileId: "lab:work" }),
+    );
+    expect(sessionEntry).toMatchObject({ modelOverride: model, authProfileOverride: "lab:work" });
+  });
+
   it.each([
     ["openai", "gpt-5.4", "auto"],
     ["anthropic", "claude-opus-4-6", undefined],
