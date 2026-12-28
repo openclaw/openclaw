@@ -70,6 +70,31 @@ describe("bundled model-usage helper", () => {
       "Provider: claude\nModels:\n- older: $8.00\n- café: $2.50\n- tie: $2.50",
     );
   });
+  it.each([
+    ["--prov", "claude", "--inp", "-", "--mode", "all", "--form", "json", "--pre"],
+    ["--prov=claude", "--inp=-", "--mode=all", "--form=json", "--pre"],
+  ])("accepts unambiguous long-option abbreviations: %j", (...args) => {
+    const result = run(args, JSON.stringify(report));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      provider: "claude",
+      mode: "all",
+      models: [
+        { model: "older", totalCostUSD: 8 },
+        { model: "café", totalCostUSD: 2.5 },
+        { model: "tie", totalCostUSD: 2.5 },
+      ],
+    });
+    expect(result.stdout).toContain('\n  "mode": "all"');
+  });
+  it("preserves an option-looking explicit model value", () => {
+    const result = run(
+      ["--prov=claude", "--inp=-", "--model=--prov", "--form=json"],
+      JSON.stringify(report),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).model).toBe("--prov");
+  });
   it("rejects an imported file with an invalid UTF-8 model name", () => {
     const root = createTempDir("openclaw-cost-encoding-");
     const file = path.join(root, "export.json");
@@ -171,7 +196,7 @@ describe("bundled model-usage helper", () => {
         `#!/bin/sh\nprintf '%s\\n' "$@" > args.txt\nprintf '%s\\n' '${JSON.stringify(payload)}'\n`,
         { mode: 0o755 },
       );
-      const result = run(["--provider", "claude", "--days", " +०_१ ", "--format", "json"], "", cwd);
+      const result = run(["--prov", "claude", "--d", " +०_१ ", "--form", "json"], "", cwd);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout).model).toBe("local");
       expect(fs.readFileSync(path.join(cwd, "args.txt"), "utf8").trim().split("\n")).toEqual([
@@ -185,6 +210,25 @@ describe("bundled model-usage helper", () => {
       ]);
     },
   );
+  it.skipIf(process.platform === "win32").each([
+    { name: "invalid UTF-8", bytes: "\\0377", status: 1 },
+    { name: "a valid replacement character", bytes: "\\0357\\0277\\0275", status: 0 },
+  ])("decodes live CodexBar output containing $name", ({ bytes, status }) => {
+    const cwd = createTempDir("openclaw-codexbar-encoding-");
+    fs.writeFileSync(
+      path.join(cwd, "codexbar"),
+      `#!/bin/sh\nprintf '%b' '[{"provider":"codex","daily":[{"modelBreakdowns":[{"modelName":"${bytes}","cost":1}]}]}]'\n`,
+      { mode: 0o755 },
+    );
+    const result = run(["--mode", "all", "--format", "json"], "", cwd);
+    expect(result.status, result.stderr).toBe(status);
+    if (status === 0) {
+      expect(JSON.parse(result.stdout).models).toEqual([{ model: "\uFFFD", totalCostUSD: 1 }]);
+    } else {
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("encoded data");
+    }
+  });
   it("rounds the underlying binary cost to cents", () => {
     const result = run(
       ["--input", "-", "--mode", "all"],
@@ -216,6 +260,9 @@ describe("bundled model-usage helper", () => {
     [["--input", "-", "--days", "0"], "{}", 2, "--days"],
     [["--input", "-", "--days", "1__0"], "{}", 2, "--days"],
     [["--input", "-", "--days", "1_"], "{}", 2, "--days"],
+    [["--mo", "all"], "{}", 2, "ambiguous"],
+    [["--pr"], "{}", 2, "ambiguous"],
+    [["--", "--inp", "-"], "{}", 2, ""],
     [[], "", 1, "codexbar not found on PATH"],
   ] as const)("preserves diagnostics for %j and input %s", (args, input, code, message) => {
     const result = run([...args], input);

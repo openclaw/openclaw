@@ -10,17 +10,36 @@ const help = [
 ].join("\n");
 
 function options() {
+  const definitions = {
+    provider: { type: "string", default: "codex" },
+    mode: { type: "string", default: "current" },
+    model: { type: "string" },
+    input: { type: "string" },
+    days: { type: "string" },
+    format: { type: "string", default: "text" },
+    pretty: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  };
+  let terminated = false;
+  const args = process.argv.slice(2).map((arg) => {
+    if (arg === "--") {
+      terminated = true;
+    }
+    const [flag] = arg.split("=", 1);
+    if (terminated || !flag.startsWith("--") || Object.hasOwn(definitions, flag.slice(2))) {
+      return arg;
+    }
+    const matches = Object.keys(definitions).filter((name) => `--${name}`.startsWith(flag));
+    if (matches.length > 1) {
+      throw new Error(
+        `ambiguous option: ${flag} could match ${matches.map((name) => `--${name}`).join(", ")}`,
+      );
+    }
+    return matches.length === 1 ? `--${matches[0]}${arg.slice(flag.length)}` : arg;
+  });
   const { values } = parseArgs({
-    options: {
-      provider: { type: "string", default: "codex" },
-      mode: { type: "string", default: "current" },
-      model: { type: "string" },
-      input: { type: "string" },
-      days: { type: "string" },
-      format: { type: "string", default: "text" },
-      pretty: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
+    args,
+    options: definitions,
   });
   if (values.help) {
     return values;
@@ -65,16 +84,13 @@ function parseReport(raw) {
 function load({ provider, input, days }) {
   let raw;
   if (input) {
-    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      readFileSync(input === "-" ? 0 : input),
-    );
+    raw = readFileSync(input === "-" ? 0 : input);
   } else {
     const args = ["cost", "--format", "json", "--provider", provider];
     if (days) {
       args.push("--days", days);
     }
     const result = spawnSync("codexbar", args, {
-      encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
       maxBuffer: Infinity,
     });
@@ -89,7 +105,7 @@ function load({ provider, input, days }) {
     }
     raw = result.stdout;
   }
-  const data = parseReport(raw);
+  const data = parseReport(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
   if (!input && !Array.isArray(data)) {
     throw new Error("Expected codexbar cost JSON array.");
   }
