@@ -83,10 +83,10 @@ function appendCodeSafetySummaryFindings(
   name: string,
   rootDir: string,
   removal?: string,
+  checkId = `${kind}.code_safety`,
 ): void {
   const skill = kind === "skills";
   const label = `${skill ? "Skill" : "Plugin"} "${name}"`;
-  const checkId = `${kind}.code_safety`;
   if (summary.truncated) {
     findings.push({
       checkId: `${checkId}.scan_truncated`,
@@ -211,6 +211,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
   );
   for (const [root, { id, recorded, directoryName }] of roots) {
     const pluginPath = directoryName ? path.join(extensionsDir, directoryName) : root;
+    const scanId = directoryName ? "plugins.code_safety" : "plugins.code_safety.recorded";
     const pluginName = directoryName ?? (recorded && conflicts.has(id) ? pluginPath : id);
     const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
     const removal =
@@ -222,7 +223,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
       extensionEntries = await readPluginManifestExtensions(pluginPath);
     } catch (manifestErr) {
       findings.push({
-        checkId: "plugins.code_safety.manifest_parse_error",
+        checkId: `${scanId}.manifest_parse_error`,
         severity: "warn",
         title: `Plugin "${pluginName}" has a malformed package.json`,
         detail:
@@ -242,7 +243,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
       }
       if (extensionUsesSkippedScannerPath(entry)) {
         findings.push({
-          checkId: "plugins.code_safety.entry_path",
+          checkId: `${scanId}.entry_path`,
           severity: "warn",
           title: `Plugin "${pluginName}" entry path is hidden or node_modules`,
           detail: `Extension entry "${entry}" points to a hidden or node_modules path. Deep code scan will cover this entry explicitly, but review this path choice carefully.`,
@@ -254,7 +255,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
 
     if (escapedEntries.length > 0) {
       findings.push({
-        checkId: "plugins.code_safety.entry_escape",
+        checkId: `${scanId}.entry_escape`,
         severity: "critical",
         title: `Plugin "${pluginName}" has extension entry path traversal`,
         detail: `Found extension entries that escape the plugin directory:\n${escapedEntries.map((entry) => `  - ${entry}`).join("\n")}`,
@@ -269,7 +270,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
       )
       .catch((err: unknown) => {
         findings.push({
-          checkId: "plugins.code_safety.scan_failed",
+          checkId: `${scanId}.scan_failed`,
           severity: "warn",
           title: `Plugin "${pluginName}" code scan failed`,
           detail: `Static code scan could not complete: ${String(err)}`,
@@ -281,7 +282,15 @@ export async function collectPluginsCodeSafetyFindings(params: {
     if (!summary) {
       continue;
     }
-    appendCodeSafetySummaryFindings(findings, summary, "plugins", pluginName, pluginPath, removal);
+    appendCodeSafetySummaryFindings(
+      findings,
+      summary,
+      "plugins",
+      pluginName,
+      pluginPath,
+      removal,
+      scanId,
+    );
   }
 
   return findings;

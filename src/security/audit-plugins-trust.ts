@@ -247,16 +247,6 @@ export async function collectPluginsTrustFindings(params: {
     });
   const allow = params.cfg.plugins?.allow;
   const allowConfigured = Array.isArray(allow) && allow.length > 0;
-  if (allowConfigured && inventoryErrors.size > 0) {
-    findings.push({
-      checkId: "plugins.allow_inventory_incomplete",
-      severity: "warn",
-      title: "Plugin allowlist check is incomplete",
-      detail: `Could not verify plugins.allow against installed plugins. Could not read: ${[...inventoryErrors].join(", ")}.`,
-      remediation:
-        "Check directory permissions and recorded install paths, then rerun openclaw security audit.",
-    });
-  }
   if (roots.size > 0) {
     const pluginIndex = loadPluginRegistrySnapshot({
       env: params.env,
@@ -264,6 +254,15 @@ export async function collectPluginsTrustFindings(params: {
       config: params.cfg,
       stateDir: params.stateDir,
     });
+    for (const diagnostic of pluginIndex.diagnostics) {
+      if (
+        diagnostic.code === "configured-plugin-path-inspection-failed" ||
+        diagnostic.code === "plugin-discovery-inspection-failed" ||
+        diagnostic.code === "plugin-manifest-inspection-failed"
+      ) {
+        inventoryErrors.add(`plugin discovery (${diagnostic.errorCode ?? "inspection failed"})`);
+      }
+    }
     const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
       index: pluginIndex,
       env: params.env,
@@ -292,7 +291,8 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
     const toolCandidates = new Set<string>();
-    const copiedDirectoryById = new Map<string, string>();
+    const copiedIds = new Set<string>();
+    const copiedLabels: { id: string; label: string }[] = [];
     for (const [root, entry] of roots) {
       const runtimeIds = idsByRoot.get(root);
       // A recorded root can outlive discovery. Keep it in inventory and static scans,
@@ -302,13 +302,17 @@ export async function collectPluginsTrustFindings(params: {
         continue;
       }
       for (const id of runtimeIds ?? [entry.id]) {
+        // Preserve directory order for saved aggregate selectors. Only the winning root contributes tools.
+        if (entry.directoryName) {
+          copiedLabels.push({ id: id.toLowerCase(), label: entry.directoryName.toLowerCase() });
+        }
         const selectedRoot = runtimeRootById.get(normalizePluginId(id).toLowerCase());
         if (selectedRoot && selectedRoot !== root) {
           continue;
         }
         toolCandidates.add(id);
         if (entry.directoryName) {
-          copiedDirectoryById.set(id.toLowerCase(), entry.directoryName.toLowerCase());
+          copiedIds.add(id.toLowerCase());
         }
       }
     }
@@ -463,9 +467,7 @@ export async function collectPluginsTrustFindings(params: {
       });
 
       for (const copied of [true, false]) {
-        const ids = enabledExtensionPluginIds.filter(
-          (id) => copiedDirectoryById.has(id) === copied,
-        );
+        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
         const tools = ids.flatMap(
           (id) => pluginGroups.byPlugin.get(normalizePluginId(id).toLowerCase()) ?? [],
         );
@@ -475,7 +477,13 @@ export async function collectPluginsTrustFindings(params: {
         if (!permissiveContexts.length) {
           continue;
         }
-        const labels = new Set(ids.map((id) => copiedDirectoryById.get(id) ?? id));
+        const labels = new Set(
+          copied
+            ? copiedLabels
+                .filter(({ id }) => enabledExtensionPluginIds.includes(id))
+                .map(({ label }) => label)
+            : ids,
+        );
         findings.push({
           checkId: copied
             ? "plugins.tools_reachable_permissive_policy"
@@ -490,6 +498,17 @@ export async function collectPluginsTrustFindings(params: {
         });
       }
     }
+  }
+
+  if (allowConfigured && inventoryErrors.size > 0) {
+    findings.push({
+      checkId: "plugins.allow_inventory_incomplete",
+      severity: "warn",
+      title: "Plugin allowlist check is incomplete",
+      detail: `Could not verify plugins.allow against installed plugins. Could not read: ${[...inventoryErrors].join(", ")}.`,
+      remediation:
+        "Check directory permissions and recorded install paths, then rerun openclaw security audit.",
+    });
   }
 
   const npmPluginInstalls = Object.entries(pluginInstalls).filter(
