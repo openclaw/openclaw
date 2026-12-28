@@ -22,8 +22,6 @@ minimumReleaseAgeExclude:
   # Solid itself is exempt from the release-age gate (Peter, 2026-10-11).
   - "solid-js"
   - "@solidjs/*"
-  # Reviewed prerelease terminal fix (native copy selection); remove after 2026-12-25T23:56:42.000Z.
-  - "ghostty-web@0.4.0-next.26.g5946cc1"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
