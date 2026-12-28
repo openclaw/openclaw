@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -30,6 +31,48 @@ func compressArchive(t *testing.T, src io.Reader) string {
 		t.Fatal(err)
 	}
 	return name
+}
+
+func TestFinalMemberBlock(t *testing.T) {
+	var raw bytes.Buffer
+	w := tar.NewWriter(&raw)
+	if err := w.WriteHeader(&tar.Header{Name: "notice", Size: 5, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	dataEnd := raw.Len()
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	paddedEnd := raw.Len()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		end      int
+		complete bool
+	}{
+		{"data without its padding", dataEnd, false},
+		{"partial padding", paddedEnd - 1, false},
+		{"complete member without trailer", paddedEnd, true},
+		{"closed archive", raw.Len(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := compressArchive(t, bytes.NewReader(raw.Bytes()[:tc.end]))
+			var got bytes.Buffer
+			err := readArchive("package-metadata", file, "", &got)
+			if tc.complete {
+				if err != nil || got.String() != "{\"entryCount\":1,\"unpackedSize\":5}\n" {
+					t.Fatalf("got %q, %v", &got, err)
+				}
+			} else if !errors.Is(err, io.ErrUnexpectedEOF) || got.Len() != 0 {
+				t.Fatalf("incomplete member produced %q, %v", &got, err)
+			}
+		})
+	}
 }
 
 func TestExactLastMember(t *testing.T) {

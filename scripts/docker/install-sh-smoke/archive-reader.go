@@ -13,6 +13,18 @@ import (
 )
 
 const maxSelectedSize = 16 << 20
+const tarBlockSize = 512
+
+type countingReader struct {
+	r         io.Reader
+	bytesRead int64
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.bytesRead += int64(n)
+	return n, err
+}
 
 func regular(h *tar.Header) bool {
 	switch h.Typeflag {
@@ -64,7 +76,8 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 		return err
 	}
 	defer compressed.Close()
-	reader := tar.NewReader(compressed)
+	stream := &countingReader{r: compressed}
+	reader := tar.NewReader(stream)
 	var root string
 	last := -1
 	var selected *tar.Header
@@ -75,6 +88,11 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 	for i := 0; ; i++ {
 		h, err := reader.Next()
 		if err == io.EOF {
+			// Next can report EOF while consuming the last member's padding.
+			// Count physical tar bytes here, before sparse holes are expanded.
+			if stream.bytesRead%tarBlockSize != 0 {
+				return fmt.Errorf("incomplete final tar block: %w", io.ErrUnexpectedEOF)
+			}
 			break
 		}
 		// Names are compared literally and never used as filesystem paths.
