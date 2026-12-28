@@ -12,21 +12,25 @@ const costs = (cfg: OpenClawConfig = {}, id?: string) => resolveXAccount(cfg, id
 
 describe("X event configuration", () => {
   it.each([
-    [{ mode: "auto" }, { mode: "auto", pollSeconds: 120 }],
-    [{ pollSeconds: 30 }, { mode: "poll", pollSeconds: 30 }],
-    [{}, { mode: "poll", pollSeconds: 120 }],
-  ] as const)("inherits event fields through account override %j", (events, expected) => {
-    const cfg = xConfig({
-      events: { mode: "poll", pollSeconds: 120 },
-      accounts: { team: { events }, other: { events: { pollSeconds: 45 } } },
-    });
-    expect(XConfigSchema.safeParse(cfg.channels?.x).success).toBe(true);
-    expect(resolveXAccount(cfg, "team").config.events).toEqual(expected);
-    expect(resolveXAccount(cfg, "other").config.events).toEqual({
-      mode: "poll",
-      pollSeconds: 45,
-    });
-  });
+    ["stream", { events: { pollSeconds: 30 } }, { pollSeconds: 30 }],
+    ["poll", { events: { pollSeconds: 30 } }, { pollSeconds: 30 }],
+    ["stream", { events: { mode: "poll" } }, { mode: "poll", pollSeconds: 120 }],
+    ["stream", { events: { mode: "auto", pollSeconds: 45 } }, { mode: "auto", pollSeconds: 45 }],
+    ["stream", {}, { mode: "stream", pollSeconds: 120 }],
+    ["poll", { events: {} }, { pollSeconds: 120 }],
+  ] as const)(
+    "inherits only a missing poll interval with root mode %s and account %j",
+    (mode, account, expected) => {
+      const cfg = xConfig({
+        events: { mode, pollSeconds: 120 },
+        accounts: { team: account, other: { events: { pollSeconds: 45 } } },
+      });
+      expect(XConfigSchema.safeParse(cfg.channels?.x).success).toBe(true);
+      expect(resolveXAccount(cfg, "team").config.events).toEqual(expected);
+      expect(resolveXAccount(cfg, "other").config.events).toEqual({ pollSeconds: 45 });
+      expect(cfg.channels?.x?.accounts?.team).toEqual(account);
+    },
+  );
 });
 
 describe("X GitHub verification configuration", () => {

@@ -8,7 +8,7 @@ import { resolveXCostLimits } from "./cost-limits.js";
 
 const accounts = createAccountListHelpers<XAccountConfig>("x", {
   omitKeys: ["defaultAccount"],
-  nestedObjectKeys: ["guests", "costLimits", "verifiedFromGitHub", "events"],
+  nestedObjectKeys: ["guests", "costLimits", "verifiedFromGitHub"],
   implicitDefaultAccount: { channelKeys: ["userId", "clientId", "refreshToken"] },
 });
 export const listXAccountIds = accounts.listAccountIds;
@@ -23,6 +23,10 @@ export function resolveXAccountKey(cfg: OpenClawConfig, accountId: string) {
 export function resolveXAccount(cfg: OpenClawConfig, requested?: string | null) {
   const accountId = normalizeAccountId(requested ?? resolveDefaultXAccountId(cfg));
   const config = accounts.resolveAccountConfig(cfg, accountId);
+  const inheritedPollSeconds = cfg.channels?.x?.events?.pollSeconds;
+  if (config.events?.pollSeconds === undefined && inheritedPollSeconds !== undefined) {
+    config.events = { ...config.events, pollSeconds: inheritedPollSeconds };
+  }
   if (config.guests) {
     config.guests = mergeAccountConfig({
       channelConfig: cfg.channels?.x?.guests,
