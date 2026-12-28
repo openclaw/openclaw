@@ -22,7 +22,7 @@ async function withMessages(
     ) => ReturnType<typeof sendMessageFeishu>;
     client: ReturnType<typeof createFeishuClient>;
   }) => Promise<void>,
-  onExchange?: (count: number) => string | void,
+  onExchange?: (count: number) => string | void | Promise<string>,
 ) {
   const messages: Message[] = [];
   const exchanges: string[] = [];
@@ -37,7 +37,7 @@ async function withMessages(
         if (path === "/open-apis/auth/v3/tenant_access_token/internal") {
           const label = data.app_secret === "secondary-fixture" ? "secondary" : "primary";
           exchanges.push(label);
-          const token = onExchange?.(exchanges.length) ?? `${label}-${exchanges.length}`;
+          const token = (await onExchange?.(exchanges.length)) ?? `${label}-${exchanges.length}`;
           payload = { code: 0, tenant_access_token: token, expire: 7200 };
         } else if (
           path === "/open-apis/im/v1/messages" ||
@@ -136,6 +136,38 @@ it("retries a threaded reply in place with the original UUID even if the same to
       });
     },
     () => "same-fixture",
+  );
+});
+
+it("refreshes a rejected grant after concurrent cold lookups returned the same token", async () => {
+  const firstSent = createDeferred();
+  const secondSent = createDeferred();
+  await withMessages(
+    async (_, count) => {
+      if (count === 1) {
+        firstSent.resolve();
+        await secondSent.promise;
+        return { code: 99991663 };
+      }
+      secondSent.resolve();
+      return { code: 0 };
+    },
+    async ({ send, messages, exchanges }) => {
+      await Promise.all([send("oc_one"), send("oc_two")]);
+      expect(messages.map(({ bearer }) => bearer)).toEqual([
+        "Bearer cold",
+        "Bearer cold",
+        "Bearer renewed",
+      ]);
+      expect(messages[2]?.body).toBe(messages[0]?.body);
+      expect(exchanges).toHaveLength(3);
+    },
+    async (count) => {
+      if (count === 2) {
+        await firstSent.promise;
+      }
+      return count <= 2 ? "cold" : "renewed";
+    },
   );
 });
 

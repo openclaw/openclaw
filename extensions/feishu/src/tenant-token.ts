@@ -31,7 +31,11 @@ export function createSdkTokenCache(appId: string) {
   const cache: Lark.Cache = {
     get: (key, opts) => delegate.get(key, opts),
     set(key, value, expiry, opts) {
-      if (key === Lark.CTenantAccessToken && opts?.namespace === appId) {
+      if (
+        key === Lark.CTenantAccessToken &&
+        opts?.namespace === appId &&
+        current?.token !== value
+      ) {
         current = typeof value === "string" ? { token: value } : undefined;
       }
       return delegate.set(key, value, expiry, opts);
