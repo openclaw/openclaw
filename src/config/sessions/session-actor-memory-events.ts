@@ -131,7 +131,7 @@ export function createSessionActorMemoryEvents(options: {
   const writeEvent = (
     event: unknown,
     eventJson = JSON.stringify(event),
-    lookup?: "scan" | "scan-assistant" | "caller-checked",
+    lookup?: "scan" | "scan-bounded" | "scan-assistant" | "caller-checked",
   ): boolean => {
     if (
       isRecord(event) &&

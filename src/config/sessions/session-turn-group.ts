@@ -116,10 +116,9 @@ function takeIndependentTurns(waiting: GroupMember[]): GroupMember[] {
   let count = 0;
   for (const { plan } of waiting.slice(0, MAX_GROUP_TURNS)) {
     const writes = [plan.sessionKey, plan.options.expectedSessionId];
-    const reads = (plan.ownerSources ?? []).flatMap((source) => [
-      source.sessionKey,
-      ...(source.transcript ? [source.transcript.sessionId] : []),
-    ]);
+    const reads = (plan.ownerSources ?? []).flatMap(({ sessionKey, transcript }) =>
+      transcript ? [sessionKey, transcript.sessionId] : [sessionKey],
+    );
     if (
       writes.some((id) => written.has(id) || observed.has(id)) ||
       reads.some((id) => written.has(id))

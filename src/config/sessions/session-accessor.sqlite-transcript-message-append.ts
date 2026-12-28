@@ -48,7 +48,10 @@ import {
 import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
-import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import {
+  SqliteTranscriptMutationConflictError,
+  TranscriptTurnAdmissionConflictError,
+} from "./session-mutation-conflict-error.js";
 import {
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
@@ -90,13 +93,6 @@ type TranscriptMessageTurnContext = {
   headerEnsured: boolean;
   parentId?: string | null;
 };
-
-class TranscriptTurnAdmissionConflictError extends Error {
-  constructor(idempotencyKey: string) {
-    super(`Transcript idempotency key "${idempotencyKey}" conflicts with the admitted message.`);
-    this.name = "TranscriptTurnAdmissionConflictError";
-  }
-}
 
 type TranscriptMessageEnvelope = {
   type: "message";

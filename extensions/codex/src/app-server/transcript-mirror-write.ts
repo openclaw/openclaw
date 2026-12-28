@@ -157,7 +157,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
     omitted++;
     advanceOmission(message);
   };
-  const write = async (batch: MirroredAgentMessage[]): Promise<void> => {
+  const write = async (batch: MirroredAgentMessage[], bytes = 0): Promise<void> => {
     const [first] = batch;
     if (!first) {
       return;
@@ -174,6 +174,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       // A write hook must run once per message, after the lookup for one that is already saved.
       const grouped =
         params.checkpoint &&
+        bytes <= MAX_GROUPED_CHAT_BYTES &&
         (params.skipBeforeMessageWriteHooks ||
           !getGlobalHookRunner()?.hasHooks("before_message_write"));
       if (!grouped || !(await checkpointBatch(params, batch, nextTaint))) {
@@ -224,7 +225,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
   let batch: MirroredAgentMessage[] = [];
   let batchBytes = 0;
   const flush = async () => {
-    await write(batch);
+    await write(batch, batchBytes);
     batch = [];
     batchBytes = 0;
   };
@@ -257,7 +258,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       batch.push(message);
       batchBytes += bytes;
     }
-    await write(batch);
+    await flush();
   } finally {
     if (omitted > 0) {
       embeddedAgentLog.warn("omitted oversized codex app-server transcript messages", {
@@ -471,7 +472,7 @@ async function checkpointBatch(
           candidate.sourceFingerprint === fingerprint &&
           candidate.idempotencyKey === Reflect.get(message, "idempotencyKey"),
       )?.assistantItemIds;
-      return appended || assistantItemIds
+      return appended || (anchor && assistantItemIds)
         ? createCommittedUpdate(params, {
             lifecycleRevision,
             messageId,

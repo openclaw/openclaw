@@ -211,7 +211,17 @@ it("commits a mirror batch and its replay in one worker transaction each", async
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     setRuntimeConfigSnapshot({});
     const scope = await seed(env);
-    const message = (key: string) => ({ role: "assistant", content: key, idempotencyKey: key });
+    const chatWithLargeMessage = {
+      ...scope,
+      sessionId: "large-session",
+      sessionKey: "agent:main:large",
+    };
+    await replaceSessionEntry(chatWithLargeMessage, { sessionId: "large-session", updatedAt: 1 });
+    const message = (key: string) => ({
+      role: "assistant",
+      content: key,
+      idempotencyKey: key.slice(0, 64),
+    });
     let commits = 0;
     let current = true;
     using _ = probe.admission(admission, (request, grant, authorize) => {
@@ -268,6 +278,14 @@ it("commits a mirror batch and its replay in one worker transaction each", async
           [message("c"), false, undefined],
           [message("d"), true, 4],
         ],
+      });
+      const large = "x".repeat(1024 * 1024);
+      await persistSessionTranscriptTurn(chatWithLargeMessage, {
+        messages: [{ message: message(large) }],
+      });
+      expect(await append([large], chatWithLargeMessage)).toMatchObject({
+        accepted: false,
+        receipts: [],
       });
       expect(await append(["other"], { ...scope, sessionId: "replaced-session" })).toMatchObject({
         accepted: false,
@@ -404,7 +422,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         () => [
           save(chats.a, "a2"),
           save(chats.b, "b3"),
-          ...Array.from({ length: 40 }, (_, index) => save(first, `queued-${index}`)),
+          ...Array.from({ length: 40 }, (_queued, index) => save(first, `queued-${index}`)),
           save(chats.d, "d1"),
         ],
         () => {

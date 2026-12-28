@@ -589,7 +589,7 @@ export async function appendSessionTurnInWorker(
                     acceptSessionSourceValidation(ownerSource, validation);
                   }
                 },
-                publish: operation.onAcknowledged,
+                publish: (turn) => operation.onAcknowledged(turn),
                 runAlone,
               }),
           )

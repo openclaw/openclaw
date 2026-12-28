@@ -17,6 +17,13 @@ export class SqliteTranscriptMutationConflictError extends Error {
   }
 }
 
+export class TranscriptTurnAdmissionConflictError extends Error {
+  constructor(idempotencyKey: string) {
+    super(`Transcript idempotency key "${idempotencyKey}" conflicts with the admitted message.`);
+    this.name = "TranscriptTurnAdmissionConflictError";
+  }
+}
+
 export function isSqliteTranscriptMutationConflict(error: unknown): boolean {
   return collectErrorGraphCandidates(error, readErrorCauses).some(
     (candidate) => candidate instanceof SqliteTranscriptMutationConflictError,

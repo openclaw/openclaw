@@ -232,7 +232,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;
-  idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
+  idempotencyLookup?: "scan" | "scan-bounded" | "scan-assistant" | "caller-checked";
   expectedMutationAt?: number | null;
   message: TMessage;
   now?: number;
