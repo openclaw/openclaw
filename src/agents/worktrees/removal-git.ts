@@ -309,23 +309,16 @@ export async function prepareSnapshotBranchDeletion(
 export async function removeOrphanedCheckout(
   record: ManagedWorktreeRecord,
   env: NodeJS.ProcessEnv,
-  configuredRoot: string | undefined,
   assertCurrent: () => void,
 ) {
-  const source = await inspectOrphanedCheckout(record, env, configuredRoot);
-  if (!source) {
-    assertCurrent();
-    return;
-  }
-  const orphanIdentity = checkoutIdentity(source);
-  const checkout = worktreePathKey(record.path);
+  const orphanIdentity = checkoutIdentity(await inspectOrphanedCheckout(record));
   const gitdirs = new Set([
     worktreePathKey(path.join(record.repoRoot, ".git", "worktrees")),
     worktreePathKey(path.join(record.repoRoot, "worktrees")),
   ]);
   const beforePass = async () => {
-    const current = await inspectOrphanedCheckout(record, env, configuredRoot);
-    if (!current || checkoutIdentity(current) !== orphanIdentity) {
+    const current = await inspectOrphanedCheckout(record);
+    if (checkoutIdentity(current) !== orphanIdentity) {
       throw new Error("Managed checkout identity changed; replacement preserved.");
     }
     const gitdir = await missingWorktreeGitdir(record.path);
@@ -338,19 +331,6 @@ export async function removeOrphanedCheckout(
     }
     assertCurrent();
   };
-  await beforePass();
-  let visited = 0;
-  for await (const entry of await fs.opendir(record.path, { recursive: true })) {
-    if (++visited % 128 === 0) {
-      assertCurrent();
-    }
-    if (entry.name.toLowerCase() === ".git" && worktreePathKey(entry.parentPath) !== checkout) {
-      throw new WorktreePreservationError(
-        "nested-repository",
-        "Cannot remove a checkout containing a nested Git repository, even with --force; checkout preserved.",
-      );
-    }
-  }
   await deleteRetiredCheckout(record.path, { env, beforePass, orphanIdentity });
 }
 

@@ -333,7 +333,7 @@ async function removeSettledManagedWorktree(
       async (mutate) => {
         assertCheckoutCurrent();
         timing?.markRemovalStage("checkoutRemoval");
-        await removeOrphanedCheckout(record, env, config.worktreeRoot, assertCheckoutCurrent);
+        await removeOrphanedCheckout(record, env, assertCheckoutCurrent);
         return runOutsideCommandProcessScope(() => mutate(settle, { settle: true }));
       },
       params.signal,

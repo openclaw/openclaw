@@ -332,7 +332,7 @@ Live or queued work and `pending-merge` protect a checkout.
 
 Run `openclaw worktrees list` for reasons. After repair, run `openclaw worktrees gc --retry-deferred` or, if suggested, `openclaw sandbox recover`.
 
-Reconnect offline checkout storage. Only if the source repository is permanently gone, `openclaw worktrees remove --force <id>` discards an unused checkout without a snapshot. Sandbox baselines and interrupted exact-state recovery require the original repository.
+If the source repository is permanently gone, `openclaw worktrees remove --force <id>` discards an unused checkout without a snapshot. The checkout must be online. Sandbox baselines and interrupted exact-state recovery require the original repository.
 
 Files listed in `retiredCheckoutPaths` without Git metadata cannot be restored. Copy them into another checkout.
 

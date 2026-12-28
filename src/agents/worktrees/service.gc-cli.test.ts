@@ -213,7 +213,7 @@ it("retires a missing source only on explicit force and clears the GC deferral",
   expect(await service.gc()).toMatchObject({ outcome: "completed", deferredCount: 0 });
 });
 
-it.each(["root", "parent"])(
+it.each(["root", "parent", "empty mount point"])(
   "preserves a missing source when the storage %s is offline",
   async (kind) => {
     const [record] = await fixtures(["offline"]);
@@ -224,28 +224,48 @@ it.each(["root", "parent"])(
     await updateRegistryWorktree(env, id, { snapshotRef });
     await fs.rm(repo, { recursive: true });
     await fs.rename(storage, storage + "-offline");
+    if (kind === "empty mount point") {
+      await fs.mkdir(parent);
+    }
     const service = new ManagedWorktreeService({ env });
     const force = () => service.remove({ id, reason: "manual-delete", allowSnapshotLoss: true });
     await expect(force()).rejects.toThrow("Reconnect");
     expect(getRegistryWorktree(env, id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, id)?.snapshotRef).toBe(snapshotRef);
+    if (kind === "empty mount point") {
+      await fs.rmdir(parent);
+    }
     await fs.rename(storage + "-offline", storage);
     expect(await fs.readFile(path.join(checkout, "README.md"), "utf8")).toBe("base\n");
     await expect(force()).resolves.toMatchObject({ removed: true });
   },
 );
 
-it("trusts the default root for a missing source after configuration changes", async () => {
-  const [record] = await fixtures(["default-root"]);
-  await fs.rm(repo, { recursive: true });
-  const service = new ManagedWorktreeService({
-    env,
-    getConfig: () => ({ worktreeRoot: path.join(root, "new-root") }),
-  });
-  await expect(
-    service.remove({ id: record!.id, reason: "manual-delete", allowSnapshotLoss: true }),
-  ).resolves.toMatchObject({ removed: true });
-});
+it.each(["custom root", "repository fingerprint"])(
+  "retires an online registered checkout after a change to the %s",
+  async (change) => {
+    const [record] = await fixtures(["registered"], {
+      stateDir: change === "custom root" ? path.join(root, "old") : stateDir,
+    });
+    if (change === "repository fingerprint") {
+      await updateRegistryWorktree(env, record!.id, {
+        repositoryIdentity: {
+          repoRoot: repo,
+          repoFingerprint: (await resolveRepository(repo)).fingerprint,
+        },
+      });
+    }
+    await fs.rm(repo, { recursive: true });
+    const service = new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot: path.join(root, "new-root") }),
+    });
+    await expect(
+      service.remove({ id: record!.id, reason: "manual-delete", allowSnapshotLoss: true }),
+    ).resolves.toMatchObject({ removed: true });
+    await expect(fs.lstat(record!.path)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it("preserves a missing source projection and its guest files", async () => {
   const { creator, record, projection } = await createCleanupProjection("projected");
@@ -346,30 +366,36 @@ it("keeps a missing source checkout when its parent redirects outside managed st
   expect(getRegistryWorktree(env, record!.id)?.removedAt).toBeUndefined();
 });
 
-it("preserves nested repositories even when the source is missing", async () => {
-  const [record] = await fixtures(["nested"]);
-  const nested = path.join(record!.path, "subproject", ".git");
-  await fs.mkdir(nested, { recursive: true });
-  await fs.rm(repo, { recursive: true });
-  const service = new ManagedWorktreeService({ env });
-  await expect(
-    service.remove({ id: record!.id, reason: "manual-delete", allowSnapshotLoss: true }),
-  ).rejects.toMatchObject({
-    code: "nested-repository",
-    message: expect.stringContaining("--force"),
-  });
-  expect(getRegistryWorktree(env, record!.id)?.gcRetry).toMatchObject({
-    stage: "nested-repository",
-    retryAt: null,
-  });
-  expect((await fs.stat(nested)).isDirectory()).toBe(true);
-  const retry = { id: record!.id, reason: "manual-delete", allowSnapshotLoss: true };
-  expect((await service.remove(retry)).preserved?.reason).toContain("--force --retry-preserved");
-  await fs.rmdir(nested);
-  await expect(service.remove({ ...retry, retryPreserved: true })).resolves.toMatchObject({
-    removed: true,
-  });
-});
+it.each(["subproject", "backup.git"])(
+  "preserves a nested %s when the source is missing",
+  async (name) => {
+    const [record] = await fixtures(["nested"]);
+    const nested = path.join(record!.path, name);
+    await requireGit(record!.path, ["init", ...(name === "backup.git" ? ["--bare"] : []), name]);
+    const head = path.join(nested, name === "backup.git" ? "" : ".git", "HEAD");
+    const original = await fs.readFile(head, "utf8");
+    await fs.rm(repo, { recursive: true });
+    const service = new ManagedWorktreeService({ env });
+    await expect(
+      service.remove({ id: record!.id, reason: "manual-delete", allowSnapshotLoss: true }),
+    ).rejects.toMatchObject({
+      code: "nested-repository",
+      message: expect.stringMatching(/move.*--force --retry-preserved/i),
+    });
+    expect(getRegistryWorktree(env, record!.id)?.gcRetry).toMatchObject({
+      stage: "nested-repository",
+      retryAt: null,
+    });
+    expect(await fs.readFile(head, "utf8")).toBe(original);
+    expect(await fs.readFile(path.join(record!.path, "README.md"), "utf8")).toBe("base\n");
+    const retry = { id: record!.id, reason: "manual-delete", allowSnapshotLoss: true };
+    expect((await service.remove(retry)).preserved?.reason).toContain("--force --retry-preserved");
+    await fs.rename(nested, path.join(root, name));
+    await expect(service.remove({ ...retry, retryPreserved: true })).resolves.toMatchObject({
+      removed: true,
+    });
+  },
+);
 
 it("distinguishes damaged Git metadata from an absent source and checkout", async () => {
   const [record] = await fixtures(["damaged"]);
@@ -383,7 +409,8 @@ it("distinguishes damaged Git metadata from an absent source and checkout", asyn
   expect(await fs.readFile(path.join(record!.path, "README.md"), "utf8")).toBe("base\n");
   await fs.rm(repo, { recursive: true });
   await fs.rm(record!.path, { recursive: true });
-  await expect(force()).resolves.toMatchObject({ removed: true });
+  await expect(force()).rejects.toThrow("Reconnect");
+  expect(getRegistryWorktree(env, record!.id)?.removedAt).toBeUndefined();
 });
 
 it("reports Git errors when the recorded repository directory still exists", async () => {

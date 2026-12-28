@@ -60,6 +60,28 @@ function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
   }
 }
 
+function assertNotNestedRepository(entry: fs.Dirent) {
+  const name = entry.name.toLowerCase();
+  if (name !== ".git" && name !== "head") {
+    return;
+  }
+  const nested = path.relative(directory, entry.parentPath) !== "";
+  if (
+    (name === ".git" && (nested || !entry.isFile())) ||
+    (name === "head" &&
+      nested &&
+      ["objects", "refs"].every((child) => {
+        const stat = fs.lstatSync(path.join(entry.parentPath, child), { throwIfNoEntry: false });
+        return stat?.isDirectory() || stat?.isSymbolicLink();
+      }))
+  ) {
+    throw new WorktreePreservationError(
+      "nested-repository",
+      "Nested Git repository found. Move it outside the checkout before retrying with --force --retry-preserved.",
+    );
+  }
+}
+
 async function cleanup(): Promise<void> {
   const hasIoPressure = createHostIoPressureProbe(directory, process.argv[3] === "resume");
   let entries = 0;
@@ -125,6 +147,7 @@ async function cleanup(): Promise<void> {
     }
     const stat = fs.lstatSync(target, { throwIfNoEntry: false });
     if (!stat) {
+      assertOrphanCurrent();
       return true;
     }
     let marker: string | undefined;
@@ -163,11 +186,8 @@ async function cleanup(): Promise<void> {
             marker = path.join(target, child.name);
             continue;
           }
-          if (orphanIdentity && child.name.toLowerCase() === ".git") {
-            throw new WorktreePreservationError(
-              "nested-repository",
-              "Nested Git repository found during --force removal; checkout preserved.",
-            );
+          if (orphanIdentity) {
+            assertNotNestedRepository(child);
           }
           if (!(await remove(path.join(target, child.name), deadline))) {
             return false;
@@ -232,15 +252,7 @@ async function cleanup(): Promise<void> {
     const subvolume = await inspectIdleRetiredCheckout(directory);
     if (orphanIdentity) {
       for await (const entry of await fs.promises.opendir(directory, { recursive: true })) {
-        if (
-          entry.name.toLowerCase() === ".git" &&
-          (path.relative(directory, entry.parentPath) || !entry.isFile())
-        ) {
-          throw new WorktreePreservationError(
-            "nested-repository",
-            "Nested Git repository found during --force removal; checkout preserved.",
-          );
-        }
+        assertNotNestedRepository(entry);
       }
       assertOrphanCurrent();
     }
