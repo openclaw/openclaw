@@ -124,7 +124,7 @@ export async function createThreadBindingManager(
   for (;;) {
     const result = await runThreadBindingMutation(async () => {
       if (provider?.abortSignal?.aborted) {
-        return;
+        return undefined;
       }
       const current = MANAGERS_BY_ACCOUNT_ID.get(accountId);
       if (current?.isStopping()) {
@@ -686,7 +686,7 @@ function createLoadedThreadBindingManager(
         assertManagerCurrent();
         // A disabled provider stacks its own adapter without acquiring a manager lease.
         if (abortSignal?.aborted || !isSessionBindingAdapterCurrent(adapter)) {
-          throw new Error("Discord thread binding adapter was replaced");
+          throw new Error("Discord thread binding operation requires the active account adapter");
         }
       },
     });

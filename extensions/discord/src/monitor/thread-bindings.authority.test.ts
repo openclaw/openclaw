@@ -138,7 +138,7 @@ it.each(["channel-lookup", "webhook-create", "child-create"] as const)(
   },
 );
 
-it.each(["parent lookup", "child creation"] as const)(
+it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
   "settles child binds at the POST boundary when the provider is replaced during %s",
   async (phase) => {
     const options = {
@@ -151,19 +151,26 @@ it.each(["parent lookup", "child creation"] as const)(
     assert(provider);
     const entered = createDeferred<void>();
     const resume = createDeferred<void>();
-    const lookup = phase === "parent lookup";
+    const resolvingParent = phase === "parent lookup";
+    const creating = phase === "child creation";
     const pause = async () => {
       entered.resolve();
       await resume.promise;
     };
+    // The service drops a parent identical to the conversation. The adapter resolves
+    // it before manager admission, then thread creation reads it again before POST.
+    const parent = { id: PARENT, type: ChannelType.GuildText };
+    if (!resolvingParent) {
+      fixture.get.mockResolvedValueOnce(parent);
+    }
     fixture.get.mockImplementationOnce(async () => {
-      if (lookup) {
+      if (!creating) {
         await pause();
       }
-      return { id: PARENT, type: ChannelType.GuildText };
+      return parent;
     });
     fixture.post.mockImplementationOnce(async () => {
-      if (!lookup) {
+      if (creating) {
         await pause();
       }
       return { id: CHILD };
@@ -183,14 +190,23 @@ it.each(["parent lookup", "child creation"] as const)(
     });
     try {
       await Promise.race([entered.promise, binding]);
-      expect(fixture.get.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}`);
-      expect(fixture.post).toHaveBeenCalledTimes(lookup ? 0 : 1);
+      const parentPath = `/channels/${PARENT}`;
+      expect(fixture.get.mock.calls.map(([path]) => path)).toEqual(
+        resolvingParent ? [parentPath] : [parentPath, parentPath],
+      );
+      expect(fixture.post).toHaveBeenCalledTimes(creating ? 1 : 0);
       await provider.stop();
       const replacement = await createThreadBindingManager(options, {});
       assert(replacement);
       resume.resolve();
-      if (lookup) {
-        await expect(binding).rejects.toMatchObject({ code: "BINDING_CREATE_FAILED" });
+      if (!creating) {
+        if (resolvingParent) {
+          await expect(binding).rejects.toThrow(
+            "Discord thread binding operation requires the active account adapter",
+          );
+        } else {
+          await expect(binding).rejects.toMatchObject({ code: "BINDING_CREATE_FAILED" });
+        }
         expect(fixture.post).not.toHaveBeenCalled();
         expect(replacement.getByThreadId(CHILD)).toBeUndefined();
       } else {
@@ -270,7 +286,9 @@ it.each(["touch", "unbind thread", "unbind session"] as const)(
     try {
       await Promise.race([entered.promise, binding]);
       expect(fixture.get.mock.calls.at(-1)?.[0]).toBe(`/channels/${CHILD}`);
-      const rejected = expect(write()).rejects.toThrow("adapter was replaced");
+      const rejected = expect(write()).rejects.toThrow(
+        "Discord thread binding operation requires the active account adapter",
+      );
       await provider.stop();
       resume.resolve();
       const [completed] = await Promise.all([binding, rejected]);
@@ -307,7 +325,9 @@ it("keeps a binding when a disabled provider replaces the account before a queue
   const pending = service.unbind({ scope, bindingId: `default:${THREAD}`, reason: "manual" });
   const disabled = createNoopThreadBindingManager(scope.accountId);
   try {
-    await expect(pending).rejects.toThrow("adapter was replaced");
+    await expect(pending).rejects.toThrow(
+      "Discord thread binding operation requires the active account adapter",
+    );
     expect(service.getCapabilities(scope).unbindSupported).toBe(false);
     expect(manager.getByThreadId(THREAD)).toBe(original);
     expect(fixture.bot).not.toHaveBeenCalled();

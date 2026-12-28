@@ -101,7 +101,9 @@ it("rejects a bind paused before the provider was disabled and re-enabled", asyn
   assert(replacement);
   await first.stop();
   classification.resolve("session");
-  await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
+  await expect(pending).rejects.toThrow(
+    "Discord thread binding operation requires the active account adapter",
+  );
   expect(replacement.getByThreadId("user:123")).toBeUndefined();
   expect(hoisted.restPost).not.toHaveBeenCalled();
   await expectLiveAdapter();
@@ -145,7 +147,9 @@ it.each(["release", "disabled", "abort", "restart"] as const)(
       }
     } finally {
       classification.resolve("session");
-      await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
+      await expect(pending).rejects.toThrow(
+        "Discord thread binding operation requires the active account adapter",
+      );
     }
     expect(auxiliary.getByThreadId("user:123")).toBeUndefined();
     expect(hoisted.restPost).not.toHaveBeenCalled();
