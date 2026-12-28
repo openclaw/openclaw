@@ -1,3 +1,4 @@
+import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import type { ProviderRequestObservation } from "@openclaw/ai/internal/shared";
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
 import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
@@ -230,24 +231,42 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
     ) {
       state.terminalSucceeded = true;
       state.terminalReason = stopReason;
-      if (
-        stopReason !== "toolUse" &&
-        (stopReason === "length" || state.pendingTools) &&
-        Array.isArray(value.content)
-      ) {
-        const retained = new Set<number>();
-        let hasTools = false;
-        for (const [index, item] of value.content.entries()) {
-          if (isRecord(item) && item.type === "toolCall") {
-            hasTools = true;
-            if (item.async === true) {
-              retained.add(index);
-            }
+    }
+    const limited =
+      stopReason === "length" ||
+      (stopReason === "error" &&
+        typeof value.errorCode === "string" &&
+        Array.isArray(value.diagnostics) &&
+        isResponsesOutputLimitToolCallError({
+          stopReason,
+          errorCode: value.errorCode,
+          diagnostics: value.diagnostics.filter(
+            (
+              item: unknown,
+            ): item is { type: string; timestamp: number; details?: Record<string, unknown> } =>
+              isRecord(item) &&
+              typeof item.type === "string" &&
+              typeof item.timestamp === "number" &&
+              (item.details === undefined || isRecord(item.details)),
+          ),
+        }));
+    if (
+      value.role === "assistant" &&
+      Array.isArray(value.content) &&
+      (limited || (stopReason === "stop" && state.pendingTools))
+    ) {
+      const retained = new Set<number>();
+      let hasTools = false;
+      for (const [index, item] of value.content.entries()) {
+        if (isRecord(item) && item.type === "toolCall") {
+          hasTools = true;
+          if (item.async === true) {
+            retained.add(index);
           }
         }
-        if (stopReason === "length" || hasTools) {
-          state.retainedTools = retained;
-        }
+      }
+      if (limited || hasTools) {
+        state.retainedTools = retained;
       }
     }
     if (value.role === "assistant" && (stopReason === "error" || stopReason === "aborted")) {
@@ -610,7 +629,7 @@ export function createModelObserver(params: {
       const snapshot =
         settled && request.retainedTextEndAt !== undefined
           ? { kind: "subsequent", timestamp: request.retainedTextEndAt, projected: true }
-          : (settled || !request.snapshot?.projected) && eligible(request.snapshot?.toolIndex)
+          : settled || !request.snapshot?.projected
             ? request.snapshot
             : undefined;
       const snapshotBeforeLive =
@@ -621,11 +640,23 @@ export function createModelObserver(params: {
             ((snapshot.projected || request.snapshotOrdinal !== undefined) &&
               snapshot.timestamp < startedAt + timeToFirstTokenMs) ||
             snapshot.timestamp === state.pendingSnapshotAtMs;
-      const buffered =
+      let buffered =
         (eligible(state.bufferedResponse?.toolIndex) ? state.bufferedResponse : undefined) ??
         (snapshot && snapshotBeforeLive
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);
+      for (const tool of request.toolSnapshots ?? []) {
+        if (
+          eligible(tool.contentIndex) &&
+          (timeToFirstTokenMs === undefined ||
+            (snapshotsAtFirstLive !== undefined
+              ? tool.ordinal <= snapshotsAtFirstLive
+              : tool.timestamp < startedAt + timeToFirstTokenMs)) &&
+          (buffered?.observedAtMs === undefined || tool.timestamp < buffered.observedAtMs)
+        ) {
+          buffered = { observedAtMs: tool.timestamp, outputObserved: true };
+        }
+      }
       const first = buffered || interruptedOutput !== undefined ? undefined : timeToFirstTokenMs;
       const deliveryBound =
         interruptedOutput ??

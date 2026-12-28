@@ -87,8 +87,6 @@ type Snapshot = {
   compactable?: boolean;
   projected?: true;
   previewAt?: number | null;
-  toolArguments?: boolean;
-  toolIndex?: number;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -284,16 +282,10 @@ export function createResponsesOutputTracker(
       candidates = undefined;
     }
     if (options?.requestObservation) {
-      if (next?.toolArguments && !next.confirmed) {
-        options.requestObservation.snapshotOrdinal = undefined;
-        options.requestObservation.snapshot = undefined;
-        return;
-      }
       options.requestObservation.snapshotOrdinal = ordinal;
       options.requestObservation.snapshot = next && {
         kind: next.kind,
         timestamp: next.timestamp,
-        ...(next.toolIndex !== undefined ? { toolIndex: next.toolIndex } : {}),
         ...(next.projected ? { projected: true } : {}),
       };
     }
@@ -442,7 +434,6 @@ export function createResponsesOutputTracker(
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
-        toolArguments: item?.type === "function_call",
         projected: item?.type === "message" && options?.projectSnapshotText ? true : undefined,
         part,
         compactable,
@@ -452,6 +443,9 @@ export function createResponsesOutputTracker(
         const entries = byItem.get(item) ?? [];
         entries.push(candidate);
         byItem.set(item, entries);
+        if (item.type === "function_call") {
+          return;
+        }
       }
       if (item || candidates) {
         (candidates ??= new Set()).add(candidate);
@@ -467,29 +461,35 @@ export function createResponsesOutputTracker(
       contentIndex?: number,
     ) {
       const entries = byItem.get(item);
-      if (!entries || !candidates) {
+      if (!entries) {
         return;
       }
       byItem.delete(item);
       const sameMessage = sameIdentity(item.id, completed.id);
       if (typeof content !== "string" && "arguments" in content) {
-        const raw = content.argumentsSignature?.raw ?? JSON.stringify(content.arguments);
-        for (const candidate of entries) {
-          const seed = candidate.part?.text;
-          if (
-            sameMessage &&
-            sameIdentity(item.call_id, completed.call_id) &&
-            seed &&
-            retainsResponsesToolArguments(seed, raw, content.arguments)
-          ) {
-            candidate.toolIndex = contentIndex;
-            candidate.confirmed = true;
-            hasConfirmedSnapshot = true;
-          } else {
-            candidates.delete(candidate);
-          }
+        if (
+          contentIndex === undefined ||
+          !sameMessage ||
+          !sameIdentity(item.call_id, completed.call_id) ||
+          !options?.requestObservation
+        ) {
+          return;
         }
-        selectSnapshot(candidates.values().next().value);
+        const raw = content.argumentsSignature?.raw ?? JSON.stringify(content.arguments);
+        const retained = entries.find(
+          ({ part }) =>
+            part?.text && retainsResponsesToolArguments(part.text, raw, content.arguments),
+        );
+        if (retained) {
+          (options.requestObservation.toolSnapshots ??= []).push({
+            contentIndex,
+            ordinal: retained.ordinal,
+            timestamp: retained.timestamp,
+          });
+        }
+        return;
+      }
+      if (!candidates) {
         return;
       }
       const reasoning = typeof content === "string";
@@ -604,7 +604,7 @@ export function createResponsesOutputTracker(
           if (selected || pendingOutput || (options?.requestObservation && "delta" in event)) {
             recordAssistantEventSnapshot(
               outgoing,
-              selected?.toolArguments || selected?.previewAt === null
+              selected?.previewAt === null
                 ? undefined
                 : (selected?.previewAt ?? selected?.timestamp),
               !selected?.confirmed,

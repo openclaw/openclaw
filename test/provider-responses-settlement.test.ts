@@ -2363,13 +2363,17 @@ it.each(terminalToolCases)(
 it.each(
   [false, true].flatMap((asyncTool) =>
     [false, true].flatMap((seeded) =>
-      ["none", "before", "after"].map((order) => ({ asyncTool, seeded, order })),
+      ["none", "before", "after", "snapshot", "error", "error text", "error snapshot"].map(
+        (order) => ({ asyncTool, seeded, order }),
+      ),
     ),
   ),
 )(
   "Responses output limit / async=$asyncTool / seed=$seeded / text=$order",
   async ({ asyncTool, seeded, order }) => {
-    const text = order !== "none";
+    const text = order !== "none" && order !== "error";
+    const incomplete = order.startsWith("error");
+    const textSeed = order.endsWith("snapshot");
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -2419,20 +2423,48 @@ it.each(
         yield {
           type: "response.output_item.added",
           output_index: 1,
-          item: { ...answer, content: [] },
+          item: {
+            ...answer,
+            content: textSeed ? [{ type: "output_text", text: "vis", annotations: [] }] : [],
+          },
         };
+        if (textSeed) {
+          now = start + 85;
+        }
         yield {
           type: "response.output_text.delta",
           output_index: 1,
           item_id: "m",
           content_index: 0,
-          delta: "visible",
+          delta: textSeed ? "ible" : "visible",
         };
         yield { type: "response.output_item.done", output_index: 1, item: answer };
       }
       if (order === "before") {
         now = start + 90;
         yield { type: "response.output_item.done", output_index: 0, item: tool };
+      }
+      if (incomplete) {
+        now = start + 95;
+        const output_index = text ? 2 : 1;
+        yield {
+          type: "response.output_item.added",
+          output_index,
+          item: {
+            ...tool,
+            id: "cut",
+            call_id: "cut",
+            arguments: "",
+            async: false,
+            status: "in_progress",
+          },
+        };
+        yield {
+          type: "response.function_call_arguments.delta",
+          output_index,
+          item_id: "cut",
+          delta: '{"q":',
+        };
       }
       now = start + 100;
       yield {
@@ -2453,11 +2485,15 @@ it.each(
           stopReason: "stop",
           errorMessage: undefined,
         });
-        const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-          requestObservation: providerRequestObservation.get(options),
-          asyncToolExecution: true,
-        });
-        finalizeTransportStream({ stream: source, output: message, terminalAt });
+        try {
+          const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+            requestObservation: providerRequestObservation.get(options),
+            asyncToolExecution: true,
+          });
+          finalizeTransportStream({ stream: source, output: message, terminalAt });
+        } catch (error) {
+          failTransportStream({ stream: source, output: message, error });
+        }
         return source;
       },
       {
@@ -2477,18 +2513,28 @@ it.each(
       }
     }
     const result = await stream.result();
-    expect(result.stopReason).toBe("length");
+    expect(result.stopReason).toBe(incomplete ? "error" : "length");
+    if (incomplete) {
+      expect(result.errorCode).toBe("incomplete_tool_call");
+    }
     expect(delivered).toMatchObject([{ type: "toolCall", arguments: { q: "ready" } }]);
     expect(delivered[0]?.async === true).toBe(asyncTool);
     expect(result.content).toMatchObject([
       ...delivered,
       ...(text ? [{ type: "text", text: "visible" }] : []),
+      ...(incomplete ? [{ type: "toolCall", id: "cut|cut" }] : []),
     ]);
-    const first = asyncTool ? (seeded ? undefined : 60) : text ? 80 : undefined;
+    const first = asyncTool
+      ? seeded || incomplete
+        ? undefined
+        : 60
+      : text && !textSeed
+        ? 80
+        : undefined;
     expect(await exportedTiming()).toEqual({
       first,
-      generation: first === undefined ? undefined : 100 - first,
-      bound: asyncTool && seeded ? 30 : undefined,
+      generation: first === undefined || incomplete ? undefined : 100 - first,
+      bound: asyncTool ? (seeded ? 30 : incomplete ? 60 : undefined) : textSeed ? 80 : undefined,
     });
   },
 );
