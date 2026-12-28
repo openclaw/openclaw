@@ -60,6 +60,17 @@ describe("flattenMarkdownToPlainText", () => {
       "## First ``\n[docs](guide.md)\nLast ``",
       "First `` docs Last ``",
     ],
+    [
+      "heading punctuation in a link label inside a list",
+      "- [# Getting started](guide.md)\n- Next",
+      "# Getting started Next",
+    ],
+    ["a single linked heading example", "[## Example](guide.md)", "## Example"],
+    [
+      "a heading containing a link label and a quoted image label",
+      "## [# Guide](g)\n> ![### Photo](p)",
+      "# Guide ### Photo",
+    ],
     ["a new quote between runs", "First ``\n> [docs](guide.md)\nLast ``", "First `` docs Last ``"],
     [
       "indented code and ordinary headings inside quotes",
@@ -336,6 +347,26 @@ describe("flattenMarkdownToPlainText", () => {
       "Use `one A B docs yes",
     ],
     [
+      "a code closer inside an apparent destination following literal table syntax",
+      "Use `one\nA | B\n--- | ---\n[docs](u`)",
+      "Use one A | B --- | --- [docs](u)",
+    ],
+    [
+      "a pipe after the code closer on a prose line beyond the table body",
+      "Use `one\nA | B\n--- | ---\nend\n[docs](u`) | [tom](v)",
+      "Use one A | B --- | --- end [docs](u) | tom",
+    ],
+    [
+      "a fresh table header after prose still owns its link destinations",
+      "Use `one\nA | B\n--- | ---\nend\n[docs](u`) | [tom](v)\n--- | ---\nX | Y",
+      "Use `one A B end docs tom X Y",
+    ],
+    [
+      "a wider code closer in an apparent image destination before real links and code",
+      "Use ``one\nA | B\n--- | ---\n![pic](u``). See [docs](v) and `[text](w)`.",
+      "Use one A | B --- | --- ![pic](u). See docs and [text](w).",
+    ],
+    [
       "a closing run between two shorter markers on the same line",
       "Use ``one\nA | B\n--- | ---\na ` b [docs](u)``. Then `x`.",
       "Use one A | B --- | --- a ` b [docs](u). Then x.",
@@ -560,6 +591,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](u`). ![real](v)",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](u`). real",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](u`). ",
+    ],
     [
       "Use ``one\r\nA | B\r\n--- | ---\r\n![pic](p) C:\\``. ![real](r)",
       "Use ``one\r\nA | B\r\n--- | ---\r\n![pic](p) C:\\``. real",

@@ -135,9 +135,7 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
     }
     return row && row.raw.length > 1 ? row : undefined;
   };
-  let next = 0;
-  let columns = 0;
-  const nextRow = () => {
+  const nextRow = (next: number, columns: number) => {
     if (columns > 0) {
       const body = rowAt(next, columns, "body");
       if (body) {
@@ -153,37 +151,50 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
       ? { row: header, delimiter }
       : undefined;
   };
-  const admitBefore = (limit: number) => {
+  let cursor = 0;
+  let width = 0;
+  const scanTo = (limit: number, mode: "admit" | "preview") => {
+    let next = cursor;
+    let columns = width;
     while (next < limit) {
-      const entry = nextRow();
+      const entry = nextRow(next, columns);
       if (!entry) {
         columns = 0;
         next++;
         continue;
       }
-      result.set(next++, entry.row);
+      if (mode === "admit") {
+        result.set(next, entry.row);
+      }
+      next++;
       if (entry.delimiter) {
         columns = entry.delimiter.cells.length;
-        result.set(next++, { raw: entry.delimiter.raw, cells: [] });
+        if (mode === "admit") {
+          result.set(next, { raw: entry.delimiter.raw, cells: [] });
+        }
+        next++;
       }
     }
+    if (mode === "admit") {
+      cursor = next;
+      width = columns;
+    }
+    return next === limit && next < lines.length ? nextRow(next, columns)?.row : undefined;
   };
   if (rows.some(isTableDelimiter) && lines.some((line) => line.includes("`"))) {
     scanMultilineCode(lines, (first, column, last, closeColumn) => {
-      admitBefore(first);
+      const opening = scanTo(first, "admit");
       const line = lines[last] ?? "";
       const ranges: InlineRange[] = [];
       scanInline(line, { ranges });
       const enclosing = ranges.find(({ start, end }) => start <= closeColumn && closeColumn < end);
-      const closing = rows[last];
-      const inRow = closing && closing.raw.length > 1;
+      const inRow = enclosing && rows[last] && scanTo(last, "preview");
       if (
         enclosing &&
-        (enclosing.kind === "destination" || (inRow && enclosing.start < closeColumn))
+        ((opening && enclosing.kind === "destination") || (inRow && enclosing.start < closeColumn))
       ) {
         return enclosing.end;
       }
-      const opening = next === first ? nextRow()?.row : undefined;
       if (opening && column >= (opening.raw[0]?.length ?? 0)) {
         return closeColumn;
       }
@@ -194,7 +205,7 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
         }
         if (
           opening &&
-          columns > 0 &&
+          width > 0 &&
           rows
             .slice(first, last + 1)
             .some(
@@ -206,12 +217,12 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
           return closeColumn;
         }
       }
-      columns = 0;
-      next = last + 1;
+      width = 0;
+      cursor = last + 1;
       return undefined;
     });
   }
-  admitBefore(lines.length);
+  scanTo(lines.length, "admit");
   return result;
 }
 
@@ -231,7 +242,12 @@ export function flattenMarkdownToPlainText(text: string): string {
   const withoutFences = stripCompletedLongOrTildeFences(text)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/```/g, " ");
-  const withoutCode = stripLinks(withoutFences, {
+  const source = /[\r\n]/.test(withoutFences)
+    ? withoutFences
+    : withoutFences
+        .replace(/^ {0,3}>[>\t ]*/, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
+        .replace(/^ {0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/, "");
+  let flattened = stripLinks(source, {
     flatten: true,
     transformText: (part) =>
       part.replace(
@@ -244,11 +260,6 @@ export function flattenMarkdownToPlainText(text: string): string {
         },
       ),
   });
-  let flattened = /[\r\n]/.test(withoutFences)
-    ? withoutCode.replace(/^ {0,3}(?:#{1,6}(?:[ \t]+|$)|-[ \t]*$)/gm, "")
-    : withoutCode
-        .replace(/^ {0,3}>[>\t ]*/, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
-        .replace(/^ {0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/, "");
   for (const marker of ["*", "_", "~"] as const) {
     flattened = stripEmphasis(flattened, marker);
   }
@@ -401,7 +412,7 @@ type BlockContext = {
   indented?: boolean;
 };
 const CONTAINER = /( *)(?:(> ?)|(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|(?=[\r\n]|$)))/y;
-const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const HEADING = /^ {0,3}(?:#{1,6}(?:[ \t]+|$)|-$)/;
 const BLOCK_DIVIDER = /^ {0,3}(?:=+|-+|([-*_])(?:[ \t]*\1){2,})$/;
 
 function readBlockLine(line: string, previous: BlockContext | undefined) {
@@ -462,7 +473,8 @@ function readBlockLine(line: string, previous: BlockContext | undefined) {
   }
   const content = offset === 0 ? line : expanded.slice(offset);
   const body = content.trimEnd();
-  const separate = !body || HEADING.test(body) || BLOCK_DIVIDER.test(body);
+  const heading = HEADING.exec(body);
+  const separate = !body || Boolean(heading) || BLOCK_DIVIDER.test(body);
   if (!body && !startsBlock && parents) {
     const depth = previous?.emptyItem ? parents.length - 1 : parents.length;
     containers.length = Math.min(containers.length, depth);
@@ -475,7 +487,7 @@ function readBlockLine(line: string, previous: BlockContext | undefined) {
   }
   startsBlock ||= Boolean(previous?.separate);
   return {
-    content,
+    content: heading ? content.slice(heading[0].length) : content,
     containers: !startsBlock && !separate && parents ? parents : containers,
     indented: (startsBlock || previous?.indented) && expanded.startsWith("    ", offset),
     startsBlock,
