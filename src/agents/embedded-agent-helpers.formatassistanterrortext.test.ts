@@ -578,6 +578,8 @@ describe("formatAssistantErrorText", () => {
   it.each([
     'Invalid request: {"status":503,"message":"too many requests"}',
     'Invalid value: {"status":429,"message":"too many requests"}',
+    'Invalid value for mode:\n\n{"error":{"message":"too many requests"}}',
+    'Invalid value: "too many requests"',
     'Invalid value for mode: "too many requests',
     'Invalid choice [{"error":{"message":"too many requests"}}]. Supported values are: low.',
     'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
@@ -594,10 +596,16 @@ describe("formatAssistantErrorText", () => {
     "Invalid value for 'mode': \"too many requests\"",
     "Unsupported value for messages[0].content: 'too many requests'",
     'Invalid value for mode: {"message":"too many requests"}',
+    'Invalid value: "too many requests". Supported values are: low.',
+    `Invalid value for mode: '{"message":"too many requests"}'`,
+    'Invalid value for metadata: {"error":"too many requests"}',
+    'Invalid value for metadata: {"attempts":[{"status":429,"message":"too many requests"}]}',
     JSON.stringify({ detail: 'Invalid value for mode: "too many requests"' }),
   ])("keeps the rejected input out of provider classification for %s", (message) => {
     const classify = ({ errorMessage }: { errorMessage: string }) =>
       errorMessage.includes("too many requests") ? ("rate_limit" as const) : null;
+    const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage: message });
+    expect(isRateLimitAssistantError(assistant)).toBe(false);
     for (const input of [{ message }, { message: "Invalid request.", details: [message] }]) {
       const signal = { status: 400, errorType: "invalid_request_error", ...input };
       const original = structuredClone(signal);

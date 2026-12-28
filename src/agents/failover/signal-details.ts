@@ -4,16 +4,17 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { FailoverSignal } from "./signal.js";
 
-const NAMED_VALUE =
-  /\b(?:invalid (?:choice|value)|unsupported value)\s+for\s+["'`]?[\w.[\]-]+["'`]?\s*:?\s*$/iu;
-const REJECTED_INPUT =
-  /\b(?:invalid (?:request|choice|value)|unsupported value|param(?:eter)? incorrect)\s*:?\s*$/iu;
+const REJECTED_LABEL =
+  /\b(?:(?:invalid (?:choice|value)|unsupported value)(?:[ \t]+for[ \t]+["'`]?[\w.[\]-]+["'`]?)?|invalid request|param(?:eter)? incorrect)[ \t]*(?::[ \t]*)?/iu;
+const REJECTED_INPUT = new RegExp("(?:" + REJECTED_LABEL.source + ")$", "iu");
+const QUOTED_INPUT = new RegExp(
+  "(" + REJECTED_LABEL.source + ")" + /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/.source,
+  "giu",
+);
+const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
 
-function withoutNamedScalars(prose: string): string {
-  return prose.replace(
-    /(\b(?:invalid (?:choice|value)|unsupported value)\s+for\s+["'`]?[\w.[\]-]+["'`]?\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/giu,
-    "$1(omitted)",
-  );
+function namesRejectedField(label: string) {
+  return /\sfor\s/iu.test(label) && /:[ \t]*$/u.test(label);
 }
 
 function isFailureEnvelope(value: unknown): boolean {
@@ -68,36 +69,43 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   ) {
     return raw;
   }
-  let text = "";
+  // A quoted scalar can itself contain a JSON object. Consume the complete
+  // scalar first so its braces cannot split the validator label from its value.
+  const text = raw.replace(QUOTED_INPUT, (match: string, label: string, index: number) =>
+    namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
+      ? label + "(omitted)"
+      : match,
+  );
+  let filtered = "";
   let offset = 0;
-  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw, {
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(text, {
     skipQuotedOpeners: true,
   })) {
     if (!json.includes('"')) {
       continue;
     }
-    const prefix = raw.slice(offset, startIndex);
-    const echoed =
-      NAMED_VALUE.test(prefix) ||
-      (REJECTED_INPUT.test(prefix) &&
-        /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1)));
+    const prefix = text.slice(offset, startIndex);
+    const label = REJECTED_INPUT.exec(prefix)?.[0];
+    const named = Boolean(label && namesRejectedField(label));
     let value = json;
-    if (echoed) {
+    if (label && (named || OFFER.test(text.slice(endIndex + 1)))) {
       const data = safeParseJson(json);
+      // An explicit field can hold arbitrary metadata, including error and
+      // attempts. With only an offer, keep possible upstream failure envelopes.
       if (
         Array.isArray(data)
-          ? !data.some(isFailureEnvelope)
-          : asOptionalRecord(data) && !isFailureEnvelope(data)
+          ? named || !data.some(isFailureEnvelope)
+          : asOptionalRecord(data) && (named || !isFailureEnvelope(data))
       ) {
         value = "(omitted)";
       }
     } else {
       value = cleanDiagnostic(json, depth);
     }
-    text += withoutNamedScalars(prefix) + value;
+    filtered += prefix + value;
     offset = endIndex + 1;
   }
-  return text + withoutNamedScalars(raw.slice(offset));
+  return filtered + text.slice(offset);
 }
 
 // Scope the filtered text to classification. Preserve the original signal
