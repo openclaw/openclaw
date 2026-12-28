@@ -284,6 +284,19 @@ stops cleanup; a matching numeric projection cannot override that failure.
 
 ## Manual driver operation
 
+The Mantis trusted harness checks TDLib before taking a lease. Install the
+copied skill's locked native packages once. The offline probe then runs from
+any working directory.
+
+```sh
+(cd "$TELEGRAM_E2E_SKILL_DIR/runtime" && npm ci --include=optional --ignore-scripts --no-audit --no-fund)
+node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
+```
+
+The probe prints the selected library path and its runtime version. The trusted
+harness passes that path to the user driver and checks the reported version
+before running the proof.
+
 The routine runner supplies all state through one Convex lease. Use low-level
 commands only inside runner-owned credential state:
 
