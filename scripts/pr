@@ -1119,14 +1119,10 @@ pr_prepare_bootstrap() {
     chmod 400 "$pr_bootstrap_root/source.json" || return 1
     pr_bootstrap_revision="$revision"
   elif [ ! -e "$pr_bootstrap_root/$pr_exporter_path" ] && [ ! -L "$pr_bootstrap_root/$pr_exporter_path" ]; then
-    # Older parents omitted the current exporter. Authenticate the selected
-    # copy against their recorded main before using it in this child.
     pr_exporter_root="$script_parent_dir/.."
     pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_exporter_root" "$pr_exporter_path" || return 1
     if [ ! -e "$pr_bootstrap_root/scripts/pr-lib/export-tree.py" ] &&
       [ ! -L "$pr_bootstrap_root/scripts/pr-lib/export-tree.py" ]; then
-      # The archive-era parent also omitted the legacy exporter. Preserve its
-      # creator descriptor and closed-inventory checks before extending it.
       pr_batch_wrapper_git bootstrap-owner "$canonical_repo_root" "$anchor" "$$" || return 1
       pr_batch_wrapper_git bootstrap-verify "$canonical_repo_root" "$revision" \
         "$pr_bootstrap_root" "${pr_bootstrap_components[@]}" || return 1

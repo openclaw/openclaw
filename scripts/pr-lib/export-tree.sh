@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
+# The bootstrap invokes this helper in privileged mode on every Bash version.
+if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
+  exec /bin/bash -p "$0" "$@"
+fi
+
 set -euo pipefail
 git=("$1" -C "$2")
 revision=$3
 destination=$4
 shift 4
-# Both codec passes must use the same Node even after changing directories.
-node_binary=$(type -P node)
-case "$node_binary" in /*) ;; *) node_binary=$PWD/$node_binary ;; esac
 case "$destination" in /*) ;; *) destination=$PWD/$destination ;; esac
 scratch=$(mktemp -d "$destination/.pr-export.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -19,11 +21,12 @@ trap 'exit 143' TERM
 # Keep POSIX path bytes on the shell/Git boundary. Node's process.argv decodes
 # invalid UTF-8 before application code can recover the original selector.
 "${git[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$revision" -- "$@" > "$scratch/list"
-if [ "$#" -gt 0 ]; then printf '%s\0' "$@"; fi > "$scratch/selectors"
+printf '%s\0' "$destination" "$@" > "$scratch/paths"
 
 codec() {
-  # FD 5 is the checked Git listing; FD 4 is the selector list or blob stream.
-  NODE_OPTIONS= NODE_PATH= "$node_binary" --input-type=module -e '
+  # Start both Node processes in the caller's directory for project-scoped
+  # launchers. The destination and selectors arrive as raw bytes on FD 4.
+  NODE_OPTIONS= NODE_PATH= node --input-type=module -e '
 import {
   chmodSync, mkdirSync, readFileSync, readSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -35,6 +38,7 @@ function records(fd) {
   if (rows.pop() !== "") throw new Error("Incomplete export listing");
   return rows;
 }
+const [destination, ...selectors] = records(4);
 const entries = records(5).map(row => {
   const match = /^(100644|100755|120000) blob ([a-f0-9]{40}|[a-f0-9]{64})\t(.+)$/s.exec(row);
   if (!match) throw new Error("Invalid export entry");
@@ -46,19 +50,20 @@ const entries = records(5).map(row => {
 });
 if (process.argv[1] === "requests") {
   const names = new Set(entries.map(entry => entry.name));
-  for (const selector of records(4)) {
+  for (const selector of selectors) {
     if (!names.has(selector) && !entries.some(({ name }) => name.startsWith(selector + "/"))) {
       throw new Error("Missing export component: " + selector);
     }
   }
   writeFileSync(1, entries.map(({ oid }) => oid + "\n").join(""));
 } else {
+  const prefix = destination.endsWith("/") ? destination : destination + "/";
   const block = Buffer.allocUnsafe(64 * 1024);
   let offset = 0;
   let end = 0;
   function refill() {
     if (offset < end) return;
-    end = readSync(4, block, 0, block.length, null);
+    end = readSync(0, block, 0, block.length, null);
     offset = 0;
     if (!end) throw new Error("Incomplete export blob");
   }
@@ -89,8 +94,8 @@ if (process.argv[1] === "requests") {
     }
     if (byte() !== 10) throw new Error("Incomplete export blob");
     const slash = name.lastIndexOf("/");
-    if (slash >= 0) mkdirSync(Buffer.from(name.slice(0, slash), "latin1"), { recursive: true });
-    const path = Buffer.from(name, "latin1");
+    const path = Buffer.from(prefix + name, "latin1");
+    if (slash >= 0) mkdirSync(path.subarray(0, prefix.length + slash), { recursive: true });
     if (mode === "120000") {
       symlinkSync(data, path);
     } else {
@@ -102,7 +107,7 @@ if (process.argv[1] === "requests") {
 ' "$1"
 }
 
-codec requests 5< "$scratch/list" 4< "$scratch/selectors" > "$scratch/requests"
+codec requests 5< "$scratch/list" 4< "$scratch/paths" > "$scratch/requests"
 # Regular-file stdin avoids a duplex-pipe stall. Only a local miss (or Git
 # without --no-lazy-fetch) needs the selected-only index for batched hydration.
 if ! "${git[@]}" --no-lazy-fetch cat-file '--batch-check=%(objectname)' --buffer < "$scratch/requests" 2>/dev/null | cmp -s "$scratch/requests" -; then
@@ -110,4 +115,4 @@ if ! "${git[@]}" --no-lazy-fetch cat-file '--batch-check=%(objectname)' --buffer
   GIT_INDEX_FILE="$scratch/index" "${git[@]}" write-tree > /dev/null
 fi
 "${git[@]}" cat-file --batch --buffer < "$scratch/requests" |
-  (cd -- "$destination" && codec export 5< "$scratch/list" 4<&0)
+  codec export 5< "$scratch/list" 4< "$scratch/paths"

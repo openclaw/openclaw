@@ -1,8 +1,8 @@
-"""Synthetic revision-export benchmark; run with Python 3 and Git on POSIX.
+"""Synthetic revision-export benchmark for POSIX with Bash, Git, Node.js, and Python 3.
 
 Usage: python3 scripts/perf/pr-export-tree.py NEW_DIRECTORY [--samples 5]
-Creates 62,000 files / ~1.1 GB in hundreds of packs, then interleaves archive and
-legacy and native bounded exports. All data is synthetic. Fresh partial clones isolate hydration;
+Creates 62,000 files / ~1.1 GB in hundreds of packs, then interleaves Git archive,
+Python, and native bounded exports. All data is synthetic. Fresh partial clones isolate hydration;
 warm runs reuse the populated source. Metrics include child CPU, RSS, and on
 Linux physical input bytes from wait4, plus Trace2 and packed-object access logs.
 """

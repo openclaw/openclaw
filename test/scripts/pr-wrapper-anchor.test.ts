@@ -269,7 +269,7 @@ exec "$anchor/scripts/pr" "$@"
     const source = readScript(join(fixture.linked, path))
       .replace(/pr_prepare_bootstrap\(\) \{[\s\S]*?\n\}/u, () => legacyPrepare)
       .replace(
-        /  local components=\([\s\S]*?(?=  pr_bootstrap_revision="\$revision")/u,
+        / {2}local components=\([\s\S]*?(?= {2}pr_bootstrap_revision="\$revision")/u,
         '  pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "${pr_bootstrap_components[@]}" || return 1\n',
       )
       .replace(

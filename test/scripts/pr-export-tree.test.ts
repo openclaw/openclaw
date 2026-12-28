@@ -66,23 +66,22 @@ it.skipIf(process.platform !== "linux")(
     const revision = git("rev-parse", "HEAD").toString().trim();
     writeFileSync(bytesPath(selected, executable), "later contents");
     git("commit", "-qam", "later revision");
-    const out = join(root, "out");
+    const out = bytesPath(root, Buffer.from("out-\xfd", "latin1"));
     mkdirSync(out);
-    // Feed the selector to Bash as bytes. Passing it through Node argv would
-    // replace the non-UTF-8 byte before the exporter receives it.
+    // Feed both paths to Bash as bytes. Node argv would replace the non-UTF-8
+    // bytes before the exporter receives them.
     execFileSync(
       "/bin/bash",
       [
         "-c",
-        'IFS= read -r -d "" selector; exec /bin/bash -p "$@" "$selector"',
+        'IFS= read -r -d "" out; IFS= read -r -d "" selector; exec /bin/bash -p "$@" "$out" "$selector"',
         "fixture",
         exporter,
         "git",
         root,
         revision,
-        out,
       ],
-      { input: Buffer.concat([directory, Buffer.from([0])]) },
+      { input: Buffer.concat([out, Buffer.from([0]), directory, Buffer.from([0])]) },
     );
     expect(readdirSync(out, { encoding: "buffer" })).toEqual([directory]);
     const result = bytesPath(out, directory);
@@ -165,12 +164,16 @@ it.skipIf(process.platform === "win32")(
     const objects = (directory: string) =>
       git("-C", directory, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
     const tracedGit = join(root, "traced-git");
-    // Node is available only relative to the caller's directory. The blob
-    // writer changes into the export directory before invoking the same Node.
+    // A project-scoped launcher selects its runtime from the caller's cwd.
     const commands = join(root, "commands");
     mkdirSync(commands);
     mkdirSync(join(root, "node-bin"));
-    symlinkSync(process.execPath, join(root, "node-bin/node"));
+    writeFileSync(join(root, ".node-version"), process.version);
+    writeFileSync(
+      join(root, "node-bin/node"),
+      '#!/bin/sh\n[ -f .node-version ] || exit 73\nexec "$PR_FIXTURE_NODE" "$@"\n',
+      { mode: 0o755 },
+    );
     for (const name of ["mktemp", "cmp", "rm"]) {
       const path = execFileSync("/bin/sh", ["-c", 'command -v "$1"', "fixture", name], {
         encoding: "utf8",
@@ -211,6 +214,7 @@ PATH="$PR_FIXTURE_PATH" exec git "$@"
           ...env,
           PATH: `node-bin:${commands}`,
           PR_FIXTURE_PATH: process.env.PATH,
+          PR_FIXTURE_NODE: process.execPath,
           GIT_TRACE_PACK_ACCESS: trace,
         },
       });
