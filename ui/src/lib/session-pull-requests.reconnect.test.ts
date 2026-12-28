@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import {
   createGatewayHarness,
@@ -6,6 +7,47 @@ import {
   flushSync,
 } from "./session-pull-requests.test-support.ts";
 import { sessionPullRequestsForGateway } from "./session-pull-requests.ts";
+
+it("keeps a returning sidebar badge when reconnect defers the replacement after acknowledgment", async () => {
+  const { gateway, request, emit } = createGatewayHarness();
+  const release = holdReconnectReply(gateway.snapshot.client!);
+  const store = sessionPullRequestsForGateway(gateway);
+  const pane = {};
+  const sidebar = {};
+  const active = "agent:main:active";
+  const rows = ["agent:main:other", "agent:main:updated"];
+  const [row, updated] = rows;
+  const pending = createDeferred<unknown>();
+  request.mockReturnValueOnce(pending.promise);
+  store.watch(pane, [active], { foreground: true, automatic: true });
+  store.watch(sidebar, rows, { passive: true });
+  store.refresh(active);
+  await flushSync();
+  expect(request.mock.calls[0]?.[1]).toEqual({
+    sessionKeys: [active],
+    passiveSessionKeys: rows,
+    refreshSessionKeys: [active],
+  });
+  emit({ sessions: { [row]: { status: "ready", pullRequests: [{ number: 7 }] } } });
+  expect(store.get(row)?.pullRequests[0]?.number).toBe(7);
+  store.unwatch(sidebar);
+  await flushSync();
+  pending.resolve({ subscribed: true });
+  await flushSync();
+  await flushSync();
+  emit({ sessions: { [updated]: { status: "ready", pullRequests: [{ number: 8 }] } } });
+  expect(store.get(row)).toBeUndefined();
+  expect(store.get(updated)).toBeUndefined();
+  store.watch(sidebar, rows, { passive: true });
+  await flushSync();
+  expect(store.get(row)?.pullRequests[0]?.number).toBe(7);
+  expect(store.get(updated)?.pullRequests[0]?.number).toBe(8);
+  release();
+  await flushSync();
+  expect(request).toHaveBeenCalledOnce();
+  store.unwatch(sidebar);
+  store.unwatch(pane);
+});
 
 it.each(["retry", "retired watch", "reconnect"] as const)(
   "scopes explicit Details priority to the unacknowledged refresh: %s",

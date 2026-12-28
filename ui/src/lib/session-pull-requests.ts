@@ -109,12 +109,14 @@ export function sessionPullRequestsForGateway(
   const automaticRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
+  let declaredPassive = new Set<string>();
   let inFlight: {
     sessionKeys: string[];
-    passive: Set<string>;
     refreshing: Map<string, boolean>;
   } | null = null;
   let deferred: Promise<boolean> | undefined;
+  // A reconnect can defer the replacement even after the current request is acknowledged.
+  const retainedPassive = () => (inFlight || deferred ? declaredPassive : undefined);
 
   const canReadPullRequests = () =>
     canCallGatewayMethod(gateway.snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read");
@@ -137,6 +139,7 @@ export function sessionPullRequestsForGateway(
 
   const clearSnapshotsAndWaiters = () => {
     const hadSnapshots = snapshots.size > 0;
+    declaredPassive.clear();
     snapshots.clear();
     for (const key of waiters.keys()) {
       settle(key);
@@ -214,22 +217,13 @@ export function sessionPullRequestsForGateway(
       if (previous.has(key) !== watched.has(key)) {
         changed = true;
       }
-      if (!watched.has(key) && !inFlight?.passive.has(key)) {
+      if (!watched.has(key) && !retainedPassive()?.has(key)) {
         snapshots.delete(key);
       }
     }
     if (changed) {
       notify();
     }
-  };
-
-  const finishRequest = () => {
-    for (const key of inFlight?.passive ?? []) {
-      if (!watchedKeys().has(key)) {
-        snapshots.delete(key);
-      }
-    }
-    inFlight = null;
   };
 
   const isActive = () => watchedByOwner.size > 0 || listeners.size > 0 || waiters.size > 0;
@@ -316,7 +310,7 @@ export function sessionPullRequestsForGateway(
       if (!changed || !STRUCTURAL_SESSION_REASONS.has(reason)) {
         return;
       }
-      const retained = new Set([...watchedKeys(), ...(inFlight?.passive ?? [])]);
+      const retained = new Set([...watchedKeys(), ...(retainedPassive() ?? [])]);
       const matchingKeys = [...retained].filter((sessionKey) =>
         matchesSession(sessionKey, changed.key, changed.agentId),
       );
@@ -343,7 +337,7 @@ export function sessionPullRequestsForGateway(
     const watched = watchedKeys();
     let updated = false;
     for (const [sessionKey, snapshot] of Object.entries(changed)) {
-      if (!watched.has(sessionKey) && !inFlight?.passive.has(sessionKey)) {
+      if (!watched.has(sessionKey) && !retainedPassive()?.has(sessionKey)) {
         continue;
       }
       const current = snapshots.get(sessionKey);
@@ -410,6 +404,7 @@ export function sessionPullRequestsForGateway(
       deferred = undefined;
       pendingRefreshes.clear();
       inFlight = null;
+      declaredPassive.clear();
       snapshots.clear();
       for (const timer of automaticRefreshTimers.values()) {
         clearTimeout(timer);
@@ -486,10 +481,13 @@ export function sessionPullRequestsForGateway(
       return;
     }
     const refreshing = new Map<string, boolean>();
-    finishRequest();
-    inFlight = hasKeys
-      ? { sessionKeys: active, passive: new Set(passiveSessionKeys), refreshing }
-      : null;
+    for (const key of declaredPassive) {
+      if (!watchedKeys().has(key)) {
+        snapshots.delete(key);
+      }
+    }
+    declaredPassive = new Set(passiveSessionKeys);
+    inFlight = hasKeys ? { sessionKeys: active, refreshing } : null;
     for (const key of refreshSessionKeys) {
       refreshing.set(key, pendingRefreshes.get(key) === true);
       pendingRefreshes.delete(key);
@@ -520,7 +518,7 @@ export function sessionPullRequestsForGateway(
           }
         },
         onSettled: (acknowledged) => {
-          finishRequest();
+          inFlight = null;
           const sidebarChanged = !hidden && !sameKeys(passiveSessionKeys, orderedPassiveKeys);
           if (sidebarChanged || (acknowledged && pendingRefreshes.size > 0)) {
             lifecycle.schedule();
