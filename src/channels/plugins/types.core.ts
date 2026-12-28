@@ -469,6 +469,12 @@ export type ChannelMessagingAdapter = {
   } | null;
   resolveSessionConversation?: (params: { kind: "group" | "channel"; rawId: string }) => {
     id: string;
+    /**
+     * Opts a group thread with a nonempty threadId into deferred reactions.
+     * Core ignores this flag for external adapters: it trusts only bundled
+     * handlers to verify provider observation in the same account, chat,
+     * thread kind and thread ID before reacting. Omit to opt out.
+     */
     supportsObservedThreadReactions?: true;
     threadId?: string | null;
     baseConversationId?: string | null;

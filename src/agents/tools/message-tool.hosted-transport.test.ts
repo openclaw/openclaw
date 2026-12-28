@@ -130,23 +130,25 @@ it.each([
     const completion = turn === "requester origin (completion)";
     const binding = {
       channel: "telegram",
-      accountId: "work",
       to:
         turn === "topic in target" || turn === "conflicting thread"
           ? "telegram:-1001:topic:77"
           : "telegram:-1001",
       threadId: turn === "topic in target" ? undefined : turn === "conflicting thread" ? 88 : 77,
     };
-    const readEntry = vi.spyOn(discovery, "readMessageToolSessionEntry").mockReturnValue({
+    const savedEntry = (accountId?: string) => ({
       sessionId,
       updatedAt: 1,
       delivery: {
-        kind: "external",
-        context: binding,
+        kind: "external" as const,
+        context: { ...binding, accountId },
         route: {},
-        origin: { provider: "telegram", ...binding },
+        origin: { provider: "telegram", ...binding, accountId },
       },
     });
+    const readEntry = vi
+      .spyOn(discovery, "readMessageToolSessionEntry")
+      .mockReturnValue(savedEntry("work"));
     registerMessageChannel(
       {
         ...gatewayPlugin("react", () => {
@@ -332,8 +334,12 @@ it.each([
       ] as const) {
         await expect(execute(stored, origin, args)).rejects.toThrow(error);
       }
+      readEntry.mockReturnValueOnce(savedEntry("other"));
+      await expect(execute(makeTool(), origin)).rejects.toThrow('permit only action "send"');
       expect(dispatched).not.toHaveBeenCalled();
       await expect(execute(stored, origin)).resolves.toMatchObject({ details: { ok: true } });
+      readEntry.mockReturnValueOnce(savedEntry());
+      await expect(execute(makeTool(), origin)).resolves.toMatchObject({ details: { ok: true } });
       readEntry.mockReturnValueOnce(undefined);
     }
     const requester =
@@ -341,7 +347,7 @@ it.each([
         ? { sessionKey, messageProvider: "telegram", accountId: "work", groupId: "-1001" }
         : origin;
     await expect(execute(makeTool(), requester)).resolves.toMatchObject({ details: { ok: true } });
-    expect(dispatched).toHaveBeenCalledTimes(completion ? 2 : 1);
+    expect(dispatched).toHaveBeenCalledTimes(completion ? 3 : 1);
     if (scheduled) {
       expect(
         turns.resolveMessageActionTurnAuthorization({ ...lookup, token: scheduled })?.scheduled,

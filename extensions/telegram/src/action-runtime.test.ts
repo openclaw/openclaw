@@ -628,11 +628,20 @@ describe("Telegram registered action authority and input contracts", () => {
     [403, "permission_denied", true],
     [404, "permission_denied", true],
     [400, "api_rejected", true],
+    [421, "network_error", false],
     [503, "server_error", false],
   ] as const)(
     "classifies Telegram %i without exposing provider text",
     async (code, reason, permanent) => {
-      rejections.push({ error_code: code, description: "private fixture detail" });
+      const rejection = { error_code: code, description: "private fixture detail" };
+      if (code === 421) {
+        fixture.handleRequest = (_method, _fields, response) => {
+          response.end(JSON.stringify({ ok: false, ...rejection }));
+          return true;
+        };
+      } else {
+        rejections.push(rejection);
+      }
       const result = await invoke("react", { chatId: "123", messageId: 456, emoji: "👍" });
       expect(result.details).toMatchObject({
         ok: false,
@@ -641,7 +650,9 @@ describe("Telegram registered action authority and input contracts", () => {
       });
       expect(JSON.stringify(result.details).includes("Do not retry.")).toBe(permanent);
       expect(JSON.stringify(result)).not.toContain("private fixture detail");
-      expect(requests.map(({ method }) => method)).toEqual(["setMessageReaction"]);
+      expect(requests.map(({ method }) => method)).toEqual(
+        Array.from({ length: code === 421 ? 3 : 1 }, () => "setMessageReaction"),
+      );
     },
   );
 

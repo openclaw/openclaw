@@ -59,6 +59,7 @@ import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import {
   isRecoverableTelegramNetworkError,
   isTelegramClientRejection,
+  isTelegramMisdirectedRequestError,
   isTelegramPermissionError,
   isTelegramRateLimitError,
   isTelegramServerError,
@@ -99,6 +100,9 @@ function describeReactionFailure(error: unknown): [string, string] {
   }
   if (isTelegramRateLimitError(error)) {
     return ["rate_limited", "Telegram rate-limited the reaction."];
+  }
+  if (isTelegramMisdirectedRequestError(error)) {
+    return ["network_error", "Telegram reported a misdirected request (421) while reacting."];
   }
   if (isTelegramClientRejection(error)) {
     return [

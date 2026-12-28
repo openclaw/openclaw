@@ -94,10 +94,7 @@ function acquireTopicReaction(
   };
   if (
     delivery &&
-    (delivery.channel !== channel ||
-      delivery.accountId !== accountId ||
-      !delivery.to ||
-      !matches(delivery.to, delivery.threadId))
+    (delivery.channel !== channel || !delivery.to || !matches(delivery.to, delivery.threadId))
   ) {
     return undefined;
   }
