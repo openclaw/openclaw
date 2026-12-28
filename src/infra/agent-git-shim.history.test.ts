@@ -845,6 +845,12 @@ it.skipIf(process.platform === "win32")(
                 parent: owners.get(parent ?? "") ?? null,
                 command:
                   ["config", "show", "fetch"].find((command) => command === commandName) ?? "other",
+                negotiation:
+                  commandName === "fetch"
+                    ? (["consecutive", "noop"].find((algorithm) =>
+                        record.argv?.includes(`fetch.negotiationAlgorithm=${algorithm}`),
+                      ) ?? "unclassified")
+                    : undefined,
                 ancestry: ancestry
                   ?.slice(0, 4)
                   .map((ancestor) =>
