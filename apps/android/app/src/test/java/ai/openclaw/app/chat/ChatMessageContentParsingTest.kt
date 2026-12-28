@@ -166,6 +166,7 @@ class ChatMessageContentParsingTest {
   @Test
   fun boundsToolResultTextAndOnlyProjectsMeaningfulArguments() {
     val longResult = "x".repeat(2_100)
+    val command = "a".repeat(599)
     val result =
       parseChatMessageContent(
         Json.parseToJsonElement(
@@ -175,12 +176,12 @@ class ChatMessageContentParsingTest {
     val call =
       parseChatMessageContent(
         Json.parseToJsonElement(
-          """{"type":"toolCall","id":"call-1","name":"exec","arguments":{"command":"./gradlew test","token":"hidden"}}""",
+          """{"type":"toolCall","id":"call-1","name":"exec","arguments":{"command":"$command🚀run","token":"hidden"}}""",
         ),
       )
 
     assertEquals(2_001, result?.toolActivity?.result?.length)
-    assertEquals("command: ./gradlew test", call?.toolActivity?.detail)
+    assertEquals("command: $command…", call?.toolActivity?.detail)
     assertEquals(null, call?.toolActivity?.result)
   }
 

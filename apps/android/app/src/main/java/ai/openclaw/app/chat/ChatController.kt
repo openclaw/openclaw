@@ -9663,10 +9663,12 @@ private const val CHAT_TOOL_RESULT_MAX_CHARS = 2_000
 private fun boundedToolText(
   value: String?,
   limit: Int,
-): String? =
-  value?.trim()?.takeIf(String::isNotEmpty)?.let { text ->
-    if (text.length <= limit) text else text.take(limit).trimEnd() + "…"
-  }
+): String? {
+  val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
+  if (text.length <= limit) return text
+  val end = if (Character.isSurrogatePair(text[limit - 1], text[limit])) limit - 1 else limit
+  return text.take(end).trimEnd() + "…"
+}
 
 private fun toolResultText(element: JsonElement?): String? =
   when (element) {
