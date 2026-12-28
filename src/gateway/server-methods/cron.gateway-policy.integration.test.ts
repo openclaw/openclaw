@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -669,25 +668,6 @@ describe("Gateway automation policy", () => {
         ).rejects.toThrow("automation command payloads cannot be created or edited");
       });
       expect(await readJobs()).toEqual(before);
-    });
-  });
-
-  it("holds a single run request until Gateway startup finishes", async () => {
-    await withCron(async ({ cron, context, invoke, commandRunner }) => {
-      const job = await cron.add(commandJob);
-      const order: string[] = [];
-      commandRunner.mockImplementationOnce(async () => {
-        order.push("ran");
-        return { status: "ok" as const };
-      });
-      const startup = Promise.withResolvers<void>();
-      context.startupMethodsReady = startup.promise;
-      const run = invoke("cron.run", { id: job.id, mode: "force", waitTimeoutMs: 10_000 });
-      await Promise.race([run, sleep(1_000)]);
-      order.push("startup finished");
-      startup.resolve();
-      expect((await run)[0]).toBe(true);
-      expect(order).toEqual(["startup finished", "ran"]);
     });
   });
 

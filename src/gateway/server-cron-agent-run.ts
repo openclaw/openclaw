@@ -1,6 +1,7 @@
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { executeScheduledPluginCommandDispatch } from "../plugins/plugin-command-runtime.js";
 import { listPluginCommandScheduleHosts } from "../plugins/plugin-command-schedule-hosts.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -42,6 +43,10 @@ function createGatewayCronAgentJobRunner(
     });
     if (pluginCommandResult) {
       return pluginCommandResult;
+    }
+    const startupMethodsReady = params.resolveGatewayContext?.()?.startupMethodsReady;
+    if (startupMethodsReady) {
+      await racePromiseWithAbortSignal(startupMethodsReady, request.abortSignal);
     }
     const { runCronIsolatedAgentTurn } = await import("../cron/isolated-agent.js");
     return await runCronIsolatedAgentTurn({
