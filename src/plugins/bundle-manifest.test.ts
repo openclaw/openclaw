@@ -193,6 +193,22 @@ describe("bundle manifest parsing", () => {
     },
   );
 
+  it.each([
+    ["cursor", CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH, ["mcpServers"]],
+    ["claude", CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH, []],
+    ["codex", CODEX_BUNDLE_MANIFEST_RELATIVE_PATH, []],
+  ] as const)(
+    "reports the expected MCP capabilities for a %s bundle with root mcp.json",
+    (bundleFormat, manifestPath, capabilities) => {
+      const rootDir = fixture({
+        [manifestPath]: clientMetadata,
+        "mcp.json": { mcpServers: { notes: { command: "node" } } },
+      });
+
+      expect(expectLoadedManifest(rootDir, bundleFormat).capabilities).toEqual(capabilities);
+    },
+  );
+
   it("inspects Claude LSP stdio servers", () => {
     const rootDir = fixture({
       [CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH]: { name: "lsp", lspServers: ".lsp.json" },

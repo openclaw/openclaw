@@ -82,6 +82,7 @@ export function loadEnabledBundleConfig<TConfig>(params: {
     pluginId: string;
     rootDir: string;
     bundleFormat: PluginBundleFormat;
+    record: PluginManifestRecord;
   }) => { config: TConfig; diagnostics: string[] };
   loadNativePluginConfig?: (params: {
     record: PluginManifestRecord;
@@ -126,6 +127,7 @@ export function loadEnabledBundleConfig<TConfig>(params: {
             pluginId: record.id,
             rootDir: record.rootDir,
             bundleFormat: record.bundleFormat,
+            record,
           })
         : params.loadNativePluginConfig?.({ record });
     if (!loaded) {

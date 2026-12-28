@@ -9,6 +9,7 @@ import {
 import { applyMergePatch } from "../config/merge-patch.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
 import {
   extractBundleServerMap,
@@ -30,6 +31,12 @@ import { pluginCacheExistsSync, pluginCacheRealpathSync } from "./plugin-cache-f
 
 type BundleMcpRuntimeConfig = BundleMcpConfig & {
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership | null>;
+};
+
+type LoadedBundleMcpConfig = {
+  config: BundleMcpRuntimeConfig;
+  fallbackServers?: BundleMcpConfig["mcpServers"];
+  diagnostics: string[];
 };
 
 type BundleMcpRuntimeSupport = {
@@ -436,7 +443,7 @@ function loadBundleMcpConfig(params: {
   pluginId: string;
   rootDir: string;
   bundleFormat: PluginBundleFormat;
-}): { config: BundleMcpRuntimeConfig; diagnostics: string[] } {
+}): LoadedBundleMcpConfig {
   const manifestRelativePath = BUNDLE_MANIFEST_PATHS[params.bundleFormat];
   const manifestLoaded = readBundleJsonObject({
     rootDir: params.rootDir,
@@ -478,7 +485,36 @@ function loadBundleMcpConfig(params: {
     ) as BundleMcpRuntimeConfig;
   }
 
+  if (params.bundleFormat === "cursor") {
+    const rootMcpPath = path.resolve(params.rootDir, "mcp.json");
+    if (
+      pluginCacheExistsSync(rootMcpPath) &&
+      !filePaths.some((relativePath) => path.resolve(params.rootDir, relativePath) === rootMcpPath)
+    ) {
+      const fallback = loadBundleFileBackedMcpConfig({
+        pluginId: params.pluginId,
+        rootDir: params.rootDir,
+        relativePath: "mcp.json",
+        bundleFormat: params.bundleFormat,
+      });
+      diagnostics.push(...fallback.diagnostics);
+      return {
+        config: merged,
+        fallbackServers: Object.fromEntries(
+          Object.entries(fallback.config.mcpServers).filter(
+            ([name]) => !Object.hasOwn(merged.mcpServers, name) && !isBlockedObjectKey(name),
+          ),
+        ),
+        diagnostics,
+      };
+    }
+  }
   return { config: merged, diagnostics };
+}
+
+function loadBundleDeclaredMcpConfig(params: Parameters<typeof loadBundleMcpConfig>[0]) {
+  const { config, fallbackServers, diagnostics } = loadBundleMcpConfig(params);
+  return { config: { mcpServers: { ...config.mcpServers, ...fallbackServers } }, diagnostics };
 }
 
 export function inspectBundleMcpRuntimeSupport(params: {
@@ -486,7 +522,7 @@ export function inspectBundleMcpRuntimeSupport(params: {
   rootDir: string;
   bundleFormat: PluginBundleFormat;
 }): BundleMcpRuntimeSupport {
-  return inspectMcpServerRuntimeSupport(loadBundleMcpConfig(params));
+  return inspectMcpServerRuntimeSupport(loadBundleDeclaredMcpConfig(params));
 }
 
 export function inspectNativePluginMcpRuntimeSupport(params: {
@@ -529,6 +565,10 @@ export function loadEnabledBundleMcpConfig(params: {
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): EnabledBundleMcpConfigResult {
+  const pendingFallbacks: Array<{
+    record: PluginManifestRecord;
+    servers: [string, BundleMcpServerConfig][];
+  }> = [];
   const loaded = loadEnabledBundleConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
@@ -540,8 +580,16 @@ export function loadEnabledBundleMcpConfig(params: {
       prepareDataDirsByServer: {},
       pluginIdsByServer: {},
     }),
-    loadBundleConfig: (bundle) =>
-      withMcpPluginOwnership(bundle.pluginId, loadBundleMcpConfig(bundle)),
+    loadBundleConfig: (bundle) => {
+      const { config, diagnostics, fallbackServers } = loadBundleMcpConfig(bundle);
+      const servers = Object.entries(fallbackServers ?? {}).filter(
+        ([name, server]) => server.enabled !== false && !isBlockedObjectKey(name),
+      );
+      if (servers.length > 0) {
+        pendingFallbacks.push({ record: bundle.record, servers });
+      }
+      return withMcpPluginOwnership(bundle.pluginId, { config, diagnostics });
+    },
     loadNativePluginConfig: ({ record }) =>
       record.mcpServers
         ? withMcpPluginOwnership(
@@ -554,10 +602,33 @@ export function loadEnabledBundleMcpConfig(params: {
           )
         : undefined,
   });
+  const { mcpServers, pluginIdsByServer } = loaded.config;
+  for (const { record, servers } of pendingFallbacks) {
+    const admission = record.bundleMcpFallbackAdmission;
+    if (admission?.kind === "ownership-error") {
+      loaded.diagnostics.push({ pluginId: record.id, message: admission.message });
+      continue;
+    }
+    let requiresConsent = false;
+    for (const [name, server] of servers) {
+      if (admission?.kind === "consent-gated" && !admission.acceptedServers.includes(name)) {
+        requiresConsent = true;
+      } else if (!Object.hasOwn(mcpServers, name)) {
+        mcpServers[name] = server;
+        pluginIdsByServer[name] = record.id;
+      }
+    }
+    if (requiresConsent) {
+      loaded.diagnostics.push({
+        pluginId: record.id,
+        message: `Plugin "${record.id}" requires capability consent; disable and re-enable it or run \`openclaw plugins enable ${record.id} --accept-capabilities\`.`,
+      });
+    }
+  }
   return {
-    config: { mcpServers: loaded.config.mcpServers },
+    config: { mcpServers },
     diagnostics: loaded.diagnostics,
-    pluginIdsByServer: loaded.config.pluginIdsByServer,
+    pluginIdsByServer,
     prepareDataDirsByServer: Object.fromEntries(
       Object.entries(loaded.config.prepareDataDirsByServer).filter(
         (entry): entry is [string, BundleMcpDataDirOwnership] => entry[1] !== null,
@@ -571,7 +642,7 @@ export function loadPluginDeclaredMcpServers(
 ): Record<string, BundleMcpServerConfig> {
   if (record.format === "bundle") {
     return record.bundleFormat
-      ? loadBundleMcpConfig({
+      ? loadBundleDeclaredMcpConfig({
           pluginId: record.id,
           rootDir: record.rootDir,
           bundleFormat: record.bundleFormat,

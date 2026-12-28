@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok, err, type Result } from "@openclaw/normalization-core/result";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
@@ -23,6 +24,7 @@ import {
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
 import { commitPluginInstallRecordsWithConfig } from "./install-record-commit.js";
 import type { PluginInstallRuntimeDeferral } from "./install-runtime-batch.js";
+import { preparePluginMetadataMachineStateAsync } from "./installed-plugin-index-record-state.js";
 import {
   loadInstalledPluginIndexInstallRecords,
   removePluginInstallRecordFromRecords,
@@ -49,11 +51,13 @@ import {
   listPluginMcpOAuthEndpoints,
   type PluginMcpOAuthEndpoint,
 } from "./mcp-auth-status.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import {
   tracePluginLifecyclePhase,
   tracePluginLifecyclePhaseAsync,
 } from "./plugin-lifecycle-trace.js";
+import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createPluginRegistryIdNormalizer } from "./plugin-registry-id-normalizer.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
 import { withPluginSourceCleanup } from "./source-cleanup.js";
@@ -503,10 +507,31 @@ export async function uninstallPluginWithPolicy(
             assertCurrent: beforePersistentApply,
           });
         }
+        const survivingMetadata =
+          prepared.mcpOAuthEndpoints.length > 0
+            ? await withPluginCache(createPluginCache(), async () => {
+                const capturedEnv = cloneEnvWithPlatformSemantics(env);
+                const workspaceDirs = listAgentWorkspaceDirs(nextConfig, capturedEnv);
+                const scopes = workspaceDirs.length > 0 ? workspaceDirs : [undefined];
+                const assertCurrent = await preparePluginMetadataMachineStateAsync({
+                  env: capturedEnv,
+                });
+                assertCurrent();
+                return scopes.map((workspaceDir) =>
+                  loadPluginMetadataSnapshot({
+                    config: nextConfig,
+                    env: capturedEnv,
+                    ...(workspaceDir !== undefined ? { workspaceDir } : {}),
+                    allowCurrent: false,
+                  }),
+                );
+              })
+            : undefined;
         await prepareEffect();
         for (const warning of await clearRemovedPluginMcpOAuth({
           endpoints: prepared.mcpOAuthEndpoints,
           config: nextConfig,
+          survivingMetadata,
           assertCurrent: beforePersistentApply,
         })) {
           warnings.push(warning);

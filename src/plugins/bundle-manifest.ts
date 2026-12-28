@@ -49,6 +49,7 @@ type BundlePluginManifest = {
   onboardingSkill?: string;
   hooks: string[];
   bundleFormat: PluginBundleFormat;
+  hasImplicitRootMcp?: boolean;
   activation?: PluginManifestActivation;
   capabilities: string[];
 };
@@ -194,14 +195,14 @@ function resolveCursorComponents(
     ...(commands.length > 0 ? ["commands"] : []),
     ...(agents.length > 0 ? ["agents"] : []),
   ];
-  for (const [capability, defaultPath] of [
-    ["hooks", ".cursor/hooks.json"],
-    ["rules", ".cursor/rules"],
-    ["mcpServers", ".mcp.json"],
+  for (const [capability, defaultPaths] of [
+    ["hooks", [".cursor/hooks.json"]],
+    ["rules", [".cursor/rules"]],
+    ["mcpServers", [".mcp.json", "mcp.json"]],
   ] as const) {
     if (
       hasInlineCapabilityValue(raw[capability]) ||
-      pluginCacheExistsSync(path.join(rootDir, defaultPath))
+      defaultPaths.some((defaultPath) => pluginCacheExistsSync(path.join(rootDir, defaultPath)))
     ) {
       capabilities.push(capability);
     }
@@ -326,6 +327,15 @@ export function loadBundleManifest(params: {
       }
     } else if (params.bundleFormat === "cursor") {
       Object.assign(manifest, resolveCursorComponents(raw, params.rootDir));
+      const rootMcpPath = path.resolve(params.rootDir, "mcp.json");
+      if (
+        pluginCacheExistsSync(rootMcpPath) &&
+        !resolveBundleComponentPaths(raw.mcpServers, params.rootDir, [".mcp.json"]).some(
+          (entry) => path.resolve(params.rootDir, entry) === rootMcpPath,
+        )
+      ) {
+        manifest.hasImplicitRootMcp = true;
+      }
     } else {
       Object.assign(manifest, resolveClaudeComponents(raw, params.rootDir));
     }

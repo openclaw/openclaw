@@ -347,10 +347,18 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
   <Accordion title="Cursor bundles">
     Markers: `.cursor-plugin/plugin.json`
 
-    Optional content: `skills/`, `commands/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `.mcp.json`
+    Optional content: `skills/`, `commands/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `.mcp.json`, `mcp.json`
 
     - Markdown files in `commands/` and `.cursor/commands/` appear as slash commands
     - `.cursor/rules/`, `.cursor/agents/`, and `.cursor/hooks.json` are detect-only
+    - Root `mcp.json` supplies fallback MCP servers when it is not explicitly listed in
+      the manifest. Any server already defined by `.mcp.json`, a manifest-declared
+      file, inline manifest configuration, or another enabled plugin's primary
+      definition takes precedence.
+    - Managed third-party installs require capability consent for these implicit
+      servers. After an upgrade discovers new servers, disable and re-enable the
+      plugin or run `openclaw plugins enable <id> --accept-capabilities` to review
+      and accept them.
 
   </Accordion>
 </AccordionGroup>

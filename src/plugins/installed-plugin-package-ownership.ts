@@ -13,8 +13,22 @@ import type {
 } from "./installed-plugin-index-types.js";
 import { safeRealpathSync } from "./path-safety.js";
 
+type InstalledPluginOwnershipResolverPlugin = Pick<
+  InstalledPluginIndex["plugins"][number],
+  "pluginId" | "rootDir"
+> &
+  Partial<Omit<InstalledPluginIndex["plugins"][number], "pluginId" | "rootDir">> & {
+    installOwner?: string;
+    installOwnerAmbiguous?: true;
+  };
+
+type InstalledPluginOwnershipResolverIndex = {
+  installRecords: InstalledPluginIndex["installRecords"];
+  plugins: readonly InstalledPluginOwnershipResolverPlugin[];
+};
+
 function collectDuplicateInstallRecordOwners(
-  index: InstalledPluginIndex,
+  index: Pick<InstalledPluginOwnershipResolverIndex, "installRecords">,
   env: NodeJS.ProcessEnv,
   realpathCache: Map<string, string>,
 ): Set<string> {
@@ -78,10 +92,10 @@ function ownershipError(pluginId: string, detail: string): InstalledPluginPackag
 }
 
 export function createInstalledPluginOwnershipResolver(
-  index: InstalledPluginIndex,
+  index: InstalledPluginOwnershipResolverIndex,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const targets = new Map<string, InstalledPluginIndex["plugins"][number]>();
+  const targets = new Map<string, InstalledPluginOwnershipResolverPlugin>();
   const childrenByOwner = new Map<string, string[]>();
   for (const entry of index.plugins) {
     if (!targets.has(entry.pluginId)) {
@@ -97,7 +111,7 @@ export function createInstalledPluginOwnershipResolver(
   for (const children of childrenByOwner.values()) {
     children.sort();
   }
-  function resolveShadowedInstallOwner(target: InstalledPluginIndex["plugins"][number]) {
+  function resolveShadowedInstallOwner(target: InstalledPluginOwnershipResolverPlugin) {
     if (Object.hasOwn(index.installRecords, target.pluginId)) {
       return target.pluginId;
     }
@@ -292,7 +306,17 @@ export function createInstalledPluginOwnershipResolver(
     ];
     return isPluginSourcePathInUse(sourcePath, paths, env);
   }
-  return { resolvePackage, resolveLifecycle, resolveUpdate, resolveReload, isSourceInUse };
+  function hasTrackedInstallPathContaining(rootDir: string): boolean {
+    return Object.values(index.installRecords).some((record) => matchesPluginRoot(record, rootDir));
+  }
+  return {
+    resolvePackage,
+    resolveLifecycle,
+    resolveUpdate,
+    resolveReload,
+    isSourceInUse,
+    hasTrackedInstallPathContaining,
+  };
 }
 
 export function isPluginSourcePathInUse(

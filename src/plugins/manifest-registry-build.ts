@@ -10,9 +10,11 @@ import { loadBundleManifest } from "./bundle-manifest.js";
 import { isForeignBundledPluginRoot } from "./bundled-dir.js";
 import {
   isPluginCandidateInstallOwnerAmbiguous,
+  recordPluginCandidateInstallOwner,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { resolveVerifiedAcceptedSurface } from "./declared-surface-hash.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -20,7 +22,9 @@ import {
   type PluginDiscoveryResult,
 } from "./discovery.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { resolveInstalledPluginIndexStorePath } from "./installed-plugin-index-store-path.js";
+import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import {
   matchesInstalledPluginRecord,
   resolvePluginTrust,
@@ -52,7 +56,53 @@ import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js
 type SeenIdEntry = {
   candidate: PluginCandidate;
   record: PluginManifestRecord;
+  hasImplicitRootMcp: boolean;
 };
+
+function resolveCursorFallbackAdmission(params: {
+  candidate: PluginCandidate;
+  pluginId: string;
+  registryPath: string;
+  getInstallRecords: () => Record<string, PluginInstallRecord>;
+  getOwnershipResolver: () => ReturnType<typeof createInstalledPluginOwnershipResolver>;
+  env: NodeJS.ProcessEnv;
+}): NonNullable<PluginManifestRecord["bundleMcpFallbackAdmission"]> {
+  const { candidate, pluginId, registryPath, env } = params;
+  const installRecords = params.getInstallRecords();
+  const owner = resolvePluginCandidateInstallOwner(candidate);
+  const ambiguous = isPluginCandidateInstallOwnerAmbiguous(candidate);
+  const hasDirectRecord = Object.hasOwn(installRecords, pluginId);
+  const resolver = params.getOwnershipResolver();
+  if (!owner && !ambiguous && !resolver.hasTrackedInstallPathContaining(candidate.rootDir)) {
+    if (!hasDirectRecord) {
+      return { kind: "allowed" };
+    }
+    const updateOwnership = resolver.resolveUpdate(pluginId);
+    if (updateOwnership.ok && updateOwnership.value.kind === "operator-managed") {
+      return { kind: "allowed" };
+    }
+  }
+  const ownership = resolver.resolvePackage(pluginId);
+  if (!ownership.ok) {
+    return { kind: "ownership-error", message: ownership.error };
+  }
+  if (
+    resolvePluginTrust({
+      registryPath,
+      candidate,
+      env,
+      installRecords,
+    }).reason === "trusted-official"
+  ) {
+    return { kind: "allowed" };
+  }
+  return {
+    kind: "consent-gated",
+    acceptedServers: [
+      ...(resolveVerifiedAcceptedSurface(ownership.value.installRecord)?.mcpServers ?? []),
+    ],
+  };
+}
 
 function rejectCaseFoldedIdCollisions(
   records: readonly PluginManifestRecord[],
@@ -315,6 +365,8 @@ export function buildPluginManifestRegistry(
       manifestWarnings.set(manifestRes.manifestPath, manifestRes.warnings);
     }
     const manifest = manifestRes.manifest;
+    const hasImplicitRootMcp =
+      "hasImplicitRootMcp" in manifest && manifest.hasImplicitRootMcp === true;
     const effectivePluginId = candidate.effectivePluginId ?? manifest.id;
     if (candidate.origin !== "bundled") {
       const packageManifestSource = path.join(
@@ -411,11 +463,6 @@ export function buildPluginManifestRegistry(
     if (candidate.sourcePreferred || (candidate.origin === "bundled" && candidate.configSelected)) {
       record.sourcePreferred = true;
     }
-    recordPluginManifestInstallOwner(
-      record,
-      resolvePluginCandidateInstallOwner(candidate),
-      isPluginCandidateInstallOwnerAmbiguous(candidate),
-    );
     const existing = seenIds.get(effectivePluginId);
     if (existing) {
       const samePath = existing.candidate.rootDir === candidate.rootDir;
@@ -432,12 +479,25 @@ export function buildPluginManifestRegistry(
           record.sourcePreferred = true;
           existing.record.sourcePreferred = true;
         }
-        if (
+        const winner =
           PLUGIN_ORIGIN_PRIORITIES[candidate.origin]?.explicit <
           PLUGIN_ORIGIN_PRIORITIES[existing.candidate.origin]?.explicit
-        ) {
-          seenIds.set(effectivePluginId, { candidate, record });
+            ? { candidate, record, hasImplicitRootMcp }
+            : existing;
+        if (winner.record.format === "bundle" && winner.record.bundleFormat === "cursor") {
+          const existingOwner = resolvePluginCandidateInstallOwner(existing.candidate);
+          const candidateOwner = resolvePluginCandidateInstallOwner(candidate);
+          const ambiguous =
+            isPluginCandidateInstallOwnerAmbiguous(existing.candidate) ||
+            isPluginCandidateInstallOwnerAmbiguous(candidate) ||
+            Boolean(existingOwner && candidateOwner && existingOwner !== candidateOwner);
+          winner.candidate = recordPluginCandidateInstallOwner(
+            { ...winner.candidate },
+            existingOwner ?? candidateOwner,
+            ambiguous,
+          );
         }
+        seenIds.set(effectivePluginId, winner);
         continue;
       }
 
@@ -455,7 +515,7 @@ export function buildPluginManifestRegistry(
       const winnerCandidate = candidateWins ? candidate : existing.candidate;
       const overriddenCandidate = candidateWins ? existing.candidate : candidate;
       if (candidateWins) {
-        seenIds.set(effectivePluginId, { candidate, record });
+        seenIds.set(effectivePluginId, { candidate, record, hasImplicitRootMcp });
       }
       const existingCandidate = existing.candidate;
       const installRecords = getInstallRecords();
@@ -510,10 +570,52 @@ export function buildPluginManifestRegistry(
       continue;
     }
 
-    seenIds.set(effectivePluginId, { candidate, record });
+    seenIds.set(effectivePluginId, { candidate, record, hasImplicitRootMcp });
   }
 
-  const records = [...seenIds.values()].map(({ record }) => record);
+  let ownershipResolver: ReturnType<typeof createInstalledPluginOwnershipResolver> | undefined;
+  const getOwnershipResolver = () =>
+    (ownershipResolver ??= createInstalledPluginOwnershipResolver(
+      {
+        installRecords: getInstallRecords(),
+        plugins: [...seenIds].map(([pluginId, { candidate }]) =>
+          recordInstalledPluginIndexInstallOwner(
+            {
+              pluginId,
+              rootDir: candidate.rootDir,
+              origin: candidate.origin,
+              source: candidate.source,
+              packageName: candidate.packageName,
+            },
+            resolvePluginCandidateInstallOwner(candidate),
+            isPluginCandidateInstallOwnerAmbiguous(candidate),
+          ),
+        ),
+      },
+      env,
+    ));
+  const records = [...seenIds].map(([pluginId, { candidate, record, hasImplicitRootMcp }]) =>
+    recordPluginManifestInstallOwner(
+      record.format === "bundle" &&
+        record.bundleFormat === "cursor" &&
+        hasImplicitRootMcp &&
+        candidate.origin !== "bundled"
+        ? {
+            ...record,
+            bundleMcpFallbackAdmission: resolveCursorFallbackAdmission({
+              candidate,
+              pluginId,
+              registryPath,
+              getInstallRecords,
+              getOwnershipResolver,
+              env,
+            }),
+          }
+        : record,
+      resolvePluginCandidateInstallOwner(candidate),
+      isPluginCandidateInstallOwnerAmbiguous(candidate),
+    ),
+  );
   const plugins = rejectCaseFoldedIdCollisions(records, diagnostics);
   for (const record of plugins) {
     for (const warning of manifestWarnings.get(record.manifestPath) ?? []) {

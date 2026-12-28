@@ -63,6 +63,10 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   format?: PluginFormat;
   bundleFormat?: PluginBundleFormat;
   bundleCapabilities?: string[];
+  readonly bundleMcpFallbackAdmission?:
+    | { kind: "allowed" }
+    | { kind: "consent-gated"; acceptedServers: readonly string[] }
+    | { kind: "ownership-error"; message: string };
   onboardingSkill?: string;
   channels: string[];
   providers: string[];
