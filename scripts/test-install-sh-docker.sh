@@ -495,7 +495,6 @@ server.listen(Number(port), "0.0.0.0", () => writeFileSync(portFile, `${server.a
 NODE
   ) >"$UPDATE_SERVER_LOG" 2>&1 &
   UPDATE_SERVER_PID=$!
-  # Advertise the actual bound port to containers, including when the OS chooses it.
   for ((attempt = 0; attempt < 100; attempt++)); do
     [[ ! -s "$port_file" ]] && kill -0 "$UPDATE_SERVER_PID" 2>/dev/null || break
     sleep 0.1

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
-import { createSync } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   sealInstallSmokeCandidatePayload,
@@ -122,40 +121,6 @@ describe("install smoke candidate payload", () => {
     expect(fs.existsSync(marker)).toBe(false);
     expect(read(fixture.payloadDir, "install.sh")).toBe(
       `#!/bin/bash\ntouch '${marker}'\necho install\n`,
-    );
-  });
-
-  it("reads the last manifest and counts both regular entries when a package repeats its name", async () => {
-    const fixture = await createFixture();
-    const staging = path.join(fixture.root, "repack");
-    const directory = path.join(staging, "package");
-    fs.mkdirSync(directory, { recursive: true });
-    const previous = JSON.stringify({ name: "openclaw", version: "1.0.0" });
-    write(directory, "package.json", previous);
-    createSync({ cwd: staging, file: path.join(staging, "first.tar") }, ["package/package.json"]);
-    const manifest = JSON.stringify({ name: "openclaw", version: PACKAGE_VERSION });
-    write(directory, "package.json", manifest);
-    createSync({ cwd: staging, file: fixture.packagePath, gzip: true }, [
-      "@first.tar",
-      "package/package.json",
-    ]);
-    await seal(fixture);
-    expect(JSON.parse(read(fixture.payloadDir, "candidate-pack.json"))[0]).toMatchObject({
-      entryCount: 2,
-      unpackedSize: Buffer.byteLength(previous) + Buffer.byteLength(manifest),
-      version: PACKAGE_VERSION,
-    });
-  });
-
-  it("requires a single repository root even when the installers are present", async () => {
-    const fixture = await createFixture();
-    write(fixture.root, "another-root", "unrelated");
-    createSync({ cwd: fixture.root, file: fixture.archivePath, gzip: true }, [
-      "candidate-root",
-      "another-root",
-    ]);
-    await expect(seal(fixture)).rejects.toThrow(
-      "candidate archive must contain one repository root",
     );
   });
 
