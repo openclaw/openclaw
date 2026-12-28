@@ -55,6 +55,7 @@ upgrading.
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
 wait for recovery. An administrator can see the runtime name and recovery instructions in the
 Gateway log or in **Files** or **Changes** when the view needs the affected workspace. OpenClaw
+continues stopping other previous shared runtimes whose ownership it can verify. It
 retains shared Docker and Podman runtimes until the check succeeds. Their registrations can identify
 other runtimes that still use the old workspace. Private sandboxes remain eligible for ordinary
 pruning while the Gateway waits for recovery or active shared work.

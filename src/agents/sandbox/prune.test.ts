@@ -167,77 +167,91 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
-  it("keeps scheduled private pruning running while previous shared execution finishes", async () => {
-    const engineModule = await import("./container-engine.js");
-    const usage = await import("./container-usage.js");
-    const { prepareSandboxRegistryClose } = await import("./registry-lifecycle.js");
-    const inventoryGate = createEnteredGate();
-    using inventory = vi.spyOn(engineModule, "execContainer");
-    inventory.mockImplementation(async (engine, args) => {
-      if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
-        await inventoryGate.hold();
-        return {
-          code: 0,
-          stdout:
-            `${"a".repeat(64)}\tprevious-shared\tlegacy-config\n` +
-            `${"b".repeat(64)}\trestored-shared\tlegacy-config\n`,
-          stderr: "",
-        };
+  it.each([true, false])(
+    "keeps scheduled private pruning running (previous row=%s)",
+    async (previousRow) => {
+      const engineModule = await import("./container-engine.js");
+      const usage = await import("./container-usage.js");
+      const { prepareSandboxRegistryClose } = await import("./registry-lifecycle.js");
+      const inventoryGate = createEnteredGate();
+      using inventory = vi.spyOn(engineModule, "execContainer");
+      inventory.mockImplementation(async (engine, args) => {
+        if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+          await inventoryGate.hold();
+          return {
+            code: 0,
+            stdout:
+              (previousRow ? `${"a".repeat(64)}\tprevious-shared\tlegacy-config\n` : "") +
+              `${"b".repeat(64)}\trestored-shared\tlegacy-config\n`,
+            stderr: "",
+          };
+        }
+        return execEmptySandboxContainerInventory(engine, args);
+      });
+      using waiting = vi.spyOn(usage, "waitForSandboxContainerUsage");
+      const releaseTrial = await import("../../infra/update-release-trial-migration.js");
+      const trialGate = createEnteredGate();
+      using trial = vi.spyOn(releaseTrial, "pendingReleaseTrial");
+      trial.mockImplementation(async () => ({ committed: trialGate.hold() }));
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      configMocks.getRuntimeConfig.mockReturnValue(pruneConfig);
+      let entries = [
+        ...(previousRow
+          ? [
+              entry("previous-shared", "main", {
+                backendTarget: {
+                  key: "docker:context-fixture-daemon",
+                  globalArgs: ["--host", "unix:///tmp/openclaw-context-fixture.sock"],
+                },
+                sessionKey: "shared",
+                configHash: "legacy-config",
+              }),
+            ]
+          : []),
+        entry("restored-shared", "main", {
+          sessionKey: "shared",
+          configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`,
+        }),
+        entry("private-one"),
+      ];
+      registryMocks.readRegistry.mockImplementation(async () => ({ entries }));
+      registryMocks.removeRegistryEntry.mockImplementation(async (name: string) => {
+        entries = entries.filter((item) => item.containerName !== name);
+      });
+      const release = usage.retainSandboxContainerUsage("shared");
+      const gateway = prepareSandboxRegistryClose();
+      try {
+        await expect.poll(() => trial.mock.calls.length).toBe(1);
+        expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+        trialGate.release();
+        await inventoryGate.entered;
+        const shared = previousRow ? ["previous-shared", "restored-shared"] : ["restored-shared"];
+        if (previousRow) {
+          await expect.poll(() => entries.map((item) => item.containerName)).toEqual(shared);
+        }
+        inventoryGate.release();
+        await expect.poll(() => entries.map((item) => item.containerName)).toEqual(shared);
+        if (previousRow) {
+          await expect.poll(() => waiting.mock.calls.length).toBe(1);
+        } else {
+          expect(waiting).not.toHaveBeenCalled();
+        }
+        entries.push(entry("private-two"));
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+        await expect.poll(() => entries.map((item) => item.containerName)).toEqual(shared);
+        expect(
+          backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+        ).toEqual(["private-one", "private-two"]);
+      } finally {
+        trialGate.release();
+        inventoryGate.release();
+        gateway.beginClose();
+        release();
+        await gateway.drain();
+        vi.useRealTimers();
       }
-      return execEmptySandboxContainerInventory(engine, args);
-    });
-    using waiting = vi.spyOn(usage, "waitForSandboxContainerUsage");
-    const releaseTrial = await import("../../infra/update-release-trial-migration.js");
-    const trialGate = createEnteredGate();
-    using trial = vi.spyOn(releaseTrial, "pendingReleaseTrial");
-    trial.mockImplementation(async () => ({ committed: trialGate.hold() }));
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    configMocks.getRuntimeConfig.mockReturnValue(pruneConfig);
-    let entries = [
-      entry("previous-shared", "main", {
-        backendTarget: {
-          key: "docker:context-fixture-daemon",
-          globalArgs: ["--host", "unix:///tmp/openclaw-context-fixture.sock"],
-        },
-        sessionKey: "shared",
-        configHash: "legacy-config",
-      }),
-      entry("restored-shared", "main", {
-        sessionKey: "shared",
-        configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`,
-      }),
-      entry("private-one"),
-    ];
-    registryMocks.readRegistry.mockImplementation(async () => ({ entries }));
-    registryMocks.removeRegistryEntry.mockImplementation(async (name: string) => {
-      entries = entries.filter((item) => item.containerName !== name);
-    });
-    const release = usage.retainSandboxContainerUsage("shared");
-    const gateway = prepareSandboxRegistryClose();
-    try {
-      await expect.poll(() => trial.mock.calls.length).toBe(1);
-      expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
-      trialGate.release();
-      await inventoryGate.entered;
-      const shared = ["previous-shared", "restored-shared"];
-      await expect.poll(() => entries.map((item) => item.containerName)).toEqual(shared);
-      inventoryGate.release();
-      await expect.poll(() => waiting.mock.calls.length).toBe(1);
-      entries.push(entry("private-two"));
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-      await expect.poll(() => entries.map((item) => item.containerName)).toEqual(shared);
-      expect(
-        backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
-      ).toEqual(["private-one", "private-two"]);
-    } finally {
-      trialGate.release();
-      inventoryGate.release();
-      gateway.beginClose();
-      release();
-      await gateway.drain();
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it("prunes unrelated containers and browsers while shared recovery is pending", async () => {
     const engineModule = await import("./container-engine.js");

@@ -402,12 +402,17 @@ export async function retireLegacySharedSandboxes(
   ) {
     allowPrivatePrune();
   }
-  const inventoryFailure = (
+  let failure: { error: unknown } | undefined;
+  const retainFailure = (error: unknown) => {
+    assertCurrent();
+    failure ??= { error };
+    allowPrivatePrune();
+  };
+  const inventoryError = (
     backend: EngineId,
     owners: Iterable<Runtime>,
     cause: unknown,
-  ): never => {
-    assertCurrent();
+  ): unknown => {
     const names = Array.from(owners)
       .filter(
         (runtime) =>
@@ -416,13 +421,13 @@ export async function retireLegacySharedSandboxes(
       )
       .map((runtime) => runtime.entry.containerName);
     if (!names.length) {
-      throw cause;
+      return cause;
     }
     const original =
       backend === "docker"
         ? "Docker daemon"
         : "Podman connection, account, and storage configuration";
-    throw new Error(
+    return new Error(
       `Could not check registered shared sandboxes (${names.join(", ")}). Restore the original ${original} and retry. ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
@@ -461,7 +466,7 @@ export async function retireLegacySharedSandboxes(
         add(bindPodmanSandboxEngine(target), target);
       }
     } catch (error) {
-      inventoryFailure(engine, runtimes, error);
+      retainFailure(inventoryError(engine, runtimes, error));
     }
   }
   for (const runtime of runtimes) {
@@ -481,7 +486,7 @@ export async function retireLegacySharedSandboxes(
       const selected = add(recorded.engine, recorded.target);
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (error) {
-      throw recovery(runtime, error);
+      retainFailure(recovery(runtime, error));
     }
   }
   const readInventory = async (selected: Engine) => {
@@ -491,7 +496,7 @@ export async function retireLegacySharedSandboxes(
       }
       return await listSandboxScope(selected, signal);
     } catch (error) {
-      return inventoryFailure(selected.engine.id, selected.owners.values(), error);
+      throw inventoryError(selected.engine.id, selected.owners.values(), error);
     }
   };
   for (const runtime of runtimes) {
@@ -507,20 +512,21 @@ export async function retireLegacySharedSandboxes(
         : undefined;
     selected?.owners.set(runtime.entry.containerName, runtime);
   }
-  for (const selected of engines.values()) {
+  const retireOnEngine = async (selected: Engine) => {
     assertCurrent();
     let listed = await readInventory(selected);
-    for (const { id, name, current } of listed) {
+    for (const { id, name, current, configHash } of listed) {
       const owner = selected.owners.get(name);
       if (current || !owner) {
         continue;
       }
       try {
+        if (!owner.entry.configHash || owner.entry.configHash !== configHash) {
+          throw new Error("The runtime does not match its registered owner.");
+        }
         await stopLegacy(selected, owner, id, assertCurrent, signal);
       } catch (error) {
-        signal.throwIfAborted();
-        assertCurrent();
-        throw recovery(owner, error);
+        retainFailure(recovery(owner, error));
       }
     }
     const isDocker = selected.engine.id === "docker";
@@ -591,7 +597,9 @@ export async function retireLegacySharedSandboxes(
       const state = await containerState(selected.engine, owner.entry.containerName, {
         strict: true,
         signal: deadline(signal),
-      }).catch((error: unknown) => inventoryFailure(selected.engine.id, [owner], error));
+      }).catch((error: unknown) => {
+        throw inventoryError(selected.engine.id, [owner], error);
+      });
       if (
         state.exists ||
         (selected.engine.id === "podman" &&
@@ -604,8 +612,18 @@ export async function retireLegacySharedSandboxes(
         throw recovery(owner, new Error(detail));
       }
     }
+  };
+  for (const selected of engines.values()) {
+    try {
+      await retireOnEngine(selected);
+    } catch (error) {
+      retainFailure(error);
+    }
   }
   assertCurrent();
+  if (failure) {
+    throw failure.error;
+  }
   if (unpinned[0]) {
     throw recovery(
       unpinned[0],

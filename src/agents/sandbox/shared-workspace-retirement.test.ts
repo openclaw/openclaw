@@ -632,6 +632,60 @@ it("retires a recorded runtime independently of a previous browser with no recor
   ]);
 });
 
+it.each(["configuration", "inventory"] as const)(
+  "retires a reachable recorded Docker runtime when Podman %s fails",
+  async (stage) => {
+    config.agents!.defaults!.sandbox!.backend = "podman";
+    await updateRegistry(legacy());
+    await updateRegistry({
+      ...legacy(),
+      backendId: "podman",
+      backendTarget: { key: "local", globalArgs: [] },
+      containerName: "previous-podman",
+    });
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "podman") {
+        if (stage === "configuration" || args[0] === "ps") {
+          throw new Error("Podman unavailable");
+        }
+        return result("false\tfalse\t\t5.0.0");
+      }
+      return original(engine, args, options);
+    });
+    await expect(prepare()).rejects.toThrow(/previous-podman.*Podman unavailable/u);
+    expect({ running, restart }).toEqual({ running: false, restart: "no" });
+    expect(await readRegistryEntry(name)).toMatchObject(legacy());
+    expect(await fs.readdir(root)).toEqual([]);
+  },
+);
+
+it("retires a verified runtime when another registration on its engine has conflicting labels", async () => {
+  const conflict = "b".repeat(64);
+  await updateRegistry(legacy());
+  await updateRegistry({ ...legacy(), containerName: "conflicting-shared" });
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+      return result(`${conflict}\tconflicting-shared\tother\n${id}\t${name}\t${hash}\n`);
+    }
+    if (args[0] === "inspect" && args.at(-1) === conflict) {
+      return result(
+        JSON.stringify({
+          Id: conflict,
+          State: { Running: true, Paused: false, Pid: 48 },
+          Labels: { "openclaw.sessionKey": "shared", "openclaw.configHash": "other" },
+          Mounts: [],
+        }),
+      );
+    }
+    return original(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow(/conflicting-shared.*does not match/u);
+  expect({ running, restart }).toEqual({ running: false, restart: "no" });
+  expect(await readRegistryEntry("conflicting-shared")).not.toBeNull();
+});
+
 it.each(["unregistered", "different configuration", "automatic removal"] as const)(
   "keeps workspace admission closed for a previous shared runtime with %s",
   async (problem) => {
