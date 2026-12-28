@@ -325,10 +325,7 @@ export async function runCliTurnCompactionLifecycle(
                     },
                   ],
                 },
-                {
-                  turnHandover: false,
-                  ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
-                },
+                params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {},
               );
               const preparedModelRuntime = preparedRuntimeLease.snapshot;
               nativeResult = await preparedRuntimeLease.run(() =>

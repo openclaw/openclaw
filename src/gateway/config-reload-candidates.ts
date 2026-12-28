@@ -75,9 +75,10 @@ export function reportConfigReloadFailure(params: {
   retry: AbortController | undefined;
   signal: AbortSignal;
   onIdle: (instances: readonly PluginInstanceHandle[]) => void;
+  drained?: ReadonlySet<PluginInstanceHandle>;
   log: GatewayConfigReloaderOptions["log"];
 }): AbortController | undefined {
-  const { error, candidate, retry, signal, onIdle, log } = params;
+  const { error, candidate, retry, signal, onIdle, drained, log } = params;
   const deferred = isDeferredPluginApplication(error) ? error.cause : undefined;
   if (!deferred) {
     settleCandidateApplications(candidate, "failed");
@@ -96,12 +97,15 @@ export function reportConfigReloadFailure(params: {
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   const busy = deferred.instances.filter(
-    (instance) => instance.retainedWorkCount || instance.ordinaryCallCount,
+    (instance) =>
+      drained?.has(instance) || instance.retainedWorkCount || instance.ordinaryCallCount,
   );
   void Promise.all([
     ...deferred.instances.map((instance) =>
       pluginHandsOverTurns(instance.owner?.record)
-        ? instance.waitForCurrentWork(retrySignal)
+        ? drained?.has(instance)
+          ? instance.waitForHandover(retrySignal)
+          : instance.waitForCurrentWork(retrySignal)
         : instance.waitForIdle(retrySignal),
     ),
     ...deferred.retirements.map((retirement) =>

@@ -84,7 +84,6 @@ export async function withTalkConsultPublishedRuntime<T>(
         },
         {
           catalogMode: "static",
-          turnHandover: true,
           pluginGeneration: published.pluginGeneration,
           abortSignal: params.abortSignal,
         },

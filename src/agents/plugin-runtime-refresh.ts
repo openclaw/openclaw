@@ -1,3 +1,4 @@
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { AsyncContext } from "../shared/async-context.js";
 
 export type PluginRuntimeRefreshSource = "tool" | "reload";
@@ -19,12 +20,25 @@ export function runOutsideAgentPluginRefresh<T>(run: () => T): T {
   return refreshScope.exit(run);
 }
 
+function canHandOver(owner: Refresh | undefined): boolean {
+  return owner?.active === true && owner.holds === 0 && owner.consumer?.() === true;
+}
+
+function announceHandover(owner: Refresh): void {
+  if (canHandOver(owner)) {
+    pluginInvocationContext
+      .getStore()
+      ?.retainedInstances?.forEach((instance) => instance.wakeWaiters());
+  }
+}
+
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();
   return {
     bindConsumer: (isCurrent: () => boolean) => {
       if (owner?.active) {
         owner.consumer = isCurrent;
+        announceHandover(owner);
       }
     },
     request: (
@@ -60,6 +74,7 @@ export function captureAgentPluginRuntimeRefresh() {
     requestSource: () => (owner?.active ? owner.source : undefined),
     isRequested: () => owner?.active === true && owner.requested,
     isOwned: () => owner?.active === true,
+    canHandOver: () => canHandOver(owner),
     supersededRuntimeRetries: () =>
       owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
@@ -73,6 +88,7 @@ export function captureAgentPluginRuntimeRefresh() {
         if (!released) {
           released = true;
           owner.holds -= 1;
+          announceHandover(owner);
         }
       };
     },
@@ -95,6 +111,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {
   let owner: Refresh | undefined;
+  const turnCanHandOver = () => canHandOver(owner);
   const close = () => {
     if (owner) {
       owner.active = false;
@@ -115,6 +132,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
         requested: false,
         getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
       };
+      pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
       return refreshScope.run(owner, run);
     },
     close,

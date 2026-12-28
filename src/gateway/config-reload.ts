@@ -915,6 +915,7 @@ export function startGatewayConfigReloader(
           retry: pluginDrainRetry,
           signal: lifecycle.signal,
           onIdle: retryDeferredPlugins,
+          drained: drainedPluginInstances,
           log: opts.log,
         });
       }
@@ -1133,6 +1134,7 @@ export function startGatewayConfigReloader(
             retry: pluginDrainRetry,
             signal: lifecycle.signal,
             onIdle: retryDeferredPlugins,
+            drained: drainedPluginInstances,
             log: opts.log,
           });
         } else {

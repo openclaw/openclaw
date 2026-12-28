@@ -7,6 +7,10 @@ import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "./plugin-runtime-refresh.js";
+import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   scopePreparedModelRuntimeLease as scopeLease,
 } from "./prepared-model-runtime-generation-scope.js";
@@ -21,6 +25,7 @@ import {
   type PreparedModelRuntimeInput as RuntimeInput,
 } from "./prepared-model-runtime.js";
 import { acquirePreparedModelRuntimeSnapshotInvocation } from "./prepared-model-runtime.resources.js";
+import type { PreparedModelRuntimeLease } from "./prepared-model-runtime.types.js";
 
 const fixture = usePreparedModelRuntimeHarness({ label: "prepared-runtime-plugin-drain" });
 
@@ -151,38 +156,82 @@ it("retains callable authority only for the opted-in plugin in a mixed generatio
   }
 });
 
-it.each([
-  { work: "chat turn", pinned: false },
-  { work: "Side chat question", pinned: true },
-])("makes an automatic reload wait for a $work: $pinned", async ({ work, pinned }) => {
+function publishHandoverPlugin() {
   const { registry } = createTestPluginRegistry();
   const record = createPluginRecord({ id: "handover-plugin", status: "loaded" });
   registry.plugins.push(record);
-  const instance = new PluginInstance(record.id, { record, registry });
   fixture.mocks.loadAgentRuntimePluginRegistryHandle.mockReturnValue(registry);
-  const input = await publishConfigured();
+  return new PluginInstance(record.id, { record, registry });
+}
+
+async function startChat(agentId: string, instance: PluginInstance) {
+  let lease: PreparedModelRuntimeLease | undefined;
+  await loadDispatch({ agentId, onRuntimeLease: (acquired) => (lease = acquired) });
+  const turn = createAgentPluginRuntimeRefresh();
   const finish = createDeferred();
-  await using leases = new AsyncDisposableStack();
-  let call: Promise<void> | undefined;
+  let attemptIsCurrent = true;
+  lease!.run(() => instance.run(() => {}));
+  return {
+    reachModelLoop: () =>
+      lease!.run(() =>
+        turn.run(() => {
+          captureAgentPluginRuntimeRefresh().bindConsumer(() => attemptIsCurrent);
+          return instance.run(() => finish.promise);
+        }),
+      ),
+    async [Symbol.asyncDispose]() {
+      attemptIsCurrent = false;
+      finish.resolve();
+      turn.close();
+      await lease![Symbol.asyncDispose]();
+    },
+  };
+}
+
+it("lets overlapping chat turns hand over once the turn that delayed the reload ends", async () => {
+  const instance = publishHandoverPlugin();
+  const { agentId } = await publishConfigured();
+  const first = await startChat(agentId!, instance);
+  const firstCall = first.reachModelLoop();
+  const waited = instance.waitForCurrentWork(AbortSignal.timeout(5_000));
+  await using second = await startChat(agentId!, instance);
+  expect(instance.pinnedWorkCount).toBeGreaterThan(0);
+
+  const handover = instance.waitForHandover(AbortSignal.timeout(5_000));
+  const secondCall = second.reachModelLoop();
+  await handover;
+  expect(instance.pinnedWorkCount).toBe(0);
+
+  await first[Symbol.asyncDispose]();
+  await Promise.all([firstCall, waited]);
+  expect(instance.retainedWorkCount).toBeGreaterThan(0);
+  expect(instance.pinnedWorkCount).toBe(0);
+  await second[Symbol.asyncDispose]();
+  await secondCall;
+});
+
+it.each([
+  { work: "Side chat question", acquireLease: acquirePublished },
+  { work: "compaction", acquireLease: acquire },
+])("makes an automatic reload wait for a running $work", async ({ acquireLease }) => {
+  const instance = publishHandoverPlugin();
+  const lease = await acquireLease(await publishConfigured());
+  const finish = createDeferred();
+  const call = lease.run(() => instance.run(() => finish.promise));
+  let settled = false;
+  const handover = instance.waitForHandover(AbortSignal.timeout(5_000)).then(() => {
+    settled = true;
+  });
   try {
-    if (work === "chat turn") {
-      await loadDispatch({
-        agentId: input.agentId!,
-        onRuntimeLease: (lease) => {
-          call = leases.use(lease).run(() => instance.run(() => finish.promise));
-        },
-      });
-    } else {
-      const lease = leases.use(await acquirePublished(input));
-      call = lease.run(() => instance.run(() => finish.promise));
-    }
-    expect(call).toBeDefined();
-    expect(instance.retainedWorkCount).toBeGreaterThan(0);
-    expect(instance.pinnedWorkCount > 0).toBe(pinned);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(instance.pinnedWorkCount).toBeGreaterThan(0);
   } finally {
     finish.resolve();
     await call;
+    await lease[Symbol.asyncDispose]();
   }
+  await handover;
 });
 
 it.each(["call", "consumer"] as const)(

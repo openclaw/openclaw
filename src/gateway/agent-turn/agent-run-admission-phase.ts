@@ -507,7 +507,6 @@ export async function prepareAgentRunDispatch(
               },
               {
                 catalogMode: "static",
-                turnHandover: true,
                 // Worktree sessions acquire after workspace preparation, which can outlive this
                 // generation. Nothing has executed yet, so a superseded selection re-admits.
                 selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,

@@ -435,7 +435,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         },
         {
           catalogMode: "static",
-          turnHandover: true,
           ...(publishedRuntime
             ? { pluginGeneration: publishedRuntime.pluginGeneration }
             : { pluginMetadataSnapshot: modelOwner.metadataSnapshot }),

@@ -231,8 +231,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
       return createPreparedModelRuntimeLease(
         withPreparedModelRuntimePolicyConfig(borrowed, input.readPolicyConfig),
         generation,
-        undefined,
-        options.turnHandover,
       );
     }
   }
@@ -474,19 +472,14 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
       bindPreparedPluginGenerationConfiguredBase(pluginGeneration, options.pluginGeneration);
     }
     if (owner.provenance !== provenance) {
-      return createPreparedModelRuntimeLease(
-        snapshot,
-        pluginGeneration,
-        undefined,
-        options.turnHandover,
-      );
+      return createPreparedModelRuntimeLease(snapshot, pluginGeneration);
     }
     if (provenance === "run" && options.retainIdleRunOwner) {
       context.retainedDirectRunOwners.retain(key, owner, context.owners);
     } else if (provenance === "run" && context.getGatewayLifecycleActive()) {
       context.retainedGatewayRunOwners.retain(key, owner, context.owners);
     }
-    const releaseOwner = () => {
+    const lease = createPreparedModelRuntimeLease(snapshot, pluginGeneration, () => {
       owner.leaseCount = Math.max(0, (owner.leaseCount ?? 1) - 1);
       retirePreparedModelRuntimeOwnerIfUnused(
         context.owners,
@@ -495,13 +488,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         context.retainedDirectRunOwners.has(key, owner) ||
           context.retainedGatewayRunOwners.has(key, owner),
       );
-    };
-    const lease = createPreparedModelRuntimeLease(
-      snapshot,
-      pluginGeneration,
-      releaseOwner,
-      options.turnHandover,
-    );
+    });
     owner.leaseCount = (owner.leaseCount ?? 0) + 1;
     admission.release();
     return lease;

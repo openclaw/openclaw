@@ -3,6 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../agents/plugin-runtime-refresh.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
@@ -352,24 +356,18 @@ async function verifySelfConsumerReload(
   }
 }
 
-function createFixtureLease(
-  { previousRegistry: pluginRegistry }: Awaited<ReturnType<RecoveryFixtureFactory>>,
-  turnHandover?: boolean,
-) {
+function createFixtureLease({
+  previousRegistry: pluginRegistry,
+}: Awaited<ReturnType<RecoveryFixtureFactory>>) {
   const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, { pluginRegistry });
   return scopePreparedModelRuntimeLease(
-    createPreparedModelRuntimeLease(
-      snapshot,
-      {
-        pluginRegistry,
-        pluginMetadataSnapshot: snapshot.metadataSnapshot,
-        remoteCatalog: null,
-        inlineProviderModels: [],
-        configuredCatalogEntries: [],
-      },
-      undefined,
-      turnHandover,
-    ),
+    createPreparedModelRuntimeLease(snapshot, {
+      pluginRegistry,
+      pluginMetadataSnapshot: snapshot.metadataSnapshot,
+      remoteCatalog: null,
+      inlineProviderModels: [],
+      configuredCatalogEntries: [],
+    }),
   );
 }
 
@@ -566,7 +564,13 @@ export function registerPluginRetainedWorkReloadTests(
       });
       const instance = fixture.instance();
       const call = createDeferredCore();
-      const lease = createFixtureLease(fixture, work.startsWith("turn") || undefined);
+      const refresh = createAgentPluginRuntimeRefresh();
+      const lease = createFixtureLease(fixture);
+      if (work.startsWith("turn")) {
+        lease.run(() =>
+          refresh.run(() => captureAgentPluginRuntimeRefresh().bindConsumer(() => true)),
+        );
+      }
       if (work === "turn" || work === "other lease") {
         lease.run(() => instance.run(() => {}));
       }
@@ -623,7 +627,7 @@ export function registerPluginRetainedWorkReloadTests(
       prepareConfigEffects,
     });
     const instance = fixture.instance();
-    const lease = createFixtureLease(fixture, true);
+    const lease = createFixtureLease(fixture);
     const runInTurn = lease.run(() => AsyncLocalStorage.snapshot());
     try {
       runInTurn(() => instance.wrap(() => "plugin used by this turn")());

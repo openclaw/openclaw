@@ -333,7 +333,6 @@ async function compactEmbeddedAgentSessionImpl(
         },
         {
           abortSignal: inputParams.abortSignal,
-          turnHandover: false,
           deriveRuntimePluginSelections: ({ config, metadataSnapshot }) => {
             const selected = resolveCompactionRuntimeSelection({
               ...requestedSelection,

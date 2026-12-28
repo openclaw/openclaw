@@ -83,7 +83,7 @@ export class PluginInstance {
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
-  private readonly retainedWork = new Set<{ handsOver: boolean }>();
+  private readonly retainedWork = new Set<{ canHandOver?: () => boolean }>();
   private readonly referenceDiagnostics = new PluginReferenceDiagnostics();
   private readonly calls = new Map<object, PluginInstanceCall>();
   private callsExpired = false;
@@ -272,8 +272,11 @@ export class PluginInstance {
     return this.consumers.size > 0;
   }
 
-  retainWork(reason: PluginRetentionReason = "unknown", handsOver = false): PluginWorkRelease {
-    const token = { handsOver };
+  retainWork(
+    reason: PluginRetentionReason = "unknown",
+    canHandOver?: () => boolean,
+  ): PluginWorkRelease {
+    const token = { canHandOver };
     this.retainedWork.add(token);
     return this.referenceDiagnostics.workRelease(token, this.activeCall()?.token, reason, () => {
       if (this.retainedWork.delete(token)) {
@@ -307,9 +310,9 @@ export class PluginInstance {
 
   get pinnedWorkCount(): number {
     const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
-      context?.handsOver === true && context.retainedInstances?.includes(this) === true;
+      context?.canHandOver?.() === true && context.retainedInstances?.includes(this) === true;
     return (
-      [...this.retainedWork].filter(({ handsOver }) => !handsOver).length +
+      [...this.retainedWork].filter(({ canHandOver }) => !canHandOver?.()).length +
       [...this.consumers.values()].filter(
         (consumer) => consumer.kind === "work" && !ownedByTurn(consumer),
       ).length +
@@ -349,6 +352,15 @@ export class PluginInstance {
     const settled = () =>
       ![...this.calls.values()].some(blocksServiceStop) && this.retainedWorkCount === 0;
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+  }
+
+  waitForHandover(signal: AbortSignal): Promise<void> {
+    const settled = () => this.pinnedWorkCount === 0;
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+  }
+
+  wakeWaiters(): void {
+    this.waiters.forEach((wake) => wake());
   }
 
   waitForCurrentWork(signal: AbortSignal): Promise<void> {

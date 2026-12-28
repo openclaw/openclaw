@@ -38,6 +38,7 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import { captureTurnHandoverRequest } from "./plugin-turn-handover.js";
 import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
@@ -300,17 +301,15 @@ export function createPreparedModelRuntimeLease(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
   onRelease?: () => void,
-  turnHandover?: boolean,
 ): PreparedModelRuntimeLease {
-  const parent = pluginInvocationContext.getStore();
-  const handsOver = turnHandover ?? parent?.handsOver ?? false;
   const lifetime = ownPreparedPluginGeneration(pluginGeneration);
   const registryByInstance = lifetime.instances;
   const registry = registryByInstance?.values().next().value;
+  const refresh = captureAgentPluginRuntimeRefresh();
   const work = createRuntimePluginWork(
     "prepared-generation-lease",
     (pluginId, yieldHold) => handover(pluginId, yieldHold),
-    handsOver,
+    () => scope?.canHandOver() === true,
   );
   const handover = captureTurnHandoverRequest(
     new Set(registryByInstance?.values()),
@@ -321,8 +320,8 @@ export function createPreparedModelRuntimeLease(
       ? new PluginInvocationScope(registry, registryByInstance.keys(), {
           retained: (instance) => instance.owner?.record.generationOverlap === true,
           work,
-          parent,
-          handsOver,
+          parent: pluginInvocationContext.getStore(),
+          canHandOver: refresh.isOwned() ? refresh.canHandOver : undefined,
           registryByInstance,
         })
       : undefined;

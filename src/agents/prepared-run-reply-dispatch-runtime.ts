@@ -22,7 +22,7 @@ export async function loadRunReplyDispatchRuntime(params: {
       agentDir: resolveAgentDir(config, agentId),
       workspaceDir: resolveAgentWorkspaceDir(config, agentId),
     },
-    { abortSignal: params.abortSignal, turnHandover: true },
+    { abortSignal: params.abortSignal },
   );
   let runtime: PreparedReplyDispatchRuntime;
   try {

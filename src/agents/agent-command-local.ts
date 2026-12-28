@@ -100,7 +100,7 @@ export async function runLocalAgentCommand<TResult>(params: {
                         agentDir: admittedPrepared.agentDir,
                         workspaceDir: admittedPrepared.workspaceDir,
                       },
-                      { abortSignal: admittedPrepared.opts.abortSignal, turnHandover: true },
+                      { abortSignal: admittedPrepared.opts.abortSignal },
                     ),
                   );
                   ensureGlobalHookRunner();
