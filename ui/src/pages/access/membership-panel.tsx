@@ -139,6 +139,8 @@ export function MembershipPanel(props: {
   deviceReview: DeviceReview;
   waitingRow: (row: HTMLElement) => void;
   listRef: (list: HTMLElement) => void;
+  read: number;
+  readsStarted: () => number;
   reachable: boolean;
   local: boolean;
   host: AccessHost;
@@ -149,14 +151,21 @@ export function MembershipPanel(props: {
 }) {
   const [busy, setBusy] = createSignal(false);
   const [now, setNow] = createSignal(Date.now());
+  const [created, setCreated] = createSignal<{
+    invite: CreatedInvite;
+    connection?: number;
+    reads: number;
+  }>();
   createTimeout(
     () => {
       setNow(Date.now());
       void props.refresh();
     },
     () => {
-      const next = props.inventory.invites
-        .map((invite) => invite.expiresAtMs)
+      const next = [
+        ...props.inventory.invites.map((invite) => invite.expiresAtMs),
+        (created()?.invite.expiresAt ?? 0) * 1000,
+      ]
         .filter((expires) => expires > now())
         .toSorted((a, b) => a - b)[0];
       return next === undefined ? undefined : Math.max(0, next - Date.now());
@@ -164,11 +173,6 @@ export function MembershipPanel(props: {
   );
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
-  const [created, setCreated] = createSignal<{
-    invite: CreatedInvite;
-    connection?: number;
-    inventory: number;
-  }>();
   const [computerDialog, setComputerDialog] = createSignal<string>();
   let active = false;
   let disposed = false;
@@ -334,6 +338,24 @@ export function MembershipPanel(props: {
       setError({ message: roleText("kitPopup"), diagnostic: "" });
     }
   };
+  const usableInvite = createMemo<CreatedInvite | undefined>((previous) => {
+    const made = created();
+    const usable =
+      made &&
+      made.connection === props.host.connection.revision &&
+      made.invite.expiresAt * 1000 > now() &&
+      (props.read <= made.reads ||
+        props.inventory.invites.some((invite) => invite.inviteId === made.invite.inviteId));
+    if (
+      previous &&
+      !usable &&
+      props.params?.view === "invite" &&
+      detail?.contains(document.activeElement)
+    ) {
+      list?.closest<HTMLElement>(".ocid-access")?.focus({ preventScroll: true });
+    }
+    return usable ? made.invite : undefined;
+  });
   const page: AccessModel = {
     get host() {
       return props.host;
@@ -357,27 +379,14 @@ export function MembershipPanel(props: {
       ),
     toolsOf: (peerKey) => nodes().nodes?.find((node) => node.parentPeerKey === peerKey),
     invites,
-    createdInvite: () => {
-      const made = created();
-      if (
-        !made ||
-        made.connection !== props.host.connection.revision ||
-        made.invite.expiresAt * 1000 <= now()
-      ) {
-        return undefined;
-      }
-      const usable =
-        props.inventory.revision <= made.inventory ||
-        props.inventory.invites.some((invite) => invite.inviteId === made.invite.inviteId);
-      return usable ? made.invite : undefined;
-    },
+    createdInvite: usableInvite,
     setCreatedInvite: (invite) => {
       setCreated(
         invite
           ? {
               invite,
               connection: props.host.connection.revision,
-              inventory: props.inventory.revision,
+              reads: props.readsStarted(),
             }
           : undefined,
       );

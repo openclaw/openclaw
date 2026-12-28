@@ -128,7 +128,22 @@ function setup(member = false, params: AccessParams = {}) {
     if (method !== "openclawId.membership") {
       throw new Error("Unexpected request");
     }
-    return change?.action === "list" ? list() : mutate(change);
+    if (change?.action === "list") {
+      return list();
+    }
+    const result = await mutate(change);
+    if (change?.action === "inviteMember") {
+      // SAFETY: tests that create an invite resolve with its ID.
+      const { inviteId } = result as { inviteId: string };
+      inventory.invites.push({
+        inviteId,
+        label: "new@example.test",
+        role: "viewer",
+        kind: "member",
+        expiresAtMs,
+      } as (typeof inventory.invites)[number]);
+    }
+    return result;
   });
   return { ...harness, ...mountRouted(host, params), inventory, mutate, list, summary };
 }
@@ -1024,17 +1039,10 @@ it.each([
 });
 
 async function createInvite(view: ReturnType<typeof setup>) {
-  const { container, inventory, mutate } = view;
-  mutate.mockImplementationOnce(async () => {
-    inventory.revision += 1;
-    inventory.invites.push({
-      inviteId: "inv-new",
-      label: "new@example.test",
-      role: "viewer",
-      kind: "member",
-      expiresAtMs: Date.now() + 600_000,
-    } as (typeof inventory.invites)[number]);
-    return { inviteId: "inv-new", url: "https://claw.example.test/invite" };
+  const { container, mutate } = view;
+  mutate.mockResolvedValueOnce({
+    inviteId: "inv-new",
+    url: "https://claw.example.test/invite",
   });
   await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
   const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
@@ -1056,7 +1064,6 @@ it.each([
     expect(container.textContent).toContain("https://claw.example.test/invite"),
   );
   await open("Recovery kit");
-  inventory.revision += 1;
   if (gone) {
     inventory.invites = inventory.invites.filter((invite) => invite.inviteId !== "inv-new");
   }
@@ -1119,3 +1126,51 @@ it.each([false, true])(
     }
   },
 );
+
+it("starts over with the safest role when the link on screen is used elsewhere", async () => {
+  const view = setup(false, { view: "invite" });
+  const { container, inventory, emit } = view;
+  document.body.append(container);
+  await waitForSolid(() =>
+    expect(container.querySelector('input[value="operator"]')).not.toBeNull(),
+  );
+  container.querySelector<HTMLInputElement>('input[value="operator"]')!.click();
+  flush();
+  await createInvite(view);
+  await waitForSolid(() =>
+    expect(document.activeElement).toBe(container.querySelector('[aria-label="Copy link"]')),
+  );
+  inventory.invites = inventory.invites.filter((invite) => invite.inviteId !== "inv-new");
+  emit();
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  expect(container.querySelector<HTMLInputElement>('input[value="viewer"]')!.checked).toBe(true);
+  expect(document.activeElement).toBe(container.querySelector(".ocid-access"));
+  container.remove();
+});
+
+it("expires a new link even if the list couldn't be refreshed", async () => {
+  const { container, list, mutate } = setup(false, { view: "invite" });
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  list.mockRejectedValue(new Error("unavailable"));
+  const saving = Promise.withResolvers<unknown>();
+  mutate.mockImplementation(() => saving.promise);
+  const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  email.value = "new@example.test";
+  email.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 7 * 86_400_000 + 1_500);
+  try {
+    button(container, "Create invite link")!.click();
+    await waitForSolid(() => expect(mutate).toHaveBeenCalledOnce());
+  } finally {
+    clock.mockRestore();
+  }
+  saving.resolve({ inviteId: "inv-new", url: "https://claw.example.test/invite" });
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("https://claw.example.test/invite"),
+  );
+  await vi.waitFor(
+    () => expect(container.textContent).not.toContain("https://claw.example.test/invite"),
+    { timeout: 4_000 },
+  );
+});

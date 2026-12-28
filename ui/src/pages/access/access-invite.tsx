@@ -65,6 +65,7 @@ export function InviteScreen(props: { page: AccessModel }) {
           mayFocusLink = mayFocus;
           props.page.setCreatedInvite(made);
           setCopyState(undefined);
+          setPicked(undefined);
           setConfirming(false);
           setEmail("");
           setProfileId("");

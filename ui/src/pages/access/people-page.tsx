@@ -98,7 +98,9 @@ const PENDING_RETRY_MS = 5_000;
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = () => props.host;
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<(StatusResult & { inventory?: Membership }) | null>(null);
+  const [state, setState] = createSignal<
+    (StatusResult & { inventory?: Membership; read?: number }) | null
+  >(null);
   const [pendingDevice, setPendingDevice] = createSignal<PendingDevice | null>(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
@@ -110,6 +112,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const [readError, setReadError] = createSignal<PeopleError | null>(null);
   let observer: ReturnType<typeof observePeople> | undefined;
   let disposed = false;
+  let reads = 0;
   let pendingLookups = 0;
   let pendingShown = 0;
   let pendingFailure = 0;
@@ -251,13 +254,14 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           checksDevices = true;
           void checkPendingDevice();
         }
+        const started = ++reads;
         const inventory = await readMembership(
           gateway,
           summary.link,
           summary.connection?.kind === "member" ? (summary.connection.accountId ?? "") : undefined,
         );
         if (isCurrent()) {
-          setState({ ...summary, inventory });
+          setState({ ...summary, inventory, read: started });
           setReadError(null);
         }
         return;
@@ -755,6 +759,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           >
             <MembershipPanel
               inventory={inventory()}
+              read={latest(state)?.read ?? 0}
+              readsStarted={() => reads}
               params={props.params}
               host={host()}
               motion={motion}
