@@ -1,5 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
@@ -391,59 +389,15 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
-const TEMPORARILY_UNAVAILABLE_CODE_RE = /temporarily[_ ]unavailable/i;
-// Prose must use the spaced wording: an underscored identifier there can be an echoed parameter.
-const TEMPORARILY_UNAVAILABLE_PROSE_RE = /temporarily unavailable/i;
-function namesTemporaryOutage(fields: { code?: string; message?: string }): boolean {
-  return (
-    TEMPORARILY_UNAVAILABLE_CODE_RE.test(fields.code ?? "") ||
-    TEMPORARILY_UNAVAILABLE_PROSE_RE.test(fields.message ?? "")
-  );
-}
-function readDiagnosticFields(raw: string): { code?: string; message?: string } | undefined {
-  const info = parseApiErrorInfo(raw);
-  if (info) {
-    return info;
-  }
-  const payload = safeParseJsonRecord(extractLeadingHttpStatus(raw)?.rest ?? raw);
-  return (
-    payload && {
-      code: readStringField(payload, "code"),
-      message: readStringField(payload, "message"),
-    }
-  );
-}
-// Whether a 5xx names a temporary outage in its code or message. Retry timing alone does not count:
-// a gateway can attach it to a rejected request too, and that rejection must stay terminal (#140987).
-// Unlabeled detail strings do not count either, because they include echoed parameter values.
-export function hasTemporaryServerOutageEvidence(
-  signal: FailoverSignal,
-  status: number | undefined,
-): boolean {
-  return (
-    status !== undefined &&
-    status >= 500 &&
-    status < 600 &&
-    (namesTemporaryOutage({ code: signal.code }) ||
-      namesTemporaryOutage(
-        readDiagnosticFields(signal.message ?? "") ?? { message: signal.message },
-      ) ||
-      Boolean(
-        signal.details?.some((detail) => namesTemporaryOutage(readDiagnosticFields(detail) ?? {})),
-      ))
-  );
-}
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
   requestBodyTooLarge: boolean,
-  temporaryServerOutage = false,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
   if (requestBodyTooLarge && normalized === "invalid_request_error") {
     return null;
   }
-  const reason = normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
-  return temporaryServerOutage && reason === "format" ? null : reason;
+  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
   if (hasBillingApiErrorType(raw)) {

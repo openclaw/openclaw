@@ -109,17 +109,11 @@ describe("failover classification", () => {
     },
     { message: `503 ${JSON.stringify({ error: catalogMiss })}` },
     {
-      status: 502,
-      retryAfterMs: 15_000,
-      errorType: catalogMiss.type,
-      message: "502 Model synthetic-model is temporarily unavailable; Retry-After: 15 seconds",
-    },
-    {
       status: 503,
       message: catalogMiss.message,
       details: [JSON.stringify({ error: catalogMiss })],
     },
-  ])("retries a 5xx with outage evidence despite a generic invalid-request type: %j", (signal) => {
+  ])("retries a 5xx with an outage code despite a generic invalid-request type: %j", (signal) => {
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "server_error" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
@@ -163,11 +157,6 @@ describe("failover classification", () => {
       { message: "Unrecognized request argument", param: "temporarily_unavailable" },
     ],
     [
-      "a rejected identifier in the message",
-      503,
-      { message: "Unrecognized request argument supplied: temporarily_unavailable" },
-    ],
-    [
       "a specific validation message in the body despite an outage code",
       502,
       {
@@ -192,35 +181,85 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
-  it("retries a projected outage whose body also carries the generic type as plain text", () => {
+  it("retries the reported catalog outage through the provider projection", () => {
+    const error = {
+      ...catalogMiss,
+      message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
+    };
     const projected = projectProviderError({
       status: 503,
-      message: `503 ${catalogMiss.message}`,
+      message: `503 ${error.message}`,
       headers: new Headers({ "retry-after": "15" }),
-      error: catalogMiss,
+      code: error.code,
+      type: error.type,
+      error,
     });
     const signal = buildAssistantFailoverSignal(
       makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
     );
-    expect(signal.details).toContain(catalogMiss.type);
+    expect(signal).toMatchObject({ code: catalogMiss.code, retryAfterMs: 15_000 });
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "server_error" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
   });
 
-  it("keeps a validation code in a detail body terminal despite an outage code", () => {
-    const signal = {
-      status: 502,
-      code: catalogMiss.code,
-      retryAfterMs: 15_000,
-      errorType: validation.errorType,
-      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
-      details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
-    };
-    const classification = classifyFailoverSignal(signal, noPlugin);
-    expect(classification).toEqual({ kind: "reason", reason: "format" });
-    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
-  });
+  const outageCode = { code: catalogMiss.code };
+  const validationCode = { code: validation.code };
+  it.each(
+    [404, 503].flatMap((status) =>
+      [validation.errorType, "not_found_error", undefined].flatMap((type) =>
+        [
+          "Request rejected",
+          "Unrecognized request argument supplied: 'temporarily unavailable'",
+        ].flatMap((message) =>
+          [
+            { codes: "none", fields: {} },
+            { codes: "outage", fields: outageCode },
+            { codes: "nested outage", fields: { error: outageCode } },
+            { codes: "validation", fields: validationCode },
+            { codes: "nested validation", fields: { error: validationCode } },
+            {
+              codes: "outage, nested validation",
+              fields: { ...outageCode, error: validationCode },
+            },
+            {
+              codes: "validation, nested outage",
+              fields: { ...validationCode, error: outageCode },
+            },
+          ].map(
+            ({ codes, fields }) =>
+              [
+                `${status} ${type} (${codes}) ${message}`,
+                { status, type, message, codes, fields },
+              ] as const,
+          ),
+        ),
+      ),
+    ),
+  )(
+    "changes only a generic 5xx whose codes all name an outage: %s",
+    (_name, { status, type, message, codes, fields }) => {
+      const error = { ...(type && { type }), message, ...fields };
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture({
+          provider: "synthetic",
+          ...projectProviderError({ status, message: `${status} ${message}`, error }),
+        }),
+      );
+      const generic = type === validation.errorType;
+      const mainReason =
+        generic || codes.startsWith("validation")
+          ? "format"
+          : status === 404
+            ? "model_not_found"
+            : "server_error";
+      const lifted = status === 503 && generic && /^(?:nested )?outage$/.test(codes);
+      expect(classifyFailoverSignal(signal, noPlugin)).toEqual({
+        kind: "reason",
+        reason: lifted ? "server_error" : mainReason,
+      });
+    },
+  );
 
   it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
