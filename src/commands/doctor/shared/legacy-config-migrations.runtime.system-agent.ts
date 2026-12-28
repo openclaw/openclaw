@@ -4,6 +4,8 @@ import {
   getRecord,
   type LegacyConfigMigrationSpec,
 } from "../../../config/legacy.shared.js";
+import { resolveIsConfigReadOnly } from "../../../config/paths.js";
+import { formatConfigRecoveryCommand } from "../../../config/recovery-command.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 
 function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
@@ -51,8 +53,9 @@ export function findLegacySystemAgentOwnerIssue(raw: unknown) {
   return root && resolveMissingLegacySystemAgent(root)
     ? {
         path: "agents",
-        message:
-          'Legacy ambient operations have no system-agent owner; run "openclaw doctor --fix" to set agents.defaults.systemAgent.agentId from the default agent.',
+        message: resolveIsConfigReadOnly()
+          ? "Legacy ambient operations have no system-agent owner; set agents.defaults.systemAgent.agentId from the default agent."
+          : `Legacy ambient operations have no system-agent owner; run "${formatConfigRecoveryCommand("openclaw doctor --fix")}" to set agents.defaults.systemAgent.agentId from the default agent.`,
       }
     : undefined;
 }

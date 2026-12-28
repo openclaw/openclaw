@@ -66,16 +66,16 @@ export async function addDoctorLegacyIssues(
     const sourceRaw = snapshot.parsed ?? resolvedRaw;
     const file = configFileRecoveryInputs(resolvedRaw);
     const withReadTarget = captureConfigReadTarget(process.env, file.profile);
-    const legacyIssues = await withReadTarget(file.port, () =>
-      findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw),
-    );
-    const ownerIssue = findLegacySystemAgentOwnerIssue(
-      snapshot.sourceConfigBeforeMigrations ?? resolvedRaw,
-    );
-    if (ownerIssue) {
-      legacyIssues.push(ownerIssue);
-    }
-    return legacyIssues.length === 0 ? snapshot : { ...snapshot, legacyIssues };
+    return withReadTarget(file.port, async () => {
+      const legacyIssues = await findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw);
+      const ownerIssue = findLegacySystemAgentOwnerIssue(
+        snapshot.sourceConfigBeforeMigrations ?? resolvedRaw,
+      );
+      if (ownerIssue) {
+        legacyIssues.push(ownerIssue);
+      }
+      return legacyIssues.length === 0 ? snapshot : { ...snapshot, legacyIssues };
+    });
   };
   return pluginMetadataSnapshot
     ? withPluginMetadataSnapshotScope(pluginMetadataSnapshot, collect, { config: resolvedRaw })

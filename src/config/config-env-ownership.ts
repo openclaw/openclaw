@@ -15,6 +15,16 @@ const dotEnvSelection = new WeakMap<object, NodeJS.ProcessEnv>();
 const homeKeys = ["OPENCLAW_HOME", "HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"];
 const pathKeys = ["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", ...homeKeys];
 
+export function copyConfigDotEnvSelection(
+  source: NodeJS.ProcessEnv,
+  target: NodeJS.ProcessEnv,
+): void {
+  const selection = dotEnvSelection.get(resolveEnvironmentKey(source));
+  if (selection) {
+    dotEnvSelection.set(resolveEnvironmentKey(target), { ...selection });
+  }
+}
+
 export function recordConfigDotEnvSelection(
   env: NodeJS.ProcessEnv,
   appliedKeys: Iterable<string>,

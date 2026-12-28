@@ -10,7 +10,11 @@ import {
   normalizeFsSafeNativeEnv,
 } from "../infra/fs-safe-env.js";
 import { captureEnvironmentKey, resolveEnvironmentKey } from "../shared/environment-key.js";
-import { appliedConfigEnvOwnership, findCaseInsensitiveEnvKey } from "./config-env-ownership.js";
+import {
+  appliedConfigEnvOwnership,
+  copyConfigDotEnvSelection,
+  findCaseInsensitiveEnvKey,
+} from "./config-env-ownership.js";
 import {
   collectConfigRuntimeEnvVars,
   envSnapshotEntriesEqual,
@@ -265,6 +269,7 @@ export function cloneEnvWithPlatformSemantics(env: NodeJS.ProcessEnv): NodeJS.Pr
     captureEnvironmentKey(cloned),
     resolveAppliedConfigEnvOwnership(env),
   );
+  copyConfigDotEnvSelection(env, cloned);
   normalizeFsSafeNativeEnv(cloned);
   return cloned;
 }

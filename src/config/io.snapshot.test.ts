@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as doctorLegacy from "../commands/doctor/shared/legacy-config-issues.js";
+import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js";
 import * as channelPresence from "../plugins/channel-presence-policy.js";
 import * as pluginIndexState from "../plugins/installed-plugin-index-record-state.js";
 import * as manifestRegistry from "../plugins/manifest-registry.js";
@@ -10,7 +11,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createConfigIoContext } from "./io.context.js";
-import { createConfigIO } from "./io.factory.js";
+import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "./io.factory.js";
 import { createConfigReadError } from "./io.invalid-config.js";
 import { createRecoveryConfigEnv } from "./io.observe-recovery.test-support.js";
 import { readBestEffortConfigSnapshot } from "./io.runtime.js";
@@ -170,7 +171,8 @@ it.each([
 ])(
   "uses one recovery target for primary and legacy roster errors ($profile)",
   async ({ profile, config, command }) => {
-    const context = fixture({ agents: legacyAgents, ...config }, { pluginValidation: "full" });
+    const agents = { list: [{ id: "main" }, { id: "secondary" }] };
+    const context = fixture({ agents, ...config }, { pluginValidation: "full" });
     if (profile) {
       context.deps.env.OPENCLAW_PROFILE = profile;
     }
@@ -186,11 +188,32 @@ it.each([
       },
       () => doctorLegacy.addDoctorLegacyIssues(snapshot),
     );
+    expect(startup.legacyIssues.find((issue) => issue.path === "agents")?.message).toContain(
+      command,
+    );
     for (const issues of [snapshot.issues, snapshot.legacyIssues, startup.legacyIssues]) {
       expect(issues.find((issue) => issue.path === "agents.list")?.message).toContain(command);
     }
   },
 );
+
+it("preserves a dotenv-selected config through an isolated snapshot read", async () => {
+  const home = tempDirs.make("openclaw-isolated-recovery-");
+  const stateEnvPath = path.join(home, ".env");
+  const configPath = path.join(home, "custom.json");
+  const env: NodeJS.ProcessEnv = { HOME: home, OPENCLAW_PROFILE: "work" };
+  fs.writeFileSync(stateEnvPath, `OPENCLAW_CONFIG_PATH=${configPath}\n`);
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ mcp: { servers: { docs: { command: "echo", disabled: true } } } }),
+  );
+  loadGlobalRuntimeDotEnvFilesCore({ env, stateEnvPath });
+  const snapshot = await readConfigSnapshotBeforeEngineSelection(env, { isolateEnv: true });
+  expect(snapshot.path).toBe(configPath);
+  expect(
+    snapshot.issues.find((issue) => issue.path === "mcp.servers.docs.disabled")?.message,
+  ).toContain('"openclaw doctor --fix"');
+});
 
 it.each(["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"])(
   "preserves legacy migration guidance without write advice under %s",
