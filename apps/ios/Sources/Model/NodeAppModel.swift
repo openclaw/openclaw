@@ -1432,6 +1432,7 @@ final class NodeAppModel {
 
     private func restoreSelectableAgentRoster(previousProfile: String? = nil) {
         guard let gatewayID = self.chatTranscriptCacheGatewayID else { return }
+        let mounted = (key: self.chatSessionKey, home: self.activeAgentID)
         self.offlineAgentAccess = .needsRoster
         let gatewayKey = GatewayStableIdentifier.Key(gatewayID)
         guard self.canRestoreRoster(gatewayKey), let clientDatabases else { return }
@@ -1457,16 +1458,16 @@ final class NodeAppModel {
         let changedProfile = owner.profileID != nil && live != nil && owner.profileID != live
         if let profile = owner.profileID, live == nil,
            self.chatPresentation.ownerID == self.chatViewModelOwnerID,
-           let chat = self.chatPresentation.viewModel, chat.sessionKey == self.chatSessionKey,
+           let chat = self.chatPresentation.viewModel, chat.sessionKey == mounted.key,
            owner.credentialBinding != currentBinding ||
-           (self.operatorConnected && (roster.isConfirmed || previousProfile == profile) &&
-               Self.hasPendingChatWork(chat))
+           (self.operatorConnected && Self.hasPendingChatWork(chat) &&
+               (roster.isConfirmed || previousProfile == profile || (currentBinding == nil && self.isHomeChat)))
         {
             self.pausedChatRoute = PausedChatRoute(
                 gateway: gatewayKey,
                 profileID: profile,
                 binding: owner.credentialBinding,
-                home: self.activeAgentID,
+                home: mounted.home,
                 saveFailed: false)
             self.clearLiveRoster(keepingRoute: false)
             return

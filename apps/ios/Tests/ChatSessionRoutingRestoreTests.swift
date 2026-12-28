@@ -577,7 +577,7 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
-    @Test(arguments: ["sent", "quote", "attachment", "staging"])
+    @Test(arguments: ["sent", "sent Home", "quote", "attachment", "staging"])
     @MainActor func `profileless reconnect distinguishes a finished Bravo conversation from work in progress`(
         composer: String) async throws
     {
@@ -588,14 +588,16 @@ struct ChatSessionRoutingRestoreTests {
             GatewaySettingsStore.clearGatewayChatSelection(stableID: fixture.gatewayID)
             fixture.closeConnectionLocalRoster()
         }
-        _ = fixture.connectionLocalPairing(tokenless: false)
-        let binding = try #require(app.sidebarCredentialBinding)
+        let home = composer == "sent Home"
+        _ = fixture.connectionLocalPairing(tokenless: home)
+        let binding = app.sidebarCredentialBinding
+        try #require((binding == nil) == home)
         try await fixture.connectRoster()
         app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
         app.setSelectedAgentId("bravo")
-        let key = "agent:bravo:finished"
-        app.openChat(sessionKey: key)
+        let key = home ? "agent:bravo:main" : "agent:bravo:finished"
+        if !home { app.openChat(sessionKey: key) }
         app.chatPresentation.sync(appModel: app, restoring: [
             .init(role: "user", content: [.init(type: "text", text: "Sent")], timestamp: 1),
             .init(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
@@ -622,7 +624,7 @@ struct ChatSessionRoutingRestoreTests {
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.sidebarProfileID == nil)
         #expect(app.chatSessionKey == key)
-        guard composer == "sent" else {
+        guard composer == "sent" || home else {
             #expect(!app.canStartNewChat)
             #expect(!app.allowsChatSubmission(in: chat))
             #expect(app.chatRetryAuthorization(in: chat) == nil)

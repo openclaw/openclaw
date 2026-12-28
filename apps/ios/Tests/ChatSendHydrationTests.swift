@@ -30,7 +30,16 @@ private actor ChatSendHydrationGateway {
     private var heldAgents: (GatewayTestWebSocketTask, String)?
     private var agentIDs: [String] = []
 
-    func setAgentIDs(_ ids: [String]) {
+    private var defaultID: String?
+    private var profile: String?
+    private(set) var rosterReads = 0
+
+    func setProfile(_ profile: String) {
+        self.profile = profile
+    }
+
+    func setAgentIDs(_ ids: [String], defaultID: String? = nil) {
+        self.defaultID = defaultID
         self.agentIDs = ids
     }
 
@@ -112,6 +121,20 @@ private actor ChatSendHydrationGateway {
         var payload = held
         payload["messages"] = text.map { [["role": "assistant", "content": [["type": "text", "text": $0]]]] } ?? []
         try self.respond(socket: socket, id: id, payload: payload)
+    }
+
+    private func respondToAgents(socket: GatewayTestWebSocketTask, id: String) throws {
+        if let agentsStarted {
+            self.heldAgents = (socket, id)
+            agentsStarted.fulfill()
+            self.agentsStarted = nil
+            return
+        }
+        self.rosterReads += 1
+        try self.respond(socket: socket, id: id, payload: [
+            "scope": "per-sender", "mainKey": "main", "defaultId": self.defaultID ?? self.agentIDs.first ?? "main",
+            "agents": self.agentIDs.map { ["id": $0, "name": $0] },
+        ])
     }
 
     func holdNextAgents(_ started: XCTestExpectation) {
@@ -222,16 +245,11 @@ private actor ChatSendHydrationGateway {
             payload = ["models": []]
         case "config.get":
             payload = self.omitsConfig ? [:] : ["config": ["session": ["scope": "per-sender", "mainKey": "main"]]]
-        case "agents.list" where self.agentsStarted != nil:
-            self.heldAgents = (socket, id)
-            self.agentsStarted?.fulfill()
-            self.agentsStarted = nil
-            return
+        case "users.self":
+            payload = self.profile.map { ["profile": ["id": $0]] } ?? [:]
         case "agents.list":
-            payload = [
-                "scope": "per-sender", "mainKey": "main", "defaultId": self.agentIDs.first ?? "main",
-                "agents": self.agentIDs.map { ["id": $0, "name": $0] },
-            ]
+            try self.respondToAgents(socket: socket, id: id)
+            return
         case "question.list":
             payload = ["questions": []]
         default:
@@ -472,6 +490,187 @@ final class ChatSendHydrationTests: XCTestCase {
             model.detachTransport()
             await gateway.disconnect()
         }
+    }
+
+    func testTokenlessHomeSendWaitsForItsOwner() async throws {
+        for bare in [true, false] {
+            try await self.checkTokenlessHome(parked: false, profile: "owner", bare: bare)
+            try await self.checkTokenlessHome(parked: false, profile: "replacement", bare: bare)
+        }
+    }
+
+    func testTokenlessHomeRetryWaitsForItsOwner() async throws {
+        for bare in [true, false] {
+            try await self.checkTokenlessHome(parked: true, profile: "owner", bare: bare)
+            try await self.checkTokenlessHome(parked: true, profile: "replacement", bare: bare)
+        }
+    }
+
+    func testTokenlessHomeWithoutAnyProfileCanReplyAfterList() async throws {
+        try await self.checkTokenlessHome(parked: false, profile: nil, bare: false)
+    }
+
+    private func checkTokenlessHome(parked: Bool, profile: String?, bare: Bool) async throws {
+        let app = NodeAppModel()
+        let gatewayID = "tokenless-home-" + UUID().uuidString
+        let prepared = await app.prepareClientDatabases()
+        let databases = try XCTUnwrap(prepared)
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.voiceWake.stop()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+        }
+        let defaultID = bare ? "bravo" : "alpha"
+        let key = bare ? "main" : "agent:bravo:main"
+        let route = try XCTUnwrap(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: defaultID))
+        let savedProfile = profile == nil ? nil : "owner"
+        try databases.saveSessionRoutingState(
+            gatewayID: gatewayID,
+            identity: route,
+            roster: .connectionLocal(profileID: savedProfile, credentialBinding: nil, homeAgentID: "bravo"))
+        let store = databases.store(gatewayID: gatewayID)
+        if parked {
+            let command = OpenClawChatOutboxCommand(
+                id: "refused",
+                sessionKey: key,
+                deliverySessionKey: "agent:bravo:main",
+                routingContract: route.contract,
+                agentID: "bravo",
+                text: "First",
+                thinking: "off",
+                createdAt: Date().timeIntervalSince1970,
+                status: .failed,
+                retryCount: 3,
+                lastError: "Refused")
+            let saved = await store.enqueueCommand(command)
+            XCTAssertTrue(saved)
+        }
+        app.connectedGatewayID = gatewayID
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app)
+        let chat = try XCTUnwrap(owner.viewModel)
+        await chat.bootstrapTask?.value
+        await chat.composerDraftSync.load?.value
+        if parked { await chat.restoreOutboxMessages(session: chat.currentSessionSnapshot())?.value }
+        XCTAssertNil(app.sidebarCredentialBinding)
+        XCTAssertNil(app.sidebarProfileID)
+        XCTAssertEqual(chat.sessionKey, key)
+        XCTAssertTrue(app.allowsChatSubmission(in: chat))
+        let actions = chat.messages.first.flatMap { ChatUserSendPresentation(message: $0, viewModel: chat)?.actions }
+        let offlineRetry = actions?.retryAction(allowing: app.chatRetryAuthorization)
+        if parked {
+            XCTAssertNotNil(offlineRetry)
+        } else {
+            chat.input = "Reply for Bravo"
+            XCTAssertTrue(chat.canSend)
+        }
+        let original = await store.loadCommands()
+        XCTAssertEqual(original.map(\.status), parked ? [.failed] : [])
+        let fixture = ChatSendHydrationGateway()
+        await fixture.setAgentIDs(["bravo"], defaultID: defaultID)
+        let gateway = try await self.connectOpeningChat(
+            fixture, approvals: false, outboxID: gatewayID, gateway: app.operatorSession, supportsProfile: true)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        XCTAssertFalse(app.allowsChatSubmission(in: chat))
+        await app.refreshGatewayOverviewIfConnected()
+        guard let profile else {
+            owner.sync(appModel: app)
+            XCTAssertNil(app.sidebarProfileID)
+            XCTAssertFalse(app.showsGatewayAgentRosterRetry)
+            XCTAssertTrue(owner.viewModel === chat)
+            XCTAssertTrue(app.allowsChatSubmission(in: chat))
+            await chat.send()?.value
+            let queued = await store.loadCommands()
+            XCTAssertEqual(queued.map(\.deliverySessionKey), ["agent:bravo:main"])
+            return await gateway.disconnect()
+        }
+        for attempt in 1...2 {
+            if attempt == 2 { await app.refreshSidebarAgentRoster() }
+            owner.sync(appModel: app)
+            let reads = await fixture.rosterReads
+            XCTAssertEqual(reads, attempt)
+            XCTAssertNil(app.sidebarProfileID)
+            XCTAssertTrue(app.showsGatewayAgentRosterRetry)
+            XCTAssertTrue(owner.viewModel === chat)
+            XCTAssertEqual(chat.sessionKey, key)
+            XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
+            XCTAssertFalse(app.allowsChatSubmission(in: chat))
+            XCTAssertNil(app.chatRetryAuthorization(in: chat))
+        }
+        func tryAgain(_ actions: ChatOutboxMessageActions, allowed: Bool) async {
+            let retry = actions.retryAction(allowing: app.chatRetryAuthorization)
+            XCTAssertEqual(retry != nil, allowed)
+            guard let retry else { return }
+            chat.errorText = nil
+            retry()
+            await ChatSendHydrationObservation.wait {
+                chat.outboxState(for: actions.messageID) != .failed(reason: "Refused") || chat.errorText != nil
+            }
+        }
+        if parked {
+            let actions = try XCTUnwrap(actions)
+            offlineRetry?()
+            await tryAgain(actions, allowed: false)
+            XCTAssertTrue(chat.canEditOutboxMessage(actions.messageID))
+            XCTAssertEqual(chat.outboxState(for: actions.messageID), .failed(reason: "Refused"))
+            XCTAssertFalse(actions.state.preventsDeletion)
+        } else {
+            let enabled = app.allowsChatSubmission(in: chat)
+            let composer = OpenClawChatComposer(
+                viewModel: chat,
+                style: .standard,
+                showsSessionSwitcher: false,
+                userAccent: nil,
+                composerChrome: .clean,
+                isComposerEnabled: enabled,
+                isAttachmentInputEnabled: enabled,
+                messagePlaceholder: nil,
+                talkControl: nil,
+                dictationControl: nil,
+                voiceNoteControl: nil,
+                resolveInputModel: owner.composerModelResolver())
+            composer.sendDraftIfEnabled()
+            await chat.composerDraftSync.send?.value
+            XCTAssertEqual(chat.input, "Reply for Bravo")
+        }
+        let pending = await store.loadCommands()
+        let sent = await fixture.sentTexts()
+        XCTAssertEqual(pending, original)
+        XCTAssertTrue(sent.isEmpty)
+        await fixture.setProfile(profile)
+        await app.refreshSidebarAgentRoster()
+        owner.sync(appModel: app)
+        XCTAssertEqual(app.sidebarProfileID, profile)
+        XCTAssertFalse(app.showsGatewayAgentRosterRetry)
+        XCTAssertEqual(app.chatSessionKey, key)
+        XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
+        let recovered = await store.loadCommands()
+        XCTAssertEqual(recovered, original)
+        if profile == "owner" {
+            XCTAssertTrue(owner.viewModel === chat)
+            XCTAssertTrue(app.allowsChatSubmission(in: chat))
+            if parked {
+                try await tryAgain(XCTUnwrap(actions), allowed: true)
+                XCTAssertNil(chat.errorText)
+            } else {
+                XCTAssertEqual(chat.input, "Reply for Bravo")
+                await chat.send()?.value
+            }
+            let queued = await store.loadCommands()
+            XCTAssertEqual(queued.map(\.status), [.queued])
+            XCTAssertEqual(queued.map(\.text), [parked ? "First" : "Reply for Bravo"])
+            XCTAssertEqual(queued.map(\.deliverySessionKey), ["agent:bravo:main"])
+        } else {
+            let replacement = try XCTUnwrap(owner.viewModel)
+            XCTAssertTrue(replacement !== chat)
+            XCTAssertFalse(app.allowsChatSubmission(in: chat))
+            XCTAssertNil(app.chatRetryAuthorization(in: chat))
+            XCTAssertTrue(app.allowsChatSubmission(in: replacement))
+        }
+        await gateway.disconnect()
     }
 
     func testMountedBareHomeRestoresSubmissionAndRetryWhenDefaultReturns() async throws {
@@ -828,7 +1027,8 @@ final class ChatSendHydrationTests: XCTestCase {
         _ fixture: ChatSendHydrationGateway,
         approvals: Bool,
         outboxID: String? = nil,
-        gateway: GatewayNodeSession = GatewayNodeSession()) async throws -> GatewayNodeSession
+        gateway: GatewayNodeSession = GatewayNodeSession(),
+        supportsProfile: Bool = false) async throws -> GatewayNodeSession
     {
         let scopes = approvals ? ["operator.approvals"] : []
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -837,7 +1037,9 @@ final class ChatSendHydrationTests: XCTestCase {
             if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
             return .data(GatewayWebSocketTestSupport.connectOkData(
                 id: socket.snapshotConnectRequestID() ?? "connect",
-                methods: outboxID == nil ? [] : ["agents.list", "sessions.list", "chat.history", "chat.send", "health"],
+                methods: outboxID == nil ? [] :
+                    ["agents.list", "sessions.list", "chat.history", "chat.send", "health"] +
+                    (supportsProfile ? ["users.self"] : []),
                 capabilities: outboxID == nil ? [] : ["chat-send-routing-contract", "session-settings-cas-v1"],
                 scopes: outboxID == nil ? scopes : ["operator.read", "operator.write"]))
         })
