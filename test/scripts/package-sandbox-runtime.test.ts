@@ -32,6 +32,7 @@ const { SANDBOX_SKILL_MANIFEST } =
   await import("../../src/skills/loading/bundled-sandbox-runtime.js");
 const { runRuntimePostBuild, listCoreRuntimePostBuildOutputs } =
   await import("../../scripts/runtime-postbuild.mts");
+const { cleanTsdownOutputRoots } = await import("../../scripts/tsdown-build.mts");
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllGlobals());
 const prefix = "node-v24.24.0-linux-x64/";
@@ -278,6 +279,8 @@ it.each([false, true])(
       throw new Error("A cached or undeclared source build must stay offline.");
     });
     vi.stubGlobal("fetch", fetchSource);
+    cleanTsdownOutputRoots({ cwd: directory, roots: ["dist"] });
+    writeUpdateCompatibilityBuildFixture(directory);
     await runRuntimePostBuild({ rootDir: directory, timings: false });
     const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
     expect(Object.keys(manifest.skills)).toEqual(declared ? ["skills/sample"] : []);
