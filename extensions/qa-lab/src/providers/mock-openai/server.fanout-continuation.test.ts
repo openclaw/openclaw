@@ -6,6 +6,7 @@ import {
   outputText,
   outputToolArgsFromItem,
   outputToolCall,
+  outputToolCallId,
 } from "./server.test-harness.js";
 
 const { startMockServer } = createMockServerTestHarness();
@@ -31,9 +32,37 @@ it.each(["kickoff", "resumed"])(
       }),
       { tools, client_metadata },
     );
-    expect(outputToolArgsFromItem(outputToolCall(second, "sessions_spawn"))).toMatchObject({
+    const secondCall = outputToolCall(second, "sessions_spawn");
+    expect(outputToolArgsFromItem(secondCall)).toMatchObject({
       label: "qa-fanout-beta",
     });
+    const pending = userInputs(prompt, secondCall, {
+      type: "function_call_output",
+      call_id: outputToolCallId(secondCall, "fanout-beta"),
+      output: '{"status":"accepted"}',
+    });
+    const yieldOptions = { tools: [{ type: "function", name: "sessions_yield" }], client_metadata };
+    const yieldCall = outputToolCall(
+      await respond(server, pending, yieldOptions),
+      "sessions_yield",
+    );
+    const afterYield = await respond(
+      server,
+      [
+        ...pending,
+        yieldCall,
+        {
+          type: "function_call_output",
+          call_id: outputToolCallId(yieldCall, "fanout-yield"),
+          output: '{"status":"nothing_pending"}',
+        },
+      ],
+      yieldOptions,
+    );
+    expect(outputItems(afterYield)).not.toContainEqual(
+      expect.objectContaining({ type: "function_call" }),
+    );
+    expect(outputText(afterYield)).toBe("");
 
     const marker = "Reply with exact marker: `NEW-MARKER`";
     const markerBeforeSettle = await respond(server, userInputs(prompt, marker), {
