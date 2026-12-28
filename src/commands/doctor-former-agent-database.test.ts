@@ -182,15 +182,17 @@ it("imports a session list under the recorded owner before archiving", async () 
   });
 });
 
-it("archives an unreadable session list as it is and says so", async () => {
-  await withFormerStore(async ({ stateDir }) => {
+it("keeps the folder of an unreadable session list and names the cause", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");
     fs.mkdirSync(sessions, { recursive: true });
-    fs.writeFileSync(path.join(sessions, "sessions.json"), "{ broken");
+    const list = path.join(sessions, "sessions.json");
+    fs.writeFileSync(list, "{ broken");
     const result = await archive(config({ scribe: {} }));
-    expect(result.warnings.join("\n")).toContain("the originals are archived");
-    const kept = path.join(archiveOf(stateDir, 1), "sessions", "sessions.json");
-    expect(fs.readFileSync(kept, "utf8")).toBe("{ broken");
+    expect(result.warnings.join("\n")).toContain("SyntaxError");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(fs.readFileSync(list, "utf8")).toBe("{ broken");
+    expect(registeredPaths()).toContain(former);
   });
 });
 

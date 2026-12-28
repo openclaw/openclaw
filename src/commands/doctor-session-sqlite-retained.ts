@@ -323,8 +323,10 @@ function appendRetainedIndexComparison(
     const parsingIssues: DoctorSessionSqliteIssue[] = [];
     const records = readLegacySessionRecords(params.target, parsingIssues).filter(
       ({ sessionKey }) =>
-        !shouldFilterLegacySessionRecordsByTarget(params.target) ||
-        isLegacySessionRecordOwnedByTarget(params.cfg, params.target, sessionKey),
+        !(
+          "filterRecords" in params.target ||
+          shouldFilterLegacySessionRecordsByTarget(params.target)
+        ) || isLegacySessionRecordOwnedByTarget(params.cfg, params.target, sessionKey),
     );
     if (parsingIssues.length || !records.length) {
       return;

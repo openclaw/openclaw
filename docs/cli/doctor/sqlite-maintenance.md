@@ -82,10 +82,10 @@ and the archive folder.
 
 If the folder still has a `sessions/` directory, Doctor first runs the session
 import on it under the recorded owner, including transcripts that have no
-`sessions.json`. Entries it cannot read are reported, and the original files are
-archived. If the import cannot write the database or is deferred, Doctor leaves
-the folder in place and names the cause; fix it and run `openclaw doctor --fix`
-again.
+`sessions.json`. Chats of another agent are reported and stay in the archived
+list. If the list or a transcript is still in `sessions/` after the import,
+Doctor leaves the folder in place and names the cause; fix it and run
+`openclaw doctor --fix` again.
 
 Doctor reads the whole database before moving it, and copies the files when the
 archive is on another volume. A large history therefore makes this step, and an

@@ -800,22 +800,25 @@ async function inspectOrMigrateTarget(params: {
       issues,
     });
   }
-  const filterRecords = "filterRecords" in params.target;
-  let records = allRecords;
-  if (filterRecords || shouldFilterLegacySessionRecordsByTarget(params.target)) {
-    records = allRecords.filter((record) =>
-      isLegacySessionRecordOwnedByTarget(params.cfg, params.target, record.sessionKey),
-    );
-  }
-  if (filterRecords) {
-    for (const record of allRecords.filter((item) => !records.includes(item))) {
-      issues.push({
-        code: "entry_invalid",
-        sessionKey: record.sessionKey,
-        message: `${record.sessionKey} belongs to another agent and was not imported into the database of ${params.target.agentId}.`,
-      });
-    }
-  }
+  const ownerFiltered = "filterRecords" in params.target;
+  let records =
+    ownerFiltered || shouldFilterLegacySessionRecordsByTarget(params.target)
+      ? allRecords.filter((record) => {
+          const owned = isLegacySessionRecordOwnedByTarget(
+            params.cfg,
+            params.target,
+            record.sessionKey,
+          );
+          if (!owned && ownerFiltered) {
+            issues.push({
+              code: "entry_invalid",
+              sessionKey: record.sessionKey,
+              message: `${record.sessionKey} belongs to another agent and was not imported into the database of ${params.target.agentId}.`,
+            });
+          }
+          return owned;
+        })
+      : allRecords;
   if (staleImport) {
     const snapshot = readOnlySqliteValidationSnapshot(params.target);
     if (!snapshot.ok) {

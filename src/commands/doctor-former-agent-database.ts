@@ -7,6 +7,7 @@ import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-sc
 import { resolveAgentAvatar } from "../agents/identity-avatar.js";
 import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
+import { isPrimarySessionTranscriptFileName } from "../config/sessions/artifacts.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requireDirectorySync, syncDirectoryIfSupported } from "../infra/directory-durability.js";
@@ -416,13 +417,21 @@ async function syncTree(root: string): Promise<void> {
 }
 
 async function moveDirectory(source: string, destination: string): Promise<void> {
+  const settle = async () => {
+    for (const parent of [path.dirname(destination), path.dirname(source)]) {
+      requireDirectorySync(await syncDirectoryIfSupported(parent), parent);
+    }
+  };
   if (!fs.existsSync(source)) {
+    if (fs.existsSync(destination)) {
+      await settle();
+    }
     return;
   }
   if (!fs.existsSync(destination)) {
     try {
       fs.renameSync(source, destination);
-      await syncDirectoryIfSupported(path.dirname(destination));
+      await settle();
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
@@ -574,14 +583,6 @@ async function upgradeArchivedDatabases(env: NodeJS.ProcessEnv) {
   return { changes, warnings };
 }
 
-const UNSETTLED_IMPORT_ISSUES = new Set([
-  "import_failed",
-  "sqlite_import_failed",
-  "legacy_import_deferred",
-  "retained_plugin_source_conflict",
-  "plugin_migration_source_retained",
-]);
-
 async function importSiblingSessionList(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -606,15 +607,13 @@ async function importSiblingSessionList(
     },
   });
   const issues = report.targets.flatMap((target) => target.issues);
-  const sourcesLeft = listNames(path.dirname(storePath)).some((name) => name.endsWith(".jsonl"));
-  const failed = issues.find(
-    (issue) =>
-      UNSETTLED_IMPORT_ISSUES.has(issue.code) ||
-      (sourcesLeft && issue.code === "historical_transcript_deferred"),
+  const unsettled = listNames(path.dirname(storePath)).some(
+    (name) => name === path.basename(storePath) || isPrimarySessionTranscriptFileName(name),
   );
-  if (failed) {
+  if (unsettled) {
+    const reasons = issues.map((issue) => issue.message).join(" ");
     throw new Error(
-      `Could not import ${path.dirname(storePath)}: ${failed.message}. The folder was left in place; fix the cause and run openclaw doctor --fix again.`,
+      `Could not import ${path.dirname(storePath)}: ${reasons} The folder was left in place; fix the cause and run openclaw doctor --fix again.`,
     );
   }
   for (const issue of issues) {
