@@ -8,6 +8,7 @@ import {
   captureModelsJsonSource,
   MODELS_JSON_STATE,
   publishModelsJsonCostSource,
+  readModelsJsonCostSourceRevision,
 } from "../agents/models-config-state.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
@@ -204,6 +205,10 @@ describe("usage-pricing", () => {
       publishModelsJsonCostSource(path.join(stateDir, `agent-${index}`), null);
     }
     expect(MODELS_JSON_STATE.costCache.has(agentDir)).toBe(false);
+    const revision = readModelsJsonCostSourceRevision();
+    expect((await captureModelCostPricing({}, agentDir)).fingerprint()).toBe(fingerprint);
+    expect(readModelsJsonCostSourceRevision()).toBe(revision);
+    MODELS_JSON_STATE.costCache.delete(agentDir);
     await writePricing(agentDir, "priced", [pricedModel(9)]);
     expect(
       (await captureModelCostPricing({}, agentDir)).resolve("priced", "demo-model")?.input,

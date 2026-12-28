@@ -415,11 +415,17 @@ async function readUsageReport(
   target: ReturnType<typeof seedUsage>,
   config: Parameters<typeof costWindow>[0],
   params: Record<string, unknown> = { projection: "overview" },
+  targets = [target],
 ) {
   const [ok, payload, error] = usageReply(
     await invokeUsage("sessions.usage", { range: "7d", mode: "specific", ...params }, config, {
       rows: {
-        store: { [target.sessionKey]: { sessionId: target.sessionId, updatedAt: Date.now() } },
+        store: Object.fromEntries(
+          targets.map(({ sessionKey, sessionId }) => [
+            sessionKey,
+            { sessionId, updatedAt: Date.now() },
+          ]),
+        ),
         storePath: resolveOpenClawAgentSqlitePath(target),
       },
     }),
@@ -611,7 +617,7 @@ it.each(["overview", "status"])("repairs a masked estimate for %s across days", 
   });
 });
 
-it.each(["unreadable", "memory"] as const)(
+it.each(["unreadable", "memory", "filtered"] as const)(
   "returns partial totals on price changes under %s holds",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -630,7 +636,7 @@ it.each(["unreadable", "memory"] as const)(
       publishPrice(state.agentDir(), 10_000);
       await writeUsage(held, state.workspaceDir, 100, timestamp, 0);
       const healthy = seedUsage("healthy-price");
-      if (failure === "unreadable") {
+      if (failure !== "memory") {
         await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
       }
       const refreshAgent = aggregation.refreshCostUsageCacheForAgent;
@@ -651,6 +657,28 @@ it.each(["unreadable", "memory"] as const)(
           });
         });
       publishPrice(state.agentDir(), 20_000);
+      if (failure === "filtered") {
+        const filtered = () =>
+          readUsageReport(
+            held,
+            config,
+            {
+              projection: "overview",
+              query: "price",
+              startDate: "2026-09-18",
+              endDate: "2026-09-18",
+            },
+            [held, healthy],
+          );
+        for (const result of [await filtered(), await filtered()]) {
+          expect(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
+          expect(
+            result.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
+          ).toMatchObject({ totalCost: 4, totalTokens: 200 });
+        }
+        expect(refresh).toHaveBeenCalledTimes(1);
+        return;
+      }
       expect(await overview()).toMatchObject({
         report: { pricingFailed: true, tableTotals: { cost: failure === "memory" ? 1 : 5 } },
         queued: 0,
@@ -672,7 +700,7 @@ it.each(["unreadable", "memory"] as const)(
             endDate: "2026-09-18",
           }),
         )
-        .toMatchObject({ cacheStatus: { status: "partial" } });
+        .toMatchObject({ cacheStatus: { status: "partial", pendingFiles: 0 } });
       await appendUsage(held, timestamp + 1, 10, "assistant", "file-only");
       expect(await overview(true)).toMatchObject({
         queued: 0,
@@ -993,6 +1021,7 @@ it("notifies idle SQLite appends without rereading transcripts until Usage opens
         expectFreshRow(overview, target.sessionId, 100);
         await idleAppend(10);
         expect.soft(await report({}), "detail").toMatchObject(fresh(110, 1.1));
+        expect.soft(refresh).not.toHaveBeenCalled();
         await idleAppend(50);
         expect
           .soft(await report({ projection: "overview", key: target.sessionKey }), "filtered")

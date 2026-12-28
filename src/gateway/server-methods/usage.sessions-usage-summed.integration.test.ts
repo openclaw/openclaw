@@ -39,6 +39,7 @@ import * as sessionUtilsList from "../session-utils-list.js";
 import type { GatewayClient } from "./types.js";
 import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
+import * as usageSessionLoading from "./usage-session-loading.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
   contextReport,
@@ -68,14 +69,19 @@ it("shares one repricing deadline across Overview agent batches", async () => {
     .mockReturnValue(20000);
   using load = vi
     .spyOn(sessionCostUsage, "loadUsageOverviewSqlFromCache")
-    .mockResolvedValue({ kind: "overview-sql", refusal: "private-sessions" });
-  await usageOverviewSql.loadUsageOverviewSqlAgents({
-    config: { agents: { entries } },
-    startMs: 0,
-    endMs: 900_000 - 1,
-    grouping: "instance",
-    page: { size: 50, sort: "recent", ascending: false, selected: [] },
-  });
+    .mockResolvedValue({ kind: "overview-sql", refusal: "busy" });
+  using selection = vi.spyOn(usageSessionSelection, "selectUsageSessions").mockResolvedValue([]);
+  using fallback = vi.spyOn(usageSessionLoading, "loadUsageOverviewSummaries");
+  const [ok, , error] = usageReply(
+    await invokeUsage(
+      "sessions.usage",
+      { projection: "overview", agentScope: "all", range: "7d" },
+      { agents: { entries } },
+    ),
+  );
+  expect(ok, JSON.stringify(error)).toBe(true);
+  expect(selection).toHaveBeenCalledOnce();
+  expect(fallback.mock.calls[0]?.[0].publicationDeadline).toBe(10000);
   expect(load).toHaveBeenCalledTimes(13);
   expect(deadline).toHaveBeenCalledTimes(1);
   expect(load.mock.calls.map(([params]) => params.publicationDeadline)).toEqual(

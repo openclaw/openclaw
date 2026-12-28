@@ -324,6 +324,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
         load: async (sharedBudget, beginStoreRead) => {
           const readBudget = sharedBudget ?? budget;
+          const publicationDeadline = createUsageCostPublicationDeadline();
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
           const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
@@ -340,6 +341,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                 async () =>
                   loadUsageOverviewSqlAgents({
                     beginStoreRead,
+                    publicationDeadline,
                     config,
                     agentId: effectiveAgentId,
                     startMs,
@@ -433,7 +435,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             p.projection === "overview"
               ? await loadUsageOverviewSummaries({
                   ...summaryParams,
-                  publicationDeadline: summed ? undefined : createUsageCostPublicationDeadline(),
+                  publicationDeadline: summed ? undefined : publicationDeadline,
                   useAppliedUsage: Boolean(summed),
                 })
               : undefined;
@@ -460,10 +462,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                     ? "refreshing"
                     : (loadedSummaries.cacheStatus?.status ?? "fresh"),
                 cachedFiles: summed.cachedFiles - summed.pending,
-                pendingFiles: Math.max(
-                  summed.queued,
-                  loadedSummaries.cacheStatus?.pendingFiles ?? 0,
-                ),
+                pendingFiles: summed.queued,
                 staleFiles: loadedSummaries.cacheStatus?.staleFiles ?? 0,
                 ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
               }

@@ -447,8 +447,15 @@ async function readUsageProjection(
   prepared: PreparedUsageCostWorker,
   deadline: number | undefined,
   operation: Extract<UsageCostWorkerOperation, { kind: "sessions" | "overview" | "overview-sql" }>,
-  losses = collectMissingTranscripts(),
-  admitted?: Set<string>,
+  {
+    losses = collectMissingTranscripts(),
+    admitted,
+    requestRefresh,
+  }: {
+    losses?: ReturnType<typeof collectMissingTranscripts>;
+    admitted?: Set<string>;
+    requestRefresh?: boolean;
+  } = {},
 ) {
   const result = await runUsageCostWorker(prepared, operation);
   if (
@@ -463,7 +470,7 @@ async function readUsageProjection(
   const candidates =
     result.kind === "overview-sql"
       ? result.report.pricingFiles
-      : operation.kind === "sessions" && operation.useAppliedUsage && result.kind === "sessions"
+      : requestRefresh === false && result.kind === "sessions"
         ? (result.pricingFiles ?? [])
         : result.staleSessionFiles;
   const sessionFiles = candidates.filter(
@@ -507,7 +514,7 @@ async function readUsageProjection(
   if (completed || failed) {
     admitted?.clear();
   }
-  if (completed && (!degraded || result.kind === "overview-sql")) {
+  if (completed && (!degraded || result.kind !== "sessions")) {
     return runUsageCostWorker(prepared, operation);
   }
   const attempted = new Set(sessionFiles);
@@ -589,7 +596,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
     deadline,
     {
       kind: "sessions",
-      useAppliedUsage: params.requestRefresh === false && (params.maxPublicationWaitMs ?? 0) > 0,
+      useAppliedUsage: deadline !== undefined,
       pricingFingerprint,
       sessions: params.sessions,
       startMs: params.startMs,
@@ -598,7 +605,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
       reportBudgetBytes: params.reportBudgetBytes,
       dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     },
-    losses,
+    { losses, requestRefresh: params.requestRefresh },
   );
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
@@ -663,7 +670,14 @@ export async function loadSessionUsageOverviewFromCache(params: {
     return foldUsageOverviewFamilies(
       params.families,
       await loadCapturedSessionCostSummariesFromCache(
-        { ...params, sessions, maxPublicationWaitMs: USAGE_REPORT_REFRESH_WAIT_MS },
+        {
+          ...params,
+          sessions,
+          maxPublicationWaitMs:
+            params.publicationDeadline === undefined
+              ? USAGE_REPORT_REFRESH_WAIT_MS
+              : Math.max(0, params.publicationDeadline - monotonicNow()),
+        },
         prepared,
       ),
     );
@@ -673,36 +687,54 @@ export async function loadSessionUsageOverviewFromCache(params: {
     prepared.agentDir,
   );
   const families = compactUsageOverviewFamilies(params.families);
-  const result = await readUsageProjection(prepared, params.publicationDeadline, {
-    kind: "overview",
-    useAppliedUsage: params.useAppliedUsage,
-    pricingFingerprint,
-    ...families,
-    startMs: params.startMs,
-    endMs: params.endMs,
-    includeUntimestamped: params.includeUntimestamped,
-    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
-  });
+  const losses = collectMissingTranscripts();
+  const admitted = new Set<string>();
+  const result = await readUsageProjection(
+    prepared,
+    params.publicationDeadline,
+    {
+      kind: "overview",
+      useAppliedUsage: params.useAppliedUsage,
+      pricingFingerprint,
+      ...families,
+      startMs: params.startMs,
+      endMs: params.endMs,
+      includeUntimestamped: params.includeUntimestamped,
+      dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    },
+    { losses, admitted },
+  );
   if (result.kind !== "overview") {
     throw new Error("Usage worker returned an invalid overview");
   }
   const { batch, ...status } = result;
-  const refreshing =
-    status.cacheStatus.status === "refreshing" ||
-    ((status.staleSessionFiles.length > 0 || status.invalidRows.length > 0) &&
-      enqueueUsageCostCacheRefresh({
+  if (losses.missing.size) {
+    status.cacheStatus.status = "partial";
+    status.staleSessionFiles = status.staleSessionFiles.filter((file) => !losses.missing.has(file));
+    status.invalidRows = status.invalidRows.filter((row) => !losses.missing.has(row.key));
+    for (const file of losses.missing) {
+      admitted.delete(file);
+    }
+  }
+  if (status.staleSessionFiles.length || status.invalidRows.length) {
+    enqueueUsageCostCacheRefresh(
+      {
+        ...prepared.location,
         config: params.config,
-        agentId: params.agentId,
-        storePath: prepared.location.storePath,
-        databasePath: prepared.location.databasePath,
-        env: prepared.location.env,
         sessionFiles: status.staleSessionFiles,
         rebuildRows: status.invalidRows,
-      }));
-  if (refreshing) {
-    status.cacheStatus.status = "refreshing";
+      },
+      admitted,
+    );
   }
-  return { ...status, usage: { kind: "packed", batch, refreshing: Boolean(refreshing) } };
+  if (admitted.size || losses.missing.size || status.staleSessionFiles.length) {
+    status.cacheStatus.pendingFiles = admitted.size;
+    status.cacheStatus.status = admitted.size ? "refreshing" : "partial";
+  }
+  return {
+    ...status,
+    usage: { kind: "packed", batch, refreshing: status.cacheStatus.status === "refreshing" },
+  };
 }
 
 export type UsageOverviewSqlLoad =
@@ -748,8 +780,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
       ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
       ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
     },
-    losses,
-    admitted,
+    { losses, admitted },
   );
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");

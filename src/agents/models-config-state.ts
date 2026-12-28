@@ -34,15 +34,21 @@ export function readModelsJsonCostSourceRevision(): number {
 }
 
 export function publishModelsJsonCostSource(agentDir: string, contents: string | null) {
+  const previous = MODELS_JSON_STATE.costCache.get(agentDir);
+  const source = cacheModelsJsonCostSource(agentDir, contents);
+  if (!isDeepStrictEqual(previous?.providers, source.providers)) {
+    MODELS_JSON_STATE.costRevision += 1;
+  }
+  return source;
+}
+
+function cacheModelsJsonCostSource(agentDir: string, contents: string | null) {
   let providers: Record<string, ModelProviderConfig> | undefined;
   try {
     // SAFETY: pricing's guarded index treats malformed provider data as absent; catalog parsing owns model validation.
     providers = contents ? (JSON.parse(contents) as ModelsJsonCostCache)?.providers : undefined;
   } catch {
     providers = undefined;
-  }
-  if (!isDeepStrictEqual(MODELS_JSON_STATE.costCache.get(agentDir)?.providers, providers)) {
-    MODELS_JSON_STATE.costRevision += 1;
   }
   const source = { providers };
   MODELS_JSON_STATE.costCache.set(agentDir, source);
@@ -61,7 +67,7 @@ async function readModelsJsonSource(agentDir: string, targetPath: string) {
     }
     contents = null;
   }
-  return { contents, pricing: publishModelsJsonCostSource(agentDir, contents) };
+  return { contents, pricing: cacheModelsJsonCostSource(agentDir, contents) };
 }
 
 export async function captureModelsJsonSource(agentDir: string) {
