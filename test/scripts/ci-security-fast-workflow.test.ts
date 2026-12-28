@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -36,6 +37,8 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scannerPath = "scripts/detect-private-keys.mts";
 const installerPath = ".github/actions/install-security-scanners.sh";
 const installerSource = readFileSync(installerPath, "utf8");
+const checksumCommand =
+  process.platform === "darwin" ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum";
 const localGitEnvironment = {
   GIT_ALLOW_PROTOCOL: "file",
   GIT_CONFIG_COUNT: "0",
@@ -120,6 +123,7 @@ function createFixture() {
     [`.ci-harness/${scannerPath}`]: realScanner,
     [`.ci-harness/${installerPath}`]: installerSource,
   });
+  writeExecutable(join(bin, "sha256sum"), ["#!/bin/sh", `exec ${checksumCommand} "$@"`]);
 
   writeExecutable(join(bin, "git"), [
     `#!${process.execPath}`,
@@ -218,87 +222,110 @@ it("refuses nested Git shims and still forbids network Git", () => {
   }
 });
 
-it.each(["same revision", "different revision", "manual target", "missing HEAD", "export failure"])(
-  "reuses only successfully exported workflow-owned security files: %s",
-  (scenario) => {
-    const fixture = createFixture();
-    const files = {
-      ".github/actions/setup-node-env/action.yml": "name: trusted setup\n",
-      ".github/zizmor.yml": "rules:\n  workflow-owned: {}\n",
-      [scannerPath]: fixture.realScanner,
-      "scripts/ci-production-audit.mjs": "// trusted audit\n",
-      [installerPath]: installerSource,
-      "scripts/ci-collect-checks.sh": "#!/bin/sh\nexit 0\n",
-      "scripts/stage-openclaw-bun.sh": "#!/bin/sh\nexit 0\n",
-      "scripts/lib/openclaw-bun.json": '{"tag":"synthetic-pin"}\n',
-    };
-    fixture.write(files);
-    fixture.git("add", ...Object.keys(files));
-    fixture.git("update-index", "--chmod=+x", "scripts/ci-collect-checks.sh");
-    fixture.git("commit", "-m", "trusted workflow inputs");
-    const sha = fixture.git("rev-parse", "HEAD");
-    fixture.write(Object.fromEntries(Object.keys(files).map((file) => [file, "poison\n"])));
-    if (scenario === "missing HEAD" || scenario === "manual target") {
-      fixture.git("symbolic-ref", "HEAD", "refs/heads/missing");
-    } else if (scenario === "export failure") {
-      rmSync(join(fixture.repo, ".ci-harness"), { recursive: true });
-      fixture.write({ ".ci-harness": "blocked export destination\n" });
-    }
-    const output = join(fixture.runnerTemp, "harness-output");
-    const context = {
-      eventName:
-        scenario === "manual target" ? ("workflow_dispatch" as const) : ("pull_request" as const),
-      targetRef: scenario === "manual target" ? "selected-target" : "",
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
-    };
-    const result = fixture.run("Prepare Git owner", {
-      RUNNER_OS: "Linux",
-      CHECKOUT_KIND: String(
-        evaluateWorkflowExpression(securityStep("Prepare Git owner").env!.CHECKOUT_KIND!, context),
-      ),
-      GITHUB_WORKSPACE: fixture.repo,
-      GITHUB_OUTPUT: output,
-      WORKFLOW_SHA: scenario === "different revision" ? fixture.baseSha : sha,
-    });
-    const outputs = existsSync(output) ? readGitHubEnvironment(output) : {};
-    if (scenario === "missing HEAD" || scenario === "export failure") {
-      expect(result.status, result.stderr).not.toBe(0);
-      expect(result.stderr).toContain(
-        scenario === "missing HEAD" ? "unknown revision" : "FileExistsError",
+it.each([
+  "same revision",
+  "committed installer change",
+  "different revision",
+  "manual target",
+  "missing HEAD",
+  "export failure",
+])("reuses only successfully exported workflow-owned security files: %s", (scenario) => {
+  const fixture = createFixture();
+  const files = {
+    ".github/actions/setup-node-env/action.yml": "name: trusted setup\n",
+    ".github/zizmor.yml": "rules:\n  workflow-owned: {}\n",
+    [scannerPath]: fixture.realScanner,
+    "scripts/ci-production-audit.mjs": "// trusted audit\n",
+    [installerPath]: installerSource,
+    "scripts/ci-collect-checks.sh": "#!/bin/sh\nexit 0\n",
+    "scripts/stage-openclaw-bun.sh": "#!/bin/sh\nexit 0\n",
+    "scripts/lib/openclaw-bun.json": '{"tag":"synthetic-pin"}\n',
+  };
+  fixture.write(files);
+  fixture.git("add", ...Object.keys(files));
+  fixture.git("update-index", "--chmod=+x", "scripts/ci-collect-checks.sh");
+  fixture.git("commit", "-m", "trusted workflow inputs");
+  const committedInstaller = "# ordinary changed installer fixture\n";
+  if (scenario === "committed installer change") {
+    fixture.write({ [installerPath]: committedInstaller });
+    fixture.git("add", installerPath);
+    fixture.git("commit", "-m", "changed installer input");
+  }
+  const sha = fixture.git("rev-parse", "HEAD");
+  fixture.write(Object.fromEntries(Object.keys(files).map((file) => [file, "poison\n"])));
+  if (scenario === "missing HEAD" || scenario === "manual target") {
+    fixture.git("symbolic-ref", "HEAD", "refs/heads/missing");
+  } else if (scenario === "export failure") {
+    rmSync(join(fixture.repo, ".ci-harness"), { recursive: true });
+    fixture.write({ ".ci-harness": "blocked export destination\n" });
+  }
+  const output = join(fixture.runnerTemp, "harness-output");
+  const context = {
+    eventName:
+      scenario === "manual target" ? ("workflow_dispatch" as const) : ("pull_request" as const),
+    targetRef: scenario === "manual target" ? "selected-target" : "",
+    repository: "openclaw/openclaw",
+    runAttempt: 1,
+  };
+  const result = fixture.run("Prepare Git owner", {
+    RUNNER_OS: "Linux",
+    CHECKOUT_KIND: String(
+      evaluateWorkflowExpression(securityStep("Prepare Git owner").env!.CHECKOUT_KIND!, context),
+    ),
+    GITHUB_WORKSPACE: fixture.repo,
+    GITHUB_OUTPUT: output,
+    WORKFLOW_SHA: scenario === "different revision" ? fixture.baseSha : sha,
+  });
+  const outputs = existsSync(output) ? readGitHubEnvironment(output) : {};
+  if (scenario === "missing HEAD" || scenario === "export failure") {
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(result.stderr).toContain(
+      scenario === "missing HEAD" ? "unknown revision" : "FileExistsError",
+    );
+    expect(outputs).toEqual({});
+    return;
+  }
+  expect(result.status, result.stderr).toBe(0);
+  const reused = scenario === "same revision" || scenario === "committed installer change";
+  expect(outputs.reused).toBe(reused ? "true" : undefined);
+  expect(
+    evaluateWorkflowCondition(
+      expectDefined(securityStep("Checkout trusted CI harness").if, "harness condition"),
+      {
+        ...context,
+        steps: { security_harness: { outputs, outcome: "success" } },
+      },
+    ),
+  ).toBe(!reused);
+  if (reused) {
+    for (const [file, contents] of Object.entries(files)) {
+      expect(readFileSync(join(fixture.repo, ".ci-harness", file))).toEqual(
+        Buffer.from(
+          scenario === "committed installer change" && file === installerPath
+            ? committedInstaller
+            : contents,
+        ),
       );
-      expect(outputs).toEqual({});
-      return;
     }
-    expect(result.status, result.stderr).toBe(0);
-    const reused = scenario === "same revision";
-    expect(outputs.reused).toBe(reused ? "true" : undefined);
     expect(
-      evaluateWorkflowCondition(
-        expectDefined(securityStep("Checkout trusted CI harness").if, "harness condition"),
-        {
-          ...context,
-          steps: { security_harness: { outputs, outcome: "success" } },
-        },
-      ),
-    ).toBe(!reused);
-    if (reused) {
-      for (const [file, contents] of Object.entries(files)) {
-        expect(readFileSync(join(fixture.repo, ".ci-harness", file))).toEqual(
-          Buffer.from(contents),
-        );
-      }
-      expect(
-        statSync(join(fixture.repo, ".ci-harness/scripts/ci-collect-checks.sh")).mode & 0o111,
-      ).toBe(0o111);
-      const install = fixture.run("Install security scanners", { RUNNER_ARCH: "unsupported" });
-      expect(install.status, install.stderr).toBe(1);
-      expect(install.stderr).toContain(
-        "Unsupported security-fast runner architecture: unsupported",
-      );
-    }
-  },
-);
+      statSync(join(fixture.repo, ".ci-harness/scripts/ci-collect-checks.sh")).mode & 0o111,
+    ).toBe(0o111);
+  }
+  const installStep = securityStep("Install security scanners");
+  if (scenario === "committed installer change") {
+    const install = fixture.run({
+      run: `bash() { echo 'installer launch'; }\n${installStep.run}`,
+    });
+    expect(install.status, install.stderr).toBe(1);
+    expect(install.stdout).toContain(`${installerPath}: FAILED`);
+    expect(install.stdout).not.toContain("installer launch");
+    return;
+  }
+  const install = fixture.run(installStep, { RUNNER_ARCH: "unsupported" });
+  expect(install.status, install.stderr).toBe(1);
+  expect(install.stdout).toContain(`${installerPath}: OK`);
+  expect(install.stderr).toContain("Unsupported security-fast runner architecture: unsupported");
+});
 
 it.each([false, true])(
   "installs workflow scanners only for changed workflow files: %s",
@@ -495,8 +522,13 @@ it.each([
   ["ARM64", "aarch64-unknown-linux-gnu", "manylinux_2_24_aarch64"],
   ["unsupported", null, null],
 ] as const)("refuses unverified scanner downloads for %s", (arch, target, platform) => {
-  const fixture = createFixture();
-  const { runnerTemp: root, bin } = fixture;
+  const root = tempDirs.make("openclaw-scanner-install-");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeTree(root, {
+    [installerPath]: "# ordinary candidate fixture\n",
+    [`.ci-harness/${installerPath}`]: installerSource,
+  });
   const downloads = join(root, "downloads");
   const checksums = join(root, "checksums");
   const publishedPath = join(root, "github-path");
@@ -506,6 +538,7 @@ it.each([
   ]);
   writeExecutable(join(bin, "sha256sum"), [
     "#!/bin/sh",
+    `if [ "\${1:-}" = "--check" ]; then exec ${checksumCommand} "$@"; fi`,
     `cat > ${quoteShell(checksums)}`,
     "exit 1",
   ]);
@@ -516,7 +549,8 @@ it.each([
       "exit 97",
     ]);
   }
-  const result = fixture.run("Install security scanners", {
+  const result = runStep(securityStep("Install security scanners"), root, {
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
     RUNNER_ARCH: arch,
     RUNNER_TEMP: root,
     GITHUB_PATH: publishedPath,
@@ -524,7 +558,7 @@ it.each([
   expect(result.status, result.stderr).toBe(1);
   expect(existsSync(publishedPath)).toBe(false);
   expect(result.stderr).not.toContain("unverified extraction");
-  expect(result.stderr).not.toContain("candidate installer ran");
+  expect(result.stdout).toContain(`${installerPath}: OK`);
   if (target && platform) {
     expect(readFileSync(downloads, "utf8").split("\n").filter(Boolean)).toEqual([
       `https://github.com/j178/prek/releases/download/v0.6.2/prek-${target}.tar.gz`,
@@ -560,7 +594,15 @@ it("generates the exact local-only scanner contract from trusted policy", () => 
     ".github/actions",
   ]);
   expect(securitySteps.some((step) => step.name === "Resolve Python runtime")).toBe(false);
-  expect(install.run).toBe(`bash .ci-harness/${installerPath}`);
+  const installerDigest = createHash("sha256").update(installerSource).digest("hex");
+  expectIncludes(install.run, [
+    `${installerDigest}  .ci-harness/${installerPath}`,
+    "sha256sum --check --strict",
+    `bash .ci-harness/${installerPath}`,
+  ]);
+  expect(install.run!.indexOf("sha256sum --check --strict")).toBeLessThan(
+    install.run!.indexOf(`bash .ci-harness/${installerPath}`),
+  );
   expectIncludes(installerSource, [
     "releases/download/v0.6.2/",
     "zizmor-1.31.1.data/scripts/zizmor",

@@ -1754,7 +1754,11 @@ jobs:
       - name: Install security scanners
         id: security_scanners
         if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
-        run: bash .ci-harness/.github/actions/install-security-scanners.sh
+        run: |
+          set -euo pipefail
+          # Index reuse can carry candidate changes; pin executable bytes in this workflow.
+          echo 'a4f16dffd533c51a32e76d29e486d1ebc0c70f830ecb6507a6630a600da0f095  .ci-harness/.github/actions/install-security-scanners.sh' | sha256sum --check --strict
+          bash .ci-harness/.github/actions/install-security-scanners.sh
 
       - name: Audit changed GitHub workflows with zizmor
         if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
