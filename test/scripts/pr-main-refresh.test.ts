@@ -132,11 +132,16 @@ function expectColdCheckpoint(f: MainFixture, phase: ColdPhase) {
   expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
 }
 
-function finishColdCheckout(f: MainFixture, phase: ColdPhase, main: string, canonical: string) {
-  const binding = phase === "qualification" ? undefined : expectWorkflowBinding(f, f.main);
-  if (!binding) {
+function coldBinding(f: MainFixture, phase: ColdPhase) {
+  if (phase === "qualification") {
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
+    return undefined;
   }
+  return expectWorkflowBinding(f, f.main);
+}
+
+function finishColdCheckout(f: MainFixture, phase: ColdPhase, main: string, canonical: string) {
+  const binding = coldBinding(f, phase);
   expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(canonical);
   expect(existsSync(f.worktree)).toBe(phase === "private");
   f.configure({ pauseFetchAt: 0 });
@@ -168,12 +173,7 @@ function finishColdCheckout(f: MainFixture, phase: ColdPhase, main: string, cano
   }
 }
 
-async function interruptColdFetch(
-  f: MainFixture,
-  phase: ColdPhase,
-  signal: AbortSignal,
-  whileBlocked: () => void,
-) {
+async function interruptColdFetch(f: MainFixture, phase: ColdPhase, signal: AbortSignal) {
   const controller = spawn("bash", ["scripts/pr", "review-checkout-main", "42"], {
     cwd: f.canonical,
     env: f.env,
@@ -199,6 +199,7 @@ async function interruptColdFetch(
   const lockRef = `${lockRefs}/42`;
   let oid: string;
   let pgid: number;
+  let binding: string | undefined;
   try {
     const pid = await ready.promise;
     expect(pid, phase).toBeGreaterThan(1);
@@ -208,7 +209,9 @@ async function interruptColdFetch(
     const owner = f.git(f.canonical, "cat-file", "blob", oid).split("\n");
     expect(owner, phase).toContain(`pgid=${pgid}`);
     expect(owner, phase).toContain(`supervisor_pid=${controller.pid}`);
-    whileBlocked();
+    expectColdCheckpoint(f, phase);
+    binding = coldBinding(f, phase);
+    f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain, f.main);
   } finally {
     controller.kill("SIGTERM");
     await closed;
@@ -216,10 +219,12 @@ async function interruptColdFetch(
   expect(controller.exitCode, `${phase}: ${stderr}`).toBe(143);
   expect(f.git(f.canonical, "rev-parse", lockRef), phase).toBe(oid);
   expect(stderr, phase).toContain(`scripts/pr lock-recover 42 ${oid} --confirmed-no-running-tools`);
+  expect(coldBinding(f, phase)).toBe(binding);
   assertFixtureProcessGroupStopped(pgid);
   const result = f.run(["lock-recover", "42", oid, "--confirmed-no-running-tools"]);
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(f.git(f.canonical, "for-each-ref", lockRefs), phase).toBe("");
+  expect(coldBinding(f, phase)).toBe(binding);
 }
 
 describePosix("native PR main refresh boundaries", () => {
@@ -1493,10 +1498,7 @@ upload.stdout.once('data', () => console.error('upload-ready=' + upload.pid));
 `,
         { mode: 0o755 },
       );
-      await interruptColdFetch(f, phase, signal, () => {
-        expectColdCheckpoint(f, phase);
-        f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain, f.main);
-      });
+      await interruptColdFetch(f, phase, signal);
       finishColdCheckout(f, phase, f.movedMain, f.head);
     },
   );
