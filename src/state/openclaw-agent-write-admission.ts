@@ -93,11 +93,12 @@ async function withAvailableWriter<T>(
   storePath: string,
   run: () => T | Promise<T>,
   signal?: AbortSignal,
-  required?: number,
+  selection?: PostgresWriterSelection,
   chatKey?: string,
 ): Promise<T> {
   signal?.throwIfAborted();
   const { writer } = admission;
+  const required = typeof selection === "number" ? selection : undefined;
   if (required !== undefined && !postgresWriterIndices.some((index) => index === required)) {
     throw new Error("Unknown PostgreSQL writer");
   }
@@ -114,7 +115,9 @@ async function withAvailableWriter<T>(
         available: [...postgresWriterIndices],
         waiting: [],
       });
-  const preferred = chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined;
+  const preferred =
+    (typeof selection === "function" ? selection() : undefined) ??
+    (chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined);
   const position =
     required !== undefined
       ? available.indexOf(required)
@@ -541,7 +544,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                     storePath,
                     dispatch,
                     signal,
-                    typeof readWriter === "function" ? readWriter() : readWriter,
+                    readWriter,
                     keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
                   )
                 : await dispatch();

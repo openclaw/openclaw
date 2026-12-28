@@ -689,6 +689,12 @@ export function createSessionActorReplica(params: {
       const expectedGeneration = begin();
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
+        handoff:
+          previousGeneration !== expectedGeneration &&
+          previous?.version.postgresWriter !== undefined &&
+          accepts(previous, previousGeneration)
+            ? { version: previous.version, writeToken: previous.writeToken }
+            : undefined,
         accountingSeed:
           previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {

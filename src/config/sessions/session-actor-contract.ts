@@ -259,6 +259,7 @@ export type SessionActorWorkerInput<Phase extends SessionActorPhase> = SessionAc
   SessionActorPhaseInputs[Phase] & {
     target: SessionActorTarget;
     entryReference?: string;
+    handoff?: Pick<SessionActorHotState, "version" | "writeToken">;
     accountingSeed?: SessionTranscriptAccountingSeed;
     hotStateReference?: true;
     reusePreparedAppendMessage?: true;

@@ -495,6 +495,14 @@ export function createSessionActorWorker(
             };
             throw error;
           }
+          const handoff = command.input.handoff;
+          const beforeVersion =
+            context.postgresWriter !== undefined &&
+            !command.input.expected &&
+            handoff?.writeToken === writeToken &&
+            isDeepStrictEqual(target, preimageTarget)
+              ? handoff.version
+              : before.hot.version;
           const working = forkSessionActorStoredState(before);
           const seed = command.input.accountingSeed;
           if (
@@ -559,8 +567,11 @@ export function createSessionActorWorker(
             const applied = changes.result;
             const { value } = applied;
             state.hot.version = {
-              ...before.hot.version,
-              sequence: before.hot.version.sequence + 1,
+              ...beforeVersion,
+              sequence: beforeVersion.sequence + 1,
+              ...(context.postgresWriter !== undefined && {
+                postgresWriter: context.postgresWriter,
+              }),
             };
             initializeSessionActorContextStats(opened, state);
             state.hot = projectSessionActorHotState(state);
@@ -577,7 +588,10 @@ export function createSessionActorWorker(
               // SAFETY: The read command returned before entering this write transaction.
               phase: phase as SessionActorPhase,
               command: command.input,
-              before: before.hot,
+              before:
+                beforeVersion === before.hot.version
+                  ? before.hot
+                  : { ...before.hot, version: beforeVersion },
               after: state.hot,
               payloads: state.transcript.payloads,
               transcriptAuthority: readStagedSessionTranscriptAuthority(opened),

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -30,6 +30,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import * as cpu from "../../infra/worker-cpu.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { withWorkerAdmission } from "../../state/openclaw-agent-db-worker-admission.js";
@@ -223,8 +224,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   }
   it.each([true, false])("occupied writers, dedicated: %s", async (dedicated) => {
     using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(!dedicated);
+    const broker = new SqliteWorkerBroker();
+    vi.stubGlobal(Symbol.for("openclaw.sqliteWorkerBroker"), broker);
+    onTestFinished(async () => {
+      vi.unstubAllGlobals();
+      await broker.close();
+    });
+    using workers = vi.spyOn(cpu, "createCpuTrackedWorker");
     const [a, b] = pair("secondary");
     const seed = await send(b, "seed");
+    const flags = workers.mock.calls.map(([, o]) => o?.workerData?.dedicatedPostgresWriter);
+    expect(flags).toContain(dedicated);
     await using owner = await claimFor(a.scope);
     const { sessionId } = a.scope;
     using x = await reserve(),
@@ -411,7 +421,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await Promise.all([board, cohort, held.done]);
     expect(log.toSorted()).toEqual(["board", "cohort:2", "independent"]);
   });
-  it.each([true, false])("retains the actor version with explicit claim %s", async (explicit) => {
+  it.each(["explicit", "implicit", "append"])("keeps actor continuity for %s", async (mode) => {
     const [a, b] = pair("secondary");
     await using owner = await actorFor(a);
     using held = await reserve(b, undefined, a.scope.sessionKey);
@@ -422,13 +432,28 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await held.done;
     other.release();
     await other.done;
+    const { actor } = owner;
+    const cmd = { commandId: randomUUID(), phaseId: "turn" };
     const reducers = [{ kind: "activity" as const, updatedAt: Date.now() + 1 }];
-    const cmd = { phaseId: "turn", reducers };
-    const patch = (expected?: typeof version) =>
-      owner.actor.patch({ ...cmd, commandId: randomUUID(), expected }, authority);
-    const result = await patch(explicit ? version : undefined);
+    const expected = mode === "explicit" ? version : undefined;
+    const patch = () => actor.patch({ ...cmd, reducers, expected }, authority);
+    const write = async () => {
+      using busy = await reserve(chat(), version.postgresWriter);
+      const messageJson = JSON.stringify({ role: "user", content: "handoff", timestamp: 1 });
+      const input = { scope: a.scope, cwd: "/synthetic", messageJson };
+      const append = { kind: "message" as const, input };
+      const result = await inTime(actor.appendTranscriptEvent({ ...cmd, append }, authority));
+      expect(result).toMatchObject({ kind: "committed" });
+      const after = actor.snapshot(authority)!.version;
+      expect(after).toMatchObject({ epoch: version.epoch, sequence: version.sequence + 1 });
+      expect(after.postgresWriter).not.toBe(busy.index);
+      expect(await ids(a)).toHaveLength(1);
+      return result;
+    };
+    const result = mode === "append" ? await write() : await patch();
     expect(result).toMatchObject({ kind: "committed", receipt: { beforeVersion: version } });
-    expect((await patch(version)).kind).toBe("stale-version");
+    const retry = { ...cmd, commandId: randomUUID(), reducers, expected: version };
+    expect((await actor.patch(retry, authority)).kind).toBe("stale-version");
   });
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {
     const runId = randomUUID();
