@@ -1,5 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { readAcpSessionMetaAsync } from "../../acp/runtime/session-meta-read.js";
+import { rebindDurableAcpSessionMetaAfterReset } from "../../acp/runtime/session-meta-reset.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { clearCommittedSessionResetRuntimeState } from "../../auto-reply/reply/session-reset-cleanup.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
@@ -7,6 +9,7 @@ import {
   patchSessionEntryTarget,
   type SessionEntryPatchOptions,
 } from "../../config/sessions/session-accessor.js";
+import type { SessionResetCommitContext } from "../../config/sessions/session-accessor.lifecycle-types.js";
 import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { createSessionResetBoundaryId } from "../../config/sessions/session-reset-boundary-event.js";
@@ -250,6 +253,7 @@ export async function persistAgentSessionPhase(
     };
     try {
       if (resetReason) {
+        let committedSource: SessionResetCommitContext | undefined;
         const reset = await resetSessionEntryLifecycle({
           agentId: params.sessionAgentId,
           storePath: params.storePath,
@@ -270,7 +274,10 @@ export async function persistAgentSessionPhase(
             }
             return next;
           },
-          afterEntryMutation: ({ nextEntry }) => params.onSessionCommitted?.(nextEntry),
+          afterEntryMutation: (mutation, source) => {
+            committedSource = source;
+            params.onSessionCommitted?.(mutation.nextEntry);
+          },
         });
         persisted = reset.nextEntry;
         const cleanup = () =>
@@ -288,6 +295,32 @@ export async function persistAgentSessionPhase(
           withSessionControllerSource(params.controllerInput, cleanup);
         } else {
           cleanup();
+        }
+        if (
+          committedSource &&
+          persisted.lifecycleRevision &&
+          persisted.lifecycleRevision !== reset.previousEntry?.lifecycleRevision
+        ) {
+          // Implicit (idle/daily) reset rotated the lifecycle revision:
+          // rebind any existing ACP metadata row to the new revision
+          // (meta unchanged; the ACP runtime itself continues) before
+          // the triggering turn dispatches, mirroring explicit reset.
+          const meta = await readAcpSessionMetaAsync({
+            cfg: params.cfg,
+            sessionKey: params.canonicalSessionKey,
+            agentId: params.sessionAgentId,
+            assertCurrent: params.assertAdmissionCurrent,
+          });
+          if (meta) {
+            await rebindDurableAcpSessionMetaAfterReset({
+              agentId: params.sessionAgentId,
+              sessionKey: params.canonicalSessionKey,
+              context: committedSource,
+              entry: persisted,
+              meta,
+              assertCurrent: params.assertAdmissionCurrent,
+            });
+          }
         }
       } else {
         persisted =
