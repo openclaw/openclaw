@@ -12,6 +12,7 @@ import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.j
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { boundToolErrorText } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
@@ -80,7 +81,10 @@ export async function handleMcpJsonRpc(params: {
 }): Promise<object | null> {
   const { id, method, params: methodParams } = params.message;
   const toolError = (text: string) =>
-    jsonRpcResult(id, { content: [{ type: "text", text }], isError: true });
+    jsonRpcResult(id, {
+      content: [{ type: "text", text: boundToolErrorText(text) }],
+      isError: true,
+    });
 
   switch (method) {
     case "initialize": {

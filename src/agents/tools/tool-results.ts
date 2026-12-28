@@ -1,5 +1,8 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { MAX_TOOL_ERROR_TEXT_CHARS } from "../../../packages/agent-core/src/tool-error-text.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import { boundToolErrorText } from "../tool-error-text.js";
 
 const encodedToolResultText = new WeakMap<object, string>();
 
@@ -14,8 +17,20 @@ export function textResult<TDetails>(text: string, details: TDetails): AgentTool
   };
 }
 
+function boundErrorPayload(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    payload.status !== "error" ||
+    typeof payload.error !== "string" ||
+    payload.error.length <= MAX_TOOL_ERROR_TEXT_CHARS
+  ) {
+    return payload;
+  }
+  return { ...payload, error: boundToolErrorText(payload.error) };
+}
+
 export function jsonResult<TDetails>(payload: TDetails): AgentToolResult<TDetails> {
-  const text = JSON.stringify(payload);
+  const text = JSON.stringify(boundErrorPayload(payload));
   const result = textResult(text, payload);
   if (text?.length >= 65_536) {
     encodedToolResultText.set(result, text);

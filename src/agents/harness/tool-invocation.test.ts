@@ -342,7 +342,7 @@ it.each([false, true])(
   },
 );
 
-it("bounds the error text an adapter sends to the model", async () => {
+it.each([32_000, 1_000_000])("bounds model error text in a %s-token window", async (window) => {
   const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
   const failure = await runAgentHarnessToolInvocation({
     tool: {
@@ -358,14 +358,14 @@ it("bounds the error text an adapter sends to the model", async () => {
     signal: new AbortController().signal,
     boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
     applyMiddleware: async (event) => event.result,
-    resultBound: { contextWindowTokens: 32_000, spill: false },
+    resultBound: { contextWindowTokens: window, spill: false },
     onResult: () => {
       throw new Error("expected the tool to fail");
     },
     onError: (bounded) => bounded,
   });
 
-  expect(failure.message.length).toBeLessThan(message.length);
+  expect(failure.message.length).toBeLessThanOrEqual(8_000);
   expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
   expect(failure.message).toContain("FIRST-LINE");
   expect(failure.message).toContain("LAST-LINE");

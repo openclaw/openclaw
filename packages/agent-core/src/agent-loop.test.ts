@@ -342,7 +342,7 @@ describe("agentLoop tool termination", () => {
     async (phase) => {
       const provenance = { source: "operation-effect-proof" };
       const failure = attachInternalToolResultProvenance(
-        new Error("operation rejected"),
+        new Error(`FIRST ${"operation rejected ".repeat(3_000)}LAST`),
         provenance,
       );
       const tool: AgentTool = {
@@ -387,6 +387,10 @@ describe("agentLoop tool termination", () => {
         throw new Error("Expected the operation's terminal result");
       }
       expect(end.isError).toBe(true);
+      const block = end.result.content[0];
+      const text = block?.type === "text" ? block.text : "";
+      expect(text.length).toBeLessThanOrEqual(8_000);
+      expect(text).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
       expect(getInternalToolResultProvenance(end.result)).toBe(
         phase === "after-call" ? undefined : provenance,
       );

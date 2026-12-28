@@ -71,6 +71,21 @@ describe("agent tool definition adapter logging", () => {
     expect(JSON.stringify(result)).not.toContain("workspaceOnly");
   });
 
+  it("bounds the model copy of a large error and keeps the full error in the log", async () => {
+    const message = `FIRST ${"traceback line ".repeat(4_000)}LAST`;
+    const result = await invoke("dispatch_action", {}, async () => {
+      throw new Error(message);
+    });
+    const block = result.content[0];
+    const shown = JSON.parse(block?.type === "text" ? block.text : "null");
+
+    expect(shown).toMatchObject({ status: "error", tool: "dispatch_action" });
+    expect(shown.error.length).toBeLessThanOrEqual(8_000);
+    expect(shown.error).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
+    expect(result.details).toEqual({ status: "error", tool: "dispatch_action", error: message });
+    expect(firstLog()).toBe(`[tools] dispatch_action failed: Error: ${message}`);
+  });
+
   it("logs publication error diagnostics without tool arguments or stack", async () => {
     const failure = Object.assign(new Error("Workspace capture stalled; retry publication."), {
       name: "SnapshotTimeoutError",

@@ -163,6 +163,8 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       },
       params.resultBound?.contextWindowTokens,
       params.resultBound?.spill,
+      0,
+      "error",
     );
     const response = params.onError({
       error,

@@ -55,6 +55,18 @@ describe("Gateway MCP network execution error boundary", () => {
     expect(text).not.toContain("<|im_start|>");
   });
 
+  it("bounds a local failure while observers keep the full error", async () => {
+    const error = new Error(`FIRST ${"traceback line\n".repeat(4_000)} LAST`);
+    const { resultContentSource: _source, ...tool } = createFailingTool({ error });
+    const onToolCallResult = vi.fn();
+    const response = await callLoopbackTool(tool, { onToolCallResult });
+    const text = response.result.content[0]?.text ?? "";
+
+    expect(text.length).toBeLessThanOrEqual(8_000);
+    expect(text).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]* LAST$/u);
+    expect(onToolCallResult).toHaveBeenCalledWith(expect.objectContaining({ result: error }));
+  });
+
   it("leaves trusted network preparation failures outside the external envelope", async () => {
     const source = createFailingTool({
       error: new Error("execution should not run"),

@@ -397,14 +397,14 @@ function convertOpenClawToolToSdkTool(
       console.warn("[copilot-tool-bridge] onToolCompleted handler threw; continuing", error);
     }
   };
-  const failureResult = (
+  const failureResult = async (
     executedArgs: unknown,
     invocation: ToolInvocation,
     startedAt: number,
     message: string,
     error: unknown,
     executionStarted: boolean,
-  ): ToolResultObject => {
+  ): Promise<ToolResultObject> => {
     const errorMessage = toCopilotToolError(error).message;
     const terminal = input.attemptParams.observeToolTerminal?.({
       toolCallId: invocation.toolCallId,
@@ -429,7 +429,17 @@ function convertOpenClawToolToSdkTool(
       error: errorMessage,
       startedAt,
     });
-    return createFailureResult(message, error);
+    const bounded = await boundAgentHarnessToolResult(
+      textResult(message, undefined),
+      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+      resolveCopilotSpill(input),
+      0,
+      "error",
+    );
+    return createFailureResult(
+      bounded.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
+      error,
+    );
   };
   const executeOnce = async (
     args: unknown,
