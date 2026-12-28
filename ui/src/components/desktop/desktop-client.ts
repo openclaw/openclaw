@@ -115,6 +115,7 @@ type RfbClient = EventTarget &
     sendKey(keysym: number, code: string | null, down?: boolean): void;
     scaleViewport: boolean;
     resizeSession: boolean;
+    showDotCursor: boolean;
     viewOnly: boolean;
   };
 
@@ -310,6 +311,7 @@ export class DesktopClient {
       cancelCopy();
       clipboardText = undefined;
       inputDisabled = true;
+      rfb.showDotCursor = false;
       rfb.resizeSession = false;
       rfb.viewOnly = true;
     };
@@ -342,6 +344,7 @@ export class DesktopClient {
       connected = true;
       clearTimeout(connectionTimer);
       rfb.viewOnly = !presented || options.viewOnly;
+      rfb.showDotCursor = canInput();
       options.onConnect?.();
       applySizing();
     };
@@ -436,6 +439,7 @@ export class DesktopClient {
         }
         rfb.resizeSession = false;
         rfb.viewOnly = !presented || options.viewOnly || !connected;
+        rfb.showDotCursor = canInput();
         applySizing();
         return true;
       },
