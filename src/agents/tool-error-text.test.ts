@@ -111,6 +111,20 @@ describe("presentToolErrorResult", () => {
     });
   });
 
+  it.each([
+    { label: "a long message beside a short code", error: "E_TIMEOUT" },
+    { label: "a long error and a long message", error: long },
+  ])("shortens $label and logs once", ({ error }) => {
+    const text = textOf(
+      presentToolErrorResult(jsonResult({ status: "error", error, message: long }), source),
+    );
+
+    expect(text.length).toBeLessThanOrEqual(2_200);
+    expect(JSON.parse(text)).toMatchObject({ status: "error" });
+    expect(text).toContain(error === long ? "FIRST" : '"error":"E_TIMEOUT"');
+    expect(logError).toHaveBeenCalledOnce();
+  });
+
   it("shortens a list of errors", () => {
     const error = Array.from({ length: 500 }, (_, index) => ({ path: `field_${index}` }));
     const shown = JSON.parse(

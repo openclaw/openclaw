@@ -236,12 +236,23 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const payload = parseJsonRecord(text);
   let presented: string;
   if (payload) {
-    const key = payload.error === undefined ? "message" : "error";
-    const value = presentErrorValue(source, payload[key]);
-    if (value === payload[key]) {
-      return result;
+    const { error, message, ...rest } = payload;
+    const isLong = (value: unknown) =>
+      isOversizedToolErrorText(typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+    if (isLong(error) && isLong(message)) {
+      const both = JSON.stringify({ error, message });
+      presented = JSON.stringify({ ...rest, error: presentToolError({ ...source, text: both }) });
+    } else {
+      const shown = {
+        ...payload,
+        ...(error === undefined ? {} : { error: presentErrorValue(source, error) }),
+        ...(message === undefined ? {} : { message: presentErrorValue(source, message) }),
+      };
+      if (shown.error === error && shown.message === message) {
+        return result;
+      }
+      presented = JSON.stringify(shown);
     }
-    presented = JSON.stringify({ ...payload, [key]: value });
   } else {
     presented = presentToolError({ ...source, text });
   }

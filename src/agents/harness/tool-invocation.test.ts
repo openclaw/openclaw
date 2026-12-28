@@ -378,6 +378,7 @@ it.each([4_000, 32_000, 1_000_000])(
     expect(failure.message.length).toBeLessThanOrEqual(2_000);
     expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
     expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(window))).toBe(true);
+    expect(failure.observerMessage.length).toBeGreaterThan(failure.message.length);
     expect(failure.message).toContain("FIRST-LINE");
     expect(failure.message).toContain("LAST-LINE");
     expect(failure.message).toContain("[tools] exec failed (call call-1)");

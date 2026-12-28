@@ -166,19 +166,21 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
-    const text = presentToolError({
-      ...errorSource,
-      text: formatToolExecutionErrorMessage(error, "Tool execution failed."),
-      error,
-    });
-    const failureText = await boundToolResult(
-      { content: [{ type: "text", text }] },
-      params.resultBound?.contextWindowTokens,
-      params.resultBound?.spill,
-    );
+    const fullText = formatToolExecutionErrorMessage(error, "Tool execution failed.");
+    const text = presentToolError({ ...errorSource, text: fullText, error });
+    const boundText = async (candidate: string) => {
+      const { content } = await boundToolResult(
+        { content: [{ type: "text", text: candidate }] },
+        params.resultBound?.contextWindowTokens,
+        params.resultBound?.spill,
+      );
+      return content.map((block) => block.text).join("\n");
+    };
+    const observerMessage = await boundText(fullText);
     const response = params.onError({
       error,
-      message: failureText.content.map((block) => block.text).join("\n"),
+      message: text === fullText ? observerMessage : await boundText(text),
+      observerMessage,
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
@@ -219,6 +221,7 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
   message: string;
+  observerMessage: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;
   executedArguments: Readonly<Record<string, unknown>>;
