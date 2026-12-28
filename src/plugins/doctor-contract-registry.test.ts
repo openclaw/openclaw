@@ -928,7 +928,7 @@ it.each([
     const records = doctor
       .resolvePluginDoctorStateMigrationRecords({ ...params, artifactPreservingReadOnly: true })
       .filter(doctor.isTrustedForDurableStores);
-    const check = migrationResources.assertPluginStateRetention(records, params);
+    const check = migrationResources.assertPluginStateRetention(params, records);
     if (refuses) {
       await expect(check).rejects.toThrow("Install OpenClaw 2026.9.7");
     } else {
