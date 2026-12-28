@@ -7,10 +7,8 @@ import type { FailoverSignal } from "./signal.js";
 const REJECTED_LABEL =
   /\b(?:(?:invalid (?:choice|value)|unsupported value)(?:[ \t]+for[ \t]+["'`]?[\w.[\]-]+["'`]?)?|invalid request|param(?:eter)? incorrect)[ \t]*(?::[ \t]*)?/iu;
 const REJECTED_INPUT = new RegExp("(?:" + REJECTED_LABEL.source + ")$", "iu");
-const QUOTED_INPUT = new RegExp(
-  "(" + REJECTED_LABEL.source + ")" + /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/.source,
-  "giu",
-);
+const QUOTED_VALUE = /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?=$|[\s.,;:!?)\]}])/u;
+const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "giu");
 const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
 
 function namesRejectedField(label: string) {
@@ -30,6 +28,14 @@ function cleanDiagnostic(json: string, depth: number): string {
     return json;
   }
   let changed = false;
+  const cleanText = (field: unknown) => {
+    if (typeof field !== "string") {
+      return field;
+    }
+    const prose = withoutRejectedInput(field, depth + 1);
+    changed ||= prose !== field;
+    return prose;
+  };
   try {
     const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
       if (key === "received") {
@@ -43,15 +49,10 @@ function cleanDiagnostic(json: string, depth: number): string {
           return "(omitted)";
         }
       }
-      if (
-        typeof field !== "string" ||
-        !["message", "details", "detail", "body", "error"].includes(key)
-      ) {
+      if (!["message", "details", "detail", "body", "error"].includes(key)) {
         return field;
       }
-      const prose = withoutRejectedInput(field, depth + 1);
-      changed ||= prose !== field;
-      return prose;
+      return Array.isArray(field) ? field.map(cleanText) : cleanText(field);
     });
     return changed ? cleaned : json;
   } catch {
@@ -62,26 +63,29 @@ function cleanDiagnostic(json: string, depth: number): string {
 export function withoutRejectedInput(raw: string, depth = 0): string {
   if (
     depth > 4 ||
-    (!raw.includes('"') && !raw.includes("'")) ||
+    !/["'`]/u.test(raw) ||
     !/\b(?:invalid|unsupported|incorrect|validation)\b/iu.test(raw)
   ) {
     return raw;
   }
   let fragments = extractBalancedJsonFragments(raw, { skipQuotedOpeners: true });
   let next = 0;
-  const text = raw.replace(QUOTED_INPUT, (match: string, label: string, index: number) => {
-    let fragment = fragments[next];
-    while (fragment && fragment.endIndex < index) {
-      next += 1;
-      fragment = fragments[next];
-    }
-    if (fragment && fragment.startIndex <= index) {
-      return match;
-    }
-    return namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
-      ? label + "(omitted)"
-      : match;
-  });
+  const text = raw.replace(
+    QUOTED_INPUT,
+    (match: string, label: string, _quote: string, index: number) => {
+      let fragment = fragments[next];
+      while (fragment && fragment.endIndex < index) {
+        next += 1;
+        fragment = fragments[next];
+      }
+      if (fragment && fragment.startIndex <= index) {
+        return match;
+      }
+      return namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
+        ? label + "(omitted)"
+        : match;
+    },
+  );
   if (text !== raw) {
     fragments = extractBalancedJsonFragments(text, { skipQuotedOpeners: true });
   }

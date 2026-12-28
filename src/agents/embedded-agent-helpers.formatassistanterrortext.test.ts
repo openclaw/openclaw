@@ -581,6 +581,12 @@ describe("formatAssistantErrorText", () => {
     'Invalid value for mode:\n\n{"error":{"message":"too many requests"}}',
     'Invalid value: "too many requests"',
     'Invalid value for mode: "too many requests',
+    "Invalid value for mode: 'unfinished\nUpstream reports too many requests for 'west'.",
+    'Invalid value for mode: "unfinished\r\nUpstream reports too many requests for "west".',
+    "Invalid value for mode: 'unfinished. Upstream reports too many requests for 'west'.",
+    JSON.stringify({
+      error: { details: ["Invalid value for mode: 'unfinished", "Too many requests for 'west'."] },
+    }),
     'Invalid choice [{"error":{"message":"too many requests"}}]. Supported values are: low.',
     'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
     'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
@@ -605,6 +611,13 @@ describe("formatAssistantErrorText", () => {
     'Invalid value for metadata: {"error":"too many requests"}',
     'Invalid value for metadata: {"attempts":[{"status":429,"message":"too many requests"}]}',
     JSON.stringify({ detail: 'Invalid value for mode: "too many requests"' }),
+    "Invalid value for mode: `too many requests`",
+    JSON.stringify({
+      error: {
+        message: "Invalid request",
+        details: ["Invalid value for mode: 'too many requests'"],
+      },
+    }),
     JSON.stringify({ message: "Invalid value for mode: 'can\\'t, too many requests'" }),
   ])("keeps the rejected input out of provider classification for %s", (message) => {
     const classify = ({ errorMessage }: { errorMessage: string }) =>
