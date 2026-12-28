@@ -302,13 +302,12 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
       entry.enabled !== false &&
       (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
   );
-  if (qqbot.enabled === false) {
-    const ids = accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []);
+  const off = qqbot.enabled === false;
+  const ids = off ? accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []) : [];
+  if (ids.length > 0) {
     const many = ids.length > 1;
-    if (ids.length > 0) {
-      const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
-      note(sanitizeDoctorNote(text), "QQBot");
-    }
+    const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+    note(sanitizeDoctorNote(text), "QQBot");
     return;
   }
   const limited = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
