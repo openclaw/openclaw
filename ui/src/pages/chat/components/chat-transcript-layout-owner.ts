@@ -191,8 +191,7 @@ export class TranscriptLayoutOwner {
     this.cancelRowWrite = cancel;
   }
 
-  private previousTop = 0;
-  private hadStrip = false;
+  stripHeight = 0;
   private viewport: HTMLDivElement | null = null;
   private observers: ResizeObserver[] = [];
   private composerFloat: HTMLElement | null = null;
@@ -205,10 +204,7 @@ export class TranscriptLayoutOwner {
 
   private geometryTarget: HTMLElement | undefined;
 
-  constructor(
-    private readonly onLayoutChange: (before: number, after: number) => void,
-    private readonly moveReader?: (delta: number) => void,
-  ) {}
+  constructor(private readonly onLayoutChange: (before: number, after: number) => void) {}
 
   get viewportResizePending(): boolean {
     const viewport = this.viewport;
@@ -286,6 +282,10 @@ export class TranscriptLayoutOwner {
         this.observers[0]?.observe(floating);
       }
     }
+    this.stripHeight = style.getPropertyValue("--update-strip-space")
+      ? (Number.parseFloat(style.getPropertyValue("--update-strip-height")) || 0) +
+        (Number.parseFloat(style.getPropertyValue("--update-connection-space")) || 0)
+      : 0;
     const { paddingTop } = style;
     const geometry = this.composerGeometry(slot);
     const paddingBottom = this.bottomPadding(style, geometry?.overlap ?? 0);
@@ -328,20 +328,11 @@ export class TranscriptLayoutOwner {
       return;
     }
     const before = viewport.style.height === "" ? null : viewport.scrollTop;
-    const hasStrip = Boolean(style.getPropertyValue("--update-strip-space"));
-    const top = geometry?.viewport.top ?? slot.getBoundingClientRect().top;
-    const shift =
-      (hasStrip || this.hadStrip) && viewport.style.width === width ? top - this.previousTop : 0;
-    this.previousTop = top;
-    this.hadStrip = hasStrip;
     viewport.style.width = width;
     viewport.style.height = height;
     viewport.style.paddingTop = paddingTop;
     viewport.style.paddingBottom = paddingBottom;
     if (before !== null) {
-      if (before > 0 && shift) {
-        this.moveReader?.(before + shift - viewport.scrollTop);
-      }
       this.publishResize(before);
     }
   }

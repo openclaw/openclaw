@@ -50,6 +50,7 @@ type Anchor = {
   awaitingReadingLine?: true;
   top: number;
   logical: number;
+  stripHeight: number;
   pinned: false | "control" | "message";
 };
 
@@ -474,6 +475,7 @@ export class TranscriptReadingPosition {
       rowOffset: 0,
       top,
       logical: element ? this.logicalOffset(element) : 0,
+      stripHeight: this.host.layout.stripHeight,
       pinned: "message",
     };
     this.queueReconcile();
@@ -525,6 +527,7 @@ export class TranscriptReadingPosition {
       rowOffset: top - row.getBoundingClientRect().top,
       top: top - edge,
       logical: this.logicalOffset(element),
+      stripHeight: this.host.layout.stripHeight,
       pinned: false,
     };
   }
@@ -620,6 +623,9 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
+    const height = this.host.layout.stripHeight;
+    const stripDelta = height - anchor.stripHeight;
+    anchor.stripHeight = height;
     const top = transcriptViewportTop(element, this.host.renderer);
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
     const measure = () => actual - expected();
@@ -664,6 +670,7 @@ export class TranscriptReadingPosition {
       (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0))
     ) {
       this.columnShift += drift;
+      this.stripShift += stripDelta;
       this.syncColumn();
       this.syncVirtual();
     } else {
@@ -722,20 +729,6 @@ export class TranscriptReadingPosition {
     this.settle();
     if (!own) {
       this.capture();
-    }
-  }
-
-  moveReader(delta: number) {
-    const element = this.host.scrollElement;
-    if (!element || !delta || !this.ownsReader) {
-      return;
-    }
-    if (this.holdsNativeOffset()) {
-      this.columnShift += delta;
-      this.stripShift += delta;
-      this.syncColumn();
-    } else {
-      writeTranscriptScroll(element, element.scrollTop + delta, "instant");
     }
   }
 

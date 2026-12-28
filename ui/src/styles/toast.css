@@ -246,7 +246,7 @@
   --app-toast-shell-top: calc(
     max(var(--shell-content-top, 0px), var(--safe-area-top) + var(--shell-topbar-height)) + 8px
   );
-  --update-strip-space: calc(var(--update-strip-height, 0px) + 16px);
+  --update-strip-space: var(--update-strip-height, 0px);
 
   &.shell--merged-chat-chrome {
     --app-toast-shell-top: calc(var(--shell-content-top, var(--safe-area-top)) + 62px);
@@ -260,23 +260,29 @@
     margin-bottom: var(--update-strip-space);
   }
 
-  .chat-thread-viewport {
-    margin-block: var(--update-strip-space) 0;
+  &.shell--connection-notice .chat-thread-viewport {
+    --update-connection-space: 44px;
   }
 
-  .agent-chat__header--mobile {
-    flex-wrap: wrap;
+  .chat-thread-viewport {
+    --update-strip-space: calc(
+      var(--update-strip-height, 0px) + var(--update-connection-space, 0px)
+    );
+    padding-top: calc(var(--chat-thread-padding-top) + var(--update-strip-space));
+    clip-path: inset(var(--update-strip-space) 0 0);
+  }
+
+  .chat-thread {
+    scroll-padding-top: var(--update-strip-space);
   }
 
   .agent-chat__header--mobile .mobile-header__notices {
-    position: static;
-    flex-basis: 100%;
-    margin-block: var(--update-strip-space) calc(-1 * var(--update-strip-space));
+    margin-top: var(--update-strip-space);
   }
 
   .topbar .mobile-header__notices {
     position: fixed;
-    inset-block-start: calc(var(--app-toast-shell-top) + var(--update-strip-height) + 8px);
+    inset-block-start: calc(var(--app-toast-shell-top) + var(--update-strip-height) - 8px);
   }
 
   &:not(.shell--merged-chat-chrome) .shell-config-read-only + main.content {
@@ -284,7 +290,7 @@
   }
 
   .nav-drawer {
-    padding-bottom: calc(var(--update-strip-height, 0px) + 20px);
+    padding-bottom: calc(var(--update-strip-height, 0px) + 4px);
   }
 
   @media (width > 768px) and (height > 500px) {

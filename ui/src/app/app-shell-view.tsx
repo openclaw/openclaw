@@ -264,6 +264,7 @@ export function ApplicationShell(props: {
             "shell--nav-page-hidden": view().navPageHidden,
             "shell--nav-page-shown": navPageShown().instant,
             "shell--mobile-nav": view().mobileNavLayout,
+            "shell--connection-notice": Boolean(view().connectionStatus),
             "shell--merged-chat-chrome": view().mergedChatChrome,
             "shell--floating-header": view().floatingHeader,
             "shell--nav-drawer-open": view().navDrawerOpen,

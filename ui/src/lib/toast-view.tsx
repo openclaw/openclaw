@@ -18,7 +18,7 @@ export function ToastView(props: {
       }
       shell.dataset.updateStrip = "";
       const measure = () => {
-        shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight}px`);
+        shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight + 16}px`);
       };
       measure();
       const observer = new ResizeObserver(measure);
