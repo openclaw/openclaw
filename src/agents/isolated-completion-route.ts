@@ -221,11 +221,14 @@ export async function resolveIsolatedCompletionRuntime(params: {
           provider,
           id: params.model,
         });
-        await refreshAuthProfileQuotaReserves({
-          cfg: config,
-          store: prepared.preparedAuthStore,
-          agentDir: params.agentDir,
-        });
+        if (!params.authProfileId) {
+          await refreshAuthProfileQuotaReserves({
+            cfg: config,
+            store: prepared.preparedAuthStore,
+            agentDir: params.agentDir,
+            providers: [provider],
+          });
+        }
         const { attempts } = prepareAgentRuntimeAuth({
           provider,
           modelId: params.model,

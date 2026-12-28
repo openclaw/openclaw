@@ -120,16 +120,26 @@ export function createCodexAuthProfileSelection({
 
   async function resolveCodexControlAuthProfile(
     params: Omit<CodexAppServerAuthProfileLookup, "enforceQuotaReserve">,
-  ): Promise<{ authProfileId?: string; belowReserve: boolean }> {
+  ): Promise<{ authProfileId?: string; keepAuthProfile: boolean }> {
+    if (!hasQuotaReserve(params.config)) {
+      return { authProfileId: params.authProfileId, keepAuthProfile: false };
+    }
+    const attached = params.authProfileId?.trim();
+    if (attached) {
+      return { authProfileId: attached, keepAuthProfile: true };
+    }
     try {
-      return { authProfileId: await resolveCodexBoundAuthProfileId(params), belowReserve: false };
+      return {
+        authProfileId: await resolveCodexBoundAuthProfileId(params),
+        keepAuthProfile: false,
+      };
     } catch (error) {
       if (!isQuotaReserveError(error)) {
         throw error;
       }
       return {
         authProfileId: await resolveCodexAppServerAuthProfileIdForAgent(params),
-        belowReserve: true,
+        keepAuthProfile: true,
       };
     }
   }

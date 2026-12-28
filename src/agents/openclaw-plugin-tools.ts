@@ -430,12 +430,17 @@ function preparePluginTools(params: PluginToolOptions) {
       ): Promise<string | undefined> => {
         const cfg = resolveCurrentRuntimeConfig();
         const workspaceDir = pluginToolInputs.context.workspaceDir;
-        await refreshAuthProfileQuotaReserves({
-          cfg,
-          store: authProfileStore,
-          agentDir: params.options?.agentDir,
-          providers: [providerId],
-        });
+        const pluginOwnsAuth =
+          resolveProviderAuthScope({ provider: providerId, config: cfg, workspaceDir }) ===
+          "plugin";
+        if (!pluginOwnsAuth && query?.credentialType !== "api_key") {
+          await refreshAuthProfileQuotaReserves({
+            cfg,
+            store: authProfileStore,
+            agentDir: params.options?.agentDir,
+            providers: [providerId],
+          });
+        }
         if (query?.credentialType) {
           for (const profileId of listTypedToolProfileIds(
             providerId,
@@ -455,9 +460,7 @@ function preparePluginTools(params: PluginToolOptions) {
           }
           return undefined;
         }
-        if (
-          resolveProviderAuthScope({ provider: providerId, config: cfg, workspaceDir }) === "plugin"
-        ) {
+        if (pluginOwnsAuth) {
           return undefined;
         }
         const order = resolveAuthProfileOrderWithMetadata({

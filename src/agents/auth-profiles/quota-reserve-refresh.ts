@@ -2,7 +2,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
-  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileEligibility,
+  resolveAuthProfileOrder,
   resolveAuthProfileOrderWithMetadata,
 } from "./order.js";
 import {
@@ -64,21 +65,35 @@ async function refreshReading(
   });
 }
 
-export async function refreshAuthProfileQuotaReserves(
-  params: RefreshParams & { providers?: readonly string[] },
-): Promise<void> {
+type RouteParams = RefreshParams & {
+  providers: readonly string[];
+  attachedProfileId?: string;
+};
+
+function listAdmittedProfileIds({ cfg, store, providers, attachedProfileId }: RouteParams) {
+  return providers.flatMap((provider) => {
+    const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
+    if (!attachedProfileId) {
+      return resolveAuthProfileOrder(lookup);
+    }
+    return resolveAuthProfileEligibility({ ...lookup, profileId: attachedProfileId }).eligible
+      ? [attachedProfileId]
+      : [];
+  });
+}
+
+export async function refreshAuthProfileQuotaReserves(params: RouteParams): Promise<void> {
   if (!hasQuotaReserves(params.cfg)) {
     return;
   }
+  const admitted = new Set(listAdmittedProfileIds(params));
   await Promise.all(
     listQuotaReserveProfileIds(params.cfg, params.store).map(async (profileId) => {
       const credential = params.store.profiles[profileId];
       if (
+        !admitted.has(profileId) ||
         !credential ||
-        !isQuotaReserveRefreshDue(profileId, credential, Date.now()) ||
-        params.providers?.some((provider) =>
-          isStoredCredentialCompatibleWithAuthProvider({ cfg: params.cfg, provider, credential }),
-        ) === false
+        !isQuotaReserveRefreshDue(profileId, credential, Date.now())
       ) {
         return;
       }
@@ -111,8 +126,14 @@ export async function resolveAutomaticAuthProfileId(params: {
       profileId: params.preferredProfile,
       externalCliProviderIds: [params.provider],
     }));
-  await refreshAuthProfileQuotaReserves({ ...params, store });
   const attached = params.keepPreferredProfile ? params.preferredProfile : undefined;
+  await refreshAuthProfileQuotaReserves({
+    cfg: params.cfg,
+    store,
+    agentDir: params.agentDir,
+    providers: [params.provider],
+    attachedProfileId: attached,
+  });
   if (attached) {
     const state = readQuotaReserveState({ cfg: params.cfg, store, profileId: attached });
     if (state && state.status !== "available") {

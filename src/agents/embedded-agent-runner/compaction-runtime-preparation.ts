@@ -164,11 +164,13 @@ export async function prepareCompactionHarnessAuth(params: {
     ...(useOpenAi ? { externalCliProviderIds: ["openai"] } : {}),
     allowKeychainPrompt: false,
   });
-  if (!params.reusableRuntimeAuthPlan) {
+  const usesPickedProfile = params.authProfileIdSource === "user" && Boolean(params.authProfileId);
+  if (!params.reusableRuntimeAuthPlan && !usesPickedProfile) {
     await refreshAuthProfileQuotaReserves({
       cfg: params.config,
       store: runtimeAuthProfileStore,
       agentDir: params.agentDir,
+      providers: [params.provider],
     });
   }
   const harnessSelectionParams = {

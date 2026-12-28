@@ -477,18 +477,21 @@ export async function reconcileAuthProfileQuotaBlocks(params: {
   if (!store) {
     return;
   }
-  await refreshAuthProfileQuotaReserves({
-    cfg: params.config,
-    store,
-    agentDir: params.agentDir,
-  });
-  if (normalizeProviderId(params.provider) !== "openai") {
-    return;
-  }
   const lockedProfileId =
     params.sessionAuthProfileSource === "user" || params.sessionAuthProfileSource === "user-link"
       ? params.sessionAuthProfileId
       : undefined;
+  if (!lockedProfileId) {
+    await refreshAuthProfileQuotaReserves({
+      cfg: params.config,
+      store,
+      agentDir: params.agentDir,
+      providers: [params.provider],
+    });
+  }
+  if (normalizeProviderId(params.provider) !== "openai") {
+    return;
+  }
   await maybeReprobeWhamBlockedProfiles({
     store,
     agentDir: params.agentDir,

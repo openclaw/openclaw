@@ -291,7 +291,10 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      if (hasQuotaReserves(params.cfg)) {
+      const route = hasQuotaReserves(params.cfg)
+        ? plan.profilesFor(candidate, authStore, authRuntime)
+        : undefined;
+      if (route && !route.pin && !route.usesExplicitApiKey) {
         const { refreshAuthProfileQuotaReserves } =
           await import("./auth-profiles/quota-reserve-refresh.js");
         await refreshAuthProfileQuotaReserves({

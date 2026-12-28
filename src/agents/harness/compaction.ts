@@ -241,11 +241,14 @@ async function resolveHarnessCompactApiKey(params: {
         profileId: compactParams.authProfileId ?? reusableRuntimeAuthPlan?.forwardedAuthProfileId,
         allowKeychainPrompt: false,
       });
-  if (!reusableRuntimeAuthPlan) {
+  const usesPickedProfile =
+    compactParams.authProfileIdSource === "user" && Boolean(compactParams.authProfileId);
+  if (!reusableRuntimeAuthPlan && !usesPickedProfile) {
     await refreshAuthProfileQuotaReserves({
       cfg: compactParams.config,
       store: runtimeAuthProfileStore,
       agentDir,
+      providers: [provider],
     });
   }
   const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>

@@ -94,13 +94,12 @@ async function resolveClaudeCliStatusAuth(
   }
 }
 
-function describeSkippedQuotaReserves(params: {
+function listSkippedQuotaReserves(params: {
   cfg: OpenClawConfig;
   store: AuthProfileStore;
   provider: string;
   chosenProfileId?: string;
-  hideNames?: boolean;
-}): string[] {
+}) {
   const { cfg, store } = params;
   return listQuotaReserveProfileIds(cfg, store).flatMap((profileId) => {
     const credential = store.profiles[profileId];
@@ -110,15 +109,7 @@ function describeSkippedQuotaReserves(params: {
       state.status !== "available" &&
       profileId !== params.chosenProfileId &&
       isStoredCredentialCompatibleWithAuthProvider({ cfg, provider: params.provider, credential })
-      ? [
-          `skipped ${
-            params.hideNames
-              ? "account"
-              : isUserModelAuthProfileId(profileId)
-                ? "personal account"
-                : resolveAuthProfileDisplayLabel({ cfg, store, profileId })
-          } (${describeQuotaReserveState(state)})`,
-        ]
+      ? [{ profileId, state }]
       : [];
   });
 }
@@ -257,20 +248,35 @@ export function createStatusModelResolver(params: StatusModelContext) {
   };
   return async (selection: Parameters<typeof resolveModelAuth>[0]) => {
     const auth = await resolveModelAuth(selection);
-    const skipped = authStore
-      ? describeSkippedQuotaReserves({
-          cfg: params.cfg,
-          store: authStore,
-          provider: selection.provider,
-          hideNames: params.isGroup,
-          chosenProfileId:
-            resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
-              ? sessionEntry?.authProfileOverride
-              : undefined,
-        })
-      : [];
-    return auth.authLabel && skipped.length
-      ? { ...auth, authLabel: [auth.authLabel, ...skipped].join(" · ") }
-      : auth;
+    const { authLabel } = auth;
+    if (!authStore || !authLabel) {
+      return auth;
+    }
+    const skipped = listSkippedQuotaReserves({
+      cfg: params.cfg,
+      store: authStore,
+      provider: selection.provider,
+      chosenProfileId:
+        resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
+          ? sessionEntry?.authProfileOverride
+          : undefined,
+    }).map(({ profileId, state }) => ({
+      name: isUserModelAuthProfileId(profileId)
+        ? "personal account"
+        : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store: authStore, profileId }),
+      reason: describeQuotaReserveState(state),
+    }));
+    const primary = params.isGroup
+      ? skipped.reduce((label, { name }) => label.replace(` (${name})`, ""), authLabel)
+      : authLabel;
+    return {
+      ...auth,
+      authLabel: [
+        primary,
+        ...skipped.map(
+          ({ name, reason }) => `skipped ${params.isGroup ? "account" : name} (${reason})`,
+        ),
+      ].join(" · "),
+    };
   };
 }

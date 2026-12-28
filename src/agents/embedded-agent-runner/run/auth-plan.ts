@@ -47,6 +47,7 @@ export async function loadRunAuthProfileStore(params: {
   authProfileIdSource?: "auto" | "user";
   inheritedAuthDir?: string;
   pluginHarnessOwnsTransport: boolean;
+  harnessId?: string;
 }): Promise<{
   store: AuthProfileStore;
   lockedProfileId?: string;
@@ -110,15 +111,20 @@ export async function loadRunAuthProfileStore(params: {
         params.agentDir,
         authStoreOptions,
       )));
-  await refreshAuthProfileQuotaReserves({
-    cfg: params.config,
-    store,
-    agentDir: params.agentDir,
-    providers: [
-      params.provider,
-      ...(params.pluginHarnessOwnsTransport ? [OPENAI_PROVIDER_ID] : []),
-    ],
-  });
+  if (!lockedProfileId) {
+    const { harnessAuthProvider } = buildAgentRuntimeAuthPlan({
+      provider: params.provider,
+      harnessId: params.harnessId,
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+    });
+    await refreshAuthProfileQuotaReserves({
+      cfg: params.config,
+      store,
+      agentDir: params.agentDir,
+      providers: [params.provider, ...(harnessAuthProvider ? [harnessAuthProvider] : [])],
+    });
+  }
 
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
@@ -202,6 +208,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     authProfileIdSource: runParams.authProfileIdSource,
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
+    harnessId: params.getAgentHarness().id,
   });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();

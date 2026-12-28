@@ -351,7 +351,10 @@ async function resolveSessionAuthProfileOverride(
     profileId: sessionEntry.authProfileOverride,
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
-  await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers });
+  const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
+  if (!usesPickedProfile) {
+    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers });
+  }
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({
       cfg,

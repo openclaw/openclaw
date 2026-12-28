@@ -175,9 +175,9 @@ export async function prepareCodexControlSessionAuth(
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
     const attachedProfileId = entry?.authProfileOverride ?? options.authProfileId;
-    const { authProfileId, belowReserve } =
+    const { authProfileId, keepAuthProfile } =
       entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
-        ? { authProfileId: attachedProfileId, belowReserve: false }
+        ? { authProfileId: attachedProfileId, keepAuthProfile: false }
         : await resolveCodexControlAuthProfile({
             authProfileId: attachedProfileId,
             agentDir,
@@ -192,7 +192,7 @@ export async function prepareCodexControlSessionAuth(
       workspaceDir,
       authProfileStore: store,
       sessionAuthProfileId: authProfileId,
-      sessionAuthProfileSource: belowReserve ? "user" : entry?.authProfileOverrideSource,
+      sessionAuthProfileSource: keepAuthProfile ? "user" : entry?.authProfileOverrideSource,
       harnessId: "codex",
       harnessAuthBootstrap: "harness",
     });

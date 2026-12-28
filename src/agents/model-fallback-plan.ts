@@ -111,6 +111,7 @@ export function planModelFallback(
       return {
         authSelection,
         pin: eligiblePin,
+        usesExplicitApiKey,
         profileIds,
         unavailableReason: profileOrder?.unavailableReason,
       };
