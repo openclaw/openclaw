@@ -83,14 +83,21 @@ function logVerbose(core: GoogleChatCoreRuntime, runtime: GoogleChatRuntimeEnv, 
 
 function resolveGoogleChatReplyPresentation(
   payload: ReplyPayload,
-): { ok: true; text: string } | { ok: false; reason: string; cause?: unknown } {
+  renderChunks: (text: string) => string[],
+):
+  | { ok: true; text: string; chunks: string[] }
+  | { ok: false; reason: string; cause?: unknown } {
   const reply = resolveSendableOutboundReplyParts(payload);
   try {
     const text = formatGoogleChatMediaText(reply.text, reply.mediaUrls);
     if (text && !sanitizeGoogleChatText(text).trim()) {
       return { ok: false, reason: "Google Chat reply has no visible text after formatting." };
     }
-    return { ok: true, text };
+    const chunks = renderChunks(text);
+    if (text && !chunks.some((chunk) => chunk)) {
+      return { ok: false, reason: "Google Chat reply has no visible text after formatting." };
+    }
+    return { ok: true, text, chunks };
   } catch (cause) {
     return {
       ok: false,
@@ -388,6 +395,15 @@ async function processGoogleChatEvent(
       }
     : turnAdoptionLifecycle;
 
+  const presentGoogleChatReply = (payload: ReplyPayload) =>
+    resolveGoogleChatReplyPresentation(payload, (text) => {
+      const chunkLimit = account.config.textChunkLimit ?? 4000;
+      const chunkMode = core.channel.text.resolveChunkMode(config, "googlechat", account.accountId);
+      return formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
+        core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
+      );
+    });
+
   try {
     await core.channel.inbound.run({
       channel: "googlechat",
@@ -424,7 +440,7 @@ async function processGoogleChatEvent(
               if (!threadId) {
                 return { to: spaceId, replyToId: null };
               }
-              if (!resolveGoogleChatReplyPresentation(payload).ok) {
+              if (!presentGoogleChatReply(payload).ok) {
                 return false;
               }
               return {
@@ -468,7 +484,7 @@ async function processGoogleChatEvent(
                 deliveryThreadName = deliveryTypingMessage.deliveredThreadName;
               }
 
-              const presentation = resolveGoogleChatReplyPresentation(normalizedPayload);
+              const presentation = presentGoogleChatReply(normalizedPayload);
               if (!presentation.ok) {
                 await cleanupTypingMessage();
                 throw new PlatformMessageNotDispatchedError(presentation.reason, {
@@ -477,16 +493,7 @@ async function processGoogleChatEvent(
                 });
               }
               const text = presentation.text;
-
-              const chunkLimit = account.config.textChunkLimit ?? 4000;
-              const chunkMode = core.channel.text.resolveChunkMode(
-                config,
-                "googlechat",
-                account.accountId,
-              );
-              const chunks = formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
-                core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
-              );
+              const chunks = presentation.chunks;
 
               const recordOutboundStatus = () => {
                 try {

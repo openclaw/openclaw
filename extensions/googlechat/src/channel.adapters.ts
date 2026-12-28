@@ -29,6 +29,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
+import { isUsableGoogleChatThreadName } from "./api.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupPayload } from "./approval-card-actions.js";
 import { formatGoogleChatAllowFromEntry } from "./channel-base.js";
 import {
@@ -225,8 +226,12 @@ export const googlechatOutboundAdapter = {
         target: to,
         assertDirectAdapterHandoff,
       });
-      const thread =
+      const requestedThread =
         typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
+      const thread =
+        requestedThread && isUsableGoogleChatThreadName(requestedThread, space)
+          ? requestedThread
+          : undefined;
       const { sendGoogleChatMessage } = await loadGoogleChatChannelRuntime();
       const result = await sendGoogleChatMessage({
         account,

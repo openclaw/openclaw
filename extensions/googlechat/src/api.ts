@@ -174,7 +174,7 @@ export async function downloadGoogleChatMedia(params: {
   });
 }
 
-function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
+export function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
   return /^spaces\/[^/]+\/threads\/[^/]+$/.test(thread) && thread.startsWith(`${space}/threads/`);
 }
 

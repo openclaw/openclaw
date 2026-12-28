@@ -210,6 +210,25 @@ describe("googlechatPlugin outbound", () => {
     ).toBeNull();
   });
 
+  it("does not adopt a replacement thread for an unusable message resource reply target", async () => {
+    const cfg = createGoogleChatCfg();
+    sendGoogleChatMessageMock.mockClear().mockResolvedValue({
+      messageName: "spaces/AAA/messages/msg-2",
+      threadName: "spaces/AAA/threads/new",
+    });
+
+    const result = await googlechatMessageAdapter.send?.text?.({
+      cfg,
+      to: "spaces/AAA",
+      text: "top-level",
+      replyToId: "spaces/AAA/messages/123",
+    });
+    expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ thread: undefined }),
+    );
+    expect(result).not.toHaveProperty("meta.adoptedThreadId");
+  });
+
   it("renders and chunks outbound text without requiring Google Chat runtime initialization", () => {
     const chunker = googlechatOutboundAdapter.base.chunker;
 

@@ -50,6 +50,7 @@ vi.mock("./monitor-routing.js", () => ({
 
 type GoogleChatTestReplyPayload = { text: string; replyToId?: string };
 type GoogleChatTestDelivery = {
+  preparePayload: (payload: GoogleChatTestReplyPayload) => GoogleChatTestReplyPayload;
   durable: (payload: GoogleChatTestReplyPayload, info: { kind: string }) => unknown;
   deliver: (payload: GoogleChatTestReplyPayload) => Promise<void>;
 };
@@ -242,12 +243,13 @@ describe("Google Chat automatic reply target reconciliation", () => {
       runtime,
       run: async (delivery) => {
         const payload = Object.freeze({ text: "reply", replyToId: SOURCE });
-        expect(delivery.durable(payload, { kind: "final" })).toEqual(
+        const prepared = delivery.preparePayload(payload);
+        expect(delivery.durable(prepared, { kind: "final" })).toEqual(
           thread
             ? { to: SPACE, replyToId: thread, threadId: undefined }
             : { to: SPACE, replyToId: null },
         );
-        await delivery.deliver(payload);
+        await delivery.deliver(prepared);
       },
     });
     expect(apiMocks.sendGoogleChatMessage).toHaveBeenCalledTimes(failTyping ? 2 : 1);
