@@ -715,15 +715,38 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
   });
 
+  it("skips a promoted key-only backup after a local outage", async () => {
+    const cfg = config();
+    cfg.agents!.defaults!.model = {
+      primary: "ollama/local",
+      fallbacks: [claudeRef, "openai/gpt-4.1"],
+    };
+    await saveProfiles({
+      [subscriptionId]: oauth(),
+      [claudeProfile]: { ...apiKey(), provider: "anthropic" },
+    });
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+    h.preflightCronModelProviderMock.mockResolvedValueOnce({
+      status: "unavailable",
+      reason: "offline",
+    });
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      ["gpt-4.1", subscriptionId],
+    ]);
+  });
+
   it("keeps a promoted account on its own model after a local outage", async () => {
     const work = "anthropic:work";
     await saveProfiles({
       [subscriptionId]: oauth(),
       [claudeProfile]: claudeToken(),
+      "anthropic:platform": { ...apiKey(), provider: "anthropic" },
       [work]: claudeToken(),
     });
     const cfg = config();
-    cfg.auth!.order!.anthropic = [claudeProfile, work];
+    cfg.auth!.order!.anthropic = ["anthropic:platform", claudeProfile, work];
     cfg.agents!.defaults!.model = {
       primary: "ollama/local",
       fallbacks: [`${claudeRef}@${work}`, "anthropic/claude-haiku-4-5"],
@@ -740,7 +763,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
       [claudeModel, work],
-      ["claude-haiku-4-5", undefined],
+      ["claude-haiku-4-5", claudeProfile],
     ]);
   });
 

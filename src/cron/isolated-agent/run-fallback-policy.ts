@@ -225,6 +225,7 @@ export function resolveCronFallbackPolicy(
     resumedProfileId?: string;
     configuredProfileId?: string;
   },
+  promotedByPreflight = false,
 ):
   | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">
   | undefined {
@@ -338,14 +339,12 @@ export function resolveCronFallbackPolicy(
         }
         return null;
       }
-      const unnamedBackup = candidate.routeOrigin !== "requested" && !current.configuredProfileId;
-      const needsSubscription = saved
-        ? selected === saved
-        : !selected && (unnamedBackup || replacing);
+      const backup = promotedByPreflight || candidate.routeOrigin !== "requested";
+      const needsSubscription = saved ? selected === saved : backup && !pin;
       if (!needsSubscription) {
         return pin;
       }
-      if (automatic || !selected) {
+      if (automatic || !saved) {
         const { store } = auth;
         const routes = resolveProviderModelAuthRoutes({
           provider: candidate.provider,

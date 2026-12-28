@@ -98,7 +98,11 @@ export function createCronPromptExecutor(
   const jobAuth: typeof params.liveSelection & { resumedProfileId?: string } = {
     ...params.liveSelection,
   };
-  const fallbackPolicy = resolveCronFallbackPolicy(params.job, jobAuth);
+  const fallbackPolicy = resolveCronFallbackPolicy(
+    params.job,
+    jobAuth,
+    params.modelFallbacksOverride !== undefined,
+  );
   const promotedProfile =
     fallbackPolicy && params.modelFallbacksOverride ? jobAuth.configuredProfileId : undefined;
   if (promotedProfile) {
