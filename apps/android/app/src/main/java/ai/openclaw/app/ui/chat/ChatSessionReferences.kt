@@ -19,26 +19,28 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|\z))[^\n#\]]){0,63})?\z""")
-private val closedCodeSpan = Regex("""(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)""")
-private val sessionReferenceUrl = Regex("""(?:/[^?#]*)?/chat\?session=([^&#]+)""")
+private val closedCode =
+  Regex(
+    """(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$""" +
+      """|(?<!`)(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)""",
+  )
+private val sessionReferenceUrl = Regex("""((?:/[^?#]*)?)/chat\?session=([^&#]+)""")
+private val agentSessionKey = Regex("""agent:[^:\s]+:\S+""", RegexOption.IGNORE_CASE)
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
   if (input.trimStart().startsWith("/")) return null
   val token = sessionReferenceToken.find(input) ?: return null
-  // A backtick outside every closed code span: the "#" is inside code.
-  if ('`' in input.take(token.range.first).replace(closedCodeSpan, "")) return null
+  if ('`' in input.take(token.range.first).replace(closedCode, "")) return null
   return token.groupValues[1]
 }
 
-/** The `#` text that ends at the cursor; nothing while text is selected or for a `#` put in front of a number. */
 internal fun TextFieldValue.sessionReferenceQuery(): String? {
   if (!selection.collapsed) return null
   val query = sessionReferenceQuery(text.take(selection.start))
   return query.takeUnless { it == "" && text.getOrNull(selection.start)?.isDigit() == true }
 }
 
-/** Replaces the `#` text before the cursor with [link] and puts the cursor after it. */
 internal fun TextFieldValue.withSessionReference(
   query: String,
   link: String,
@@ -62,15 +64,20 @@ internal fun sessionReferenceLink(
   return "[$label](${basePath.trimEnd('/')}/chat?session=$key) "
 }
 
-/** The session key in a link like the ones [sessionReferenceLink] makes, or null for every other link. */
-internal fun sessionReferenceKey(destination: String): String? = sessionReferenceUrl.matchEntire(destination)?.let { runCatching { URLDecoder.decode(it.groupValues[1], "UTF-8") }.getOrNull() }
+internal fun sessionReferenceKey(
+  destination: String,
+  basePath: String? = null,
+): String? {
+  val (mount, session) = sessionReferenceUrl.matchEntire(destination)?.destructured ?: return null
+  if (basePath != null && mount.trim('/') != basePath.trim('/')) return null
+  return runCatching { URLDecoder.decode(session, "UTF-8") }.getOrNull()?.takeIf(agentSessionKey::matches)
+}
 
-/** Opens session links in the app and every other link in [browser]. */
 internal fun sessionLinkUriHandler(
   browser: UriHandler,
   openSession: (String) -> Unit,
 ) = object : UriHandler {
-  override fun openUri(uri: String) = sessionReferenceKey(uri)?.let(openSession) ?: browser.openUri(uri)
+  override fun openUri(uri: String) = if (sessionReferenceKey(uri) != null) openSession(uri) else browser.openUri(uri)
 }
 
 internal fun matchingSessionReferences(
@@ -80,7 +87,7 @@ internal fun matchingSessionReferences(
   title: (ChatSessionEntry) -> String,
 ): List<ChatSessionEntry> =
   resolveSessionBrowserEntries(sessions.distinctBy { it.key }, currentSessionKey, SessionFilter.Recent, recentFirst = true)
-    .filter { it.key != currentSessionKey && ":subagent:" !in it.key && title(it).contains(query.trim(), ignoreCase = true) }
+    .filter { agentSessionKey.matches(it.key) && it.key != currentSessionKey && ":subagent:" !in it.key && title(it).contains(query.trim(), ignoreCase = true) }
     .sortedByDescending { title(it).equals(query.trim(), ignoreCase = true) }
     .take(6)
 

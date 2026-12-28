@@ -5943,10 +5943,10 @@ class NodeRuntime internal constructor(
     }
   }
 
-  fun openLinkedChatSession(sessionKey: String) {
-    val selectionSequence = chatSelectionSeq.get()
+  fun openLinkedChatSession(sessionKey: String?) {
+    val selectionSequence = retirePendingChatSelection()
     scope.launch {
-      if (!chat.findLinkedSession(sessionKey)) return@launch
+      if (!chat.findLinkedSession(sessionKey) || sessionKey == null) return@launch
       synchronized(gatewayDataScopeLock) {
         if (chatSelectionSeq.get() == selectionSequence) applyChatSessionSelection(sessionKey, ownerAgentId = null)
       }

@@ -33,8 +33,9 @@ class ChatSessionReferencesTest {
     assertEquals("release check", sessionReferenceQuery("(#release check"))
     assertEquals("rel", sessionReferenceQuery("`a` #rel"))
     assertEquals("rel", sessionReferenceQuery("``a ` b`` #rel"))
+    assertEquals("rel", sessionReferenceQuery("```sh\nprintf '```'\n```\nsee #rel"))
     assertEquals("v2.1 notes ", sessionReferenceQuery("#v2.1 notes "))
-    for (draft in listOf("#123", "#12 foo", "is it #123?", "(see #release)", "see #release. Then", "# Heading", "C#", "\\#rel", "https://example.com/#rel", "/new #rel", "#rel\n", "Use `text #rel", "``a ` #rel", "```\n`a` #rel", "```\n#rel", "[#rel](/chat?session=a)")) {
+    for (draft in listOf("#123", "#12 foo", "is it #123?", "(see #release)", "see #release. Then", "# Heading", "C#", "\\#rel", "https://example.com/#rel", "/new #rel", "#rel\n", "Use `text #rel", "``a ` #rel", "```\n`a` #rel", "```\n#rel", "```sh\nprintf '```'\n#rel", "[#rel](/chat?session=a)")) {
       assertNull(draft, sessionReferenceQuery(draft))
     }
   }
@@ -59,6 +60,7 @@ class ChatSessionReferencesTest {
       listOf(
         ChatSessionEntry("agent:main:current", 5, displayName = "Release now"),
         ChatSessionEntry("agent:main:subagent:run", 5, displayName = "Release run"),
+        ChatSessionEntry("discord:release", 5, displayName = "Release chat"),
         ChatSessionEntry("agent:main:release", 4, displayName = "Groceries"),
         ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
         ChatSessionEntry("agent:main:exact", 1, displayName = "Release"),
@@ -82,12 +84,14 @@ class ChatSessionReferencesTest {
 
   @Test
   fun readsTheSessionOutOfItsLink() {
-    for (key in listOf("agent:main:dashboard:a-b", "discord:android", "agent:main:a b&c")) {
+    for (key in listOf("agent:main:dashboard:a-b", "agent:work:discord:android", "agent:main:a&c")) {
       assertEquals(key, sessionReferenceKey(sessionReferenceLink("Plan", key, "/ui").substringAfter("](").substringBeforeLast(")")))
     }
-    for (link in listOf("https://example.com/chat?session=a", "/chat/main/plan", "/settings?session=a", "/chat?session=", "/chat?session=%zz", "javascript:alert(1)", "")) {
+    for (link in listOf("https://example.com/chat?session=a", "/chat/main/plan", "/settings?session=a", "/chat?session=", "/chat?session=%zz", "/chat?session=discord:android", "javascript:alert(1)", "")) {
       assertNull(link, sessionReferenceKey(link))
     }
+    assertEquals("agent:main:a", sessionReferenceKey("/team/chat?session=agent:main:a", "/team/"))
+    assertNull(sessionReferenceKey("/other/chat?session=agent:main:a", "/team"))
   }
 
   @Test
@@ -109,7 +113,7 @@ class ChatSessionReferencesTest {
     }
     composeRule.onNodeWithText("See Plan").performFirstLinkClick()
     composeRule.onNodeWithText("Read Docs").performFirstLinkClick()
-    composeRule.runOnIdle { assertEquals(listOf("app agent:main:a", "browser https://example.com/"), opened) }
+    composeRule.runOnIdle { assertEquals(listOf("app /chat?session=agent:main:a", "browser https://example.com/"), opened) }
   }
 
   @Test

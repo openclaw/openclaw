@@ -1972,7 +1972,7 @@ private fun ChatMessageList(
   val anchors = rememberChatReaderAnchors(readerKey)
   val systemLinks = LocalUriHandler.current
   val openSession by rememberUpdatedState(onOpenSession)
-  val uriHandler = remember(systemLinks) { sessionLinkUriHandler(systemLinks) { key -> openSession(key) } }
+  val uriHandler = remember(systemLinks) { sessionLinkUriHandler(systemLinks) { link -> openSession(link) } }
   val reply =
     key(fullMessageOwner, selectionGeneration) {
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
