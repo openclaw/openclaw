@@ -283,6 +283,49 @@ describe("managed reload authored source", () => {
     ).rejects.toThrow("changed during activation");
   });
 
+  it.each([true, false])(
+    "uses the later verified SSH login when a key is added (final writer verified: %s)",
+    async (direct) => {
+      const { ownership } = await createReload(async () => {});
+      const destination = { host: "lab.example", user: "dev", port: 22 };
+      const machine = { ...destination, password: "verified-placeholder" };
+      const next = { ...machine, identityData: "fixture-key" };
+      const config = (lab: typeof machine) => ({ gateway: { nodes: { ssh: { Lab: lab } } } });
+      const first = new Map([["Lab", destination]]);
+      const second = new Map([["Lab", destination]]);
+      rememberVerifiedSshWrite(
+        first,
+        await prepare(config(machine), {}),
+        getActiveSecretsRuntimeSnapshotRevision(),
+      );
+      rememberVerifiedSshWrite(
+        second,
+        await prepare(config(next), {}),
+        getActiveSecretsRuntimeSnapshotRevision(),
+      );
+      const handlers = createSecretHandlers(createActivator(), prepare);
+      const supersedeSshWrite = vi.fn();
+      const transaction = {
+        ...ownership,
+        runtimeRefresh: direct ? { verifiedSshDestinations: second } : {},
+        carriedSshWrites: direct ? [first] : [second, first],
+        supersedeSshWrite,
+      };
+      const final: OpenClawConfig = {
+        ...config(next),
+        ...(direct ? {} : { logging: { level: "debug" } }),
+      };
+      await handlers.onHotReload(
+        buildGatewayReloadPlan(["gateway.nodes.ssh.Lab"]),
+        final,
+        transaction,
+        final,
+      );
+      expect(getRuntimeConfigSnapshot()?.gateway?.nodes?.ssh?.Lab).toEqual(next);
+      expect(supersedeSshWrite).toHaveBeenCalledExactlyOnceWith(first);
+    },
+  );
+
   it("activates the verified SSH value once and allows a later secret rotation", async () => {
     const { ownership } = await createReload(async () => {});
     const destination = { host: "lab.example", user: "dev", port: 22 };

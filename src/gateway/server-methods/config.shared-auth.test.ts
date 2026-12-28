@@ -224,6 +224,25 @@ it.each([false, true])(
   },
 );
 
+it("returns a no-op after rechecking a literal without rewriting the saved file", async () => {
+  const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+  using verify = vi
+    .spyOn(ssh, "runSshMachineCommand")
+    .mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+  const machine = { host: "lab.example", user: "operator", port: 22, password: "fixture-value" };
+  const saved = { gateway: { nodes: { ssh: { Lab: machine } } } };
+  mockPreviousConfig(saved);
+  const { respond } = await runWrite("config.patch", saved);
+  expect(verify).toHaveBeenCalledOnce();
+  expect(writeConfigFileMock).not.toHaveBeenCalled();
+  expect(respond.mock.calls[0]).toMatchObject([
+    true,
+    { ok: true, noop: true, changedPaths: [] },
+    undefined,
+  ]);
+  expect(JSON.stringify(respond.mock.calls)).not.toContain(machine.password);
+});
+
 it("saves unrelated settings while an SSH machine secret is invalid", async () => {
   const password = { source: "file", provider: "vault", id: "/lab" } as const;
   const gateway = {

@@ -31,7 +31,10 @@ import {
   loadGatewayRuntimeConfigSchema,
   loadGatewayConfigRedactionHints,
 } from "../../config/runtime-schema.js";
-import { hasManagedRuntimeConfigWriteOwner } from "../../config/runtime-snapshot.js";
+import {
+  hasManagedRuntimeConfigWriteOwner,
+  preflightManagedRuntimeConfigWrite,
+} from "../../config/runtime-snapshot.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import {
@@ -311,6 +314,7 @@ async function commitConfigRestartWrite(params: {
   uiHints: ConfigRedactionHints;
   submitted: unknown;
   summary?: boolean;
+  onVerifiedNoop?: () => void;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
   const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
@@ -328,6 +332,7 @@ async function commitConfigRestartWrite(params: {
     submitted: params.submitted,
     validatedConfig: params.nextConfig,
     partial: params.mode === "config.patch",
+    onVerifiedNoop: params.onVerifiedNoop,
     checkSharedAuth: true,
     writer: params.writer,
     context: params.context,
@@ -413,6 +418,7 @@ type ConfigWriteRequest = Parameters<typeof commitGatewayConfigWrite>[0] & {
   submitted: unknown;
   validatedConfig: OpenClawConfig;
   partial?: boolean;
+  onVerifiedNoop?: () => void;
   checkSharedAuth?: boolean;
   writer: ConfigWriter;
 };
@@ -556,7 +562,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
       }
       writer.assertCurrent();
       const checks = await collectSshChecks({ ...params, secrets, accepted });
-      if (!managed) {
+      if (!managed || params.onVerifiedNoop) {
         await verifySshMachines(checks, writer);
       } else if (pendingChecks) {
         if (!isDeepStrictEqual(pendingChecks, checks)) {
@@ -604,6 +610,28 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         projected?.resolvedConfig ?? validatedConfig,
         projected?.resolutionEnv,
       );
+    }
+    if (params.onVerifiedNoop) {
+      if (managed) {
+        await preflightManagedRuntimeConfigWrite(
+          snapshot.path,
+          snapshot.sourceConfig,
+          {
+            assertPreflightCurrent: writer.assertCurrent,
+            includeAuthStoreRefs: false,
+            prepareSecrets,
+          },
+          snapshot,
+        );
+        if (!degradation) {
+          throw new InvalidConfigCandidate(
+            "The saved SSH login could not be verified. Retry the check.",
+          );
+        }
+      }
+      writer.assertCurrent();
+      params.onVerifiedNoop();
+      return null;
     }
     const commit = () =>
       commitGatewayConfigWrite({
@@ -906,10 +934,7 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const actor = resolveControlPlaneActor(client);
-    if (
-      restoredChangedPaths.length === 0 &&
-      sshMachinesWithSubmittedLiterals(normalizedPatch).size === 0
-    ) {
+    const replyNoop = () => {
       context?.logGateway?.info(
         `config.patch noop ${formatControlPlaneActor(actor)} (no changed paths)`,
       );
@@ -926,6 +951,10 @@ export const configHandlers: GatewayRequestHandlers = {
         },
         undefined,
       );
+    };
+    const unchanged = restoredChangedPaths.length === 0;
+    if (unchanged && sshMachinesWithSubmittedLiterals(normalizedPatch).size === 0) {
+      replyNoop();
       return;
     }
     const validatedSubmission = validateSubmittedConfigOrRespond({
@@ -969,6 +998,7 @@ export const configHandlers: GatewayRequestHandlers = {
       respond,
       uiHints,
       submitted: normalizedPatch,
+      onVerifiedNoop: unchanged ? replyNoop : undefined,
       summary: params.response === "summary",
     });
   },

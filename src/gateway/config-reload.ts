@@ -459,7 +459,18 @@ export function startGatewayConfigReloader(
       assertInvokerOwned,
       reapplyRuntimeOverlays: preparedCandidate?.reapplyRuntimeOverlays ?? ((config) => config),
       ...(preparedCandidate?.runtimeEnv ? { runtimeEnv: preparedCandidate.runtimeEnv } : {}),
-      ...(carriedSshWrites?.length ? { carriedSshWrites } : {}),
+      ...(carriedSshWrites?.length
+        ? {
+            carriedSshWrites,
+            supersedeSshWrite: (write) => {
+              const claims = candidate?.carriedApplications;
+              const index = claims?.findIndex((claim) => claim.verifiedSshDestinations === write);
+              if (claims && index !== undefined && index >= 0) {
+                claims.splice(index, 1)[0]?.settle("superseded");
+              }
+            },
+          }
+        : {}),
       ...(runtimeRefresh ? { runtimeRefresh } : {}),
       publishRuntimeEnv: () => {
         assertCurrent();

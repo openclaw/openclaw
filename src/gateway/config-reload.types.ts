@@ -22,6 +22,9 @@ export type GatewayConfigReloadCandidate = {
 };
 
 export type GatewayConfigReloadTransactionOwnership = {
+  supersedeSshWrite?: (
+    write: NonNullable<RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]>,
+  ) => void;
   carriedSshWrites?: readonly NonNullable<
     RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]
   >[];

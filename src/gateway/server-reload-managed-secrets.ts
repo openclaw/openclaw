@@ -277,7 +277,7 @@ export function createManagedReloadSecretHandlers(options: {
     const destinations = transactionOwnership.runtimeRefresh?.verifiedSshDestinations;
     const writes = [...(transactionOwnership.carriedSshWrites ?? [])];
     if (destinations) {
-      writes.push(destinations);
+      writes.unshift(destinations);
     }
     let reusable = getVerifiedSshWrite(destinations);
     const authoredChannels = new Set(plan.restartChannels);
@@ -317,11 +317,13 @@ export function createManagedReloadSecretHandlers(options: {
         continue;
       }
       const prepared = preparation.snapshot;
+      const confirmed = new Set<string>();
       for (const write of writes) {
         const verified = getVerifiedSshWrite(write);
-        if (!verified || verified.snapshot === prepared) {
+        if (!verified) {
           continue;
         }
+        let superseded = false;
         for (const name of write.keys()) {
           if (
             !isDeepStrictEqual(
@@ -334,10 +336,18 @@ export function createManagedReloadSecretHandlers(options: {
                 owner.ownerId === runtimeSshMachineSecretOwnerId(name),
             )
           ) {
+            if (confirmed.has(name)) {
+              superseded = true;
+              continue;
+            }
             throw new Error(
               `SSH machine "${name}" changed during activation. Verify and save it again.`,
             );
           }
+          confirmed.add(name);
+        }
+        if (superseded) {
+          transactionOwnership.supersedeSshWrite?.(write);
         }
       }
       params.assertRuntimeSecurityConfig?.(prepared.config, transactionOwnership.runtimeEnv?.env);
