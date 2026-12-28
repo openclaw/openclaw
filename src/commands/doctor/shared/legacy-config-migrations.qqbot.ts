@@ -70,7 +70,9 @@ function isUnusableAllowFrom(value: unknown): boolean {
   return value != null && !isEmptyList && normalizeIds(value).length === 0;
 }
 
-function resolveLegacyQQBotCommandsAllowFrom(raw: Record<string, unknown>): string[] | undefined {
+export function resolveLegacyQQBotCommandsAllowFrom(
+  raw: Record<string, unknown>,
+): string[] | undefined {
   const commands = getRecord(raw.commands);
   const allowFrom = getRecord(commands?.allowFrom);
   if (!allowFrom) {

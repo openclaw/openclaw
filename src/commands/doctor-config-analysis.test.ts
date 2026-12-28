@@ -480,13 +480,16 @@ describe("origin warnings", () => {
   });
 
   it.each([
-    [undefined, undefined],
-    [{ discord: ["D1"] }, undefined],
-    [{ "*": ["M9"] }, 'commands.allowFrom["*"]'],
-    [{ "*": ["M9"], qqbot: ["M9"] }, 'commands.allowFrom["qqbot"]'],
-  ])("names the command list that limits QQBot allowFrom: %j", async (allowFrom, list) => {
+    [undefined, false],
+    [{ discord: ["D1"] }, false],
+    [{ "*": ["M9"] }, true],
+    [{ "*": ["M9"], qqbot: [] }, true],
+  ])("names the command list that limits QQBot allowFrom: %j", async (allowFrom, limited) => {
     const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
     const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+    expect(text).toContain("channels.qqbot.allowFrom names no one");
+    expect(text?.includes("List them in commands.allowFrom.qqbot too")).toBe(limited);
+  });
     expect(text?.match(/Add them to (\S+) too/u)?.[1]).toBe(list);
   });
 });
