@@ -880,13 +880,18 @@ describe("handleSendChat immediate local commands", () => {
       });
       await handleSendChat(host);
       expect(host.createChatSession).toHaveBeenCalledOnce();
-      if (created && command === "/new") {
+      if (created) {
+        const [text, sentFiles] = vi.mocked(host.createChatSession).mock.calls[0]!;
         expect(attachmentsAtCreation).toStrictEqual([]);
         expect(host.chatAttachments).toStrictEqual([]);
-      } else if (created) {
-        expect(attachmentsAtCreation).toHaveLength(1);
-        expect(attachmentsAtCreation?.[0]).toMatchObject(attachment);
-        expect(getChatAttachmentDataUrl(attachmentsAtCreation![0]!)).toBe(attachmentDataUrl);
+        if (command === "/new") {
+          expect([text, sentFiles]).toStrictEqual([undefined, undefined]);
+        } else {
+          expect(text).toBe("Describe this file");
+          expect(sentFiles).toHaveLength(1);
+          expect(sentFiles?.[0]).toMatchObject(attachment);
+          expect(getChatAttachmentDataUrl(sentFiles![0]!)).toBe(attachmentDataUrl);
+        }
       } else {
         expect(host.chatMessage).toBe(command);
         expect(host.chatReplyTarget).toEqual(replyTarget);

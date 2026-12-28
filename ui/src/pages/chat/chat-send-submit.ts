@@ -516,13 +516,7 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(
-              forksConversation || opensChatWithMessage
-                ? "all"
-                : isRunCommand
-                  ? "annotations"
-                  : "references",
-            );
+          : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
@@ -531,7 +525,7 @@ async function submitChat(
           host,
           key,
           parsed.args,
-          isRunCommand ? deliveredAttachments : undefined,
+          isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
         if (

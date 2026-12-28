@@ -153,6 +153,7 @@ suite.define(() => {
             });
             await composer.fill(`/new ${imagePrompt}`);
             await screenshot(page, "chat-3-typed-new-with-file");
+            const sourcePath = new URL(page.url()).pathname;
             await submitNewChat(page, send);
             await pane
               .locator(".chat-bubble")
@@ -160,6 +161,13 @@ suite.define(() => {
               .waitFor({ timeout: 30_000 });
             await screenshot(page, "chat-4-file-sent-with-first-message");
             expect(await bubble("I can see the image.").count()).toBe(1);
+
+            await page.goBack();
+            await page.waitForURL((url) => url.pathname === sourcePath);
+            await bubble("Checklist ready.").waitFor();
+            await expect.poll(() => composer.inputValue()).toBe("");
+            expect(await pane.locator(".chat-attachment-thumb").count()).toBe(0);
+            await screenshot(page, "chat-5-source-composer-empty");
           }),
       }),
     180_000,
