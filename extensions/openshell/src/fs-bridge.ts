@@ -605,7 +605,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
-  private mirrorPublishRoots(): MirrorPublicationRoot[] {
+  private mirrorCopyPlan() {
     const plan =
       this.backend.publicationPlan ??
       openShellPublicationPlan({
@@ -620,14 +620,21 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ),
       });
     const primary = plan.workspaces.find((root) => root.owner === "workspace");
-    const orderedRoots: MirrorPublicationRoot[] = plan.workspaces
-      .filter(
+    const primaryOnly =
+      primary !== undefined &&
+      plan.workspaces.some(
         (root) =>
-          root.owner !== "agent" ||
-          !primary ||
-          normalizeMirrorContainerPath(root.remote) !==
+          root.owner === "agent" &&
+          normalizeMirrorContainerPath(root.remote) ===
             normalizeMirrorContainerPath(primary.remote),
-      )
+      );
+    return { plan, primaryOnly };
+  }
+
+  private mirrorPublishRoots(): MirrorPublicationRoot[] {
+    const { plan, primaryOnly } = this.mirrorCopyPlan();
+    const orderedRoots: MirrorPublicationRoot[] = plan.workspaces
+      .filter((root) => !primaryOnly || root.owner !== "agent")
       .map((root) => ({
         remote: normalizeMirrorContainerPath(root.remote),
         owner: root.owner,
@@ -748,10 +755,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   usesPublishedDirectory(filePath: string): boolean {
     const { containerPath } = this.resolveTarget({ filePath });
-    return Boolean(
-      this.mirrorPublishedRootFor(containerPath) ||
-      this.mirrorClearOnlyPublicationRootFor(containerPath),
-    );
+    const root = this.mirrorPublishedRootFor(containerPath);
+    if (root?.owner === "workspace" && this.mirrorCopyPlan().primaryOnly) {
+      return false;
+    }
+    return Boolean(root || this.mirrorClearOnlyPublicationRootFor(containerPath));
   }
 
   private mirrorPublishedRootFor(containerPath: string):

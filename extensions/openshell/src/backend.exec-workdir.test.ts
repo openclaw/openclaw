@@ -2191,6 +2191,49 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
 });
 
+it("uses the primary listing for equal-root publication through the production mirror wrapper", async () => {
+  const workspaceDir = await createWorkspace();
+  const agentWorkspaceDir = await createWorkspace("agent-equal");
+  await fs.mkdir(path.join(workspaceDir, "reports/notes"), { recursive: true });
+  await writeFiles(agentWorkspaceDir, { "reports/notes": "agent file" });
+  const backend = await createBackend("agent:equal-listing", workspaceDir, {
+    agentWorkspaceDir,
+    workspaceAccess: "rw",
+    remoteWorkspaceDir: "/sandbox",
+    remoteAgentWorkspaceDir: "/sandbox",
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "mirror bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "admission");
+  const published = expectDefined(admission.readPublishedDirectory, "published listing");
+  const list = async (filePath: string) => {
+    const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+    await expect(published({ filePath })).resolves.toBeUndefined();
+    return admission.readDirectory({
+      filePath,
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
+    });
+  };
+  await expect(list("/sandbox/reports")).resolves.toEqual([
+    { name: "notes", isDirectory: true, isFile: false },
+  ]);
+  await expect(
+    bridge.statCopySource?.({ filePath: "/sandbox/reports/notes" }),
+  ).resolves.toMatchObject({ type: "directory" });
+  await expect(list("/sandbox/reports/notes")).resolves.toEqual([]);
+  expect(sdkMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+});
+
 it("keeps direct skills tool mounts on the host through the production mirror wrapper", async () => {
   const workspaceDir = await createWorkspace();
   const agentWorkspaceDir = await createWorkspace("agent-direct");
