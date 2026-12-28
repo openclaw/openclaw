@@ -727,6 +727,62 @@ describe("named target selection", () => {
     expect(commands.reader).toHaveBeenCalledTimes(1);
     expect(commands.reader.mock.calls[0]?.[0].pnpmArgs).toContain(config);
   });
+
+  it("lists nothing without a failure when the named config owns no files", async () => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    await runWithFiles([session, "--", "list", "--json"], "src/plugins/loader.test.ts");
+    expect(process.exitCode).toBe(0);
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("planned 0 test runs"));
+  });
+
+  const live = "test/vitest/vitest.live.config.ts";
+  it.each([
+    { named: [live], config: live },
+    { named: [`./${live}`], config: live },
+    { named: [path.resolve(live)], config: live },
+    { named: ["src/infra/vitest-config.test.ts", live], config: live },
+    { named: ["ui/vitest.node.config.ts"], config: "ui/vitest.node.config.ts" },
+  ])("runs nothing when $named names a config it cannot run", async ({ named, config }) => {
+    const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+    await runTestProjects(noExit, named, testRunnerFixtureEnv());
+    expect(process.exitCode).toBe(1);
+    expect(commands.reader).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(`${config} cannot run through test-projects; no tests were started`),
+    );
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("failed 0 Vitest shards"));
+  });
+
+  it.each(["src/infra/vitest-config.test.ts", "test/vitest/vitest.scoped-config.ts"])(
+    "still runs tests for %s, which is not a config",
+    async (target) => {
+      const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+      await runTestProjects(noExit, [target], testRunnerFixtureEnv());
+      expect(process.exitCode).toBe(0);
+      expect(commands.reader).toHaveBeenCalled();
+    },
+  );
+
+  it("suggests listing when asked to list a config it cannot run", async () => {
+    const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+    await runTestProjects(noExit, [live, "--", "list", "--json"], testRunnerFixtureEnv());
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("run-vitest.mjs list --config"),
+    );
+  });
+
+  it("runs the edited test next to an edited config it cannot run by name", async () => {
+    const lanes = await import("../../scripts/changed-lanes.mts");
+    vi.spyOn(lanes, "listChangedPathsFromGit").mockReturnValue([
+      live,
+      "src/infra/vitest-config.test.ts",
+    ]);
+    const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+    await runTestProjects(noExit, ["--changed", "HEAD"], testRunnerFixtureEnv());
+    expect(process.exitCode).toBe(0);
+    expect(commands.reader).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("empty changed selection", () => {
