@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import { projectAutomationCreationCards } from "./chat-automation-creation-projection.ts";
 import type { BuildChatItemsProps } from "./chat-thread-build.ts";
 import * as incremental from "./chat-thread-incremental.ts";
@@ -127,6 +128,14 @@ function* conversation(seed: number, count: number): Generator<BuildChatItemsPro
   let stream: string | null = null;
   let notices: NonNullable<BuildChatItemsProps["guardianNotices"]> = [];
   let segments: BuildChatItemsProps["streamSegments"] = [];
+  let transcript: Message[] = [];
+  const messages = () => {
+    const current = [...corpus.slice(from), ...saved];
+    const changed =
+      current.length !== transcript.length ||
+      current.some((message, index) => message !== transcript[index]);
+    return (transcript = changed ? current : transcript);
+  };
   const runId = () => `live-${run}`;
   const save = (
     role: string,
@@ -154,7 +163,7 @@ function* conversation(seed: number, count: number): Generator<BuildChatItemsPro
   const input = (): BuildChatItemsProps => ({
     paneId: "latest-turns",
     sessionKey: SESSION,
-    messages: [...corpus.slice(from), ...saved],
+    messages: messages(),
     toolMessages: tools,
     streamSegments: segments,
     stream,
@@ -387,8 +396,7 @@ function working(saved: Message[]): Message[][] {
 /** The last event must reach a transcript that already reuses its settled turns. */
 async function expectFullBuilds(
   events: Message[][],
-  projection: (step: number) => BuildChatItemsProps["projectAutomations"] = () =>
-    projectAutomationCreationCards,
+  settings: (step: number) => Partial<BuildChatItemsProps> = () => ({}),
 ) {
   resetChatThreadState();
   for (const [step, messages] of events.entries()) {
@@ -404,7 +412,8 @@ async function expectFullBuilds(
       runWorking: true,
       runActive: true,
       showToolCalls: true,
-      projectAutomations: projection(step),
+      projectAutomations: projectAutomationCreationCards,
+      ...settings(step),
     };
     if (step === events.length - 1) {
       expect(rebuilt).toHaveBeenLastCalledWith(true);
@@ -458,7 +467,23 @@ describe("latest turns", () => {
     const saved = turns((turn) => (turn === 1 ? [plan(13), created(14)] : []));
     const events = working(saved);
     await expectFullBuilds([...events, events.at(-1)!], (step) =>
-      step < events.length ? undefined : projectAutomationCreationCards,
+      step < events.length ? { projectAutomations: undefined } : {},
+    );
+  });
+
+  it("keeps a permission request answered once its receipt has settled", async () => {
+    const permissionMissing = readNodePermissionRequest({
+      nodeId: "mac",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    });
+    const receipt = { toolCallId: "capture", toolName: "nodes", details: { permissionMissing } };
+    const saved = turns((turn) => (turn === 1 ? [message(13, "toolResult", "No", receipt)] : []));
+    const events = working(saved);
+    const notice = { key: "ask", runId: "live-0", timestamp: 104, kind: "warning" as const };
+    await expectFullBuilds([...events, events.at(-1)!], (step) =>
+      step < events.length ? {} : { guardianNotices: [{ ...notice, permissionMissing }] },
     );
   });
 

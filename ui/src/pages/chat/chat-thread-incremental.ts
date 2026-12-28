@@ -346,6 +346,7 @@ export function updateChatItems(
   if (
     input.searchOpen ||
     input.initialTurnId ||
+    input.guardianNotices?.some((notice) => notice.permissionMissing) ||
     !sameChatItemsStructuralInput(before, { ...before, ...readSettings(input) })
   ) {
     return null;

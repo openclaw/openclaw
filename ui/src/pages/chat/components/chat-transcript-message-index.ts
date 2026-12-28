@@ -243,13 +243,9 @@ function projectChainParts(
     ),
   );
   if (settled !== parts) {
-    const { items, messages } = parts.at(-1)!;
-    chainParts.push(
-      projectChainPart(items.length ? chatItems.slice(-items.length) : [], liveStream, {
-        ...options,
-        messages,
-      }),
-    );
+    const { messages } = parts.at(-1)!;
+    const start = settled.reduce((total, { items }) => total + items.length, 0);
+    chainParts.push(projectChainPart(chatItems.slice(start), liveStream, { ...options, messages }));
   }
   return chainParts;
 }

@@ -898,7 +898,8 @@ export function buildChatItems(
       !searchFiltering &&
       progressIndex === contentEnd &&
       !widgetTails.length &&
-      !completedWidgets.length
+      !completedWidgets.length &&
+      !automation
     ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }
