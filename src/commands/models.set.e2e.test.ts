@@ -33,6 +33,7 @@ vi.mock("../config/config.js", async () => {
   };
   return {
     ...actual,
+    getRuntimeConfig: () => getWrittenConfig(),
     readConfigFileSnapshot,
     transformConfigFile: async ({ base, transform }: TransformConfigFileParams<unknown>) => {
       const snapshot = await readConfigFileSnapshot();

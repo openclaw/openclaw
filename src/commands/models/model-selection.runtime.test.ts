@@ -365,6 +365,7 @@ it.each(["exact", "retained", "empty"] as const)(
 it("resolves built-in and authored aliases without activating unused providers", async () => {
   const canonical = DEFAULT_MODEL_ALIASES.sonnet;
   assert(canonical, "Expected the built-in sonnet alias");
+  config.agents!.entries!.probe = { model: "sonnet" };
   config.agents!.defaults!.models = { [canonical]: {} };
   const providerDir = path.join(root, "alias-fixture");
   manifest(providerDir, "alias-fixture", ["anthropic"]);
@@ -382,6 +383,10 @@ it("resolves built-in and authored aliases without activating unused providers",
   writeConfig();
   await setModel("sonnet");
   expectModel({ primary: canonical });
+  expect(defaults()?.models).toEqual({ [canonical]: {} });
+  expect(runtime.log).toHaveBeenCalledWith(
+    `Agent override: probe uses ${canonical} (agents.entries.probe.model)`,
+  );
   await fallback("add", "sonnet");
   expectModel({ primary: canonical, fallbacks: [canonical] });
   await fallback("remove", "sonnet");
@@ -400,6 +405,9 @@ it("resolves built-in and authored aliases without activating unused providers",
     [authored]: { alias: "sonnet" },
   });
   expect(runtime.log).toHaveBeenCalledWith(`Default model: ${authored}`);
+  expect(runtime.log).toHaveBeenCalledWith(
+    `Agent override: probe uses ${authored} (agents.entries.probe.model)`,
+  );
   expect(fs.existsSync(marker)).toBe(false);
 });
 
