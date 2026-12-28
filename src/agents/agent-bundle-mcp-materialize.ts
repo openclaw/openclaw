@@ -50,13 +50,7 @@ import {
   projectMcpCallToolResult,
   projectMcpGetPromptResult,
   projectMcpJsonAgentToolResult,
-  setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
-import {
-  findMcpOAuthScopeLimitError,
-  redactMcpDiagnosticError,
-  reportsMcpOAuthAuthorizationLoss,
-} from "./mcp-error.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
 import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
 import { isAppOnlyMcpTool } from "./mcp-metadata.js";
@@ -557,51 +551,9 @@ export async function materializeBundleMcpToolsForRun(params: {
                 },
               ]
             : [];
-          const recoverSignIn = async (loss: unknown) => {
-            const requestSignal = getSessionMcpRequestSignal();
-            if (requestSignal?.aborted) {
-              return undefined;
-            }
-            try {
-              const recover = await connectSurface.resolveRecoveryExecute(serverName);
-              const recovery = await recover?.(toolCallId, {}, requestSignal);
-              if (!recovery || requestSignal?.aborted) {
-                return undefined;
-              }
-              const refusal = findMcpOAuthScopeLimitError(loss);
-              if (refusal) {
-                recovery.content = [{ type: "text", text: refusal.message }, ...recovery.content];
-              }
-              recovery.details = {
-                ...(isRecord(recovery.details) ? recovery.details : {}),
-                status: "error",
-                mcpServer: serverName,
-                mcpTool: toolName,
-              };
-              return setMcpCodeModeGuestResultFromAgentResult(recovery);
-            } catch (error) {
-              if (!requestSignal?.aborted) {
-                logWarn(
-                  `bundle-mcp: could not offer sign-in for server "${serverName}": ${redactMcpDiagnosticError(error)}`,
-                );
-              }
-              return undefined;
-            }
-          };
-          let result: Awaited<ReturnType<SessionMcpRuntime["callTool"]>>;
-          try {
-            result = await withRunElicitation(serverName, signal, appRequester, () =>
-              runtime.callTool(serverName, toolName, input, ...followed),
-            );
-          } catch (error) {
-            const recovery = reportsMcpOAuthAuthorizationLoss(error)
-              ? await recoverSignIn(error)
-              : undefined;
-            if (recovery) {
-              return recovery;
-            }
-            throw error;
-          }
+          const result = await withRunElicitation(serverName, signal, appRequester, () =>
+            runtime.callTool(serverName, toolName, input, ...followed),
+          );
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,
             mcpTool: toolName,

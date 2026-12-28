@@ -26,11 +26,7 @@ import {
   type McpOAuthDatabase,
 } from "./mcp-oauth-store.kernel.js";
 import { applyMcpOAuthMutation } from "./mcp-oauth-store.mutations.js";
-import type {
-  McpOAuthMutation,
-  McpOAuthPendingEntry,
-  McpOAuthSessionRestore,
-} from "./mcp-oauth-store.types.js";
+import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
 
 type McpOAuthOwnedStore = { storeKey: string; identity: OpenClawStateLeaseIdentity };
 
@@ -91,20 +87,6 @@ function deletePending(
   );
 }
 
-function insertPending(
-  database: EngineConnection,
-  { state, storeKey, createTime }: McpOAuthPendingEntry,
-  assertOwned: () => void,
-): void {
-  assertOwned();
-  executeSqliteQuerySync(
-    database,
-    getNodeSqliteKysely<McpOAuthDatabase>(database)
-      .insertInto("mcp_oauth_pending_authorizations")
-      .values({ state, store_key: storeKey, create_time: createTime }),
-  );
-}
-
 export const mcpOAuthOperations = {
   "mcpOAuth.read": (input: string, { open }) => readMcpOAuthStoreInDatabase(open().db, input),
   "mcpOAuth.mutate": ownedWrite(
@@ -150,47 +132,13 @@ export const mcpOAuthOperations = {
           .where("create_time", "<=", now - MCP_OAUTH_PENDING_STATE_TTL_MS),
       );
       deletePending(database, input.storeKey, assertOwned);
-      insertPending(
+      assertOwned();
+      executeSqliteQuerySync(
         database,
-        { state: input.state, storeKey: input.storeKey, createTime: now },
-        assertOwned,
+        kysely
+          .insertInto("mcp_oauth_pending_authorizations")
+          .values({ state: input.state, store_key: input.storeKey, create_time: now }),
       );
-    },
-    true,
-  ),
-  "mcpOAuth.restoreSession": ownedWrite(
-    (
-      database,
-      input: McpOAuthOwnedStore & { restore: McpOAuthSessionRestore },
-      assertOwned,
-    ): void => {
-      const { authorizationUrl, session, pending } = input.restore;
-      const current = readMcpOAuthStoreInDatabase(database, input.storeKey);
-      if (current.lastAuthorizationUrl !== authorizationUrl) {
-        return;
-      }
-      if (authorizationUrl !== session?.lastAuthorizationUrl) {
-        deletePending(database, input.storeKey, assertOwned);
-        if (pending) {
-          insertPending(database, pending, assertOwned);
-        }
-      }
-      if (!session) {
-        return;
-      }
-      const store = {
-        ...current,
-        codeVerifier: session.codeVerifier,
-        lastAuthorizationUrl: session.lastAuthorizationUrl,
-        redirectUrl: session.redirectUrl,
-        clientInformation: session.clientInformation ?? current.clientInformation,
-      };
-      replaceMcpOAuthStoreInDatabase(database, input.storeKey, store, assertOwned);
-      deferSqliteWorkerCommitReceipt(database, {
-        kind: "mcp-oauth-authorization",
-        storeKey: input.storeKey,
-        authorization: projectMcpOAuthAuthorization(store),
-      } satisfies McpOAuthAuthorizationReceipt);
     },
     true,
   ),

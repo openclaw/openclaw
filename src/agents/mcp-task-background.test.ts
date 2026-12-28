@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { ProtocolError, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
+import { ProtocolError } from "@modelcontextprotocol/client";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -39,7 +39,6 @@ import {
 } from "./code-mode.test-support.js";
 import { detectImageReferences } from "./embedded-agent-runner/run/images.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
-import { reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
 import { toLegacyMcpCallToolResult } from "./mcp-sdk-compatibility.js";
 import { followMcpTask } from "./mcp-task-background.js";
 import { createFollowedMcpTask, describeUnconfirmedMcpStop } from "./mcp-task.js";
@@ -374,32 +373,6 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
     await settled;
   },
 );
-
-it.each([
-  { end: "fails for its own reason", lost: false, message: "storage is full" },
-  { end: "is refused with HTTP 403", lost: false, message: "lost track", refusal: 403 },
-  { end: "is refused with HTTP 401", lost: true, message: "lost track", refusal: 401 },
-])("reports authorization loss ($lost) when a job $end", async ({ lost, message, refusal }) => {
-  vi.useFakeTimers();
-  const task = createFollowedMcpTask({
-    handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
-    get: async () => {
-      if (refusal) {
-        throw new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "refused", {
-          status: refusal,
-        });
-      }
-      return { taskId: "job", status: "failed", error: { message: "storage is full" } };
-    },
-    cancel: async () => ({}),
-    retired: new AbortController().signal,
-  });
-  const settled = task.settle().catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(500);
-  const error = await settled;
-  expect(String(error)).toContain(message);
-  expect(reportsMcpOAuthAuthorizationLoss(error)).toBe(lost);
-});
 
 it.each([
   ["completed", "completed", "export saved as report-123.csv"],

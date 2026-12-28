@@ -14,6 +14,7 @@ import {
 } from "../shared/monotonic-time.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 type RateLimitKeys = { catalog: string; initialize: string };
 
@@ -23,7 +24,7 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
-  authorizationLoss?: unknown;
+  scopeLimitError?: McpOAuthScopeLimitError;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -71,8 +72,8 @@ let errorModule: Promise<typeof import("./mcp-error.js")> | undefined;
 export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
-  readonly authorizationLoss: unknown;
   readonly promptMessage?: string;
+  readonly scopeLimitError?: McpOAuthScopeLimitError;
 
   constructor(
     state: StartupState,
@@ -96,8 +97,8 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
-    this.authorizationLoss = state.authorizationLoss;
     this.promptMessage = state.promptMessage;
+    this.scopeLimitError = state.scopeLimitError;
   }
 }
 
@@ -150,8 +151,7 @@ async function connectWithMcpStartupBackoff(
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
 ): Promise<void> {
-  const { redactMcpDiagnosticError, reportsMcpOAuthAuthorizationLoss } = await (errorModule ??=
-    import("./mcp-error.js"));
+  const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
     await racePromiseWithAbortSignal(
       startups.get(key)!.pending!.catch(() => undefined),
@@ -232,12 +232,14 @@ async function connectWithMcpStartupBackoff(
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
     state.message = redactMcpDiagnosticError(error);
-    state.authorizationLoss = reportsMcpOAuthAuthorizationLoss(error) ? error : undefined;
-    const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
-      (candidate) => candidate instanceof McpOAuthDiagnosticError,
-    );
+    const causes = collectErrorGraphCandidates(error, readErrorCauses);
+    const oauthError = causes.find((candidate) => candidate instanceof McpOAuthDiagnosticError);
     state.promptMessage =
       oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
+    state.scopeLimitError = causes.find(
+      (candidate): candidate is McpOAuthScopeLimitError =>
+        candidate instanceof McpOAuthScopeLimitError,
+    );
     const reportFailure =
       !state.authorization ||
       !startups.has(authorizationKey) ||

@@ -3,7 +3,6 @@ import { registerOpenClawStateDatabaseLifecycleListener } from "../state/opencla
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import type { McpOAuthAuthorizationFact } from "./mcp-oauth-authorization-facts.js";
 import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
@@ -158,14 +157,7 @@ export function mcpOAuthAuthorizationRequiredError(
   admission: OpenClawStateDatabaseReadAdmission,
   reason: keyof typeof signInReasons = "required",
 ): Error {
-  const text = signInReasons[reason];
-  const error = new McpOAuthDiagnosticError(
-    identity,
-    text,
-    reason === "scopeLimit"
-      ? { cause: new McpOAuthScopeLimitError(`MCP server "${identity.serverName}" ${text}`) }
-      : undefined,
-  );
+  const error = new McpOAuthDiagnosticError(identity, signInReasons[reason]);
   recordMcpStartupAuthorizationRequired(error, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
     return { isCurrent: owner.captureRevision(), dispose: owner.release };

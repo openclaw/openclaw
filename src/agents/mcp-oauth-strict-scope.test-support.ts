@@ -16,7 +16,6 @@ export async function startScopedMcpServer() {
   let origin = "";
   let issued = 0;
   let authorizedScope = "";
-  let authorizedClient: string | undefined;
   const accessScopes = new Map<string, string>();
   const refreshScopes = new Map<string, string>();
   const refreshRequests: string[] = [];
@@ -33,10 +32,7 @@ export async function startScopedMcpServer() {
     unauthorizedScope?: string;
     writeStatus: number;
     writeChallenge: string;
-    duringCall?: () => void;
-    beforeSetup?: (step: "discovery" | "registration") => Promise<void>;
     keepsRefusalsOpen?: boolean;
-    readFailure?: "error result" | "rejection";
   } = {
     expiresIn: 3600,
     unauthorizedError: "invalid_token",
@@ -56,7 +52,6 @@ export async function startScopedMcpServer() {
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
     if (path.startsWith("/.well-known/oauth-protected-resource")) {
-      await control.beforeSetup?.("discovery");
       return respondJson(response, {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
@@ -79,9 +74,7 @@ export async function startScopedMcpServer() {
     if (path === "/register") {
       const metadata = JSON.parse(await readRequestText(request)) as Record<string, unknown>;
       registrations.push(metadata);
-      await control.beforeSetup?.("registration");
-      const suffix = registrations.length > 1 ? `-${registrations.length}` : "";
-      return respondJson(response, { ...metadata, client_id: `fixture-client${suffix}` }, 201);
+      return respondJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (path === "/token") {
       const body = await readRequestText(request);
@@ -89,9 +82,7 @@ export async function startScopedMcpServer() {
       const refreshes = form.get("grant_type") === "refresh_token";
       const presented = form.get("refresh_token") ?? "";
       const originalScope = refreshes ? refreshScopes.get(presented) : authorizedScope;
-      const wrongClient =
-        !refreshes && authorizedClient !== undefined && form.get("client_id") !== authorizedClient;
-      if (originalScope === undefined || wrongClient) {
+      if (originalScope === undefined) {
         return respondJson(response, { error: "invalid_grant" }, 400);
       }
       const requestedScope = refreshes ? form.get("scope") : null;
@@ -161,16 +152,6 @@ export async function startScopedMcpServer() {
       });
     }
     if (message.method === "tools/call") {
-      control.duringCall?.();
-      if (message.params?.name === "read_page" && control.readFailure) {
-        return control.readFailure === "error result"
-          ? reply({ content: [{ type: "text", text: "page is locked" }], isError: true })
-          : respondJson(response, {
-              jsonrpc: "2.0",
-              id: message.id,
-              error: { code: -32000, message: "page is locked" },
-            });
-      }
       return message.params?.name === "write_page" &&
         !scopeNames(permissions).includes("docs.write")
         ? refuse(response, control.writeStatus, control.writeChallenge)
@@ -197,9 +178,8 @@ export async function startScopedMcpServer() {
     refreshRequests,
     openRefusals,
     permissionsOf: (accessToken: string) => accessScopes.get(accessToken),
-    authorize: (scope: string, client?: string) => {
+    authorize: (scope: string) => {
       authorizedScope = scope;
-      authorizedClient = client;
     },
     allow: (accessToken: string, scope: string) => accessScopes.set(accessToken, scope),
     allowRefresh: (refreshToken: string, scope: string) => refreshScopes.set(refreshToken, scope),

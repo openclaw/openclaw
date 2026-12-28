@@ -15,7 +15,6 @@ import type { RequesterMcpConnect, SessionMcpRuntime } from "./agent-bundle-mcp-
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
-import type { McpOAuthLoginLifecycle } from "./mcp-oauth-provider.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -35,21 +34,9 @@ function canOfferOperatorMcpSignIn(
   return context?.senderIsOwner === true && context.chatType === "direct";
 }
 
-function createRecoveryLogin(signal: AbortSignal): McpOAuthLoginLifecycle {
-  const assertCurrent = () => signal.throwIfAborted();
-  return {
-    signal,
-    assertCurrent,
-    onAuthorizationPublished: assertCurrent,
-    beforeTokensSaved: assertCurrent,
-    onTokensSaved: assertCurrent,
-  };
-}
-
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
-  requiredState?: "requires-authorization",
 ): Promise<RequesterMcpConnect | undefined> {
   if (!canOfferOperatorMcpSignIn(context)) {
     return undefined;
@@ -80,12 +67,7 @@ async function createOperatorMcpConnect(
   const authorized = new Set(authorizedServerNames);
   const missing = new Set(
     configured
-      .filter(
-        ({ serverName }, index) =>
-          !authorized.has(serverName) &&
-          (requiredState === undefined ||
-            expectDefined(statuses[index], "shared MCP OAuth status").state === requiredState),
-      )
+      .filter(({ serverName }) => !authorized.has(serverName))
       .map(({ serverName }) => serverName),
   );
   if (missing.size === 0) {
@@ -128,7 +110,6 @@ async function createOperatorMcpConnect(
                 cfg: context.cfg,
                 metadata: context.metadata,
                 serverName,
-                ...(requiredState && signal ? { login: createRecoveryLogin(signal) } : {}),
               }),
             );
           }
@@ -159,10 +140,6 @@ export async function resolveMcpConnectSurface(
           }
         : undefined;
     },
-    resolveRecoveryExecute: async (serverName: string) =>
-      (await createOperatorMcpConnect(runtime, context, "requires-authorization"))?.createExecute(
-        serverName,
-      ),
     withSignIn: (tools: AnyAgentTool[]) =>
       withMcpSignInCards(tools, canOfferOperatorMcpSignIn(context)),
   };

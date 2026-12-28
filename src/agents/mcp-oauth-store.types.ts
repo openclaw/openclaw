@@ -25,17 +25,6 @@ export type McpOAuthStore = {
   };
 };
 
-export type McpOAuthPendingEntry = { state: string; storeKey: string; createTime: number };
-
-export type McpOAuthSessionRestore = {
-  authorizationUrl: string;
-  session?: Pick<
-    McpOAuthStore,
-    "codeVerifier" | "lastAuthorizationUrl" | "redirectUrl" | "clientInformation"
-  >;
-  pending?: McpOAuthPendingEntry;
-};
-
 export type McpOAuthMutation =
   | { kind: "clientInformation"; clientInformation: OAuthClientInformationMixed }
   | {

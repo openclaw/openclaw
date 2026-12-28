@@ -29,12 +29,7 @@ import type {
   McpOAuthReadOnlyOperations,
   McpOAuthStatusQuery,
 } from "./mcp-oauth-store.kernel.js";
-import type {
-  McpOAuthMutation,
-  McpOAuthPendingEntry,
-  McpOAuthSessionRestore,
-  McpOAuthStore,
-} from "./mcp-oauth-store.types.js";
+import type { McpOAuthStore, McpOAuthMutation } from "./mcp-oauth-store.types.js";
 export type { McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthStoreWriteOptions = {
@@ -94,19 +89,12 @@ export async function countMcpOAuthStorePrincipals(query: McpOAuthPrincipalQuery
   return result?.value ?? 0;
 }
 
-export async function readMcpOAuthPendingEntry(
-  state: string,
-  context: OpenClawStateWorkerContext,
-): Promise<McpOAuthPendingEntry | undefined> {
-  const result = await readExisting(context, { type: "mcpOAuth.pending", input: state });
-  return result?.value;
-}
-
 export async function readMcpOAuthPendingAuthorization(
   state: string,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
 ): Promise<string | undefined> {
-  return (await readMcpOAuthPendingEntry(state, context))?.storeKey;
+  const result = await readExisting(context, { type: "mcpOAuth.pending", input: state });
+  return result?.value;
 }
 
 export function mutateMcpOAuthStore(
@@ -173,18 +161,6 @@ export function deleteMcpOAuthPendingAuthorization(
         { signal: lease.signal },
       ),
     authority,
-  );
-}
-
-export function restoreMcpOAuthSession(
-  { storeKey, lease, context }: McpOAuthStoreWriteOptions,
-  restore: McpOAuthSessionRestore,
-): Promise<void> {
-  return runMcpOAuthCredentialWrite({ storeKey, lease, context }, (scope, identity) =>
-    scope.execute(
-      { type: "mcpOAuth.restoreSession", input: { storeKey, identity, restore } },
-      { signal: lease.signal },
-    ),
   );
 }
 

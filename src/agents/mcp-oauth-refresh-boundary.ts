@@ -8,7 +8,6 @@ import {
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
 import { trackMcpHttpRequest } from "./mcp-http-request-progress.js";
-import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import {
   limitMcpOAuthRefreshRequest,
@@ -29,12 +28,10 @@ export function createMcpOAuthRefreshBoundary(
   let requestedScope: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
-    markMcpOAuthAuthorizationLoss(
-      createOAuthRefreshError(
-        "MCP OAuth refresh outcome is uncertain; sign in again.",
-        { version: 1, phase: "after-token-response", outcome: "unknown" },
-        { cause },
-      ),
+    createOAuthRefreshError(
+      "MCP OAuth refresh outcome is uncertain; sign in again.",
+      { version: 1, phase: "after-token-response", outcome: "unknown" },
+      { cause },
     );
   const check = async () => {
     assertCurrent?.();
@@ -78,7 +75,7 @@ export function createMcpOAuthRefreshBoundary(
           return await fetchFn(url, init);
         }
         let responseFailure: Error | undefined;
-        let request = init;
+        let limitedInit = init;
         try {
           if (claimed) {
             throw unknown();
@@ -97,7 +94,7 @@ export function createMcpOAuthRefreshBoundary(
             if (scopeLimit) {
               const body = limitMcpOAuthRefreshRequest(form, scopeLimit, result.store);
               requestedScope = body.get("scope") ?? undefined;
-              request = { ...init, body };
+              limitedInit = { ...init, body };
             }
           } catch (error) {
             await check();
@@ -113,14 +110,14 @@ export function createMcpOAuthRefreshBoundary(
             ...(init?.signal ? [init.signal] : []),
           ]);
           signal.throwIfAborted();
-          const trackedRequest = trackMcpHttpRequest({ ...request, signal });
+          const request = trackMcpHttpRequest({ ...limitedInit, signal });
           let response: Response;
           try {
-            response = await fetchFn(url, trackedRequest.init);
+            response = await fetchFn(url, request.init);
           } catch (error) {
             dispatched =
-              trackedRequest.progress.receivedResponse === true ||
-              (trackedRequest.progress.started !== false && !isProvenDeliveryNotSentError(error));
+              request.progress.receivedResponse === true ||
+              (request.progress.started !== false && !isProvenDeliveryNotSentError(error));
             throw error;
           }
           dispatched = true;
@@ -134,11 +131,10 @@ export function createMcpOAuthRefreshBoundary(
               response.status,
               payload,
             );
-            responseFailure = markMcpOAuthAuthorizationLoss(
+            responseFailure =
               scopeLimit && reason === "invalid_scope"
                 ? mcpOAuthRefreshScopeRejectedError(identity, requestedScope, rejected)
-                : rejected,
-            );
+                : rejected;
             throw responseFailure;
           }
           return new Response(text, {

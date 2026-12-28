@@ -48,7 +48,6 @@ import {
   buildMcpClientProtocol,
   summarizeServerCapabilities,
 } from "./mcp-metadata.js";
-import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
@@ -161,13 +160,15 @@ function createServerMcpRuntime(
   const requireConnectedSession = (): BundleMcpSession => {
     const session = currentSession;
     if (!session || !session.connected || !session.toolMetadata) {
-      const error = new Error(
+      const refusal = startup.get()?.scopeLimitError;
+      if (refusal) {
+        throw refusal;
+      }
+      throw new Error(
         session?.disconnectReason
           ? `bundle-mcp server "${serverName}" is disconnected: ${session.disconnectReason}`
           : `bundle-mcp server "${serverName}" is not connected`,
       );
-      const loss = startup.get()?.authorizationLoss;
-      throw loss ? markMcpOAuthAuthorizationLoss(error, loss) : error;
     }
     return session;
   };

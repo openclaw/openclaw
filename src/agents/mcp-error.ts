@@ -1,5 +1,4 @@
 import {
-  InsufficientScopeError,
   ProtocolError,
   ProtocolErrorCode,
   SdkError,
@@ -8,36 +7,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  collectErrorGraphCandidates,
-  formatErrorMessage,
-  readErrorCauses,
-} from "../infra/errors.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import {
-  isMarkedMcpOAuthAuthorizationLoss,
-  readMcpOAuthAuthorizationLossSource,
-} from "./mcp-oauth-authorization-loss.js";
-import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 export function isMcpRequestTimeoutError(error: unknown): boolean {
   return isRecord(error) && error.code === SdkErrorCode.RequestTimeout;
-}
-
-export function reportsMcpOAuthAuthorizationLoss(error: unknown): boolean {
-  return collectErrorGraphCandidates(error, readErrorCauses).some(
-    (cause) =>
-      isMarkedMcpOAuthAuthorizationLoss(cause) ||
-      cause instanceof InsufficientScopeError ||
-      (cause instanceof SdkHttpError && cause.status === 401),
-  );
-}
-
-export function findMcpOAuthScopeLimitError(error: unknown): McpOAuthScopeLimitError | undefined {
-  return collectErrorGraphCandidates(error, (current) => [
-    ...readErrorCauses(current),
-    readMcpOAuthAuthorizationLossSource(current),
-  ]).find((cause): cause is McpOAuthScopeLimitError => cause instanceof McpOAuthScopeLimitError);
 }
 
 export function isMcpMethodNotFoundError(error: unknown): boolean {

@@ -10,7 +10,7 @@ import {
   disposeMcpClient,
   isMcpHttpSessionExpired,
 } from "./mcp-client-lifecycle.js";
-import { redactMcpDiagnosticError, reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
+import { redactMcpDiagnosticError } from "./mcp-error.js";
 import {
   McpSseSessionExpiredError,
   OpenClawSSEClientTransport,
@@ -639,43 +639,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       await transport.close();
     }
   });
-
-  it.each([
-    { status: 401, challenge: "Bearer", lost: true },
-    { status: 403, challenge: 'Bearer error="insufficient_scope"', lost: true },
-    { status: 403, challenge: "Bearer", lost: false },
-    { status: 500, challenge: "Bearer", lost: false },
-  ])(
-    "reports authorization loss ($lost) for legacy SSE HTTP $status with $challenge",
-    async ({ status, challenge, lost }) => {
-      const transport = new OpenClawSSEClientTransport(new URL("http://mcp.invalid/sse"), {
-        fetch: async () =>
-          new Response("refused", { status, headers: { "WWW-Authenticate": challenge } }),
-        eventSourceInit: {
-          fetch: async () =>
-            sseResponse(
-              new ReadableStream<Uint8Array>({
-                start(controller) {
-                  controller.enqueue(
-                    new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"),
-                  );
-                },
-              }),
-            ),
-        },
-      });
-      try {
-        await transport.start();
-        const error = await transport
-          .send({ jsonrpc: "2.0", id: 1, method: "tools/call" })
-          .catch((reason: unknown) => reason);
-        expect(String(error)).toContain(`Error POSTing to endpoint (HTTP ${status}): refused`);
-        expect(reportsMcpOAuthAuthorizationLoss(error)).toBe(lost);
-      } finally {
-        await transport.close();
-      }
-    },
-  );
 
   it("turns legacy SSE HTTP 204 into owner-visible closure", async () => {
     const transport = new OpenClawSSEClientTransport(new URL("http://mcp.invalid/sse"), {

@@ -2,7 +2,6 @@ import type { FetchLike } from "@modelcontextprotocol/client";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
@@ -128,7 +127,7 @@ export function confirmMcpOAuthGrantedScope(
   } else if (unasked.length > 0) {
     message = `${service} ${describeScopes(unasked)}, which OpenClaw did not ask for in this request. The new token was not saved. Sign in again to ask for every allowed scope.`;
   }
-  throw markMcpOAuthAuthorizationLoss(new McpOAuthScopeLimitError(message));
+  throw new McpOAuthScopeLimitError(message);
 }
 
 export function limitMcpOAuthRefreshRequest(
