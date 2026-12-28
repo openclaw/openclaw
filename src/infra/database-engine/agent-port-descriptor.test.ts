@@ -337,3 +337,11 @@ it.each([45, 47, 48, currentVersion])(
     expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
   },
 );
+
+it.each([1, 2, 3])(
+  "describes the schema %i below the current one, also after a renumbering",
+  async (below) => {
+    const version = currentVersion - below;
+    expect((await loadAgentPortDescriptor(version)).version).toBe(version);
+  },
+);
