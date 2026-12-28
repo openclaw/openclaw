@@ -490,9 +490,11 @@ export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
 
 export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
   const item = findCurrentToolOutput(input);
-  const flags = [item?.is_error, item?.isError];
   // An error in either spelling wins, even on a contradictory result.
-  return flags.includes(true) ? true : flags.includes(false) ? false : undefined;
+  if (item?.is_error === true || item?.isError === true) {
+    return true;
+  }
+  return item?.is_error === false || item?.isError === false ? false : undefined;
 }
 
 export function extractToolOutputCallId(input: ResponsesInputItem[]) {

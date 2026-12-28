@@ -156,7 +156,9 @@ function makeToolOutput(output: unknown) {
 function expectNoTool(response: unknown, name?: string) {
   expect(
     outputItems(response).some(
-      (item) => item.type === "function_call" && (name === undefined || item.name === name),
+      (item) =>
+        (item.type === "function_call" || item.type === "custom_tool_call") &&
+        (name === undefined || item.name === name),
     ),
   ).toBe(false);
 }
@@ -1230,9 +1232,9 @@ describe("qa mock openai server", () => {
     const created = compactionWriteResult.value;
     const rendered = result(created);
     const marker = "Protocol note: replay unsafe after write.";
-    const replayable = result({ ...compactionWriteResult, replaySafe: true });
-    expect(await openAiReply(server, [replayable], options)).toBe("");
     for (const invalid of [
+      result("not a receipt"),
+      result({ ...compactionWriteResult, replaySafe: true }),
       result({ ...created, replaySafe: true }),
       result({ ...created, created: false }),
       result({ ...created, error: "write failed" }),
@@ -1242,10 +1244,14 @@ describe("qa mock openai server", () => {
       { ...rendered, is_error: false, isError: true },
       { ...rendered, call_id: "unrelated" },
     ]) {
-      expect(await openAiReply(server, [invalid], options)).not.toBe(marker);
+      const response = await respondOpenAi(server, [invalid], options);
+      expectNoTool(response);
+      expect(outputText(response)).toBe("");
     }
     const otherSession = { ...options, client_metadata: { session_id: "other-guest" } };
-    expect(await openAiReply(server, [rendered], otherSession)).not.toBe(marker);
+    const other = await respondOpenAi(server, [rendered], otherSession);
+    expectNoTool(other);
+    expect(outputText(other)).not.toBe(marker);
     expect(await openAiReply(server, [result(compactionWriteResult)], options)).toBe(marker);
     expect(await openAiReply(server, [rendered], options)).toBe(marker);
     expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(
@@ -1257,6 +1263,57 @@ describe("qa mock openai server", () => {
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
     expect(await openAiReply(server, [resumed], options)).toBe(marker);
+  });
+
+  it("ignores the previous guest write and its wait when the same session writes again", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "retry-write" } };
+    const start = async () =>
+      callIdOf(
+        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec"),
+        "exec",
+      );
+    const result = (id: string) => toolResult(id, JSON.stringify(compactionWriteResult.value));
+    const previous = await start();
+    const pending = toolResult(previous, JSON.stringify({ status: "waiting", runId: "first-run" }));
+    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    const previousWait = callIdOf(wait, "wait");
+    const marker = "Protocol note: replay unsafe after write.";
+    expect(await openAiReply(server, [result(previousWait)], options)).toBe(marker);
+    const current = await start();
+    expect(current).not.toBe(previous);
+    for (const stale of [previous, previousWait]) {
+      const response = await respondOpenAi(server, [result(stale)], options);
+      expectNoTool(response);
+      expect(outputText(response)).toBe("");
+    }
+    expect(await openAiReply(server, [result(current)], options)).toBe(marker);
+  });
+
+  it("requires the written byte count from a result-only native exec", async () => {
+    const server = await startMockServer();
+    const options = {
+      tools: NATIVE_CODE_MODE_TOOLS,
+      client_metadata: { session_id: "native-write" },
+    };
+    const exec = outputItem(await respondOpenAi(server, compactionPrompt, options));
+    expect(exec).toMatchObject({ type: "custom_tool_call", name: "exec" });
+    const receipt = (bytes: number) => ({
+      type: "custom_tool_call_output",
+      call_id: callIdOf(exec, "native-write"),
+      output: [
+        textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
+        textBlock(
+          JSON.stringify(`Successfully wrote ${bytes} bytes to compaction-retry-summary.txt`),
+        ),
+      ],
+    });
+    const invalid = await respondOpenAi(server, [receipt(0)], options);
+    expectNoTool(invalid);
+    expect(outputText(invalid)).toBe("");
+    expect(await openAiReply(server, [receipt(35)], options)).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
   });
 
   it("rejects write text from a linked native read after compaction", async () => {
@@ -1273,7 +1330,7 @@ describe("qa mock openai server", () => {
       call_id: callIdOf(exec, "native-read"),
       output: [
         textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
-        textBlock(JSON.stringify("Successfully wrote 41 bytes to compaction-retry-summary.txt")),
+        textBlock(JSON.stringify("Successfully wrote 35 bytes to compaction-retry-summary.txt")),
       ],
     };
     expect(await openAiReply(server, [read], options)).not.toBe(
@@ -1290,7 +1347,7 @@ describe("qa mock openai server", () => {
       write,
       toolResult(
         callIdOf(write, "write"),
-        "Successfully wrote 41 bytes to compaction-retry-summary.txt",
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
       ),
     ];
     const final = await respondOpenAi(server, userInputs(...written, "Continue after compaction."));

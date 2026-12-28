@@ -1857,6 +1857,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
       compactionRetryActive: false,
+      compactionRetryWriteCallId: undefined,
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1881,9 +1882,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const { rawToolOutput: toolOutput } = completion;
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
+    const toolOutputCallId = extractToolOutputCallId(input);
+    // A session can retry the same write. Resolve wait chains to their root
+    // so a late result from the previous write cannot finish the new one.
     const completedCompactionWrite =
       !toolOutputStructuredError &&
-      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
+      scenarioState.compactionRetryWriteCallId !== undefined &&
+      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface) &&
+      findPlan(toolOutputCallId)?.plannedToolCallId === scenarioState.compactionRetryWriteCallId;
     if (requestKind !== "compaction-summary") {
       scenarioState.compactionRetryActive =
         activeTask.prompt === undefined
@@ -1891,6 +1897,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           : compactionRequested ||
             taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
             taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
+      if (activeTask.prompt !== undefined && !scenarioState.compactionRetryActive) {
+        scenarioState.compactionRetryWriteCallId = undefined;
+      }
     }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
@@ -1947,7 +1956,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         request.route === "anthropic-messages" &&
         QA_ANTHROPIC_THINKING_ERROR_RECOVERY_PROMPT_RE.test(allInputText)
       ) {
-        const toolOutputCallId = extractToolOutputCallId(input);
         const scenarioKey = `${model}\n${extractLastUserText(input)}`;
         const shouldFail =
           toolOutput.length > 0 &&
@@ -2031,11 +2039,18 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : {}),
       plannedToolArgs: plannedTool.args,
       toolOutputCallId:
-        extractToolOutputCallId(
-          requestKind === "fixture-completion-check" ? input.slice(0, -1) : input,
-        ) || undefined,
+        (requestKind === "fixture-completion-check"
+          ? extractToolOutputCallId(input.slice(0, -1))
+          : toolOutputCallId) || undefined,
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
+    if (
+      scenarioState.compactionRetryActive &&
+      recorded.plannedToolName === "write" &&
+      recorded.outcome === "success"
+    ) {
+      scenarioState.compactionRetryWriteCallId = recorded.plannedToolCallId;
+    }
     const repeatedRequestRecovery =
       QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(fixtureText) &&
       !QA_REPEATED_REQUEST_QUEUED_REPLY_PROMPT_RE.test(prompt);
