@@ -245,30 +245,42 @@ it("isolates per-agent cost caches and aggregates only for explicit all-agent sc
 it.each(["main", "all"])(
   "hands unfinished usage.cost work to the Gateway for %s",
   async (scope) => {
-    const config = agents("main");
+    const config = agents("main", "opus");
     const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
     const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
     const read = async () =>
       usageReply(await invokeUsage("usage.cost", params, config, { context }));
-    const summary = costSummary(10, 1);
+    const target = {
+      agentId: "main",
+      storePath: "/main",
+      sessionFiles: ["stale"],
+      rebuildRows: [],
+    };
     const status = { cachedFiles: 1, pendingFiles: 0, staleFiles: 0 };
-    loadCost
-      .mockResolvedValueOnce({
-        ...costSummary(4, 0.4),
-        cacheStatus: { ...status, status: "refreshing", pendingFiles: 1 },
-      })
-      .mockResolvedValue({ ...summary, cacheStatus: { ...status, status: "fresh" } });
+    let pending = true;
+    loadCost.mockImplementation(async ({ agentId, onPendingRefresh }) => {
+      if (agentId === "main" && pending) {
+        pending = false;
+        onPendingRefresh?.(target);
+        return {
+          ...costSummary(4, 0.4),
+          cacheStatus: { ...status, status: "refreshing", pendingFiles: 1 },
+        };
+      }
+      return {
+        ...(agentId === "main" ? costSummary(10, 1) : costSummary(0, 0)),
+        cacheStatus: { ...status, status: "fresh" },
+      };
+    });
 
     expectUsage(await read(), { cacheStatus: { status: "refreshing" } });
-    expect(context.requestUsageBackfill).toHaveBeenCalledExactlyOnceWith(
-      scope === "all" ? undefined : "main",
-    );
+    expect(context.requestUsageBackfill).toHaveBeenCalledExactlyOnceWith(target);
     expectUsage(await read(), {
       cacheStatus: { status: "fresh" },
       totals: { totalTokens: 10, totalCost: 1 },
     });
     expectUsage(await read(), { cacheStatus: { status: "fresh" } });
-    expect(loadCost).toHaveBeenCalledTimes(2);
+    expect(loadCost).toHaveBeenCalledTimes(scope === "all" ? 4 : 2);
     expect(context.requestUsageBackfill).toHaveBeenCalledTimes(1);
   },
 );

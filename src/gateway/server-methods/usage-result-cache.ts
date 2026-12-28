@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-cache-runtime.js";
 import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
 import {
   addCostUsageTotals,
@@ -320,6 +321,7 @@ export async function loadCostUsageSummaryCached(params: {
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
+  onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
 }): Promise<CostUsageSummary> {
   const allAgents = params.agentScope === "all";
   const agentId = allAgents
@@ -346,12 +348,9 @@ export async function loadCostUsageSummaryCached(params: {
   });
 }
 
-async function loadAllAgentCostUsageSummary(params: {
-  startMs: number;
-  endMs: number;
-  dayBucket?: UsageDailyBucket;
-  config: OpenClawConfig;
-}): Promise<CostUsageSummary> {
+async function loadAllAgentCostUsageSummary(
+  params: Parameters<typeof loadCostUsageSummaryCached>[0],
+): Promise<CostUsageSummary> {
   return readWithSessionStoreTopology(async () => {
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),

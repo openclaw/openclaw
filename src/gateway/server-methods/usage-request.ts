@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-cache-runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -120,6 +120,7 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
+    const pending: UsageCostRefreshRequest[] = [];
     const summary = await budget.read(
       () =>
         loadCostUsageSummaryCached({
@@ -129,6 +130,9 @@ export const usageCostHandler = withUsageRequestBudget(
           config,
           agentId: effectiveAgentId,
           agentScope,
+          onPendingRefresh: context.requestUsageBackfill
+            ? (target) => pending.push(target)
+            : undefined,
         }),
       () => undefined,
     );
@@ -136,11 +140,9 @@ export const usageCostHandler = withUsageRequestBudget(
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
       return;
     }
-    const status = summary.cacheStatus;
-    if (status?.status === "refreshing" && (status.pendingFiles > 0 || status.staleFiles > 0)) {
-      context.requestUsageBackfill?.(
-        agentScope === "all" ? undefined : normalizeAgentId(effectiveAgentId),
-      );
+    // Only transfer the final selection after the whole report succeeds within budget.
+    for (const target of pending) {
+      context.requestUsageBackfill?.(target);
     }
     respond(true, summary, undefined);
   },

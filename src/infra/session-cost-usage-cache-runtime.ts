@@ -83,7 +83,10 @@ type UsageCostRefreshState = {
   resume?: () => void;
 };
 
-type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" | "storePath"> & {
+export type UsageCostRefreshRequest = Pick<
+  UsageCostRefreshState,
+  "agentId" | "config" | "storePath"
+> & {
   databasePath?: string;
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
@@ -262,6 +265,7 @@ export async function loadCostUsageSummaryFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;
   requestRefresh?: boolean;
+  onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
 }): Promise<CostUsageSummary> {
   return loadAggregateCostUsageSummary(params, false);
 }
@@ -345,13 +349,18 @@ export async function runUsageReportAfterRefresh<
   T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
 >(
   prepared: PreparedUsageCostWorker,
-  params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
+  params: {
+    config?: OpenClawConfig;
+    agentId: string;
+    publicationDeadline?: number;
+    onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
+  },
   run: () => Promise<T>,
   { missing, record, handleMissing } = collectMissingTranscripts(),
 ): Promise<T> {
   const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
-  const request = (result: T) => {
+  const refreshTarget = (result: T): UsageCostRefreshRequest | undefined => {
     const wholeActor =
       result.kind === "summary" &&
       !result.staleSessionFiles.length &&
@@ -359,7 +368,7 @@ export async function runUsageReportAfterRefresh<
     if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
       return undefined;
     }
-    return enqueueUsageCostCacheRefresh({
+    return {
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
@@ -368,7 +377,7 @@ export async function runUsageReportAfterRefresh<
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
-    });
+    };
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   const read = async () => {
@@ -381,7 +390,11 @@ export async function runUsageReportAfterRefresh<
   };
   await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
   const first = await read();
-  const refresh = request(first);
+  const target = refreshTarget(first);
+  if (!target) {
+    return first;
+  }
+  const refresh = enqueueUsageCostCacheRefresh(target);
   if (!refresh) {
     return first;
   }
@@ -393,10 +406,14 @@ export async function runUsageReportAfterRefresh<
       handleMissing(failure.error);
     }
   } else {
+    params.onPendingRefresh?.(target);
     return first;
   }
   const second = await read();
-  request(second);
+  const pending = refreshTarget(second);
+  if (pending) {
+    (params.onPendingRefresh ?? requestCostUsageCacheRefresh)(pending);
+  }
   return second;
 }
 

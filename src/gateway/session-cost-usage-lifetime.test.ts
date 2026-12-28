@@ -708,6 +708,17 @@ it("routes startup, shared selectors, invalidations, and admitted topology owner
     try {
       await waitForRoster();
       expect(requestedAgents()).toEqual(["main", "alpha", "beta"]);
+      requested.mockClear();
+      const scans = roster.mock.calls.length;
+      const target = {
+        agentId: "alpha",
+        storePath: state.path("shared.sqlite"),
+        sessionFiles: ["pending.jsonl"],
+        rebuildRows: [],
+      };
+      lifetime.requestBackfill(target);
+      expect(roster).toHaveBeenCalledTimes(scans);
+      expect(requested).toHaveBeenCalledExactlyOnceWith(target);
       for (const [name, scope, store, factsInvalidated] of cases) {
         config = { agents, ...(store === undefined ? {} : { session: { store } }) };
         requested.mockClear();
