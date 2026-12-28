@@ -120,6 +120,7 @@ const REPEATABLE_REQUESTS = new Set([
   "sessions.messages.unsubscribe",
   "sessions.processes.list",
   "sessions.subscribe",
+  "sessions.viewers.set",
   "system.info",
   "talk.catalog",
   "talk.config",

@@ -50,6 +50,10 @@ describe("boot composer", () => {
     expect(textarea.isConnected).toBe(false);
     expect(takeBootComposer()).toBeNull();
     expect(canReloadControlUiDocument()).toBe(true);
+    document.body.append(textarea);
+    retireBootComposer();
+    adoptBootComposer(true);
+    expect(takeBootComposer()).toBeNull();
   });
 
   it("captures the connected viewport before a frame move without waiting for scroll events", () => {

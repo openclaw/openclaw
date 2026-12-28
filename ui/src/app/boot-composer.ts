@@ -94,7 +94,7 @@ export function retireBootComposer(): void {
   stopReloadGuard = undefined;
   stopHistory?.();
   stopHistory = undefined;
-  element?.remove();
+  (element ?? document.getElementById(BOOT_COMPOSER_ID))?.remove();
   element = null;
   scroll = [0, 0];
 }

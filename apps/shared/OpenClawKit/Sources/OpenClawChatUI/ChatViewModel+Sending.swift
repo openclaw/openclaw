@@ -742,6 +742,7 @@ extension OpenClawChatViewModel {
         // ordering contract.
         if outbox != nil,
            draft.queueMode != nil || self.hasBlockingRunActivity ||
+           self.unappliedNewChatDraft(for: draft.session)?.settings ?? .init() != .init() ||
            shouldPersistAttachmentDraft || mustPreserveOutboxOrder
         {
             // Busy sends reuse durable delivery without replacing the active
@@ -772,7 +773,7 @@ extension OpenClawChatViewModel {
             {
                 self.flushComposerDraftText()
             }
-            self.finishAcceptedComposerSend(draft)
+            self.finishAcceptedComposerSend(draft, isQueued: true)
         }
         return accepted
     }
@@ -1081,8 +1082,8 @@ extension OpenClawChatViewModel {
         text.hasPrefix("/") && !text.hasPrefix("//")
     }
 
-    private func finishAcceptedComposerSend(_ draft: SendDraft) {
-        if self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
+    private func finishAcceptedComposerSend(_ draft: SendDraft, isQueued: Bool = false) {
+        if !isQueued, self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
         guard !draft.isSeparateAttachment else { return }
         self.recordSuccessfulInput(
             draft.trimmed,

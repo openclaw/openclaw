@@ -273,7 +273,7 @@ describe("Control UI boot record", () => {
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(clearBootRecords).not.toThrow();
   });
-  it("keeps proxy confirmation when a queued device write replaces an expired record", async () => {
+  it("keeps paired confirmation through replacement and a failed marker update", async () => {
     const { scope, key } = createConnection();
     const device = record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
     persistBootRecord(device);
@@ -281,6 +281,14 @@ describe("Control UI boot record", () => {
     await settleWrite();
     expect(readBootRecord(scope, () => "")).toBeNull();
     expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
+    const bytes = JSON.stringify(device);
+    localStorage.setItem(key, bytes);
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+      openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
+    });
+    vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
+    expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
+    expect(localStorage.getItem(key)).toBe(bytes);
   });
   it.each(["trusted-proxy", "tailscale", "password"])(
     "retains %s storage identity without a credential",
