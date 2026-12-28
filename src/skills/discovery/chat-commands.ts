@@ -163,9 +163,10 @@ function mergeSkillCommandCatalogs(
   collectReservedNames?: Set<string>,
 ): SkillCommandSpec[] {
   const candidates = workspaces.flatMap((commands) =>
-    dedupeByKey(
-      commands,
-      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
+    dedupeByKey(commands, (cmd) =>
+      cmd.sourceFilePath
+        ? `${cmd.sourceFilePath}\0${cmd.skillName}`
+        : (normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name),
     ),
   );
   const shared = indexFirstByKey(candidates, (cmd) => cmd.name);

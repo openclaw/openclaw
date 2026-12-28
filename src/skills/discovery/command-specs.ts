@@ -352,6 +352,17 @@ function assembleWorkspaceSkillCommandSpecs(
         ) {
           continue;
         }
+        const listedPath = canonicalizePath(filePath);
+        const listed = specs.find(
+          (spec) =>
+            spec.skillName === command.name &&
+            spec.sourceFilePath &&
+            canonicalizePath(spec.sourceFilePath) === listedPath,
+        );
+        if (listed) {
+          listed.description = command.description ?? listed.description;
+          continue;
+        }
         let raw: string;
         try {
           raw = readRegularFileSync({
@@ -368,14 +379,6 @@ function assembleWorkspaceSkillCommandSpecs(
         const promptTemplate = stripFrontmatterBlock(raw);
         if (!promptTemplate || !parseFrontmatterBool(frontmatter["user-invocable"], true)) {
           continue;
-        }
-        const listedPath = canonicalizePath(filePath);
-        const listed = specs.findIndex(
-          (spec) => spec.sourceFilePath && canonicalizePath(spec.sourceFilePath) === listedPath,
-        );
-        if (listed >= 0) {
-          used.delete(specs[listed]!.name);
-          specs.splice(listed, 1);
         }
         const name = claimName(command.name, true);
         if (skillFilter && !skillFilter.includes(command.name)) {

@@ -313,38 +313,50 @@ test("project previews keep the registry's file host", async () => {
   });
 });
 
-test("claude bundle named command maps name listed files and keep unlisted commands", async () => {
+async function listNamedMapBundle(
+  root: string,
+  commands: Record<string, { source: string; description?: string }>,
+  files: Record<string, string>,
+  main: Record<string, unknown> = {},
+) {
+  const bundle = path.join(root, "bundle");
+  await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+  await fs.writeFile(
+    path.join(bundle, ".claude-plugin", "plugin.json"),
+    JSON.stringify({ name: "review-bundle", commands }),
+  );
+  for (const [file, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(bundle, file)), { recursive: true });
+    await fs.writeFile(path.join(bundle, file), content);
+  }
+  const cfg = agentConfig(path.join(root, "workspace"), main);
+  cfg.plugins = {
+    allow: ["review-bundle"],
+    load: { paths: [bundle] },
+    entries: { "review-bundle": { enabled: true } },
+  };
+  return listCommands(cfg, {});
+}
+
+const namedMapCommands = {
+  triage: { source: "./actions/triage.md", description: "Triage an issue" },
+  classify: { source: "./actions/triage.md" },
+  "check-in": { source: "./commands/report.md" },
+};
+const namedMapFiles = {
+  "actions/triage.md": "Triage $ARGUMENTS",
+  "commands/report.md": "---\ndescription: Report status\n---\nReport status.",
+  "commands/unlisted.md": "Not in the map.",
+};
+
+test("claude bundle named command maps add each key and keep existing commands", async () => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
-      const bundle = path.join(root, "bundle");
-      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
-      await fs.mkdir(path.join(bundle, "actions"));
-      await fs.mkdir(path.join(bundle, "commands"));
-      await fs.writeFile(
-        path.join(bundle, ".claude-plugin", "plugin.json"),
-        JSON.stringify({
-          name: "review-bundle",
-          commands: {
-            triage: { source: "./actions/triage.md", description: "Triage an issue" },
-            "check-in": { source: "./commands/status.md" },
-          },
-        }),
-      );
-      await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
-      await fs.writeFile(
-        path.join(bundle, "commands", "status.md"),
-        "---\ndescription: Report status\n---\nReport status.",
-      );
-      await fs.writeFile(path.join(bundle, "commands", "unlisted.md"), "Not in the map.");
-      const cfg = agentConfig(path.join(root, "workspace"));
-      cfg.plugins = {
-        allow: ["review-bundle"],
-        load: { paths: [bundle] },
-        entries: { "review-bundle": { enabled: true } },
-      };
-      const result = await listCommands(cfg, {});
+      const result = await listNamedMapBundle(root, namedMapCommands, namedMapFiles);
       expect(skillCommands(result)).toEqual([
         { name: "check_in", description: "Report status" },
+        { name: "classify", description: "Triage $ARGUMENTS" },
+        { name: "report", description: "Report status" },
         { name: "triage", description: "Triage an issue" },
         { name: "unlisted", description: "Not in the map." },
       ]);
@@ -353,6 +365,30 @@ test("claude bundle named command maps name listed files and keep unlisted comma
         skillModelVisible: false,
         skillReferenceable: false,
       });
+    }),
+  );
+});
+
+test("claude bundle named command maps keep agent allowlists bound to existing commands", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const result = await listNamedMapBundle(root, namedMapCommands, namedMapFiles, {
+        skills: ["report"],
+      });
+      expect(skillCommands(result)).toEqual([{ name: "report", description: "Report status" }]);
+    }),
+  );
+});
+
+test("claude bundle named command maps load without a default commands folder", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const result = await listNamedMapBundle(
+        root,
+        { triage: { source: "./actions/triage.md" } },
+        { "actions/triage.md": "Triage $ARGUMENTS" },
+      );
+      expect(skillCommands(result)).toEqual([{ name: "triage", description: "Triage $ARGUMENTS" }]);
     }),
   );
 });
