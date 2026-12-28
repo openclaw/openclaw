@@ -124,7 +124,7 @@ export function consumeKnownOptionToken(args, index, booleanFlags, valueFlags, m
   }
   if (!valueFlags.has(flag)) {
     // Commander accepts an attached operand on a declared short value option.
-    if (mode === "command-path" && /^-[^-]./u.test(arg) && valueFlags.has(arg.slice(0, 2))) {
+    if (mode === "command-path" && arg.length > 2 && valueFlags.has(arg.slice(0, 2))) {
       return 1;
     }
     return 0;
