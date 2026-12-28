@@ -81,29 +81,36 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
     onTerminal: (id: string) => void;
   },
 ) {
-  const commitClaimWriteWithRetry = (params: {
-    claim: ChannelIngressQueueClaim<TPayload, TMetadata>;
-    label: "tombstone" | "dead-letter" | "release";
-    write: () => Promise<boolean>;
-    falseMeansReclaimed: boolean;
-  }) =>
+  const dispatchLifetime = { abortSignal: options.abortSignal, isStopped };
+  const commitClaimWriteWithRetry = (
+    params: {
+      claim: ChannelIngressQueueClaim<TPayload, TMetadata>;
+      label: "tombstone" | "dead-letter" | "release";
+      write: () => Promise<boolean>;
+      falseMeansReclaimed: boolean;
+    },
+    lifetime = dispatchLifetime,
+  ) =>
     retryIngressClaimWrite({
       ...params,
-      abortSignal: options.abortSignal,
-      isStopped,
+      ...lifetime,
       formatError,
       log,
     });
 
   const completeClaimWithRetry = async (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
+    lifetime = dispatchLifetime,
   ): Promise<void> => {
-    await commitClaimWriteWithRetry({
-      claim,
-      label: "tombstone",
-      write: () => queue.complete(claim),
-      falseMeansReclaimed: true,
-    });
+    await commitClaimWriteWithRetry(
+      {
+        claim,
+        label: "tombstone",
+        write: () => queue.complete(claim),
+        falseMeansReclaimed: true,
+      },
+      lifetime,
+    );
     onTerminal(claim.id);
   };
 

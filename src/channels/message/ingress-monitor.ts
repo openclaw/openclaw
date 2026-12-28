@@ -131,6 +131,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
         abortSignal: drainAbortSignal,
         now,
         onClaimSettled: requestDrain,
+        joinAdoptionWrites: options.deferredClaims === "wait-on-stop",
         onRetryAt: (retryAt) => {
           clearTimeout(retryTimer);
           retryTimer = undefined;

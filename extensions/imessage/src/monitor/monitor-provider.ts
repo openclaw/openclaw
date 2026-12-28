@@ -352,6 +352,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     return `imessage:${accountInfo.accountId}:${conversationId}:${sender}`;
   }
 
+  // Only the newest entry for a key can retire its wakeup. An older batch
+  // may start flushing while its successor is still on a debounce timer.
+  const buffered = new Map<string, IMessageIngressLifecycle>();
   const { debouncer: inboundDebouncer } = createChannelInboundDebouncer<{
     key: string | null;
     debounceMs: number;
@@ -380,6 +383,10 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       });
     },
     onFlush: (entries, createFlush) => {
+      const last = entries.at(-1);
+      if (last?.key && buffered.get(last.key) === last.ingressLifecycle) {
+        buffered.delete(last.key);
+      }
       const batch = fanInChannelIngressLifecycles(entries.map((entry) => entry.ingressLifecycle));
       return createFlush({
         lifecycle: batch.lifecycle,
@@ -1110,17 +1117,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       const key = debounceKey(repairedMessage);
       const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "imessage" });
       if (key && debounceMs > 0) {
-        // Wake buffered claims on shutdown so the cancelled batch can release
-        // them now. A single lost claim must not flush a later live batch.
-        ingressLifecycle.abortSignal.addEventListener(
-          "abort",
-          () => {
-            if (watchSignal.aborted) {
-              void inboundDebouncer.flushKey(key);
-            }
-          },
-          { once: true },
-        );
+        buffered.set(key, ingressLifecycle);
       }
       await inboundDebouncer.enqueue({
         key,
@@ -1163,6 +1160,16 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       return { ok: false, error: probe.error ?? "unreachable" };
     },
   });
+
+  // Only the reaped child can guarantee the last stdout frame was emitted.
+  // A stop already in flight may have joined an earlier admission tail.
+  const reapWatch = async (watch?: IMessageRpcClient) => {
+    try {
+      await watch?.stop();
+    } finally {
+      await ingress.waitForIdle();
+    }
+  };
 
   const abort = opts.abortSignal;
 
@@ -1252,32 +1259,36 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         lastError: String(err),
       });
       runtime.log?.(warn(failure));
-      attemptDetachAbortHandler();
-      attemptDetachAbortHandler = () => {};
-      await attemptClient?.stop();
-      attemptClient = undefined;
-      await sleepWithAbort(WATCH_SUBSCRIBE_RETRY_DELAY_MS, abort).catch((error: unknown) => {
-        if (!abort?.aborted) {
-          throw error;
-        }
-      });
-      if (abort?.aborted) {
-        return;
-      }
     } finally {
       if (!keepAttemptClient) {
         attemptDetachAbortHandler();
-        await attemptClient?.stop();
+        await reapWatch(attemptClient);
       }
     }
+    await sleepWithAbort(WATCH_SUBSCRIBE_RETRY_DELAY_MS, abort).catch((error: unknown) => {
+      if (!abort?.aborted) {
+        throw error;
+      }
+    });
   }
 
   const activeClient = client;
   if (!activeClient || scheduler.signal.aborted) {
     detachAbortHandler();
-    await activeClient?.stop();
+    await reapWatch(activeClient);
     return;
   }
+  // A stalled claim can lose its own signal before the bridge disconnects.
+  // Wake these timers once per watch, independently of claim cancellation.
+  watchSignal.addEventListener(
+    "abort",
+    () => {
+      for (const key of buffered.keys()) {
+        void inboundDebouncer.flushKey(key);
+      }
+    },
+    { once: true },
+  );
   ingress.start();
 
   const approvalContextLease = opts.channelRuntime
@@ -1358,7 +1369,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     approvalContextLease?.dispose();
     detachAbortHandler();
     const results = await Promise.allSettled([
-      activeClient.stop(),
+      reapWatch(activeClient),
       approvalScheduler.stop(),
       ingress.stop(),
     ]);

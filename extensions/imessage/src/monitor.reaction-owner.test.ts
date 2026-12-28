@@ -90,8 +90,9 @@ it("keeps a watched reaction on the runtime-bound global owner's queue", async (
             options?.onClose?.();
           }
         });
-        options?.onNotification?.({ method: "message", params: { message } });
       }
+      // Replay the same GUID to prove a completed reaction kept its tombstone.
+      options?.onNotification?.({ method: "message", params: { message } });
       await ingress.value.waitForIdle();
     });
     return client;

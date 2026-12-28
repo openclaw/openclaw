@@ -392,16 +392,6 @@ describe("iMessage monitor last-route updates", () => {
       ?.onClose?.();
   }
 
-  async function closeDuringDispatch(signal: AbortSignal, release: () => void) {
-    const watching = runIMessageMonitor();
-    try {
-      await withinTest(watching, signal);
-    } finally {
-      release();
-      await watching;
-    }
-  }
-
   it.for(["dispatch", "dispatchPriority"] as const)(
     "keeps an unanchored message pending if the watch closes during %s lookup",
     async (lane, { signal }) => {
@@ -462,7 +452,7 @@ describe("iMessage monitor last-route updates", () => {
     },
   );
 
-  it.for(["returns", "throws"] as const)(
+  it.for(["returns", "throws", "defers"] as const)(
     "replays an unadopted GUID once when cancelled dispatch %s",
     async (outcome, { signal }) => {
       const message = createInboundMessage({ id: 101, guid: "watch-loss", text: "hello" });
@@ -470,13 +460,21 @@ describe("iMessage monitor last-route updates", () => {
       const started = createDeferred<AbortSignal>();
       const release = createDeferred<void>();
       dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
-        const aborted = params.replyOptions?.turnAdoptionLifecycle?.abortSignal;
-        if (!aborted) {
+        const turn = params.replyOptions?.turnAdoptionLifecycle;
+        const aborted = turn?.abortSignal;
+        if (!turn || !aborted) {
           throw new Error("Expected a durable iMessage dispatch");
         }
         aborted.addEventListener("abort", () => release.resolve(), { once: true });
+        if (outcome === "defers") {
+          turn.onDeferred?.();
+        }
         started.resolve(aborted);
         await release.promise;
+        if (outcome === "defers") {
+          // The mailbox retires a queued source through abandonment.
+          await turn.onAbandoned?.();
+        }
         if (outcome === "throws") {
           throw new Error("dispatch cancelled before admission");
         }
@@ -490,7 +488,22 @@ describe("iMessage monitor last-route updates", () => {
           expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
         },
       });
-      await closeDuringDispatch(signal, () => release.resolve());
+      const watching = runIMessageMonitor();
+      try {
+        await withinTest(watching, signal);
+      } finally {
+        release.resolve();
+        if (signal.aborted) {
+          // Release even a stranded deferred handoff before suite teardown.
+          const turn =
+            dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.at(-1)?.[0].replyOptions
+              ?.turnAdoptionLifecycle;
+          await withinTest(
+            Promise.allSettled([turn?.onAbandoned?.(), watching]),
+            AbortSignal.timeout(1_000),
+          );
+        }
+      }
       expect((await started.promise).aborted).toBe(true);
       expect(await queue.listClaims()).toEqual([]);
       const pending = await queue.listPending({ limit: "all" });
@@ -663,6 +676,46 @@ describe("iMessage monitor last-route updates", () => {
     );
   });
 
+  it("wakes a stalled debounce on watch loss before its quiet timer expires", async ({
+    signal,
+  }) => {
+    const message = createInboundMessage({ id: 90, guid: "stalled-watch", text: "queued" });
+    const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+    const quietMs = 10 * 60_000;
+    createIMessageWatchClient({
+      closeDuringDispatch: true,
+      onClose: async (notify) => {
+        const owner = vi.mocked(createIMessageDurableIngress).mock.calls.at(-1)?.[0];
+        if (!owner) {
+          throw new Error("Expected the iMessage ingress callbacks");
+        }
+        const dispatch = vi.spyOn(owner, "dispatch");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          notify(message);
+          await withinTest(currentIngress().waitForIdle(), signal);
+          const claim = dispatch.mock.calls.at(-1)?.[1];
+          expect(claim?.abortSignal.aborted).toBe(false);
+          // Let only the adoption watchdog fire, leaving the debounce buffered.
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+          expect(claim?.abortSignal.aborted).toBe(true);
+          signalWatchFailure();
+          await withinTest(currentIngress().stop(), signal);
+        } finally {
+          signalWatchFailure();
+          await vi.advanceTimersByTimeAsync(quietMs);
+          vi.useRealTimers();
+        }
+      },
+    });
+    await runIMessageMonitor({ messages: { inbound: { debounceMs: quietMs } } });
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toMatchObject([
+      { id: message.guid, attempts: 1 },
+    ]);
+  });
+
   it("joins a running debounce batch even if stopping the watch fails", async ({ signal }) => {
     const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
     const entered = createDeferred<void>();
@@ -706,7 +759,7 @@ describe("iMessage monitor last-route updates", () => {
       expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
     } finally {
       release.resolve();
-      await watching;
+      await withinTest(watching, signal);
     }
     expect(await watching).toBe(cleanupFailure);
     expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
@@ -1163,6 +1216,61 @@ describe("iMessage monitor last-route updates", () => {
     });
 
     expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+  });
+
+  it("persists the last frame after a stream error before the watch returns", async ({
+    signal,
+  }) => {
+    const dbPath = path.join(createTestStateDir("openclaw-imsg-reap-"), "chat.db");
+    createChatDb(dbPath, [createChatDbMessage(1, "before-close", "earlier")]);
+    const last = createChatDbMessage(2, "after-error", "last message");
+    const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+    const monitor = { imessage: { dbPath } };
+    const persisted = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const client = createIMessageWatchClient({
+      closeDuringDispatch: true,
+      onClose: async (notify) => {
+        const owner = vi.mocked(createIMessageDurableIngress).mock.calls.at(-1)?.[0];
+        const advance = owner?.onDurableEnqueue;
+        if (!owner || !advance) {
+          throw new Error("Expected durable cursor advancement");
+        }
+        vi.spyOn(owner, "onDurableEnqueue").mockImplementationOnce(async (facts) => {
+          persisted.resolve();
+          await resume.promise;
+          await advance(facts);
+        });
+        signalWatchFailure();
+        await currentIngress().stop();
+        // The child flushes its final frame after the input pipe has failed.
+        insertChatDbMessage(dbPath, last);
+        notify({ ...last, chat_id: 123 });
+      },
+    });
+    let returned = false;
+    const watching = runIMessageMonitor(monitor).finally(() => {
+      returned = true;
+    });
+    try {
+      await withinTest(Promise.race([persisted.promise, watching]), signal);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(returned).toBe(false);
+    } finally {
+      resume.resolve();
+      await withinTest(watching, signal);
+    }
+    expectWatchSubscription(client, 1);
+    expect(await loadRecoveryCursor(dbPath)).toBe(last.id);
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+    expect(await queue.listPending({ limit: "all" })).toMatchObject([
+      { id: last.guid, attempts: 0 },
+    ]);
+    const replacement = await runMessageCase({ monitor });
+    expectWatchSubscription(replacement, last.id);
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledOnce();
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toEqual([]);
   });
 
   it("advances the recovery cursor after durable enqueue before dispatch", async () => {

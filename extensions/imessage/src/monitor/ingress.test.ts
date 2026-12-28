@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
@@ -10,7 +11,7 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIMessageDurableIngress } from "./ingress.js";
+import { createIMessageDurableIngress, type IMessageIngressLifecycle } from "./ingress.js";
 
 type IMessageIngressQueue = NonNullable<
   Parameters<typeof createIMessageDurableIngress>[0]["queue"]
@@ -176,6 +177,50 @@ describe("iMessage durable ingress", () => {
       expect(pending.every((row) => row.attempts === 0 && !row.lastError)).toBe(true);
     },
   );
+
+  it("finishes the second claim write after watch loss during ordered adoption", async ({
+    signal,
+  }) => {
+    const watch = new AbortController();
+    const sources: IMessageIngressLifecycle[] = [];
+    const ingress = createIngress({
+      abortSignal: watch.signal,
+      dispatch: (_message, lifecycle) => {
+        sources.push(lifecycle);
+        return { kind: "deferred" };
+      },
+    });
+    const complete = queue.complete.bind(queue);
+    const writes = vi
+      .spyOn(queue, "complete")
+      .mockImplementationOnce(async (...args) => {
+        const result = await complete(...args);
+        watch.abort();
+        return result;
+      })
+      .mockRejectedValueOnce(new Error("transient completion failure"));
+    ingress.start();
+    try {
+      await ingress.receive(rawRow());
+      await ingress.receive(rawRow({ id: 102, guid: "GUID-102" }));
+      await ingress.waitForIdle();
+      expect(sources).toHaveLength(2);
+      const batch = fanInChannelIngressLifecycles(sources);
+      await withinTest(batch.settle(), signal);
+      await withinTest(ingress.stop(), signal);
+      expect(batch.lifecycle?.abortSignal.aborted).toBe(false);
+      expect(sources[1]?.abortSignal.aborted).toBe(true);
+      expect(writes).toHaveBeenCalledTimes(3);
+      expect(await queue.listClaims()).toEqual([]);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      for (const id of ["GUID-101", "GUID-102"]) {
+        expect((await queue.enqueue(id, {} as IMessageIngressPayload)).kind).toBe("completed");
+      }
+    } finally {
+      watch.abort();
+      await Promise.allSettled(sources.map((source) => source.onCancelled?.()));
+    }
+  });
 
   it("returns the same promise when stop is called twice", async () => {
     const ingress = createIngress();

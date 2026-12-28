@@ -167,6 +167,9 @@ export function createIMessageDurableIngress(options: {
   >({
     queue,
     abortSignal: options.abortSignal,
+    // A broken pipe can stop dispatch while stdout still has complete frames.
+    // Persist those for the replacement watch before advancing its cursor.
+    admissionMode: "durable-after-stop",
     // A debounce timer can start delivery after enqueue returns. Keep the
     // claim owner alive until that batch has settled, even during shutdown.
     deferredClaims: "wait-on-stop",

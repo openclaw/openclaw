@@ -132,6 +132,7 @@ type ChannelIngressDrainOwnerOptions<TPayload, TMetadata, TCompletedMetadata> = 
 > & {
   onRetryAt?: (retryAt: number | undefined) => void;
   onClaimSettled?: () => void;
+  joinAdoptionWrites?: boolean;
   dispatchClaimedEvent: (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     lifecycle: ChannelIngressDispatchLifecycle,
@@ -215,6 +216,11 @@ export function createChannelIngressDrainOwner<
 
   const isStopped = () => disposed || options.abortSignal?.aborted === true;
 
+  // Joined monitors keep custody until these writes settle. Dispatch abort
+  // must not cut off the bounded retries midway through a batch adoption.
+  const adoptionLifetime = options.joinAdoptionWrites
+    ? { abortSignal: undefined, isStopped: () => disposed }
+    : undefined;
   const retry = createIngressRetryPolicy(queue);
   const { completeClaimWithRetry, releaseClaim, failClaim } = createIngressWriter(options, {
     queue,
@@ -364,7 +370,7 @@ export function createChannelIngressDrainOwner<
         }
         state.phase = "adopted";
         clearStallTimer(state);
-        await state.settleOnce(() => completeClaimWithRetry(state.claim));
+        await state.settleOnce(() => completeClaimWithRetry(state.claim, adoptionLifetime));
       },
       onDeferred: () => {
         if (state.phase !== "dispatching") {
@@ -394,7 +400,15 @@ export function createChannelIngressDrainOwner<
       onCancelled: async () => {
         await releaseUnadopted(state, { recordAttempt: false });
       },
-      onAbandoned: () => releaseUnadopted(state, { lastError: "turn-abandoned" }),
+      // Queued replies retire through onAbandoned, even when cancellation
+      // came from the owner stopping before the turn could start.
+      onAbandoned: () =>
+        releaseUnadopted(
+          state,
+          state.phase === "deferred" && options.abortSignal?.aborted
+            ? { recordAttempt: false }
+            : { lastError: "turn-abandoned" },
+        ),
       onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };
   };
