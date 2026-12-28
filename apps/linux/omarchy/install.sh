@@ -21,24 +21,24 @@ fi
 stage=$(mktemp -d -- "$config_dir/.openclaw-panel.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 candidate=$stage/plugin
-mkdir -- "$candidate"
-if [[ -d $plugin_dir ]]; then
-  # A previous source install may have local files alongside its managed payload.
-  # Preserve them in the new generation; its validator checks the complete tree.
-  shopt -s dotglob nullglob
-  for entry in "$plugin_dir"/*; do
-    case ${entry##*/} in
-      manifest.json|Panel.qml|Service.qml|CritterIcon.qml|README.md|bridge.py|openclaw-panel) ;;
-      *) cp -a -- "$entry" "$candidate/" ;;
-    esac
-  done
-fi
 files=(manifest.json Panel.qml Service.qml CritterIcon.qml README.md)
+if [[ -d $plugin_dir ]]; then
+  # The directory's mode and ACL protect any accompanying user files. Clone
+  # those attributes along with the files, then replace only the managed entries.
+  cp -a -- "$plugin_dir" "$candidate"
+  chmod u+rwx "$candidate"
+  for file in "${files[@]}" openclaw-panel bridge.py; do
+    if [[ -e $candidate/$file || -L $candidate/$file ]]; then rm -- "$candidate/$file"; fi
+  done
+else
+  mkdir -- "$candidate"
+fi
 for file in "${files[@]}"; do
   install -m 644 -- "$source_dir/$file" "$candidate/$file"
 done
 "$source_dir/build-worker.sh" "$candidate/openclaw-panel"
 chmod 755 "$candidate/openclaw-panel"
+[[ ! -d $plugin_dir ]] || chmod --reference="$plugin_dir" "$candidate"
 omarchy plugin validate "$candidate"
 
 changed=false

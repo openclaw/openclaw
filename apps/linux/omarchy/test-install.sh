@@ -52,6 +52,7 @@ printf '%s\n' 'previous installed worker' > "$scratch/old-worker"
 cp -- "$scratch/old-service" "$plugin_dir/Service.qml"
 cp -- "$scratch/old-worker" "$plugin_dir/bridge.py"
 printf '%s\n' retain > "$plugin_dir/local-note"
+chmod 700 "$plugin_dir"
 old_inode=$(stat -c %d:%i "$plugin_dir")
 printf '%s\n' '#!/bin/sh' 'exit 2' > "$commands/c++"
 chmod 755 "$commands/c++"
@@ -67,6 +68,7 @@ rm -- "$fixture_home/reject-enable"
 run_install
 cmp "$plugin_dir/openclaw-panel" "$scratch/first-worker"
 test ! -e "$plugin_dir/bridge.py"
+test "$(stat -c %a "$plugin_dir")" = 700
 test "$(cat "$plugin_dir/local-note")" = retain
 cmp "$config_dir/shell.json" "$scratch/layout"
 found=false
