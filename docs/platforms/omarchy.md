@@ -44,7 +44,9 @@ omarchy plugin validate apps/linux/omarchy
 omarchy plugin list --json
 ```
 
-If it is disabled, run `omarchy plugin enable openclaw.desktop`.
+If the installer reports an unknown result, check the list again when the
+shell responds. If the plugin is missing, run `omarchy-shell shell rescanPlugins`
+and check again. If it is disabled, run `omarchy plugin enable openclaw.desktop`.
 Click the OpenClaw mascot and confirm that the panel shows the expected agents and
 sessions before sending a prompt. With the desktop app, set your intended Gateway as
 Primary first.

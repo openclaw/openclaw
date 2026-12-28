@@ -29,6 +29,7 @@ finish() {
         [[ ! -e $plugin_dir/$file ]] || rm -- "$plugin_dir/$file" || restored=false
       fi
     done
+    # Announce the restored files only after undoing a publication.
     omarchy-shell shell rescanPlugins >/dev/null || true
   fi
   [[ -z $candidate ]] || rm -r -- "$candidate"
@@ -60,9 +61,28 @@ bash "$source_dir/build-worker.sh" "$candidate/openclaw-panel"
 chmod 755 "$candidate/openclaw-panel"
 omarchy plugin validate "$candidate"
 
-mkdir -p -- "$registry"
+# Creating even a hidden directory under a loaded plugin can reload other
+# panels. Check the destination mount without writing a test executable there.
+require_exec_mount() {
+  local existing options
+  existing=$(realpath -m -- "$1")
+  while [[ ! -e $existing ]]; do existing=$(dirname -- "$existing"); done
+  options=$(findmnt --kernel --noheadings --raw --output VFS-OPTIONS --target "$existing") || {
+    echo "Cannot determine the mount options for $existing. Check the plugin directory before installing." >&2
+    return 1
+  }
+  if [[ ,$options, == *,noexec,* ]]; then
+    echo "Cannot execute the panel worker from $registered. Choose a plugin directory on a filesystem that permits execution." >&2
+    return 1
+  fi
+}
+if [[ ! -d $registry ]]; then
+  require_exec_mount "$registry"
+  mkdir -p -- "$registry"
+fi
 exec {registry_lock}<"$registry"
 flock --exclusive "$registry_lock"
+require_exec_mount "$registered"
 if [[ ! -e $registered && ! -L $registered ]]; then
   mkdir -- "$registered"
   created=true
@@ -145,17 +165,30 @@ done
 for file in "${files[@]}"; do
   matches_candidate "$file" || { echo "Installed $file differs from the validated panel package." >&2; exit 1; }
 done
-# A running Omarchy shell can retain the prior Service.qml after a rescan.
-# Its reconnect timer still needs the installed bridge.py until that shell exits.
-omarchy-shell shell rescanPlugins >/dev/null
-# The shell discovers new manifests asynchronously. Use Omarchy's own
-# bounded plugin-add check before asking it to enable a fresh registration.
-if $fresh; then
+registry_state() {
+  omarchy plugin list --json | jq -er --arg id "$plugin_id" '
+    arrays | select(all(.[]; (.id | type) == "string")) |
+    map(select(.id == $id) | .enabled) |
+    if . == [] then "absent" elif . == [true] then "enabled"
+    elif . == [false] then "disabled" else "unknown" end'
+}
+keep_unconfirmed() {
+  installed=()
+  created=false
+  echo "Installed $plugin_id, but $1 is unknown. Check 'omarchy plugin list --json' when the shell is responding. If missing, run 'omarchy-shell shell rescanPlugins' and check again. If disabled, run 'omarchy plugin enable $plugin_id'." >&2
+  exit 1
+}
+# A rescan can take effect before its reply is lost. Wait for discovery on
+# that path too. A listed ID establishes registration. An already-loaded
+# Service.qml can still reconnect through the retained bridge.py.
+if ! omarchy-shell shell rescanPlugins >/dev/null || $fresh; then
   for ((attempt=0; attempt<40; attempt++)); do
-    if omarchy plugin list --json | jq -e --arg id "$plugin_id" 'any(.[]; .id == $id)' >/dev/null; then break; fi
+    state=$(registry_state) || state=unknown
+    if [[ $state == enabled || $state == disabled ]]; then break; fi
     sleep 0.05
   done
   if (( attempt == 40 )); then
+    [[ $state == absent ]] || keep_unconfirmed discovery
     echo "Omarchy did not discover $plugin_id after rescanning." >&2
     exit 1
   fi
@@ -164,20 +197,16 @@ fi
 if ! omarchy plugin enable "$plugin_id"; then
   # A lost IPC reply can follow a committed placement. Roll back only when
   # the registry confirms the plugin is disabled, and never repeat the write.
-  state=$(omarchy plugin list --json | jq -er --arg id "$plugin_id" '
-    map(select(.id == $id) | .enabled) |
-    if . == [true] then "enabled" elif . == [false] then "disabled" else "unknown" end
-  ') || state=unknown
+  state=$(registry_state) || state=unknown
   if [[ $state == disabled ]]; then
     echo "Omarchy reports $plugin_id is disabled. Restoring the previous installation." >&2
     exit 1
   fi
-  installed=()
-  created=false
   if [[ $state == enabled ]]; then
+    installed=()
+    created=false
     echo "Omarchy confirms $plugin_id is enabled."
   else
-    echo "Installed $plugin_id, but enablement is unknown. Check 'omarchy plugin list --json' when the shell is responding. If disabled, run 'omarchy plugin enable $plugin_id'." >&2
-    exit 1
+    keep_unconfirmed enablement
   fi
 fi

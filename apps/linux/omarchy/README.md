@@ -32,9 +32,11 @@ loaded widget service can still restart that worker. Fresh installations use
 only `openclaw-panel`. See [the upgrade instructions](https://docs.openclaw.ai/platforms/omarchy#install-the-bar-plugin)
 before removing the previous worker.
 
-If the shell loses its reply while enabling the plugin, the installer checks
-the registry. If the registry is also unreachable, the worker stays installed.
-Check `omarchy plugin list --json` when the shell responds again.
+If a rescan or enable reply is lost, the installer checks the registry. If
+it cannot confirm the result, it leaves the files installed and exits with an
+error. Check `omarchy plugin list --json` when the shell responds again. If
+the plugin is missing, run `omarchy-shell shell rescanPlugins` and check again.
+If it is disabled, run `omarchy plugin enable openclaw.desktop`.
 
 Other user plugins, including earlier private OpenClaw widgets, are left alone.
 If you previously installed one, disable its separate bar entry yourself to

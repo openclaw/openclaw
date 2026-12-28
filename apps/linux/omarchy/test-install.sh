@@ -25,6 +25,7 @@ case "$1 $2" in
     n=$(cat "$HOME/discovery-count")
     n=$((n+1))
     echo "$n" > "$HOME/discovery-count"
+    if test -e "$HOME/unreadable-registry"; then exit 1; fi
     if test "$n" -lt 3 || test -e "$HOME/never-discover"; then echo '[]';
     else jq -c '[{id:"openclaw.desktop",enabled:.enabled}]' "$XDG_CONFIG_HOME/omarchy/shell.json"; fi ;;
   'plugin enable')
@@ -39,7 +40,18 @@ case "$1 $2" in
   *) exit 6 ;;
 esac
 SH
-printf '%s\n' '#!/bin/sh' 'test "$*" = "shell rescanPlugins"' > "$commands/omarchy-shell"
+cat > "$commands/omarchy-shell" <<'SH'
+#!/bin/sh
+test "$*" = "shell rescanPlugins" || exit 2
+if test -e "$HOME/lose-rescan"; then
+  if test -e "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop/openclaw-panel"; then
+    echo published >> "$HOME/rescan-calls"
+  else
+    echo restored >> "$HOME/rescan-calls"
+  fi
+  exit 1
+fi
+SH
 chmod 755 "$commands/"*
 printf '%s\n' '{"operatorPlacement":"left","enabled":true}' > "$config_dir/shell.json"
 cp -- "$config_dir/shell.json" "$scratch/layout"
@@ -59,7 +71,7 @@ expect_failure() {
   test -z "$(find -H "$plugin_dir" -maxdepth 1 -name '.openclaw-panel.*' -print -quit)"
 }
 
-watch_failed_build() (
+expect_quiet_refusal() (
   marker=$1/.test-install-watch-finished
   LC_ALL=C stdbuf -oL inotifywait -m -r -e close_write,create,delete,move --format '%w%f' "$1" \
     > "$scratch/watch-events" 2> "$scratch/watch-status" &
@@ -70,7 +82,7 @@ watch_failed_build() (
     sleep 0.02
   done
   grep -q 'Watches established' "$scratch/watch-status"
-  if run_install; then echo "Expected failed build." >&2; exit 1; fi
+  if run_install "${2:-$config_home}"; then echo "Expected installer refusal." >&2; exit 1; fi
   # Wait for the watcher to flush every earlier event before testing silence.
   touch "$marker"
   for ((i=0; i<100; i++)); do
@@ -84,14 +96,16 @@ watch_failed_build() (
 
 printf '%s\n' '#!/bin/sh' 'exit 2' > "$commands/make"
 chmod 755 "$commands/make"
-watch_failed_build "$scratch/registry"
+expect_quiet_refusal "$scratch/registry"
 test ! -e "$plugin_dir"
 rm -- "$commands/make"
 echo 0 > "$fixture_home/discovery-count"
 # The documented Bash entry point only needs to read the checkout. Exercise
 # the real build with the source in /dev/shm, normally mounted noexec on Linux.
 cp -a -- "$source_dir" "$config_home/source"
+touch "$fixture_home/lose-rescan"
 run_install "$config_home" "$config_home/source"
+test "$(cat "$fixture_home/rescan-calls")" = published
 test "$(cat "$fixture_home/discovery-count")" = 3
 test -x "$plugin_dir/openclaw-panel"
 test ! -e "$plugin_dir/bridge.py"
@@ -113,12 +127,36 @@ SH
 chmod 755 "$commands/make"
 touch "$fixture_home/never-discover"
 rm -- "$fixture_home/enable-called"
+: > "$fixture_home/rescan-calls"
 echo 0 > "$fixture_home/discovery-count"
 if run_install "$scratch/undiscovered"; then echo "Expected discovery timeout." >&2; exit 1; fi
 test "$(cat "$fixture_home/discovery-count")" = 40
 test ! -e "$fixture_home/enable-called"
 test ! -e "$scratch/undiscovered/omarchy/plugins/openclaw.desktop"
+diff -u <(printf '%s\n' published restored) "$fixture_home/rescan-calls"
 rm -- "$fixture_home/never-discover"
+for kind in fresh upgrade; do
+  uncertain=$scratch/uncertain-$kind
+  mkdir -p -- "$uncertain/omarchy"
+  cp -- "$scratch/layout" "$uncertain/omarchy/shell.json"
+  dest=$uncertain/omarchy/plugins/openclaw.desktop
+  if [[ $kind == upgrade ]]; then
+    mkdir -p -- "$dest"
+    cp -a -- "$plugin_dir/." "$dest/"
+    echo previous > "$dest/Service.qml"
+  fi
+  : > "$fixture_home/rescan-calls"
+  touch "$fixture_home/unreadable-registry"
+  if run_install "$uncertain" > "$scratch/uncertain-log" 2>&1; then exit 1; fi
+  grep -Fq "discovery is unknown. Check 'omarchy plugin list --json'" "$scratch/uncertain-log"
+  test "$(cat "$fixture_home/rescan-calls")" = published
+  test ! -e "$fixture_home/enable-called"
+  cmp "$dest/Service.qml" "$source_dir/Service.qml"
+  test -x "$dest/openclaw-panel"
+  cmp "$uncertain/omarchy/shell.json" "$scratch/layout"
+  rm -- "$fixture_home/unreadable-registry"
+done
+rm -- "$fixture_home/lose-rescan"
 for readback in enabled unknown; do
   attempt_config=$scratch/readback-$readback
   mkdir -p "$attempt_config/omarchy"
@@ -158,7 +196,7 @@ chmod 700 "$plugin_dir"
 old_inode=$(stat -Lc %d:%i "$plugin_dir")
 rm -- "$plugin_dir/openclaw-panel"
 touch "$fixture_home/reject-build"
-watch_failed_build "$(realpath "$plugin_dir")"
+expect_quiet_refusal "$(realpath "$plugin_dir")"
 expect_failure compile
 rm -- "$fixture_home/reject-build"
 touch "$fixture_home/reject-candidate"
@@ -193,14 +231,23 @@ if [[ ,$(findmnt -n -o OPTIONS -T "$config_home"), == *,noexec,* ]]; then
   mkdir -p -- "$noexec_plugin"
   cp -a -- "$plugin_dir/." "$noexec_plugin/"
   cp -- "$scratch/layout" "$noexec_config/omarchy/shell.json"
-  if run_install "$noexec_config" > "$scratch/noexec.log" 2>&1; then
-    echo "Expected the upgrade on a noexec mount to fail." >&2
-    exit 1
-  fi
+  expect_quiet_refusal "$noexec_plugin" "$noexec_config" > "$scratch/noexec.log" 2>&1
   grep -Fq 'Cannot execute the panel worker' "$scratch/noexec.log"
   diff -r -- "$plugin_dir/" "$noexec_plugin/"
   cmp "$noexec_config/omarchy/shell.json" "$scratch/layout"
   test ! -e "$noexec_config/omarchy/backups"
+  fresh_config=$config_home/fresh-noexec
+  mkdir -- "$fresh_config"
+  expect_quiet_refusal "$fresh_config" "$fresh_config" > "$scratch/noexec.log" 2>&1
+  grep -Fq 'Cannot execute the panel worker' "$scratch/noexec.log"
+  test ! -e "$fresh_config/omarchy"
+  linked_config=$scratch/noexec-link
+  mkdir -p -- "$linked_config/omarchy/plugins"
+  ln -s -- "$noexec_plugin" "$linked_config/omarchy/plugins/openclaw.desktop"
+  expect_quiet_refusal "$noexec_plugin" "$linked_config" > "$scratch/noexec.log" 2>&1
+  grep -Fq 'Cannot execute the panel worker' "$scratch/noexec.log"
+  test -L "$linked_config/omarchy/plugins/openclaw.desktop"
+  diff -r -- "$plugin_dir/" "$noexec_plugin/"
 else
   echo "Skipped noexec upgrade check because /dev/shm permits execution."
 fi
