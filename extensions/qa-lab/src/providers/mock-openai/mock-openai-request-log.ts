@@ -7,7 +7,16 @@ import {
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   type MockOpenAiRequestSnapshot,
   type MockOpenAiRequestSnapshotInput,
+  type MockToolPlan,
 } from "./mock-openai-contracts.js";
+
+function matchesCall(plan: MockToolPlan | undefined, id: string) {
+  return Boolean(
+    plan?.plannedToolCallId &&
+    (plan.plannedToolCallId === id ||
+      (plan.plannedToolItemId && `${plan.plannedToolCallId}|${plan.plannedToolItemId}` === id)),
+  );
+}
 
 export function createMockOpenAiRequestLog() {
   const requests: MockOpenAiRequestSnapshot[] = [];
@@ -47,17 +56,17 @@ export function createMockOpenAiRequestLog() {
       }
       return recorded;
     },
-    findToolPlan(sessionId: string | undefined, callId: string) {
+    findToolPlan(sessionId: string | undefined, callId: string, retained?: MockToolPlan) {
+      // A result can arrive after the diagnostic log drops the originating call
+      // or an earlier wait in the chain. The session keeps only the current pair.
+      if (matchesCall(retained, callId) || matchesCall(retained?.wait, callId)) {
+        return retained;
+      }
       let pendingCallId = callId;
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
         const request = plans[index];
-        if (
-          !request ||
-          (request.plannedToolCallId !== pendingCallId &&
-            (!request.plannedToolItemId ||
-              `${request.plannedToolCallId}|${request.plannedToolItemId}` !== pendingCallId))
-        ) {
+        if (!request || !matchesCall(request, pendingCallId)) {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {

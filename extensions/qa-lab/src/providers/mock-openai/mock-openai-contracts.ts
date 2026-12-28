@@ -180,7 +180,13 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   plannedToolArgs?: Record<string, unknown>;
 };
 
-export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
+type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
+export type MockToolPlan = MockCallIdentity &
+  Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName"> & {
+    wait?: MockCallIdentity;
+  };
+
+export type FindMockToolPlan = (callId: string) => MockToolPlan | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -387,7 +393,7 @@ export type MockScenarioState = {
   anthropicThinkingErrorScenarioKeys: Set<string>;
   compactionOverflowInjected: boolean;
   compactionRetryActive: boolean;
-  compactionRetryWriteCallId: string | undefined;
+  compactionRetryWrite: MockToolPlan | undefined;
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;
   subagentHandoffSpawned: boolean;

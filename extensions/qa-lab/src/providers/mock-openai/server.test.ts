@@ -2831,10 +2831,13 @@ describe("qa mock openai server", () => {
       readQaMockRequestCursor(await getJson(server, "/debug/request-cursor"));
     const send = (index: number) => respondOpenAi(server, `cursor request ${index}`);
     expect(await cursor()).toBe(0);
-    const options = { client_metadata: { session_id: "rotated-write" } };
-    const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "rotated-write" } };
+    const exec = findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+    const id = callIdOf(exec, "exec");
     await send(1);
-    for (let start = 2; start < limit; start += 32) {
+    const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "rotated" }));
+    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    for (let start = 3; start < limit; start += 32) {
       const batch = await Promise.allSettled(
         Array.from({ length: Math.min(32, limit - start) }, (_, offset) => send(start + offset)),
       );
@@ -2880,11 +2883,17 @@ describe("qa mock openai server", () => {
       expect(response.status).toBe(code);
       expect(await response.json()).toEqual(error);
     }
-    // The session still owns this call after unrelated requests evict its debug entry.
-    const result = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
-    expect(await openAiReply(server, userInputs(compactionPrompt, write, result), options)).toBe(
-      "Protocol note: replay unsafe after write.",
-    );
+    // Evict the wait as well as the original call, then resume by ID alone.
+    await send(limit + 1);
+    await send(limit + 2);
+    const receipt = JSON.stringify(compactionWriteResult);
+    const result = toolResult(id, receipt);
+    const resumed = toolResult(callIdOf(wait, "wait"), receipt);
+    for (const input of [[resumed], [result], userInputs(compactionPrompt, exec, result)]) {
+      expect(await openAiReply(server, input, options)).toBe(
+        "Protocol note: replay unsafe after write.",
+      );
+    }
   });
   it("rejects an oversized upload without taking down the provider", async () => {
     const server = await startMockServer();

@@ -1841,7 +1841,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const allInputText = extractAllRequestTexts(input, body);
     const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
     const sessionId = sessionIdentity.resolve(request, normalized);
-    const findPlan = (callId: string) => requestLog.findToolPlan(sessionId, callId);
+    const previousState = scenarioStates.get(sessionId ?? "");
+    const findPlan = (callId: string) =>
+      requestLog.findToolPlan(sessionId, callId, previousState?.compactionRetryWrite);
     const activeTask = resolveActiveScenarioTask(input, findPlan);
     const taskPrompt = activeTask.prompt ?? "";
     const failedRead =
@@ -1855,11 +1857,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             findPlan,
           );
     const fixtureText = failedRead ? taskPrompt : allInputText;
-    const scenarioState = scenarioStates.get(sessionId ?? "") ?? {
+    const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
       compactionRetryActive: false,
-      compactionRetryWriteCallId: undefined,
+      compactionRetryWrite: undefined,
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1894,12 +1896,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       // the write. Keep its settled ID so a duplicate receipt remains idempotent.
       if (!retryTask || !toolOutputCallId) {
         scenarioState.compactionRetryActive = retryTask;
-        scenarioState.compactionRetryWriteCallId = undefined;
+        scenarioState.compactionRetryWrite = undefined;
       }
     }
     const currentCompactionWrite =
-      scenarioState.compactionRetryWriteCallId !== undefined &&
-      completion.completedToolCallId === scenarioState.compactionRetryWriteCallId;
+      completion.completedToolCallId !== undefined &&
+      completion.completedToolCallId === scenarioState.compactionRetryWrite?.plannedToolCallId;
     const completedCompactionWrite =
       !toolOutputStructuredError &&
       currentCompactionWrite &&
@@ -2027,6 +2029,21 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : undefined;
     const failure =
       injectedFailure ?? resolveQaHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
+    const call = {
+      plannedToolCallId: plannedTool.callId,
+      ...(request.route === "responses" && plannedTool.itemId
+        ? { plannedToolItemId: plannedTool.itemId }
+        : {}),
+    };
+    // Keep the plan separate so an active write never retains the request transcript.
+    const plan = {
+      ...call,
+      plannedToolName: plannedTool.name,
+      ...(plannedTool.wireName && plannedTool.wireName !== plannedTool.name
+        ? { plannedWireToolName: plannedTool.wireName }
+        : {}),
+      plannedToolArgs: plannedTool.args,
+    };
     const recorded = requestLog.record({
       ...requestSnapshotBase,
       outcome:
@@ -2036,27 +2053,23 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : failure?.code
           ? { errorCode: failure.code }
           : {}),
-      plannedToolCallId: plannedTool.callId,
-      ...(request.route === "responses" && plannedTool.itemId
-        ? { plannedToolItemId: plannedTool.itemId }
-        : {}),
-      plannedToolName: plannedTool.name,
-      ...(plannedTool.wireName && plannedTool.wireName !== plannedTool.name
-        ? { plannedWireToolName: plannedTool.wireName }
-        : {}),
-      plannedToolArgs: plannedTool.args,
+      ...plan,
       toolOutputCallId:
         (requestKind === "fixture-completion-check"
           ? extractToolOutputCallId(input.slice(0, -1))
           : toolOutputCallId) || undefined,
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
-    if (
-      scenarioState.compactionRetryActive &&
-      recorded.plannedToolName === "write" &&
-      recorded.outcome === "success"
-    ) {
-      scenarioState.compactionRetryWriteCallId = recorded.plannedToolCallId;
+    if (scenarioState.compactionRetryActive && recorded.outcome === "success") {
+      if (plan.plannedToolName === "write") {
+        scenarioState.compactionRetryWrite = plan;
+      } else if (
+        plan.plannedToolName === "wait" &&
+        currentCompactionWrite &&
+        scenarioState.compactionRetryWrite
+      ) {
+        scenarioState.compactionRetryWrite.wait = call;
+      }
     }
     const repeatedRequestRecovery =
       QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(fixtureText) &&
