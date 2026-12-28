@@ -981,7 +981,15 @@ final class NodeAppModel {
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
-    private(set) var sidebarProfileID: String?
+    private(set) var sidebarProfileID: String? {
+        willSet {
+            guard let profile = self.sidebarProfileID, profile != newValue else { return }
+            self.chatPresentation.viewModel?.protectPendingImageComment { [weak self] in
+                self?.sidebarProfileID == profile
+            }
+        }
+    }
+
     @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
     var cachedSidebarOwner: IOSSidebarOwner? {
         didSet {

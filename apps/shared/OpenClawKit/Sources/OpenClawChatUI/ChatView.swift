@@ -40,7 +40,7 @@ struct ChatImageComment {
     let session: OpenClawChatViewModel.SessionSnapshot
     let sourceID: String?
     let dictation: OpenClawChatDictationControl?
-    let allowsSubmission: OpenClawChatSubmissionPolicy?
+    var allowsSubmission: OpenClawChatSubmissionPolicy?
 
     var canSubmit: Bool {
         guard let viewModel else { return false }

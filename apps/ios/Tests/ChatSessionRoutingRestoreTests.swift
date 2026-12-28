@@ -1,8 +1,10 @@
 import Foundation
 import GRDB
 import OpenClawProtocol
+import SwiftUI
 import Synchronization
 import Testing
+import UIKit
 @testable import OpenClaw
 @testable import OpenClawChatUI
 @testable import OpenClawKit
@@ -656,6 +658,148 @@ struct ChatSessionRoutingRestoreTests {
         #expect(draft.isNewChatDraft)
         #expect(draft.activeAgentId == "charlie")
         #expect(app.allowsChatSubmission(in: draft))
+    }
+
+    @Test(arguments: ["owner", "replacement", "erase", "dismiss", "switch", "idle", "anonymous"])
+    @MainActor func `a retained image comment waits for the original Bravo profile`(scenario: String) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: fixture.gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        _ = fixture.connectionLocalPairing(tokenless: false)
+        let binding = try #require(app.sidebarCredentialBinding)
+        let anonymous = scenario == "anonymous"
+        let profile = scenario == "replacement" ? "replacement" : "owner"
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: anonymous ? nil : "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        app.setSelectedAgentId("bravo")
+        let photo = OpenClawChatMessageContent(type: "image", mimeType: "image/png", url: "media://inbound/photo.png")
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        await chat.composerDraftSync.load?.value
+        try #require(chat.hasRestoredOutboxMessages)
+        chat.showRestoredTranscript([
+            .init(role: "user", content: [photo], timestamp: 1),
+            .init(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
+        ])
+        let store = fixture.databases.store(gatewayID: fixture.gatewayID)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { _ in }
+        let imageLoad = RoutingRestoreGate()
+        defer { imageLoad.release() }
+        let viewer = try ChatImageViewerController(
+            items: ChatImageViewerItem.gallery(in: [photo], sentPhotos: true),
+            index: 0,
+            thumbnail: #require(UIImage(data: image)),
+            comment: ChatImageComment(
+                viewModel: chat, session: chat.currentSessionSnapshot(), sourceID: nil, dictation: nil,
+                allowsSubmission: app.allowsChatSubmission),
+            load: { _ in
+                if imageLoad.requests > 0 { await imageLoad.didLoad() }
+                return .data(.init(data: image, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        let footers = viewer.children.compactMap {
+            ($0 as? UIHostingController<ChatImageViewerFooter>)?.rootView
+        }
+        let footer = try #require(footers.first)
+        let comment = try #require(footer.comment)
+        if scenario != "idle" {
+            viewer.chrome.commentOpen = true
+            viewer.chrome.commentText = "Only in the viewer"
+        }
+        try #require(comment.canSubmit)
+        try #require(chat.sessionKey == "agent:bravo:main")
+        try #require(chat.input.isEmpty && !chat.hasDraftToSend && !chat.ownsNewChatDraft)
+        try #require(await store.loadCommands().isEmpty)
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        #expect(comment.canSubmit)
+        app.prepareForGatewayConnect(stableID: fixture.gatewayID, preservingFocusedChatSession: true)
+        fixture.profileAvailable = false
+        try await fixture.connectRoster(recoveredProfile: profile)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        func checkDenied() async {
+            #expect(!comment.canSubmit)
+            await #expect(throws: ChatImageComment.Failure.self) { try await footer.submit(viewer.chrome.commentText) }
+            #expect(await store.loadCommands().isEmpty)
+            #expect(fixture.chatSendCount == 0)
+        }
+        if scenario != "idle" { await checkDenied() }
+        for _ in 0..<2 {
+            await app.refreshGatewayOverviewIfConnected()
+            app.chatPresentation.sync(appModel: app)
+            #expect(app.sidebarProfileID == nil)
+            #expect(app.sidebarCredentialBinding == binding)
+            #expect(app.chatPresentation.viewModel === chat)
+            #expect(app.chatSessionKey == "agent:bravo:main")
+            #expect(app.canStartNewChat)
+            if anonymous || scenario == "idle" {
+                #expect(comment.canSubmit)
+            } else {
+                await checkDenied()
+                viewer.chrome.commentText += "!"
+            }
+        }
+        if !anonymous, scenario != "idle", scenario != "erase" {
+            fixture.profileAvailable = true
+            await app.refreshGatewayOverviewIfConnected()
+            app.chatPresentation.sync(appModel: app)
+            #expect(app.sidebarProfileID == profile)
+            #expect(await store.loadCommands().isEmpty)
+            #expect(fixture.chatSendCount == 0)
+        }
+        if scenario == "replacement" {
+            #expect(app.chatPresentation.viewModel !== chat)
+            await checkDenied()
+            return await app.operatorSession.disconnect()
+        }
+        if scenario == "erase" { viewer.chrome.commentText = "" }
+        if viewer.chrome.commentText.isEmpty { viewer.chrome.commentText = "Fresh comment" }
+        try #require(comment.canSubmit)
+        if scenario == "switch" {
+            for key in ["agent:bravo:different", "agent:bravo:main"] {
+                chat.syncSession(to: key)
+                await chat.pendingCachedSelection?.task.value
+                try #require(chat.sessionKey == key)
+            }
+            #expect(app.allowsChatSubmission(in: chat))
+            await checkDenied()
+            return await app.operatorSession.disconnect()
+        }
+        if scenario == "dismiss" {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let root = UIViewController()
+            window.rootViewController = root
+            window.isHidden = false
+            defer { window.isHidden = true }
+            await withCheckedContinuation { continuation in
+                root.present(viewer, animated: false) { continuation.resume() }
+            }
+            try #require(root.presentedViewController === viewer)
+            imageLoad.requests += 1
+            let sending = Task { try await footer.submit(viewer.chrome.commentText) }
+            await imageLoad.waitUntilRead()
+            await withCheckedContinuation { continuation in
+                viewer.dismiss(animated: false) { continuation.resume() }
+            }
+            imageLoad.release()
+            await #expect(throws: ChatImageComment.Failure.self) { try await sending.value }
+            #expect(root.presentedViewController == nil)
+            await checkDenied()
+            #expect(app.allowsChatSubmission(in: chat))
+            return await app.operatorSession.disconnect()
+        }
+        try await footer.submit(viewer.chrome.commentText)
+        #expect(fixture.chatSendCount == 1)
+        #expect(!comment.canSubmit)
+        #expect(await store.loadCommands().isEmpty)
+        await app.operatorSession.disconnect()
     }
 
     @Test @MainActor func `profile replacement retires the model but same Home reloads its draft`() async throws {
@@ -2794,6 +2938,11 @@ private final class RoutingRestoreFixture {
     }
 
     var profileAvailable = true
+    private(set) var chatSendCount = 0
+
+    private func recordChatSend() {
+        self.chatSendCount += 1
+    }
 
     func connectRoster(
         model: NodeAppModel? = nil,
@@ -2813,6 +2962,10 @@ private final class RoutingRestoreFixture {
             guard method != "connect" else { return }
             let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
             var response: [String: Any] = ["type": "res", "id": id, "ok": true, "payload": [:]]
+            if method == "chat.send" {
+                await self?.recordChatSend()
+                response["payload"] = ["runId": id, "status": "ok"]
+            }
             if method == "users.self", let recoveredProfile, await self?.profileAvailable == true {
                 response["payload"] = ["profile": ["id": recoveredProfile]]
             }
