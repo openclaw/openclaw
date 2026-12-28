@@ -426,6 +426,55 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun refreshAndOverlappingHistoryKeepEachPartOfOneReply() =
+    runTest {
+      fun note(item: String) = """{"role":"assistant","content":[{"type":"text","text":"Same text"}],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
+      val first = note("fragment-a")
+      val second = note("fragment-b")
+      val answer =
+        """{"role":"assistant","content":[{"type":"text","text":"Final answer","textSignature":"{\"v\":1,\"id\":\"final\",\"phase\":\"final_answer\"}"}],"__openclaw":{"id":"message-1"}}"""
+      val reply = "$first,$second,$answer"
+      var tail = page(reply, """, "deltaCursor":"d1"""")
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+          val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+          when (request["cursor"]?.jsonPrimitive?.content) {
+            null -> tail
+            "d1" -> delta("")
+            "d2", "d3" -> """{"kind":"reset"}"""
+            "older" -> page(row("message-0", role = "user") + "," + reply)
+            else -> error("unexpected cursor")
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      val initial = controller.messages.value
+      assertEquals(listOf("commentary", "commentary", "final_answer"), initial.map { it.phase })
+      assertTrue(initial.all { it.entryId == "message-1" && it.role == "assistant" })
+      assertEquals(3, initial.map { it.id }.toSet().size)
+      controller.refresh()
+      runCurrent()
+      assertEquals(initial, controller.messages.value)
+
+      tail = page("$second,$answer", """, "deltaCursor":"d3"""")
+      controller.refresh()
+      runCurrent()
+      assertEquals(initial.drop(1), controller.messages.value)
+      tail = pageWithOlder("older", reply)
+      controller.refresh()
+      runCurrent()
+      val restored = controller.messages.value
+      assertEquals(3, restored.size)
+      assertEquals(initial.drop(1), restored.drop(1))
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      val paged = controller.messages.value
+      assertEquals("message-0", paged.first().entryId)
+      assertEquals(restored, paged.drop(1))
+    }
+
+  @Test
   fun deltaRunReconciliationPreservesConfirmedThinkingLevel() =
     runTest {
       for ((thinkingMetadata, reconciledLevel) in listOf("high" to "high", null to "high", "medium" to "medium")) {

@@ -8734,11 +8734,12 @@ class ChatController internal constructor(
     incoming: List<ChatMessage>,
     older: Boolean = false,
   ): List<ChatMessage> {
-    val canonical = previous.filter { it.entryId != null }.associateBy { it.entryId }
+    if (incoming.isEmpty()) return previous
+    val previousRows = HistoryRowMatches(previous)
     val reconciled =
       incoming.map { message ->
         val old =
-          canonical[message.entryId] ?: previous.firstOrNull {
+          previousRows.take(message) ?: previous.firstOrNull {
             (it.privateCommandRedactedContent != null || message.privateCommandRedactedContent != null) &&
               it.role == "assistant" && message.role == "assistant" &&
               it.phase != "commentary" && message.phase != "commentary" &&
@@ -8760,6 +8761,8 @@ class ChatController internal constructor(
   ): ChatMessage? {
     val role = normalizeVisibleChatMessageRole(obj["role"].asStringOrNull()) ?: return null
     val metadata = obj["__openclaw"].asObjectOrNull()
+    val streamFallback = obj["openclawStreamFallback"].asObjectOrNull()
+    val itemId = streamFallback?.get("itemId").asJsonStringOrNull()?.takeIf(String::isNotBlank)
     val content =
       if (role == "toolresult") {
         listOfNotNull(parseToolActivityContent(obj, resultBlock = true, topLevel = true))
@@ -8782,7 +8785,7 @@ class ChatController internal constructor(
           ?: if (role == "user") {
             normalizeChatRunId(metadata?.get("idempotencyKey")) ?: normalizeChatRunId(obj["idempotencyKey"])
           } else {
-            normalizeChatRunId(obj["runId"]) ?: normalizeChatRunId(obj["openclawStreamFallback"].asObjectOrNull()?.get("runId"))
+            normalizeChatRunId(obj["runId"]) ?: normalizeChatRunId(streamFallback?.get("runId"))
           },
       steerTargetRunId =
         metadata
@@ -8791,15 +8794,16 @@ class ChatController internal constructor(
           ?.trim()
           ?.takeIf(String::isNotEmpty),
       entryId = metadata?.get("id").asJsonStringOrNull()?.takeIf { it.isNotBlank() },
+      streamFallbackItemId = itemId,
       displayPosition =
         metadata?.get("transcriptPosition").asObjectOrNull()?.let { position ->
           runCatching { json.decodeFromJsonElement<ChatHistoryPosition>(position) }.getOrNull()?.takeIf { it.source.isNotBlank() && it.rawSeq >= 0 }
         },
       turnBoundary = metadata?.get("turnBoundary") == JsonPrimitive(true),
-      phase = if (role == "assistant") parseChatAssistantPhase(obj) else null,
+      phase = if (role == "assistant") parseChatAssistantPhase(obj, itemId) else null,
       isError = isChatToolError(obj) || obj["stopReason"].asStringOrNull() in setOf("error", "aborted"),
       interrupted = role == "assistant" && obj["openclawAbort"].asObjectOrNull()?.get("aborted") == JsonPrimitive(true),
-      isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || obj["openclawStreamFallback"].asObjectOrNull() != null,
+      isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || streamFallback != null,
       truncated =
         truncated == JsonPrimitive(true) ||
           (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + CHAT_HISTORY_TRUNCATION_SUFFIX.length && it.text.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX) }),
@@ -9624,15 +9628,11 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
   }
 }
 
-private fun parseChatAssistantPhase(obj: JsonObject): String? {
-  if (!obj["openclawStreamFallback"]
-      .asObjectOrNull()
-      ?.get("itemId")
-      .asJsonStringOrNull()
-      .isNullOrBlank()
-  ) {
-    return "commentary"
-  }
+private fun parseChatAssistantPhase(
+  obj: JsonObject,
+  itemId: String?,
+): String? {
+  if (itemId != null) return "commentary"
   val phases =
     obj["content"].asArrayOrNull().orEmpty().mapNotNull { element ->
       val block = element.asObjectOrNull() ?: return@mapNotNull null
@@ -10042,6 +10042,16 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
 private val ChatMessage.recapAnchorId: String
   get() = entryId ?: id
 
+private class HistoryRowMatches(
+  previous: List<ChatMessage>,
+) {
+  private fun key(message: ChatMessage) = message.entryId to message.streamFallbackItemId
+
+  private val rows = previous.filter { it.entryId != null }.groupByTo(mutableMapOf(), ::key)
+
+  fun take(message: ChatMessage): ChatMessage? = rows[key(message)]?.removeFirstOrNull()
+}
+
 /**
  * Keep Compose item identity stable across history refreshes by matching existing messages to incoming copies.
  */
@@ -10051,7 +10061,7 @@ internal fun reconcileMessageIds(
 ): List<ChatMessage> {
   if (previous.isEmpty() || incoming.isEmpty()) return incoming
 
-  val previousByEntry = previous.filter { it.entryId != null }.associateBy { it.entryId }
+  val previousRows = HistoryRowMatches(previous)
   val privateByRun = previous.filter { it.privateCommandRedactedContent != null && it.runId != null }.associateBy { it.runId }
   val messagesByKey = LinkedHashMap<String, ArrayDeque<ChatMessage>>()
   for (message in previous) {
@@ -10061,7 +10071,7 @@ internal fun reconcileMessageIds(
 
   return incoming.map { message ->
     (
-      previousByEntry[message.entryId] ?: privateByRun[message.runId]?.takeIf {
+      previousRows.take(message) ?: privateByRun[message.runId]?.takeIf {
         message.role == "assistant" && message.phase != "commentary" && !message.isSyntheticDisplay
       }
     )?.let { canonical ->
@@ -10072,7 +10082,7 @@ internal fun reconcileMessageIds(
     val matches = messagesByKey[key]?.takeIf { it.isNotEmpty() } ?: return@map message
     val matchIndex =
       matches.indexOfFirst { previousMessage ->
-        message.entryId == null || previousMessage.entryId == null || message.entryId == previousMessage.entryId
+        message.entryId == null || previousMessage.entryId == null
       }
     if (matchIndex < 0) return@map message
     val previousMessage = matches.removeAt(matchIndex)
