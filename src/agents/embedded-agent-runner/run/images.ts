@@ -5,7 +5,7 @@ import {
   MAX_VIDEO_BYTES,
   isNativeAudioMime,
 } from "@openclaw/media-core/constants";
-import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -66,7 +66,12 @@ import {
   type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
-import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
+import {
+  type ImageAdmission,
+  type PromptImageFailureReason,
+  type RecordHeicConversion,
+  resolvePromptImageDecisions,
+} from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
   type MediaImageLayout,
@@ -314,8 +319,6 @@ async function loadMediaFromRef(
   }
 }
 
-type PromptImageFailureReason = ImageOmissionReason | "no image available from source";
-
 function usesResponsesImages(api?: string) {
   return api === "openai-chatgpt-responses" || api === "openai-responses";
 }
@@ -330,8 +333,8 @@ export async function detectAndLoadPromptImages(
     userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
     media?: readonly MediaFact[];
     existingImages?: ImageContent[];
-    previouslyIncluded?: (image: ImageContent, part: number | null) => boolean;
-    onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void;
+    previouslyIncluded?: ImageAdmission;
+    onHeicConversion?: RecordHeicConversion;
     existingImageFactIndexes?: readonly ImageFactIndex[];
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
@@ -491,6 +494,16 @@ export async function detectAndLoadPromptImages(
   const convertHeic = usesResponsesImages(params.model.api);
   const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
   const heicVariant = `${derivativeVariant}-heic-v2`;
+  const needsResize = (source: ImageContent) => {
+    const buffer = Buffer.from(source.data, "base64");
+    const header = readImageMetadataFromHeader(buffer);
+    return (
+      buffer.byteLength > (params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES) ||
+      (header != null &&
+        Math.max(header.width, header.height) >
+          (params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX))
+    );
+  };
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
@@ -499,8 +512,10 @@ export async function detectAndLoadPromptImages(
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
     const supplied = takeExisting(slot.factIndex, slot.kind === "inline");
-    const contentType = ref && media[ref.factIndex]?.contentType;
-    const heicSource = isHeic(contentType) || isHeic(supplied?.image.mimeType);
+    const fact = ref && media[ref.factIndex];
+    const inferred = mimeTypeFromFilePath(managedId) ?? mimeTypeFromFilePath(fact?.fileName);
+    const heicSource =
+      isHeic(fact?.contentType) || isHeic(inferred) || isHeic(supplied?.image.mimeType);
     const needsOriginalForReplay =
       managedId &&
       convertHeic &&
@@ -510,9 +525,11 @@ export async function detectAndLoadPromptImages(
       !params.previouslyIncluded;
     const existing = needsOriginalForReplay ? undefined : supplied;
     const requireVerified =
-      convertHeic && (heicSource || !contentType || /\.hei[cf]$/i.test(managedId ?? ""));
+      convertHeic &&
+      (heicSource || !(normalizeMimeType(fact?.contentType) ?? inferred)?.startsWith("image/"));
     let original: ImageContent | null | undefined;
     if (managedId && ref) {
+      let admittedResize = false;
       const readCandidate = async (variant: string): Promise<ImageContent | undefined> => {
         const derivative = await readInboundImageDerivative(managedId, variant).catch(
           () => undefined,
@@ -525,7 +542,9 @@ export async function detectAndLoadPromptImages(
           data: derivative.toString("base64"),
           mimeType: "image/jpeg",
         };
-        if (!params.previouslyIncluded || params.previouslyIncluded(image, ref.factIndex)) {
+        const admission = params.previouslyIncluded?.(image, ref.factIndex);
+        if (admission !== false) {
+          admittedResize = admission === "resized";
           return image;
         }
         if (variant === heicVariant && convertHeic && params.onHeicConversion) {
@@ -533,9 +552,9 @@ export async function detectAndLoadPromptImages(
           if (
             original &&
             isHeic(original.mimeType) &&
-            params.previouslyIncluded(original, ref.factIndex)
+            params.previouslyIncluded?.(original, ref.factIndex)
           ) {
-            params.onHeicConversion(original, image);
+            params.onHeicConversion(original, image, needsResize(original) ? "resized" : undefined);
             return image;
           }
         }
@@ -547,21 +566,18 @@ export async function detectAndLoadPromptImages(
       if (image) {
         const recordSource =
           params.onHeicConversion && !params.previouslyIncluded && (heicSource || !resized);
-        if ((!resized && !convertHeic) || recordSource) {
+        if ((!resized && !convertHeic && !admittedResize) || recordSource) {
           original = isHeic(existing?.image.mimeType) ? existing?.image : await loadRef(ref, true);
           if (original && isHeic(original.mimeType)) {
-            params.onHeicConversion?.(original, image, resized ? "legacy" : undefined);
+            admittedResize = needsResize(original);
+            params.onHeicConversion?.(
+              original,
+              image,
+              resized ? "legacy" : admittedResize ? "resized" : undefined,
+            );
           }
         }
-        const buffer = original && !convertHeic ? Buffer.from(original.data, "base64") : undefined;
-        const header = buffer && readImageMetadataFromHeader(buffer);
-        const requiresResize =
-          buffer &&
-          header &&
-          (buffer.byteLength > (params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES) ||
-            Math.max(header.width, header.height) >
-              (params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX));
-        if (resized || convertHeic || requiresResize) {
+        if (resized || convertHeic || admittedResize) {
           promptImages.push({ image, factIndex: ref.factIndex, derivative: true });
           if (original === undefined || original === existing?.image) {
             counts.loadedCount++;
@@ -611,7 +627,7 @@ export async function detectAndLoadPromptImages(
     }
     const result = await sanitizeImageBlocks([entry.image], "prompt:images", {
       ...(entry.factIndex === null ? imageSanitization : structuredImageSanitization),
-      ...(entry.fromPrompt && convertHeic && isHeic(entry.image.mimeType)
+      ...(entry.fromPrompt && isHeic(entry.image.mimeType)
         ? {
             onOmission: (reason: ImageOmissionReason) => {
               if (reason === "incomplete HEIC image") {
@@ -623,17 +639,28 @@ export async function detectAndLoadPromptImages(
         : {}),
       convertHeic,
     });
-    const image = result.images[0];
+    const heic = isHeic(entry.image.mimeType);
+    const image =
+      convertHeic && heic && entry.managedId && result.images[0]?.mimeType !== "image/jpeg"
+        ? undefined
+        : result.images[0];
+    if (convertHeic && heic && !image && entry.factIndex !== null) {
+      failedMediaReasons.add("HEIC conversion failed");
+    }
     if (image) {
       const output: ImageContent = { type: "image", data: image.data, mimeType: image.mimeType };
       sanitized.push({ image: output, factIndex: entry.factIndex });
-      if (isHeic(entry.image.mimeType) && output.mimeType === "image/jpeg") {
-        params.onHeicConversion?.(entry.image, output);
+      if (heic && output.mimeType === "image/jpeg") {
+        params.onHeicConversion?.(
+          entry.image,
+          output,
+          needsResize(entry.image) ? "resized" : undefined,
+        );
       }
       if (entry.managedId && image.mimeType === "image/jpeg" && image.data !== entry.image.data) {
         await writeInboundImageDerivative(
           entry.managedId,
-          convertHeic && isHeic(entry.image.mimeType) ? heicVariant : derivativeVariant,
+          heic ? heicVariant : derivativeVariant,
           Buffer.from(image.data, "base64"),
         ).catch((error: unknown) => {
           log.warn(`Native image: could not store a resized copy: ${String(error)}`);
@@ -648,9 +675,11 @@ export async function detectAndLoadPromptImages(
     ) {
       failedHeicParts.push(entry.factIndex);
     }
-    dropped += result.dropped;
-    if (result.dropped > 0 && entry.factIndex !== null) {
-      counts.failedMediaCount++;
+    if (!image) {
+      dropped++;
+      if (entry.factIndex !== null) {
+        counts.failedMediaCount++;
+      }
     }
   }
   if (dropped > 0) {
@@ -698,7 +727,11 @@ export function buildPromptImageFailureNotice(
   count: number,
   reasons?: PromptImageFailureReason[],
 ): string {
-  const format = reasons?.includes("incomplete HEIC image") ? " as JPEG or PNG" : "";
+  const format = reasons?.some(
+    (reason) => reason === "incomplete HEIC image" || reason === "HEIC conversion failed",
+  )
+    ? " as JPEG or PNG"
+    : "";
   return `System note: ${count} image attachment${count === 1 ? "" : "s"} could not be loaded; their image contents are unavailable. Tell the user and ask them to resend ${count === 1 ? "the image" : "the images"}${format}; do not claim inspection.`;
 }
 
@@ -860,8 +893,8 @@ async function materializePromptMediaMessages(
     const load = (
       media: readonly MediaFact[],
       inlineImages: ImageContent[],
-      previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
-      onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void,
+      previouslyIncluded?: ImageAdmission,
+      onHeicConversion?: RecordHeicConversion,
     ) =>
       detectAndLoadPromptImages(
         {

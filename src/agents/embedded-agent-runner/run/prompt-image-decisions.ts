@@ -4,17 +4,29 @@ import { isImageMediaFact, type MediaFact } from "../../../media/media-facts.js"
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { ImageOmissionReason } from "../../tool-images.js";
 
+export type PromptImageFailureReason =
+  | ImageOmissionReason
+  | "no image available from source"
+  | "HEIC conversion failed";
+export type ImageAdmission = (image: ImageContent, part: number | null) => boolean | "resized";
+export type RecordHeicConversion = (
+  source: ImageContent,
+  jpeg: ImageContent,
+  variant?: "legacy" | "resized",
+) => void;
+
 type ImageResolution = {
   images: ImageContent[];
   imageFactIndexes: (number | null)[];
   failedMediaCount: number;
   failedHeicParts?: (number | null)[];
-  failedMediaReasons?: (ImageOmissionReason | "no image available from source")[];
+  failedMediaReasons?: PromptImageFailureReason[];
 };
 type ImageDecision = {
   media: Map<number, MediaFact>;
   hashes: Map<number | null, Set<string>>;
   converted: Set<string>;
+  resized: Set<string>;
   pendingHeic?: Pick<ImageResolution, "failedHeicParts" | "failedMediaReasons">;
   includedCount: number;
   failedMediaCount: number;
@@ -52,8 +64,8 @@ export async function resolvePromptImageDecisions(params: {
   load: (
     media: readonly MediaFact[],
     existingImages: ImageContent[],
-    previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
-    onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void,
+    previouslyIncluded?: ImageAdmission,
+    onHeicConversion?: RecordHeicConversion,
   ) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
   const key = JSON.stringify([
@@ -72,7 +84,7 @@ export async function resolvePromptImageDecisions(params: {
     }
   }
   const previous = decisions.get(key);
-  const sources = new Map<ImageContent, { hash: string; verified: boolean }>();
+  const sources = new Map<ImageContent, { hash: string; verified: boolean; resized: boolean }>();
   const result = await params.load(
     previous
       ? params.media.map((fact, index) =>
@@ -87,23 +99,38 @@ export async function resolvePromptImageDecisions(params: {
       : params.media,
     params.existingImages,
     previous
-      ? (image, part) => previous.hashes.get(part)?.has(imageHash(image)) === true
+      ? (image, part) => {
+          const hash = imageHash(image);
+          if (!previous.hashes.get(part)?.has(hash)) {
+            return false;
+          }
+          return previous.resized.has(`${part}:${hash}`) ? "resized" : true;
+        }
       : undefined,
     (source, jpeg, variant) =>
-      sources.set(jpeg, { hash: imageHash(source), verified: variant !== "legacy" }),
+      sources.set(jpeg, {
+        hash: imageHash(source),
+        verified: variant !== "legacy",
+        resized: variant === "resized",
+      }),
   );
   if (!previous) {
     const hashes = new Map<number | null, Set<string>>();
     const converted = new Set<string>();
+    const resized = new Set<string>();
     result.images.forEach((image, index) => {
       const part = result.imageFactIndexes[index] ?? null;
       const values = hashes.get(part) ?? new Set<string>();
-      values.add(imageHash(image));
+      const hash = imageHash(image);
+      values.add(hash);
       const source = sources.get(image);
       if (source) {
         values.add(source.hash);
         if (source.verified) {
           converted.add(`${part}:${source.hash}`);
+        }
+        if (source.resized) {
+          resized.add(`${part}:${hash}`);
         }
       }
       hashes.set(part, values);
@@ -117,6 +144,7 @@ export async function resolvePromptImageDecisions(params: {
       media,
       hashes,
       converted,
+      resized,
       includedCount: result.images.length,
       failedMediaCount: result.failedMediaCount,
       failedMediaReasons: result.failedMediaReasons,
@@ -137,6 +165,9 @@ export async function resolvePromptImageDecisions(params: {
     ) {
       allowed.add(hash);
       previous.converted.add(`${part}:${source.hash}`);
+      if (source.resized) {
+        previous.resized.add(`${part}:${hash}`);
+      }
     }
     if (allowed?.has(hash)) {
       images.push(image);
