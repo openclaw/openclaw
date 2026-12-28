@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { constants, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
@@ -20,6 +21,7 @@ import {
   readUserModelAccountSummary,
   readSelectedUserModelAccount,
   readUserModelAuthProfile,
+  readUserProfileAuthLinksAsync,
   setUserProfileAuthLink,
   updateUserModelAuthProfile,
   type UserProfileAuthLink,
@@ -164,8 +166,15 @@ it("reads one-statement default links and refreshes cached links after committed
     await expect(listUserProfileAuthLinksAsync(profileId, options)).resolves.toEqual(expected);
   };
   const linked = [{ provider: "anthropic", authProfileId, updatedAt: expect.any(Number) }];
+  const cold = await readUserProfileAuthLinksAsync(alice.id, options);
+  expect(cold.links).toEqual(linked);
+  expectDefined(cold.links[0], "selected account").provider = "changed";
   await expectLinks(alice.id, linked);
+  const warm = await readUserProfileAuthLinksAsync(alice.id, options);
+  expect(warm.isCurrent).toBe(cold.isCurrent);
+  expect(warm.isCurrent()).toBe(true);
   alice.clear("anthropic");
+  expect(warm.isCurrent()).toBe(false);
   await expectLinks(alice.id, []);
   alice.link("anthropic", authProfileId);
   await expectLinks(bob.id, []);
