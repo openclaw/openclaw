@@ -1,3 +1,4 @@
+import { tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   resolveMemorySearchSourceConfig,
   type OpenClawConfig,
@@ -6,6 +7,7 @@ import {
   normalizePluginsConfig,
   resolveEffectiveEnableState,
 } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
   asOptionalRecord,
   normalizeStringEntriesLower,
@@ -25,7 +27,9 @@ export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
     resolveEffectiveEnableState({ id, origin: "bundled", config, rootConfig: cfg }).enabled;
   const recall = asOptionalRecord(config.entries["active-memory"]?.config);
   const tools = Array.isArray(recall?.toolsAllow)
-    ? normalizeStringEntriesLower(recall.toolsAllow)
+    ? normalizeStringEntriesLower(recall.toolsAllow).filter(
+        (name) => name !== "*" && !name.startsWith("group:"),
+      )
     : [];
   if (
     enabled("active-memory") &&
@@ -39,14 +43,34 @@ export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
   const voice = asOptionalRecord(config.entries["voice-call"]?.config);
   const realtime = asOptionalRecord(voice?.realtime);
   const lookup = asOptionalRecord(realtime?.fastContext);
+  if (
+    voice?.enabled === false ||
+    voice?.inboundPolicy === undefined ||
+    voice.inboundPolicy === "disabled" ||
+    realtime?.enabled !== true ||
+    realtime.toolPolicy === "none" ||
+    lookup?.enabled !== true ||
+    (Array.isArray(lookup.sources) && !lookup.sources.includes("sessions")) ||
+    !enabled("voice-call")
+  ) {
+    return false;
+  }
+  const owner =
+    typeof voice.agentId === "string"
+      ? normalizeAgentId(voice.agentId)
+      : tryResolveDefaultAgentId(cfg);
+  if (realtime.inboundConsultSessionKey) {
+    return (
+      agentId === owner &&
+      voice.inboundPolicy === "allowlist" &&
+      asOptionalRecord(voice.callbacks)?.enabled === true
+    );
+  }
   return (
-    voice?.enabled !== false &&
-    voice?.inboundPolicy !== undefined &&
-    voice.inboundPolicy !== "disabled" &&
-    realtime?.enabled === true &&
-    realtime.toolPolicy !== "none" &&
-    lookup?.enabled === true &&
-    (!Array.isArray(lookup.sources) || lookup.sources.includes("sessions")) &&
-    enabled("voice-call")
+    agentId === owner ||
+    Object.values(asOptionalRecord(voice.numbers) ?? {}).some((route) => {
+      const id = asOptionalRecord(route)?.agentId;
+      return typeof id === "string" && normalizeAgentId(id) === agentId;
+    })
   );
 }

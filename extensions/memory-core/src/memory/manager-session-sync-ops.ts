@@ -502,6 +502,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       this.sessionPendingFiles.size === 0 &&
       this.sessionPendingTargets.size === 0
     ) {
+      this.scheduleSessionIndexPass();
       return;
     }
     const fullSync = recovery || this.sessionFullSyncPending;

@@ -200,6 +200,13 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
         }
+      } else if (!this.sources.has("sessions") && params?.reason === "reconcile") {
+        const rows = await this.database.readSourceState({ source: "sessions" });
+        if (rows.length > 0) {
+          const entries = await this.listSessionCorpusEntries();
+          const retained = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+          await this.deleteStaleSourceFiles("sessions", rows, retained);
+        }
       }
       this.assertFtsOnlySyncAllowed();
 

@@ -414,7 +414,19 @@ describe("memory-core plugin runtime registration", () => {
     markMemoryIndexingLive("main");
     await service.stop?.(context);
     const enabled = indexConfig("memory-core");
-    enabled.memory = { search: { sources: ["memory", "sessions"] } };
+    enabled.agents = { entries: { main: {}, research: {}, unrelated: {} } };
+    enabled.plugins = {
+      entries: {
+        "voice-call": {
+          enabled: true,
+          config: {
+            agentId: "research",
+            inboundPolicy: "allowlist",
+            realtime: { enabled: true, fastContext: { enabled: true } },
+          },
+        },
+      },
+    };
     await service.start({ ...context, config: enabled });
     await Promise.all(backgroundTasks);
     expect(getMemorySearchManagerMock.mock.calls).toEqual([
