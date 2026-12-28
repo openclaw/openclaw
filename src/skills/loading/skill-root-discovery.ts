@@ -35,6 +35,7 @@ type SkillDiscoveryReporter = (diagnostic: LocalSkillLoadDiagnostic) => void;
 export type CandidateSkillDir = {
   skillDir: string;
   skillDirRealPath: string;
+  skillFileRealPath?: string;
   name: string;
   skillFileStat?: fs.Stats;
   fileName?: string;
@@ -483,13 +484,11 @@ function discoverDirectorySkillCandidates(params: {
       ...(fileName && { fileName }),
     };
     const candidatePath = path.join(skillDir, fileName ?? "SKILL.md");
-    if (
-      source === "openclaw-extra" &&
-      process.platform !== "win32" &&
-      skillFileStat?.isFile() &&
-      safeRealpathSync(candidatePath) === path.join(skillDirRealPath, "SKILL.md")
-    ) {
-      return candidate;
+    if (source === "openclaw-extra" && process.platform !== "win32" && skillFileStat?.isFile()) {
+      const skillFileRealPath = safeRealpathSync(candidatePath);
+      if (skillFileRealPath === path.join(skillDirRealPath, "SKILL.md")) {
+        return { ...candidate, skillFileRealPath };
+      }
     }
     const resolved = resolveContainedSkillPath({
       source,
@@ -500,7 +499,10 @@ function discoverDirectorySkillCandidates(params: {
     });
     const filePath =
       resolved || tryRealpath(candidatePath) ? resolved : path.resolve(candidatePath);
-    return filePath ? candidate : undefined;
+    if (!filePath) {
+      return undefined;
+    }
+    return resolved ? { ...candidate, skillFileRealPath: resolved } : candidate;
   };
   const configuredRootCandidate =
     path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)

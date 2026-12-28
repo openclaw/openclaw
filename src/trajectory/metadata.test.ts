@@ -278,7 +278,32 @@ describe("trajectory metadata", () => {
     );
     setActivePluginRegistry(registry, "trajectory-metadata-test");
 
+    const extra = createCanonicalFixtureSkill({
+      name: "extra",
+      description: "Aliased extra skill",
+      filePath: "/home/operator/.openclaw/plugins/reviewer-link/SKILL.md",
+      baseDir: "/home/operator/.openclaw/plugins/reviewer-link",
+      source: "openclaw-extra",
+    });
+    extra.sourceInfo = {
+      ...extra.sourceInfo,
+      path: "/srv/customer-project/reviewer/SKILL.md",
+      baseDir: "/srv/customer-project/reviewer",
+    };
+    const unaliased = createCanonicalFixtureSkill({
+      name: "unaliased",
+      description: "Unaliased extra skill",
+      filePath: "/home/operator/skills/unaliased/SKILL.md",
+      baseDir: "/home/operator/skills/unaliased",
+      source: "openclaw-extra",
+    });
+    const original = structuredClone([extra, unaliased]);
+    for (const entry of [extra, unaliased]) {
+      Object.freeze(entry.sourceInfo);
+      Object.freeze(entry);
+    }
     const captured = metadata({
+      env: { HOME: "/home/operator", OPENCLAW_STATE_DIR: "/home/operator/.openclaw" },
       config: { providers: { openai: { apiKey: "super-secret" } } } as never,
       sessionFile: "/tmp/workspace/session.jsonl",
       sessionKey: "agent:main:test",
@@ -292,7 +317,7 @@ describe("trajectory metadata", () => {
         prompt: "skill prompt",
         version: 1,
         skills: [{ name: "weather" }],
-        resolvedSkills: [skill("weather", "Check weather")],
+        resolvedSkills: [skill("weather", "Check weather"), extra, unaliased],
       },
       userPromptPrefixText: "prefix",
     });
@@ -303,8 +328,38 @@ describe("trajectory metadata", () => {
         source: "active-registry",
         entries: [{ id: "demo-plugin", toolNames: ["demo_tool", "demo_tool"] }],
       },
-      skills: { entries: [{ id: "weather", filePath: "/tmp/workspace/skills/weather/SKILL.md" }] },
+      skills: {
+        entries: [
+          {
+            id: "extra",
+            filePath: "$OPENCLAW_STATE_DIR/plugins/reviewer-link/SKILL.md",
+            baseDir: "$OPENCLAW_STATE_DIR/plugins/reviewer-link",
+            sourceInfo: {
+              path: "<redacted>",
+              baseDir: "<redacted>",
+              source: "openclaw-extra",
+              scope: "project",
+              origin: "top-level",
+            },
+          },
+          {
+            id: "unaliased",
+            filePath: "~/skills/unaliased/SKILL.md",
+            baseDir: "~/skills/unaliased",
+            sourceInfo: {
+              path: "~/skills/unaliased/SKILL.md",
+              baseDir: "~/skills/unaliased",
+              source: "openclaw-extra",
+              scope: "project",
+              origin: "top-level",
+            },
+          },
+          { id: "weather", filePath: "/tmp/workspace/skills/weather/SKILL.md" },
+        ],
+      },
     });
+    expect(JSON.stringify(captured)).not.toContain("/srv/customer-project");
+    expect([extra, unaliased]).toEqual(original);
     const plugins = captured.plugins as { entries: Record<string, unknown>[] };
     expect(plugins.entries[0]).not.toHaveProperty("cliBackendIds");
   });

@@ -192,6 +192,21 @@ const skillCaptures = new Map<
 >();
 
 function captureResolvedSkill(skill: ResolvedSkill, redaction: SupportRedactionContext) {
+  let sourceInfo = skill.sourceInfo;
+  if (skill.source === "openclaw-extra" && sourceInfo) {
+    const originPath = sourceInfo.path;
+    const originBaseDir = sourceInfo.baseDir;
+    const redactOriginPath = typeof originPath === "string" && originPath !== skill.filePath;
+    const redactOriginBaseDir =
+      typeof originBaseDir === "string" && originBaseDir !== skill.baseDir;
+    if (redactOriginPath || redactOriginBaseDir) {
+      sourceInfo = {
+        ...sourceInfo,
+        ...(redactOriginPath ? { path: "<redacted>" } : {}),
+        ...(redactOriginBaseDir ? { baseDir: "<redacted>" } : {}),
+      };
+    }
+  }
   return {
     id: skill.name,
     name: skill.name,
@@ -199,7 +214,7 @@ function captureResolvedSkill(skill: ResolvedSkill, redaction: SupportRedactionC
     filePath: redactPathForSupport(skill.filePath, redaction),
     baseDir: redactPathForSupport(skill.baseDir, redaction),
     source: skill.source,
-    sourceInfo: sanitizeSupportSnapshotValue(skill.sourceInfo, redaction),
+    sourceInfo: sanitizeSupportSnapshotValue(sourceInfo, redaction),
     disableModelInvocation: skill.disableModelInvocation,
     available: true,
   };

@@ -104,15 +104,30 @@ export function reportSkillPrecedenceCollisions(
 }
 
 type SkillRecord = {
-  skill: Pick<Skill, "filePath" | "baseDir" | "fileHost" | "source" | "resourceScope">;
+  skill: Pick<Skill, "filePath" | "baseDir" | "fileHost" | "source" | "resourceScope"> &
+    Partial<Pick<Skill, "sourceInfo">>;
   syncSourceDir?: string;
+  instructionRealPath?: string;
 };
 
 export function skillRecordIdentity(record: SkillRecord): string {
+  const origin = record.skill.sourceInfo;
+  const originPath =
+    record.skill.source === "openclaw-extra" &&
+    origin?.source === "openclaw-extra" &&
+    typeof origin.path === "string" &&
+    path.isAbsolute(origin.path)
+      ? origin.path
+      : undefined;
   const filePath =
-    record.syncSourceDir === undefined
+    record.instructionRealPath ??
+    originPath ??
+    (record.syncSourceDir === undefined
       ? record.skill.filePath
-      : path.join(record.syncSourceDir, path.relative(record.skill.baseDir, record.skill.filePath));
+      : path.join(
+          record.syncSourceDir,
+          path.relative(record.skill.baseDir, record.skill.filePath),
+        ));
   return JSON.stringify([record.skill.fileHost, record.skill.source, filePath]);
 }
 

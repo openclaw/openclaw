@@ -346,6 +346,7 @@ export function loadSkillRootRecords(
                       params.source,
                       candidate.skillDirRealPath,
                     ),
+                    instructionRealPath: candidate.skillFileRealPath,
                   },
           },
         ),
@@ -446,6 +447,7 @@ function loadPublishedPluginSkills(
               source: input.source,
             },
             syncSourceDir: candidate.skillDirRealPath,
+            instructionRealPath: path.join(candidate.skillDirRealPath, "SKILL.md"),
           },
         }),
       );

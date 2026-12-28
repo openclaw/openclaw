@@ -433,6 +433,13 @@ describe("resolvePluginSkillRoots", () => {
       ).rejects.toThrow("Plugin skill file not found");
       if (validRoot && !hardlinked && !symlinked) {
         const directory = loaded.find(({ skill }) => skill.name === "custom-review")!;
+        const otherFile = path.join(f.o, "SKILL.md");
+        await fs.writeFile(otherFile, await fs.readFile(directory.skill.filePath, "utf8"));
+        const other = loadSkillRootRecords({
+          dir: otherFile,
+          source: "openclaw-extra",
+          markdown: true,
+        })[0]!;
         const fileScoped = {
           ...directory.skill,
           filePath: path.join(f.p, "custom/review/SKILL.md"),
@@ -440,7 +447,7 @@ describe("resolvePluginSkillRoots", () => {
           resourceScope: "file" as const,
         };
         for (const incoming of [
-          { ...fileScoped, filePath: path.join(f.o, "SKILL.md"), baseDir: f.o },
+          other.skill,
           { ...fileScoped, fileHost: "workspace" as const },
           { ...fileScoped, source: "openclaw-workspace" },
           { ...directory.skill, description: "Later directory record" },
@@ -1460,6 +1467,16 @@ describe("resolvePluginSkillRoots", () => {
           `---\nname: ${name || folder}\ndescription: Fallback\n---\nFallback instructions.\n`,
         );
       }
+      const reviewerDirectory = path.join(packageRoot, "review/z-reviewer");
+      const reviewerPayload = path.join(reviewerDirectory, "payload/review.md");
+      await fs.mkdir(path.dirname(reviewerPayload));
+      await fs.rename(path.join(reviewerDirectory, "SKILL.md"), reviewerPayload);
+      await fs.symlink("payload/review.md", path.join(reviewerDirectory, "SKILL.md"), "file");
+      const reviewerAlias = path.join(packageRoot, "reviewer-alias");
+      await fs.symlink(reviewerDirectory, reviewerAlias, symlinkType);
+      expect(await fs.realpath(path.join(reviewerAlias, "payload/review.md"))).toBe(
+        await fs.realpath(path.join(reviewerDirectory, "SKILL.md")),
+      );
       const standalone = "---\nname: standalone\ndescription: Exact file\n---\nStandalone.\n";
       await write(path.join(packageRoot, "standalone"), standalone);
       await fs.writeFile(path.join(packageRoot, "standalone/reference.txt"), "Not admitted");
@@ -1472,7 +1489,7 @@ describe("resolvePluginSkillRoots", () => {
         JSON.stringify({
           name: "helper",
           commands: [
-            "./review/z-reviewer/SKILL.md",
+            "./reviewer-alias/payload/review.md",
             "./review",
             "./unnamed/z-unnamed/SKILL.md",
             "./unnamed",
@@ -1482,7 +1499,7 @@ describe("resolvePluginSkillRoots", () => {
             "./standalone/SKILL.md",
           ],
           agents: [
-            "./review/z-reviewer/SKILL.md",
+            "./reviewer-alias/payload/review.md",
             "./unnamed/z-unnamed/SKILL.md",
             "./ranked/z-ranked/SKILL.md",
             "./middle.md",
@@ -1532,6 +1549,11 @@ describe("resolvePluginSkillRoots", () => {
         expect(resources?.find((file) => file.path === "reference.txt")).toMatchObject({
           encoding: "utf8",
           content: companion,
+        });
+        expect(skill.sourceInfo).toMatchObject({
+          path: await fs.realpath(skill.filePath),
+          baseDir: await fs.realpath(skill.baseDir),
+          source: "openclaw-extra",
         });
         const preview = await readPluginSkill(plugin, name, { config, path: "reference.txt" });
         expect(preview.files.find((file) => file.path === "reference.txt")).toMatchObject({
@@ -1604,7 +1626,7 @@ describe("resolvePluginSkillRoots", () => {
         }
       }
       if (maxSkillsLoadedPerSource === 1) {
-        const reviewerFile = path.join(packageRoot, "review/z-reviewer/SKILL.md");
+        const reviewerFile = reviewerPayload;
         const hardlink = path.join(f.w, "reviewer-hardlink");
         await fs.link(reviewerFile, hardlink);
         const warning = captureWarningLogger();

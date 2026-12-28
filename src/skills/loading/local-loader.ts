@@ -289,7 +289,12 @@ export function loadSingleSkillDirectory(params: {
       filePath,
       baseDir,
       source: params.source,
-      sourceInfo: { ...loaded.skill.sourceInfo, path: filePath, baseDir, source: params.source },
+      sourceInfo: {
+        ...loaded.skill.sourceInfo,
+        path: params.source === "openclaw-extra" ? file.path : filePath,
+        baseDir: params.source === "openclaw-extra" ? params.rootRealPath : baseDir,
+        source: params.source,
+      },
     },
     frontmatter: { ...loaded.frontmatter },
     content: raw,
