@@ -25,6 +25,7 @@ import {
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
   markChatAbortTerminalPersistenceError,
+  waitForChatAbortAcknowledgment,
   waitForChatAbortControllerRemoval,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
@@ -69,14 +70,17 @@ function registeredRun(
       targets: [{ runId, entry }],
       timeoutMs: 1_000,
     });
-  const abort = (broadcast: ChatAbortOps["broadcast"] = () => {}) =>
+  const abort = (
+    broadcast: ChatAbortOps["broadcast"] = () => {},
+    nodeSendToSession: ChatAbortOps["nodeSendToSession"] = () => {},
+  ) =>
     abortChatRunById(
       {
         chatRunState: createChatRunState(),
         removeChatRun: () => undefined,
         agentRunSeq: new Map(),
         broadcast,
-        nodeSendToSession: () => {},
+        nodeSendToSession,
       },
       { diagnosticReason: "rpc", runId },
     );
@@ -140,6 +144,88 @@ it("releases the reserved terminal owner when no lifecycle subscriber adopts it"
   expect(await result).toBe(true);
   expect(rpcSourceTesting.has(runId)).toBe(false);
 });
+
+it.each(["saved", "refused", "replaced"] as const)(
+  "publishes a queued Stop only after its cancellation is %s",
+  async (outcome) => {
+    const { runId, entry, abort } = registeredRun();
+    const write = createDeferred();
+    entry.input.abortSignal.addEventListener("abort", () => {
+      entry.adapter.pendingInputCancellation = write.promise;
+    });
+    const broadcast = vi.fn();
+    const node = vi.fn();
+    expect(abort(broadcast, node)).toEqual({ aborted: true });
+    expect(entry.input.abortSignal.aborted).toBe(true);
+    const early = broadcast.mock.calls.length + node.mock.calls.length;
+    if (outcome === "replaced") {
+      rpcSourceTesting.deleteExpected(runId, entry);
+      registeredRun({ runId, sessionKey: "agent:main:replacement" });
+    }
+    if (outcome === "refused") {
+      write.reject(new Error("PRIVATE_WRITE"));
+    } else {
+      write.resolve();
+    }
+    await Promise.allSettled([write.promise]);
+    expect(early).toBe(0);
+    if (outcome === "replaced") {
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(node).not.toHaveBeenCalled();
+      return;
+    }
+    const frame =
+      outcome === "saved"
+        ? { state: "aborted" }
+        : {
+            state: "error",
+            errorMessage: expect.stringMatching(
+              /may still run.*check.*before resending or restarting/i,
+            ),
+          };
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+      "chat",
+      expect.objectContaining({ runId, ...frame }),
+      expect.anything(),
+    );
+    expect(node).toHaveBeenCalledExactlyOnceWith(
+      "agent:main:terminal",
+      "chat",
+      broadcast.mock.calls[0]?.[1],
+    );
+    expect(JSON.stringify(broadcast.mock.calls[0]?.[1])).not.toContain("PRIVATE_WRITE");
+  },
+);
+
+it.each(["cancellation", "projection"] as const)(
+  "distinguishes a pending %s at the Stop deadline",
+  async (pending) => {
+    const { entry } = registeredRun();
+    const hold = createDeferred();
+    entry.adapter.pendingInputCancellation =
+      pending === "cancellation" ? hold.promise : Promise.resolve();
+    entry.adapter.projectSessionTerminalPersistence =
+      pending === "projection" ? hold.promise : Promise.resolve();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = waitForChatAbortAcknowledgment(waitForChatAbortTerminalPersistence(entry), [
+        entry,
+      ]).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const response = errorShapeFromError("UNAVAILABLE", await result);
+      if (pending === "cancellation") {
+        expect(response.message).toMatch(/may still run.*check.*before resending or restarting/i);
+        expect(response.retryable).toBe(false);
+      } else {
+        expect(response.message).toContain("cleanup is still pending");
+        expect(response.message).not.toContain("may still run");
+      }
+    } finally {
+      hold.resolve();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("marks captured cancellation without publishing over a replacement", () => {
   const { runId, entry, abort } = registeredRun();

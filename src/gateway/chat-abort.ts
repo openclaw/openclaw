@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   reserveAgentTerminalEvent,
   getAgentEventLifecycleGeneration,
+  isAgentEventLifecycleGenerationCurrent,
 } from "../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -67,12 +68,14 @@ import {
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
+  captureChatAbortRegistrationGuard,
   markChatAbortTerminalOutcome,
   notifyChatAbortControllerRemoved,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
 import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
+import { UnconfirmedQueuedStopError } from "./conversation-errors.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { projectChatTerminalMessage } from "./server-chat-live-text.js";
 import { createChatAbortMarker, type ChatRunState } from "./server-chat-state.js";
@@ -577,12 +580,49 @@ export function abortChatRunById(
       sessionKey,
       payloadAgentId,
     );
-    ops.broadcast("chat", payload, {
-      sessionKeys: deliverySessionKeys,
-      ...(liveTextGroup ? { liveText: { group: liveTextGroup } } : {}),
-    });
-    for (const deliverySessionKey of deliverySessionKeys) {
-      ops.nodeSendToSession(deliverySessionKey, "chat", payload);
+    const publish = (failure?: UnconfirmedQueuedStopError) => {
+      const frame = failure
+        ? {
+            runId,
+            sessionKey,
+            agentId: payloadAgentId,
+            seq: payload.seq,
+            state: "error" as const,
+            errorMessage: failure.message,
+          }
+        : payload;
+      ops.broadcast("chat", frame, {
+        sessionKeys: deliverySessionKeys,
+        ...(liveTextGroup ? { liveText: { group: liveTextGroup } } : {}),
+      });
+      for (const deliverySessionKey of deliverySessionKeys) {
+        ops.nodeSendToSession(deliverySessionKey, "chat", frame);
+      }
+    };
+    const cancellation = active.adapter.pendingInputCancellation;
+    if (cancellation) {
+      const current = captureChatAbortRegistrationGuard([{ runId, entry: active }]);
+      const generation = getRpcSourceLifecycleGeneration(active);
+      const publishCurrent = (failure?: UnconfirmedQueuedStopError) => {
+        if (
+          current() &&
+          (!generation || isAgentEventLifecycleGenerationCurrent(generation)) &&
+          ops.chatRunState.runs.get(runId)?.abortMarker === abortMarker &&
+          !queuedStopHidden() &&
+          active.adapter.controlUiVisible !== false
+        ) {
+          publish(failure);
+        }
+      };
+      trackSessionControllerSourceWork(
+        active.input,
+        cancellation.then(
+          () => publishCurrent(),
+          (cause: unknown) => publishCurrent(new UnconfirmedQueuedStopError(cause)),
+        ),
+      );
+    } else {
+      publish();
     }
   }
   if (!params.preserveTerminal) {

@@ -154,8 +154,8 @@ Details of each attempt stay in the transcript.
 - `tool`: streamed tool events from the agent runtime.
 
 After a final lifecycle `end` or `error`, no more lifecycle events arrive for
-that run. An error that will be retried does not end the lifecycle. A chat abort
-ends immediately with `aborted: true` and the stop reason, such as `rpc`,
+that run. An error that will be retried does not end the lifecycle. Stopping an active run
+ends it immediately with `aborted: true` and the stop reason, such as `rpc`,
 `restart`, or `timeout`.
 
 The [audit ledger](/cli/audit) records lifecycle and tool start and end events.
@@ -166,7 +166,8 @@ It does not store prompts, messages, tool arguments, tool results, or raw errors
 Assistant text arrives as chat `delta` messages. A run ends with a chat `final`,
 `error`, or `aborted` message:
 
-- Cancellation and timeouts end the chat immediately, even when the runtime reports `phase: "error"`.
+- Cancellation and timeouts end an active run immediately, even when the runtime reports `phase: "error"`.
+- For a saved queued message, Stop signals cancellation immediately but waits for the save before reporting `aborted`. If OpenClaw cannot confirm cancellation, the message may still run. Check its status before resending or restarting OpenClaw.
 - After an error that can be retried, chat waits 15 seconds for a fallback or restart. `executionSettled: true` means that all attempts are finished.
 - After chat `final`, a client can request compaction, fork, or rewind. If another turn is running, the request returns an active-run error.
 
