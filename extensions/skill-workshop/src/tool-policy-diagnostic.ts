@@ -10,12 +10,22 @@ export type ExplainToolAvailability = (
   },
 ) => ReturnType<PluginRuntime["agent"]["explainToolAvailability"]>;
 
+type AgentCliRuntime = { harness: string; modelSource: string };
+
+export type ResolveAgentCliRuntime = (params: {
+  config: OpenClawConfig;
+  agentId: string;
+}) => Promise<AgentCliRuntime | undefined>;
+
+type SkillWorkshopAvailabilityReport = Awaited<ReturnType<ExplainToolAvailability>>;
+
 type SkillWorkshopToolPolicyDiagnostic = {
   agentId: string;
   source: string;
   detail: string;
   fix: string;
   severity: "info" | "warning";
+  requirement?: string;
 };
 
 function explainSkillWorkshopAvailability(
@@ -30,35 +40,24 @@ function explainSkillWorkshopAvailability(
   });
 }
 
+function resolveSkillWorkshopBlock(report: SkillWorkshopAvailabilityReport) {
+  const [tool] = report.tools;
+  return tool?.available === false ? tool.block : undefined;
+}
+
 export async function isSkillWorkshopDeniedForAgent(
   explainToolAvailability: ExplainToolAvailability,
   config: OpenClawConfig,
   agentId: string,
 ): Promise<boolean> {
-  const [tool] = (await explainSkillWorkshopAvailability(explainToolAvailability, config, agentId))
-    .tools;
-  return tool?.available === false && tool.block.stage === "deny";
+  const report = await explainSkillWorkshopAvailability(explainToolAvailability, config, agentId);
+  return resolveSkillWorkshopBlock(report)?.stage === "deny";
 }
 
-export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
-  explainToolAvailability: ExplainToolAvailability;
-  config: OpenClawConfig;
-  workshopEnabled: boolean;
-  agentId?: string;
-}): Promise<SkillWorkshopToolPolicyDiagnostic | null> {
-  if (!params.workshopEnabled) {
-    return null;
-  }
-  const report = await explainSkillWorkshopAvailability(
-    params.explainToolAvailability,
-    params.config,
-    params.agentId,
-  );
-  const [tool] = report.tools;
-  const block = tool?.available === false ? tool.block : undefined;
-  if (block?.stage === "deny") {
-    return null;
-  }
+function describeToolPolicy(
+  report: SkillWorkshopAvailabilityReport,
+  block: ReturnType<typeof resolveSkillWorkshopBlock>,
+): SkillWorkshopToolPolicyDiagnostic | null {
   const { agentId, sandbox } = report;
   const constructionBlock = resolveSkillWorkshopToolConstructionBlock({
     sandboxed: sandbox.mode !== "off",
@@ -80,4 +79,48 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
   }
   const { source = block.stage, detail, fix } = block;
   return { agentId, source, detail, fix, severity: "warning" };
+}
+
+function describeReviewHarness(
+  agentId: string,
+  { harness, modelSource }: AgentCliRuntime,
+): SkillWorkshopToolPolicyDiagnostic {
+  const agentPath = `agents.entries.${agentId}`;
+  return {
+    agentId,
+    source: modelSource,
+    detail: `Agent ${JSON.stringify(agentId)} gets no background skill review while its model runs on the ${JSON.stringify(harness)} harness.`,
+    fix: `Set ${agentPath}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To turn off all skill learning for this agent instead, add "skill_workshop" to ${agentPath}.tools.deny.`,
+    severity: "warning",
+    requirement: "Background skill review needs a harness that reports its model.",
+  };
+}
+
+export async function detectSkillWorkshopDiagnostics(params: {
+  explainToolAvailability: ExplainToolAvailability;
+  resolveAgentCliRuntime: ResolveAgentCliRuntime;
+  config: OpenClawConfig;
+  workshopEnabled: boolean;
+  agentId?: string;
+}): Promise<SkillWorkshopToolPolicyDiagnostic[]> {
+  if (!params.workshopEnabled) {
+    return [];
+  }
+  const report = await explainSkillWorkshopAvailability(
+    params.explainToolAvailability,
+    params.config,
+    params.agentId,
+  );
+  const block = resolveSkillWorkshopBlock(report);
+  if (block?.stage === "deny") {
+    return [];
+  }
+  const cliRuntime = await params.resolveAgentCliRuntime({
+    config: params.config,
+    agentId: report.agentId,
+  });
+  return [
+    describeToolPolicy(report, block),
+    cliRuntime ? describeReviewHarness(report.agentId, cliRuntime) : null,
+  ].filter((diagnostic) => diagnostic !== null);
 }

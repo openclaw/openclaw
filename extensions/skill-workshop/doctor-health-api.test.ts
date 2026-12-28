@@ -5,18 +5,25 @@ import {
   type HealthCheck,
 } from "openclaw/plugin-sdk/health";
 import { explainToolAvailability } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerSkillWorkshopDoctorChecks } from "./doctor-health-api.js";
 import { workshopPluginConfig } from "./src/test-support.js";
 
 const runtime = { log() {}, error() {}, exit() {} };
 
-function registeredCheck(): HealthCheck {
+function registeredCheck(
+  cliAgentIds: readonly string[] = [],
+  explain: typeof explainToolAvailability = explainToolAvailability,
+): HealthCheck {
   const registered: HealthCheck[] = [];
   registerSkillWorkshopDoctorChecks({
     getHealthCheck: () => undefined,
     registerHealthCheck: (check) => registered.push(check),
-    explainToolAvailability,
+    explainToolAvailability: explain,
+    resolveAgentCliRuntime: async ({ agentId }) =>
+      cliAgentIds.includes(agentId)
+        ? { harness: "claude-cli", modelSource: "agents.defaults.model" }
+        : undefined,
   });
   return registered[0]!;
 }
@@ -118,5 +125,82 @@ describe("skill-workshop/tool-policy", () => {
         tools: { profile: "messaging" },
       }),
     ).resolves.toEqual([]);
+  });
+
+  describe("CLI harnesses", () => {
+    const cliAgentIds = ["cli", "opted-out", "sandboxed"];
+    const cliDefault = (
+      entries: NonNullable<OpenClawConfig["agents"]>["entries"],
+    ): OpenClawConfig => ({
+      agents: {
+        ownership: "explicit",
+        defaults: { model: { primary: "claude-cli/claude-sonnet-5" } },
+        entries,
+      },
+    });
+    const lint = (cfg: OpenClawConfig, check = registeredCheck(cliAgentIds)) =>
+      runDoctorLintChecks(context(cfg, "lint"), { checks: [check] });
+    const harnessWarning = (target: string) =>
+      expect.objectContaining({
+        severity: "warning",
+        target,
+        path: "agents.defaults.model",
+        category: "fix-now",
+        message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
+        requirement: "Background skill review needs a harness that reports its model.",
+        fixHint: `Set agents.entries.${target}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To turn off all skill learning for this agent instead, add "skill_workshop" to agents.entries.${target}.tools.deny.`,
+      });
+
+    it("names each agent whose model runs on a CLI harness", async () => {
+      const { findings } = await lint(
+        cliDefault({
+          cli: {},
+          sandboxed: { sandbox: { mode: "all" } },
+          api: { model: { primary: "anthropic/claude-sonnet-5" } },
+        }),
+      );
+      expect(findings).toEqual([
+        harnessWarning("cli"),
+        harnessWarning("sandboxed"),
+        expect.objectContaining({ severity: "info", target: "sandboxed" }),
+      ]);
+      expect(exitCodeFromFindings(findings)).toBe(1);
+    });
+
+    it("explains skill_workshop availability once per agent", async () => {
+      const explain = vi.fn(explainToolAvailability);
+      await lint(
+        cliDefault({
+          cli: {},
+          "opted-out": { tools: { deny: ["skill_workshop"] } },
+          sandboxed: { sandbox: { mode: "all" } },
+          api: { model: { primary: "anthropic/claude-sonnet-5" } },
+        }),
+        registeredCheck(cliAgentIds, explain),
+      );
+      expect(explain.mock.calls.map(([params]) => params.agentId)).toEqual([
+        "cli",
+        "opted-out",
+        "sandboxed",
+        "api",
+      ]);
+    });
+
+    it.each(["skill_workshop", "group:agents"])(
+      "treats a %s deny as an opt-out for CLI agents",
+      async (deny) => {
+        const { findings } = await lint(
+          cliDefault({ "opted-out": { tools: { deny: [deny] } }, cli: {} }),
+        );
+        expect(findings).toEqual([harnessWarning("cli")]);
+      },
+    );
+
+    it("stays quiet when autonomous capture is off", async () => {
+      const { findings } = await lint(
+        workshopPluginConfig({ autonomous: { mode: "off" } }, cliDefault({ cli: {} })),
+      );
+      expect(findings).toEqual([]);
+    });
   });
 });

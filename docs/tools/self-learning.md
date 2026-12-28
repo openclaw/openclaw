@@ -39,7 +39,8 @@ These turns do not count:
 - turns that ended in a provider or prompt error
 - cron, heartbeat, hook, subagent, memory, and Incognito sessions
 - turns where tool policy hides `skill_workshop`
-- turns on a runtime other than OpenClaw's own or Codex that does not report its model
+- turns on a runtime other than OpenClaw's own or Codex that does not report its model, including
+  turns through Claude Code and other [CLI backends](/gateway/cli-backends)
 
 ## What a review does
 
@@ -111,7 +112,9 @@ conversations it can access. You can steer or stop it.
 3. The session is an ordinary conversation, not cron, heartbeat, hook, subagent, or Incognito.
 4. Tool policy allows `skill_workshop`, and the session is not sandboxed. In `auto` mode,
    `openclaw doctor` reports the setting that hides it, unless you denied it on purpose.
-5. The Gateway stayed up and idle for 30 seconds.
+5. The agent does not run through Claude Code or another [CLI backend](/gateway/cli-backends).
+   `openclaw doctor` warns about agents that use one.
+6. The Gateway stayed up and idle for 30 seconds.
 
 A review can also decide that nothing is worth saving. That is normal for routine work.
 
