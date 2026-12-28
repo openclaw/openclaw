@@ -219,6 +219,8 @@ it("applies a saved account with or without an inline task", async () => {
         "@google:work /model -s",
         "-s /model @google:work",
         "@google:work /model @google:key",
+        "@google:work    /model @google:key",
+        "@google:work    /current",
         "@google:work /model gemini-4-neon",
         "@google:work /model google/gemini-4-neon",
         "google/gemini-4-neon@google:work /model -s",

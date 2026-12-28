@@ -489,11 +489,14 @@ export async function buildStatusReplyParts(
     resolveUsageProviderId(usageStatusProvider, { credentialType: usageCredentialType }) ??
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
   const normalizedUsageAuth = normalizeOptionalLowercaseString(selectedModelAuth);
-  const requiredAuthProfileId =
-    displayedAuth.authProfileId ??
-    (useCodexSyntheticUsage ? await resolveCodexSyntheticUsageAuthProfileId() : undefined);
+  const requiredAuthProfileId = displayedAuth.nativeCodexHome
+    ? undefined
+    : (displayedAuth.authProfileId ??
+      (useCodexSyntheticUsage ? await resolveCodexSyntheticUsageAuthProfileId() : undefined));
   const unresolvedPin =
-    !requiredAuthProfileId && resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
+    !displayedAuth.nativeCodexHome &&
+    !requiredAuthProfileId &&
+    resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
   const providerUsageLine: Promise<string | null> =
     currentUsageProvider &&
     !unresolvedPin &&

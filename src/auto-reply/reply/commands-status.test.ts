@@ -424,6 +424,34 @@ describe("buildStatusReply subagent summary", () => {
     },
   );
 
+  it.each([undefined, "openai:status"])(
+    "uses native Codex quota in a user home despite a saved profile %s",
+    async (authProfileOverride) => {
+      registerStatusCodexHarness();
+      mockSelectedProviderUsage();
+      await withTempHome(async (dir) => {
+        saveStatusTestAuthProfiles(dir, true);
+        const text = await renderStatus({
+          cfg: {
+            ...codexRuntimeConfig,
+            plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+          },
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            authProfileOverride,
+            authProfileOverrideSource: authProfileOverride ? "user" : undefined,
+          },
+        });
+        expectText(text, ["native (codex)", "5h 91% left"], ["openai:status"]);
+        const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
+        expect(call?.requiredAuthProfileId).toBeUndefined();
+        expect(call?.auth).toEqual([
+          { provider: "openai", token: "codex-app-server", hookProvider: "codex" },
+        ]);
+      });
+    },
+  );
+
   it("does not query an unrelated Codex account for a missing manual selection", async () => {
     registerStatusCodexHarness();
     await withTempHome(async (dir) => {

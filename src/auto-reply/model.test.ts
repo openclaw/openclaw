@@ -25,6 +25,17 @@ it.each([
 });
 
 describe("extractModelDirective", () => {
+  it.each(["    ", "\t"])("keeps same-line spacing out of Markdown indentation: %j", (gap) => {
+    const first = "/model @google:work";
+    const second = "/model @google:key";
+    const body = `${first}${gap}${second} summarize this`;
+    expect(extractModelDirective(body)).toMatchObject({ rawProfile: "", cleaned: body });
+    expect(extractModelDirective(`${first}\n\n    ${second}\n\nExplain`)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: `\n    ${second}\n\nExplain`,
+    });
+  });
+
   it("distinguishes a model mention in a task from a competing selection", () => {
     const options = { isKnownInlineModel: (name: string) => name === "known" };
     const command = "/model @google:work Explain what /model options are available";

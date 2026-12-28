@@ -61,12 +61,12 @@ function profileSelectionKind(reference?: string) {
 function findDirective(
   text: string,
   pattern: RegExp,
-  options?: { originalBody?: string; accept?: (match: RegExpExecArray) => boolean },
+  options?: { originalBody?: string; start?: number; accept?: (match: RegExpExecArray) => boolean },
 ) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
   const commandStart = options?.originalBody?.search(/\S/u);
   for (const match of text.matchAll(pattern)) {
-    if (options?.accept && !options.accept(match)) {
+    if (match.index < (options?.start ?? 0) || (options?.accept && !options.accept(match))) {
       continue;
     }
     if (
@@ -128,7 +128,8 @@ export function extractModelDirective(
   const decodedProfile = decodeQuotedAtom(quotedProfile);
   const profileSelection = profileSelectionKind(modelReference);
   const accountOnly = profileSelection === "account";
-  const tail = modelMatch ? body.slice(modelMatch.index + modelMatch[0].length) : "";
+  const modelEnd = modelMatch ? modelMatch.index + modelMatch[0].length : body.length;
+  const tail = body.slice(modelEnd);
   const malformedQuotedModel =
     !modelReference && !modelOptionsOnlyMatch && tail.trimStart().startsWith('"');
   if (malformedQuotedModel && !tail.includes('@"')) {
@@ -150,7 +151,8 @@ export function extractModelDirective(
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection && /^\S/.test(tail));
   const competingSelection = profileSelection
-    ? findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
+    ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
+        start: modelEnd,
         accept: ([directive, ref, ...flags]) => {
           if (flags.some(Boolean) || /^\/model\s*:/i.test(directive)) {
             return true;
@@ -166,10 +168,13 @@ export function extractModelDirective(
         },
       }) ||
       (aliasPattern &&
-        (findDirective(tail, aliasPattern) ||
-          findDirective(body.slice(0, modelMatch?.index), aliasPattern, { originalBody })))
+        findDirective(body, aliasPattern, {
+          originalBody,
+          accept: (match) => match.index < (modelMatch?.index ?? 0) || match.index >= modelEnd,
+        }))
     : tail.includes("@") &&
-      findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
+      findDirective(body, MODEL_DIRECTIVE_PATTERN, {
+        start: modelEnd,
         accept: (match) => Boolean(profileSelectionKind(match[1])),
       });
   const numericProfileConflict =

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
 import {
   describeIneligibleProviderAuth,
@@ -22,6 +23,7 @@ import {
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { shouldUseCodexSyntheticUsageForRuntime } from "./codex-synthetic-usage.js";
 import { formatModelEndpointUrl } from "./status-model-endpoint.js";
 
 type StatusModelContext = {
@@ -36,6 +38,7 @@ type StatusModelContext = {
 type StatusModelAuth = {
   authLabel?: string;
   authProfileId?: string;
+  nativeCodexHome?: boolean;
   unavailableReason?: string;
 };
 
@@ -122,6 +125,23 @@ export function createStatusModelResolver(params: StatusModelContext) {
     const { provider, model, runtimeId } = selection;
     if (!provider || !model) {
       return {};
+    }
+    const appServer = params.cfg.plugins?.entries?.codex?.config?.appServer;
+    if (
+      isRecord(appServer) &&
+      appServer.homeScope === "user" &&
+      shouldUseCodexSyntheticUsageForRuntime({
+        provider,
+        effectiveHarness: runtimeId,
+        sessionHarnessId: sessionEntry?.agentHarnessId,
+      })
+    ) {
+      const native = owner?.authModes?.codex;
+      const mode = typeof native === "object" ? native.mode : "native";
+      return {
+        authLabel: `${mode === "api_key" ? "api-key" : mode} (codex)`,
+        nativeCodexHome: true,
+      };
     }
     const usesHostAuth =
       !owner ||
