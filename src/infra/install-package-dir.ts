@@ -16,6 +16,7 @@ import {
   readGitObjectStorageDependencies,
   resolveGitStoragePath,
 } from "./git-root.js";
+import type { GitSourceLocation } from "./git-source.js";
 import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
@@ -189,8 +190,7 @@ function gitSourceOverlapsTarget(
 export function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
-  sourceOriginPath?: string | Buffer;
-  sourceOriginGitDir?: string | Buffer;
+  sourceOrigins?: readonly GitSourceLocation[];
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
@@ -211,11 +211,17 @@ export function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (
-    params.sourceOriginPath !== undefined &&
-    gitSourceOverlapsTarget(params.sourceOriginPath, targetDir, params.sourceOriginGitDir)
-  ) {
-    return `source ${params.sourceOriginPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
+  if (params.sourceArchivePath) {
+    const entries = new Set<string>();
+    resolveGitStoragePath(params.sourceArchivePath, entries, () => {});
+    if ([...entries].some((entry) => isPathInside(targetDir, entry))) {
+      return `source ${params.sourceArchivePath} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  for (const { originPath, originGitDir } of params.sourceOrigins ?? []) {
+    if (gitSourceOverlapsTarget(originPath, targetDir, originGitDir)) {
+      return `source ${originPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
+    }
   }
   return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
 }
@@ -294,8 +300,7 @@ export async function installPackageDir<
   sourceDir?: string;
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
-  sourceOriginPath?: string | Buffer;
-  sourceOriginGitDir?: string | Buffer;
+  sourceOrigins?: readonly GitSourceLocation[];
   targetDir: string;
   installBaseMode?: number;
   mode: "install" | "update";
@@ -354,8 +359,7 @@ export async function installPackageDir<
     const sourceOverlap = describeInstallSourceOverlap({
       sourceDir: params.sourceDir,
       sourceArchivePath: params.sourceArchivePath,
-      sourceOriginPath: params.sourceOriginPath,
-      sourceOriginGitDir: params.sourceOriginGitDir,
+      sourceOrigins: params.sourceOrigins,
       targetDir: params.targetDir,
       stageParentDir,
     });

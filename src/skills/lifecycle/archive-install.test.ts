@@ -512,8 +512,7 @@ describe("skill archive install", () => {
         request,
       ) => {
         expect(request).not.toHaveProperty("policy");
-        expect(request).not.toHaveProperty("sourceOriginPath");
-        expect(request).not.toHaveProperty("sourceOriginGitDir");
+        expect(request).not.toHaveProperty("sourceOrigins");
         expect(request).not.toHaveProperty("sourceArchivePath");
         return await applyExtractedSkillRoot({ ...request, workspaceDir: hostWorkspace });
       };
@@ -532,7 +531,7 @@ describe("skill archive install", () => {
           extractedRoot,
           ...(blocked
             ? { sourceArchivePath: path.join(hostWorkspace, "skills/host-skill/input.tgz") }
-            : { sourceOriginPath: hostWorkspace }),
+            : { sourceOrigins: [{ originPath: hostWorkspace }] }),
           mode: "update",
           policy: {
             config: {},

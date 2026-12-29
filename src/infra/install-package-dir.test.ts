@@ -11,6 +11,7 @@ import { expectedNpmCommand } from "../test-utils/npm-command.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import {
   copyPackageDirInstallTransactionRequest,
+  describeInstallSourceOverlap,
   installPackageDir,
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
@@ -308,6 +309,27 @@ describe("installPackageDir", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks intermediate archive links before publication",
+    async () => {
+      const { fixtureRoot, targetDir, installBaseDir } = await createFixture("archive-link-chain");
+      const archive = path.join(fixtureRoot, "external.tgz");
+      const link = path.join(targetDir, "entry.tgz");
+      const input = path.join(fixtureRoot, "input.tgz");
+      await fs.writeFile(archive, "archive");
+      await fs.symlink(archive, link);
+      await fs.symlink(link, input);
+      expect(
+        describeInstallSourceOverlap({
+          sourceArchivePath: input,
+          targetDir,
+          stageParentDir: installBaseDir,
+        }),
+      ).toContain("inside the install directory");
+      expect(await fs.readFile(input, "utf8")).toBe("archive");
+    },
+  );
+
   it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
     const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
     const sourceOriginPath = location === "target" ? targetDir : path.join(targetDir, "repo");
@@ -316,7 +338,7 @@ describe("installPackageDir", () => {
 
     const result = await installPackageDir({
       ...updateOptions(sourceDir, targetDir),
-      sourceOriginPath,
+      sourceOrigins: [{ originPath: sourceOriginPath }],
     });
     expect(result).toEqual({
       ok: false,

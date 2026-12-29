@@ -144,10 +144,9 @@ export async function installPluginFromGitSpec(
       return acquired;
     }
 
-    if (acquired.originPath) {
+    if (acquired.origins) {
       const overlap = describeInstallSourceOverlap({
-        sourceOriginPath: acquired.originPath,
-        sourceOriginGitDir: acquired.originGitDir,
+        sourceOrigins: acquired.origins,
         targetDir: persistentRepoDir,
         stageParentDir: path.dirname(repoDir),
       });

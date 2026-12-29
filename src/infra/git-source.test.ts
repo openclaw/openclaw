@@ -108,6 +108,9 @@ it.each(["remote URL", "template", "home"])(
       await fs.mkdir(template);
       const config = path.join(root, "global");
       const rules = path.join(template, "config");
+      if (kind === "template") {
+        await git(root, "config", "--file", rules, "remote.origin.url", "file:///unused");
+      }
       if (kind === "remote URL") {
         await git(
           root,
@@ -141,8 +144,7 @@ it.each(["remote URL", "template", "home"])(
       expect(result).toEqual({
         ok: true,
         commit,
-        originPath: source,
-        originGitDir: path.join(source, ".git"),
+        origins: [{ originPath: source, originGitDir: path.join(source, ".git") }],
       });
       expect(await git(repoDir, "config", "--get", "remote.origin.url")).toBe(url);
     });
@@ -166,7 +168,7 @@ it("preserves clone object format, origin/HEAD and explicit refs without a defau
         refMode: "resolve-remote",
         resolveOriginPath: (value) => fileURLToPath(value.toString()),
       });
-      expect(result).toMatchObject({ ok: true, commit, originPath: source });
+      expect(result).toMatchObject({ ok: true, commit, origins: [{ originPath: source }] });
       expect(await git(repoDir, "rev-parse", "--show-object-format")).toBe("sha256");
       expect(await git(repoDir, "rev-parse", "HEAD")).toBe(commit);
     };
@@ -207,8 +209,40 @@ it.skipIf(process.platform === "win32")(
         commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
         resolveOriginPath: (value) => value.toString(),
       });
-      expect(result).toMatchObject({ ok: true, commit, originPath: `${relative}/${name}` });
+      expect(result).toMatchObject({
+        ok: true,
+        commit,
+        origins: [{ originPath: `${relative}/${name}` }],
+      });
       expect(await git(repoDir, "config", "--get", "remote.upstream.url")).toBe(url);
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks the absolute rewrite of an existing relative checkout without changing native clone",
+  async () => {
+    await withTestDir({ prefix: "openclaw-git-absolute-" }, async (root) => {
+      const source = path.join(root, "source.git");
+      const mirror = path.join(root, "mirror");
+      for (const dir of [source, mirror]) {
+        await git(root, "init", "--initial-branch=main", dir);
+        await git(dir, "commit", "--allow-empty", "-m", path.basename(dir));
+      }
+      const config = path.join(root, "global");
+      await git(root, "config", "--file", config, `url.${mirror}.insteadOf`, source);
+      const result = await acquireGitSource({
+        url: path.relative(process.cwd(), source),
+        label: "fixture",
+        repoDir: path.join(root, "checkout"),
+        refMode: "resolve-remote",
+        commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
+        resolveOriginPath: (value) => path.resolve(value.toString()),
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        origins: [{ originPath: source }, { originPath: mirror }],
+      });
     });
   },
 );

@@ -6,7 +6,7 @@ import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
-import { acquireGitSource } from "../../infra/git-source.js";
+import { acquireGitSource, type GitSourceLocation } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -85,8 +85,7 @@ function resolveChosenSkillName(params: {
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
-    sourceOriginPath?: string | Buffer;
-    sourceOriginGitDir?: string | Buffer;
+    sourceOrigins?: readonly GitSourceLocation[];
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;
@@ -146,8 +145,7 @@ async function installLocalSkillDir(
     workspaceDir: params.workspaceDir,
     slug,
     extractedRoot: rootRealPath,
-    sourceOriginPath: params.sourceOriginPath,
-    sourceOriginGitDir: params.sourceOriginGitDir,
+    sourceOrigins: params.sourceOrigins,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -253,8 +251,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     return await installLocalSkillDir({
       ...params,
       sourceDir: exportDir,
-      sourceOriginPath: acquired.originPath,
-      sourceOriginGitDir: acquired.originGitDir,
+      sourceOrigins: acquired.origins,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),

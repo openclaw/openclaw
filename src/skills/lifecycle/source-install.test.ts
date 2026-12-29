@@ -393,7 +393,7 @@ describe("installSkillFromSource", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "refuses ambiguous initial-branch rewrites before replacing a skill",
+    "protects every plausible source when initial-branch rewrites disagree",
     async () => {
       const target = path.join(workspaceDir, "skills", "demo");
       await initGitSkillRepo(target, "demo");
@@ -413,7 +413,7 @@ describe("installSkillFromSource", () => {
       );
 
       await expect(install({ spec: `git:${url}`, slug: "demo", force: true })).rejects.toThrow(
-        "Ambiguous Git source",
+        "overlaps the install directory",
       );
       expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
       expect(await fs.readFile(path.join(target, "notes.txt"), "utf8")).toBe("local edits");

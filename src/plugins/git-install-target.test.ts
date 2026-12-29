@@ -214,6 +214,31 @@ describe("git install target ownership", () => {
     },
   );
 
+  it("allows an update when both branch-conditioned mirrors are external", async () => {
+    const installed = await install();
+    const commit = await commitPlugin("demo", "2.0.0");
+    const mirror = state.path("mirror");
+    await fs.cp(sourceDir, mirror, { recursive: true });
+    vi.stubEnv(
+      "GIT_CONFIG_GLOBAL",
+      await state.writeText(
+        "gitconfig",
+        '[init]\n  defaultBranch = staging\n[includeIf "onbranch:staging"]\n  path = mirror-config\n',
+      ),
+    );
+    await state.writeText(
+      "mirror-config",
+      `[url "${pathToFileURL(mirror).href}"]\n  insteadOf = ${pathToFileURL(sourceDir).href}\n`,
+    );
+    const updated = await install({ mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({
+      targetDir: installed.targetDir,
+      version: "2.0.0",
+      git: { commit },
+    });
+    expect(await head(updated.targetDir)).toBe(commit);
+  });
+
   it("updates without applying an insteadOf rule enabled only after checkout", async () => {
     const installed = await install();
     const commit = await commitPlugin("demo", "2.0.0");

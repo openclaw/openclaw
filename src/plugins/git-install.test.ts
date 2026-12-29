@@ -669,7 +669,7 @@ describe("installPluginFromGitSpec", () => {
     const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "note"), "keep");
-    mockGitCommands("", "", "file://", "", "file://");
+    mockGitCommands("", "", "file://", "", "", "file://");
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
     expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
     await expect(read(target, "note")).resolves.toBe("keep");
@@ -682,7 +682,7 @@ describe("installPluginFromGitSpec", () => {
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
     const url = "https://github.com/acme/demo.git\n";
-    mockGitCommands("", "", url, "", url, "", "abc123\n", {
+    mockGitCommands("", "", url, "", "", url, "", "abc123\n", {
       code: 1,
       stderr: "npm failed",
     });

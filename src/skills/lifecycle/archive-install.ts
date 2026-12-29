@@ -8,6 +8,7 @@ import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { pathExists } from "../../infra/fs-safe.js";
+import type { GitSourceLocation } from "../../infra/git-source.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import {
   installPackageDir,
@@ -42,8 +43,7 @@ export { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "./clawhub-store.js";
 // The original inputs belong to the installing host, never to a workspace provider.
 type LocalSkillInputs = {
   sourceArchivePath?: string;
-  sourceOriginPath?: string | Buffer;
-  sourceOriginGitDir?: string | Buffer;
+  sourceOrigins?: readonly GitSourceLocation[];
 };
 
 type SkillArchiveInstallPolicy = {
@@ -127,14 +127,13 @@ export async function installExtractedSkillRoot(
       policy: _policy,
       beforePersistentEffect,
       sourceArchivePath,
-      sourceOriginPath,
-      sourceOriginGitDir,
+      sourceOrigins,
       ...files
     } = params;
     params.beforePersistentApply?.();
     const result = await applyRoot({
       ...files,
-      ...(access ? {} : { sourceArchivePath, sourceOriginPath, sourceOriginGitDir }),
+      ...(access ? {} : { sourceArchivePath, sourceOrigins }),
       ...(beforePersistentEffect
         ? {
             authorizeMutation: async () => {
@@ -286,8 +285,7 @@ export async function applyExtractedSkillRoot(
     const installParams: Parameters<typeof installPackageDir>[0] = {
       sourceDir: params.extractedRoot,
       sourceArchivePath: params.sourceArchivePath,
-      sourceOriginPath: params.sourceOriginPath,
-      sourceOriginGitDir: params.sourceOriginGitDir,
+      sourceOrigins: params.sourceOrigins,
       targetDir,
       mode: effectiveMode,
       timeoutMs: params.timeoutMs ?? 120_000,
