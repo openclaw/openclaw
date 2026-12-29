@@ -720,6 +720,16 @@ export async function streamAgentResponse(
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {
+              if (
+                heldNarration &&
+                finalMessage.stopReason === "stop" &&
+                hasFinalAnswerAfterToolCalls(finalMessage) &&
+                finalMessage.content.some((_, index) =>
+                  isUnphasedResponsesText(finalMessage, index),
+                )
+              ) {
+                finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+              }
               await commitFragment(finalMessage, hold && !canFinish ? "progress" : undefined);
               if (executedIds.size > 0) {
                 enqueueTools(finalMessage);

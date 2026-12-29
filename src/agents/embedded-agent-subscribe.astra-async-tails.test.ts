@@ -518,15 +518,22 @@ it.each([
   { prior: 18, attempts: 0, kind: "unmarked", live: true },
   { prior: 18, attempts: 1, kind: "unmarked", live: false },
   { prior: 18, attempts: 1, kind: "multipart", live: false },
+  { prior: 18, attempts: 1, kind: "commentary-first", live: false },
+  { prior: 18, attempts: 1, kind: "commentary-last", live: false },
+  { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
   "releases a $kind answer once after $prior reads (attempts=$attempts)",
   async ({ prior, attempts, kind, live }) => {
-    const response =
-      kind === "marked"
-        ? answer
-        : kind === "multipart"
-          ? [finalAnswer("msg_first", "First part.", null), finalAnswer("msg_last", answer, null)]
-          : [finalAnswer("msg_text", answer, null)];
+    const note = finalAnswer("msg_note", "Checking.", "commentary");
+    const result = finalAnswer("msg_text", answer, null);
+    const response = {
+      marked: answer,
+      unmarked: [result],
+      multipart: [finalAnswer("msg_first", "First part.", null), result],
+      "commentary-first": [note, result],
+      "commentary-last": [result, note],
+      silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
+    }[kind];
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "text-only-" + prior,
@@ -565,7 +572,20 @@ it.each([
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
-    expect(sent).toEqual([kind === "multipart" ? "First part.\n" + answer : answer]);
+    if (kind === "commentary-first" || kind === "commentary-last") {
+      const last = agent.state.messages.findLast((message) => message.role === "assistant");
+      expect(extractStoredAssistantText(last)).toBe(answer);
+      expect(last?.content).toContainEqual(
+        expect.objectContaining({
+          type: "text",
+          text: answer,
+          textSignature: JSON.stringify({ v: 1, id: "msg_text" }),
+        }),
+      );
+    }
+    expect(sent).toEqual(
+      kind === "silent" ? [] : [kind === "multipart" ? "First part.\n" + answer : answer],
+    );
   },
 );
 
