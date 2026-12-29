@@ -1243,6 +1243,10 @@ case $0 in
   */openclaw-prefetch.????????/git)
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
 esac
+if [ "\${OPENCLAW_GIT_SHOW_PID-}" = "\${PPID:-0}" ] && is_lazy_blob_fetch "$@"; then
+  unset OPENCLAW_GIT_SHOW_PID
+  exec "$git" "$@"
+fi
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
     log_repository=
@@ -1314,6 +1318,9 @@ if ! is_probe "$@"; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi
+  fi
+  if [ "$command:$log_repository" = show:shared ]; then
+    export OPENCLAW_GIT_SHOW_PID=$$
   fi
   exec "$git" "$@"
 fi

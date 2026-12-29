@@ -801,9 +801,12 @@ it.skipIf(process.platform === "win32")(
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
+      const gitExecPath = git(origin, ["--exec-path"]).trim();
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
+          GIT_EXEC_PATH: root,
+          PATH: [gitExecPath, process.env.PATH].join(path.delimiter),
           GIT_TRACE2_EVENT: trace,
           GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
         });
