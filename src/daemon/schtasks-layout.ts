@@ -142,6 +142,9 @@ function isAbsoluteTaskPath(value: string): boolean {
   return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) && !/[\r\n"]/.test(value);
 }
 
+const STARTUP_CONFLICT = "Startup launchers select different Gateway scripts";
+const INVALID_TASK_VBS = "Unrecognized Scheduled Task VBS wrapper";
+const INVALID_TASK_VBS_TARGET = "Scheduled Task VBS target is not absolute and literal";
 const INVALID_WORKING_DIRECTORY = "Scheduled Task working directory is not absolute and literal";
 const INVALID_VBS_TARGET = "VBS Startup target is not absolute and literal";
 const INVALID_CMD_TARGET = "CMD Startup target is not absolute and literal";
@@ -216,12 +219,10 @@ async function readTaskLauncher(
   const legacy = /^CreateObject\("WScript\.Shell"\)\.Run "((?:""|[^"])*)", 0, False$/i.exec(body);
   const quotedPath = (current ?? synchronous ?? legacy)?.[1]?.replaceAll('""', '"');
   if (!quotedPath || !/^"[^"]+\.cmd"$/i.test(quotedPath)) {
-    throw new Error(
-      startup ? "Unrecognized VBS Startup launcher" : "Unrecognized Scheduled Task launcher",
-    );
+    throw new Error(startup ? "Unrecognized VBS Startup launcher" : INVALID_TASK_VBS);
   }
   const scriptPath = quotedPath.slice(1, -1);
-  assertStaticTaskPath(scriptPath, startup ? INVALID_VBS_TARGET : INVALID_LAUNCHER_PATH);
+  assertStaticTaskPath(scriptPath, startup ? INVALID_VBS_TARGET : INVALID_TASK_VBS_TARGET);
   return { scriptPath, content };
 }
 
@@ -255,7 +256,7 @@ async function readTaskLaunchers(
     new Set(launchers.map(({ scriptPath }) => path.win32.normalize(scriptPath).toLowerCase()))
       .size > 1
   ) {
-    throw new Error("Startup launchers select different Gateway scripts");
+    throw new Error(STARTUP_CONFLICT);
   }
   return launchers;
 }
@@ -272,11 +273,12 @@ const TASK_ACTION_SHAPE_REFUSALS = new Set([
   INVALID_CMD_TARGET,
   "Unrecognized Startup launcher",
   "Unrecognized VBS Startup launcher",
-  "Unrecognized Scheduled Task launcher",
+  INVALID_TASK_VBS,
+  INVALID_TASK_VBS_TARGET,
   "Scheduled Task action cannot be inspected",
   "Scheduled Task launcher arguments cannot be inspected",
   "Scheduled Task executable arguments cannot be inspected",
-  "Startup launchers select different Gateway scripts",
+  STARTUP_CONFLICT,
 ]);
 
 /**
@@ -292,6 +294,24 @@ const ACCEPTED_TASK_ACTION_SHAPES =
  * action examples would describe a repair the Startup entry reader rejects.
  */
 const ACCEPTED_STARTUP_ENTRY_SHAPES = 'start "" /min cmd.exe /d /c "<launcher>.cmd"';
+
+function launcherRepairHint(reason: string, startup: boolean): string {
+  const example = 'WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True)';
+  switch (reason) {
+    case STARTUP_CONFLICT:
+      return "Verify the intended Gateway script and point both the CMD and VBS Startup entries to it.";
+    case INVALID_TASK_VBS:
+    case INVALID_TASK_VBS_TARGET:
+      return `Repair the VBS wrapper to run the intended Gateway .cmd file by its absolute, literal path: ${example}.`;
+    case "Unrecognized VBS Startup launcher":
+    case INVALID_VBS_TARGET:
+      return `Accepted VBS Startup wrapper: ${example}.`;
+    default:
+      return startup
+        ? `Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`
+        : `Accepted Scheduled Task action shapes: ${ACCEPTED_TASK_ACTION_SHAPES}.`;
+  }
+}
 
 type TaskCommandOptions = GatewayServiceReadOptions & {
   onLauncherContent?: LauncherContentObserver;
@@ -719,14 +739,8 @@ async function readWindowsTaskCommand(
   if (!refusedActionShape) {
     throw new Error(inspectionFailureMessage);
   }
-  const startupHint =
-    refusedActionShape === "Unrecognized VBS Startup launcher" ||
-    refusedActionShape === INVALID_VBS_TARGET
-      ? 'Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).'
-      : `Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`;
-  const guidance = startupEntry
-    ? `The startup entry was refused: ${refusedActionShape}. ${startupHint}`
-    : `The task action was refused: ${refusedActionShape}. Accepted Scheduled Task action shapes: ${ACCEPTED_TASK_ACTION_SHAPES}.`;
+  const subject = startupEntry ? "startup entry" : "task action";
+  const guidance = `The ${subject} was refused: ${refusedActionShape}. ${launcherRepairHint(refusedActionShape, startupEntry)}`;
   const error = new ServiceInspectionError(undefined);
   error.message = `${inspectionFailureMessage} ${guidance}`;
   throw error;
