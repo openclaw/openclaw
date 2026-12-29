@@ -294,7 +294,8 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
   const cursorBeforeRowid = cursor?.lastSeenRowid ?? 0;
   let highWatermarkMs = cursorBeforeMs;
   let highWatermarkRowid = cursorBeforeRowid;
-  let earliestHeldFailureRow: IMessageCatchupRow | null = null;
+  let earliestHeldFailureRowid: number | null = null;
+  let earliestHeldFailureDate: number | null = null;
 
   for (const row of rows) {
     if (row.rowid <= sinceRowid) {
@@ -349,30 +350,22 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
       );
       continue;
     }
-    // Below the retry ceiling: hold the cursor BEFORE this row so the next
-    // pass retries it. Rows are sorted ascending, so the first held failure
-    // is the lowest-rowid one — clamp the persisted cursor at its rowid - 1.
-    if (earliestHeldFailureRow === null || row.rowid < earliestHeldFailureRow.rowid) {
-      earliestHeldFailureRow = row;
-    }
+    earliestHeldFailureRowid = Math.min(earliestHeldFailureRowid ?? row.rowid, row.rowid);
+    earliestHeldFailureDate = Math.min(earliestHeldFailureDate ?? row.date, row.date);
   }
 
-  // Advance past unparseable source rows unless a held failure requires a retry.
-  if (earliestHeldFailureRow === null) {
+  let lastSeenMs: number;
+  let lastSeenRowid: number;
+  if (earliestHeldFailureRowid !== null && earliestHeldFailureDate !== null) {
+    lastSeenMs = Math.max(cursorBeforeMs, earliestHeldFailureDate - 1);
+    lastSeenRowid = Math.max(cursorBeforeRowid, earliestHeldFailureRowid - 1);
+  } else {
     if (typeof fetchResult.highWatermarkMs === "number") {
       highWatermarkMs = Math.max(highWatermarkMs, fetchResult.highWatermarkMs);
     }
     if (typeof fetchResult.highWatermarkRowid === "number") {
       highWatermarkRowid = Math.max(highWatermarkRowid, fetchResult.highWatermarkRowid);
     }
-  }
-
-  let lastSeenMs: number;
-  let lastSeenRowid: number;
-  if (earliestHeldFailureRow !== null) {
-    lastSeenMs = Math.max(cursorBeforeMs, earliestHeldFailureRow.date - 1);
-    lastSeenRowid = Math.max(cursorBeforeRowid, earliestHeldFailureRow.rowid - 1);
-  } else {
     lastSeenMs = highWatermarkMs;
     lastSeenRowid = highWatermarkRowid;
   }
@@ -383,7 +376,7 @@ export async function performIMessageCatchup(params: PerformCatchupParams) {
     Date.now(),
   );
   await updateIMessageCatchupCursor(params.accountId, (existing) =>
-    decideCatchupCursorSave(existing, next, earliestHeldFailureRow !== null),
+    decideCatchupCursorSave(existing, next, earliestHeldFailureRowid !== null),
   );
 
   if (summary.replayed > 0 || summary.failed > 0 || summary.givenUp > 0) {
