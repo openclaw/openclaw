@@ -144,7 +144,7 @@ describe("fal image-generation provider", () => {
     size?: string;
     resolution?: "2K";
     applied?: string;
-    output?: Buffer;
+    output?: Buffer<ArrayBuffer>;
     mode: "generate" | "style" | "edit";
   }>([
     {
@@ -181,7 +181,7 @@ describe("fal image-generation provider", () => {
       size: "1080x1350",
       applied: "4:5",
       mode: "generate",
-      output: encodePngRgba(Buffer.alloc(4 * 5 * 4, 255), 4, 5),
+      output: Buffer.from(encodePngRgba(Buffer.alloc(4 * 5 * 4, 255), 4, 5)),
     },
     {
       model: "fal-ai/nano-banana-2/edit",
