@@ -4,6 +4,7 @@ import path from "node:path";
 import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, test } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
@@ -29,15 +30,25 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
-test("commits an exec completion once without a connected WebChat reader", async ({ signal }) => {
+async function commitExecReply(
+  visibleReplies: "automatic" | "message_tool",
+  images: number,
+  signal: AbortSignal,
+) {
   await using cleanup = new AsyncDisposableStack();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-message-"));
   cleanup.defer(() => removeSessionTestDirectories([dir]));
-  const storePath = path.join(dir, "sessions.json");
-  testState.sessionStorePath = storePath;
-  const sessionId = "exec-completion";
-  const sessionKey = "agent:main:dashboard:exec-completion";
+  const store = path.join(dir, "{agentId}", "sessions.json");
+  const storePath = store.replace("{agentId}", "main");
+  testState.sessionStorePath = store;
+  const sessionId = `exec-${visibleReplies}`;
+  const sessionKey = `agent:main:dashboard:${sessionId}`;
   const marker = "EXEC_NOTIFICATION";
+  const reply = `${marker}\nMEDIA:./chart.png`;
+  await fs.writeFile(
+    path.join(dir, "chart.png"),
+    createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }),
+  );
   const providerRequests: string[] = [];
   const provider = await startOpenAiResponsesModelServer({
     modelId: "exec-completion",
@@ -45,7 +56,7 @@ test("commits an exec completion once without a connected WebChat reader", async
     onRequest: async (request, response) => {
       providerRequests.push(await text(request));
       writeOpenAiResponsesText(response, {
-        text: marker,
+        text: reply,
         messageId: `msg_exec_${providerRequests.length}`,
         responseId: `resp_exec_${providerRequests.length}`,
       });
@@ -78,8 +89,8 @@ test("commits an exec completion once without a connected WebChat reader", async
     entries: { main: {} },
     defaults: { ...cfg.agents?.defaults, workspace: dir },
   };
-  cfg.messages = { visibleReplies: "message_tool" };
-  cfg.session = { store: storePath };
+  cfg.messages = { visibleReplies };
+  cfg.session = { store };
   await prepareGatewayReplyRuntimeForTest({ force: true, config: cfg });
   cleanup.defer(() => {
     gatewayReplyMock.mockReset();
@@ -125,7 +136,18 @@ test("commits an exec completion once without a connected WebChat reader", async
   expect(completions[0]).toMatchObject({
     message: {
       role: "assistant",
-      content: [{ type: "text", text: marker }],
+      content: [{ type: "text", text: reply }],
     },
   });
-});
+  expect(
+    JSON.stringify(completions[0]).match(/"openUrl":"\/api\/chat\/media\/outgoing\//g) ?? [],
+  ).toHaveLength(images);
+}
+
+test("commits an exec completion once, with its image, without a connected WebChat reader", ({
+  signal,
+}) => commitExecReply("automatic", 1, signal));
+
+test("keeps the image of an exec completion private when only the message tool may reply", ({
+  signal,
+}) => commitExecReply("message_tool", 0, signal));

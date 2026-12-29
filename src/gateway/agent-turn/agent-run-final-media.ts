@@ -34,8 +34,11 @@ import {
 } from "../worker-environments/placement-turn-authority.js";
 
 export async function finalizeAgentRunMedia(
-  params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
-    options: AgentCommandGatewayIngressOpts;
+  params: Omit<
+    Parameters<typeof createAssistantCommentaryMediaCustody>[0],
+    "logGateway" | "prepareAssistantTranscriptMessage"
+  > & {
+    options: Parameters<typeof selectSourceDeliverablePayloads>[1];
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
