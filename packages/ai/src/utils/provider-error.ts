@@ -141,17 +141,24 @@ function projectionSource(snapshot: unknown) {
 
 export function providerTimingBody(snapshot: unknown) {
   const { error, bodyValue } = projectionSource(snapshot);
-  // A display preview can omit the SDK's typed status. Include only the
-  // matching error's details from the bounded snapshot, never another body.
   const sdk = asOptionalRecord(error?.error);
   if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
     return bodyValue ?? snapshot;
   }
   const preview =
     typeof bodyValue === "string" ? safeParseJsonRecord(bodyValue) : asOptionalRecord(bodyValue);
-  return sdk.message === bodyValue || sdk.message === preview?.message
-    ? [bodyValue, sdk.details]
-    : (bodyValue ?? snapshot);
+  const selected = asOptionalRecord(preview?.error) ?? preview;
+  if (sdk.message !== bodyValue && sdk.message !== selected?.message) {
+    return bodyValue;
+  }
+  for (const field of ["param", "code", "type", "status", "statusCode"]) {
+    const value = readProviderErrorField(selected, field);
+    const other = readProviderErrorField(sdk, field);
+    if (value && other && value !== other) {
+      return bodyValue;
+    }
+  }
+  return [bodyValue, sdk.details];
 }
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {

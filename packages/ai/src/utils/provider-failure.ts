@@ -7,7 +7,7 @@ import {
   createProviderAttemptSelector,
   lastProviderAttempt,
   providerAttemptList,
-} from "../internal/retry-after.js";
+} from "../internal/provider-attempt.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
 
 export const PROVIDER_TRUNCATION_SUFFIX = "... [truncated]";
@@ -356,11 +356,12 @@ export function independentHttpBody(raw: string) {
   let body = stripRetryTiming(raw);
   // A proxy label can precede a body too. Expose the JSON before deciding
   // whether this is one outage, a clipped response or competing attempts.
-  if (body.startsWith("[") && !startsJsonDiagnostic(body)) {
-    const rest = body.slice(body.indexOf("]") + 1).trimStart();
-    if (startsJsonDiagnostic(rest)) {
-      body = rest;
-    }
+  let rest = body;
+  while (rest.startsWith("[") && !startsJsonDiagnostic(rest)) {
+    rest = rest.slice(rest.indexOf("]") + 1).trimStart();
+  }
+  if (startsJsonDiagnostic(rest)) {
+    body = rest;
   }
   const first = startsJsonDiagnostic(body) && extractBalancedJsonPrefix(body);
   if (!first) {

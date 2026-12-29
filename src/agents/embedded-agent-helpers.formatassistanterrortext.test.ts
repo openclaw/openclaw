@@ -735,6 +735,9 @@ describe("formatAssistantErrorText", () => {
         ['HTTP 503: {"message":"Dependency incident." via proxy', "format"],
         ['HTTP 503: {"code":"unknown_parameter"} via proxy', "format"],
         ['HTTP 503: [upstream] [{"status":503},{"status":422}]', "format"],
+        ['HTTP 503: [edge] [upstream] [{"status":503},{"status":422}]', "format"],
+        ['HTTP 503: [edge][relay] [upstream] [{"status":503},', "format"],
+        ['HTTP 503: [edge] [upstream] {"message":"Dependency incident."}', "server_error"],
         ['HTTP 503: [{"status":503},{"status":422}] [upstream]', "format"],
         ['HTTP 503: [upstream] [{"status":503},', "format"],
         ['HTTP 503: [upstream] {"error":{"code":"unknown_parameter"}}', "format"],
@@ -1611,6 +1614,42 @@ describe("formatAssistantErrorText", () => {
       [{ ...error, errorBody: { message }, error: { message, ...status } }, 75000],
       [{ ...error, body: message, error: { message, ...status } }, 75000],
       [{ ...error, body: JSON.stringify({ message }), error: { message, ...status } }, 75000],
+      [
+        { ...error, body: JSON.stringify({ error: { message } }), error: { message, ...status } },
+        75000,
+      ],
+      [
+        {
+          ...error,
+          body: { error: { message, param: "mode" } },
+          error: { message, param: "mode", ...status },
+        },
+        75000,
+      ],
+      [
+        {
+          ...error,
+          body: { message, param: "mode" },
+          error: { message, param: "other", ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: { error: { message, code: 429 } },
+          error: { message, code: 503, ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: { message, type: "quota" },
+          error: { message, type: "other", ...status },
+        },
+        2000,
+      ],
       [{ ...error, body: "Another request", error: { message, ...status } }, 2000],
       [{ ...error, errorBody: { message }, body: status }, 2000],
     ] as const) {

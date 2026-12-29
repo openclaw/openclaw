@@ -1,3 +1,6 @@
+import { withoutRejectedInput } from "../utils/provider-failure.js";
+import { createProviderAttemptSelector, ownDataValue } from "./provider-attempt.js";
+
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
     (month, index) => [month, index],
@@ -28,12 +31,6 @@ type HttpDateInstant = {
   timestampMs: number;
   leapSecond: boolean;
 };
-
-function ownDataValue(value: unknown, key: string): unknown {
-  return value && typeof value === "object"
-    ? Object.getOwnPropertyDescriptor(value, key)?.value
-    : undefined;
-}
 
 const QUOTA_RESET_HEADERS = [
   ...["tokens", "requests", "project-tokens"].map((dimension) => ({
@@ -315,37 +312,6 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
-export function providerAttemptList(envelope: unknown): unknown {
-  return (
-    ownDataValue(ownDataValue(envelope, "error"), "attempts") ?? ownDataValue(envelope, "attempts")
-  );
-}
-
-export function lastProviderAttempt(attempts: unknown): unknown {
-  return Array.isArray(attempts) && attempts.length
-    ? ownDataValue(attempts, String(attempts.length - 1))
-    : undefined;
-}
-
-export function createProviderAttemptSelector() {
-  const histories = new Set<unknown>();
-  const selected = new Set<unknown>();
-  function select(envelope: unknown, key?: string) {
-    if (key === "error" || selected.has(envelope)) {
-      return undefined;
-    }
-    const attempts = providerAttemptList(envelope);
-    if (!Array.isArray(attempts)) {
-      return undefined;
-    }
-    histories.add(attempts);
-    const last = lastProviderAttempt(attempts);
-    selected.add(last);
-    return last;
-  }
-  return { histories, select };
-}
-
 export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
   const { select } = createProviderAttemptSelector();
   const seen = new Set<object>();
@@ -469,12 +435,22 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   } catch {
     body = undefined;
   }
-  const message =
-    ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
+  const nested = ownDataValue(body, "error");
+  const source = typeof ownDataValue(nested, "message") === "string" ? nested : body;
+  const message = ownDataValue(source, "message");
+  const param = ownDataValue(source, "param");
+  const filter = (text: string) =>
+    withoutRejectedInput(text, {
+      timing: true,
+      param: text === message && typeof param === "string" ? param : undefined,
+    });
   return maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    parseGoogleRetryDelaySeconds(body ?? params.bodyText),
-    parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
+    parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter),
+    parseRetryTextFloorSeconds(
+      filter(typeof message === "string" ? message : (params.bodyText ?? "")),
+      nowMs,
+    ),
   );
 }
 

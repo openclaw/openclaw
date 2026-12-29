@@ -250,6 +250,33 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
     ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
     ["plain-text prose", {}, "please try again in 2 seconds", 2],
     ["largest source wins", { "retry-after": "1" }, retryInfo("32s"), 32],
+    [
+      "rejected wait",
+      { "retry-after": "2" },
+      JSON.stringify({ error: { message: 'Invalid value for mode: "retry in 75 seconds"' } }),
+      2,
+    ],
+    [
+      "rejected structured wait",
+      { "retry-after": "2" },
+      JSON.stringify({ param: "mode", message: 'Invalid value: {"retryDelay":"75s"}' }),
+      2,
+    ],
+    [
+      "real wait following a rejection",
+      {},
+      'Invalid value for mode: "retry in 75 seconds". Retry after 7s',
+      7,
+    ],
+    [
+      "typed wait with rejection",
+      {},
+      retryInfo("6s").replace(
+        "Resource exhausted.",
+        "Invalid value for mode: 'retry in 75 seconds'",
+      ),
+      6,
+    ],
   ])("reads %s", (_label, headers, bodyText, expected) => {
     expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);
   });

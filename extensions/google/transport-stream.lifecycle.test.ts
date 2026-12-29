@@ -355,6 +355,36 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     }
   });
 
+  it.each([true, false])(
+    "ignores rejected waits for Vertex (host managed: %s)",
+    async (managed) => {
+      vi.useFakeTimers();
+      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+      guardedFetch
+        .mockResolvedValueOnce(
+          Response.json(
+            { error: { message: 'Invalid value for mode: "retry in 75 seconds"' } },
+            { status: 429, headers: { "retry-after": "2" } },
+          ),
+        )
+        .mockResolvedValueOnce(response([terminal]));
+      const stream = await createGoogleVertexTransportStreamFn()(
+        makeVertexModel(),
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 60_000 },
+      );
+      const result = stream.result();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(guardedFetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject(
+        managed ? { stopReason: "error", retryAfterMs: 2000 } : completedResponse,
+      );
+      expect(guardedFetch).toHaveBeenCalledTimes(managed ? 1 : 2);
+    },
+  );
+
   it("retries pre-stream 503/429 when Retry-After fits within the local delay allowance", async () => {
     vi.useFakeTimers();
     await makeAuthorizedUserAdcEnv();
