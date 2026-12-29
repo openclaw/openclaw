@@ -9,7 +9,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { explainMovedFolder } from "./foreign-agent-folder.js";
+import { explainMovedFolder, restoreMovedFolder } from "./foreign-agent-folder.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 
@@ -130,4 +130,90 @@ it("does not describe a separate backup as the live agent folder", async () => {
   expect(
     await explainMovedFolder({}, { agentId: "former", env, storePath: database }),
   ).toBeUndefined();
+});
+
+it("moves a renamed agent folder back once and keeps its chat", async () => {
+  const { env, stateDir, agentsDir, database } = await createDatabases({ former: "scribe" });
+  await replaceSessionEntry(
+    { agentId: "scribe", env, sessionKey: "agent:scribe:old", storePath: database },
+    { sessionId: "old", updatedAt: 1 },
+  );
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, scribe: {} } } };
+  expect(await restoreMovedFolder(env, async () => cfg)).toContain("Moved agent folder");
+  expect(fs.existsSync(path.join(agentsDir, "former"))).toBe(false);
+  const { db } = openOpenClawAgentDatabase({ agentId: "scribe", env });
+  expect(db.prepare("SELECT session_key FROM session_nodes").all()).toEqual([
+    { session_key: "agent:scribe:old" },
+  ]);
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  expect(await restoreMovedFolder(env, async () => cfg)).toBeUndefined();
+});
+
+it("does not read the config when every agent folder is in place", async () => {
+  const { env } = await createDatabases({ scribe: "scribe" });
+  const readConfig = vi.fn(async () => ({}));
+  expect(await restoreMovedFolder(env, readConfig)).toBeUndefined();
+  expect(readConfig).not.toHaveBeenCalled();
+});
+
+it.each<{
+  reason: string;
+  databases?: Record<string, string>;
+  cfg?: (agentsDir: string) => OpenClawConfig;
+  prepare?: (agentsDir: string) => void;
+}>([
+  {
+    reason: "the normal folder already exists",
+    prepare: (dir) => fs.mkdirSync(path.join(dir, "scribe")),
+  },
+  { reason: "two folders match", databases: { former: "scribe", older: "scribe" } },
+  { reason: "the agent is not configured", cfg: () => ({ agents: { entries: { main: {} } } }) },
+  {
+    reason: "the folder name is a configured agent",
+    cfg: () => ({ agents: { entries: { main: {}, scribe: {}, former: {} } } }),
+  },
+  {
+    reason: "the agent has its own agentDir",
+    cfg: (dir) => ({
+      agents: { entries: { main: {}, scribe: { agentDir: path.join(dir, "archive", "agent") } } },
+    }),
+  },
+  {
+    reason: "the config names the folder",
+    cfg: (dir) => ({
+      agents: { entries: { main: {}, scribe: { workspace: path.join(dir, "former", "work") } } },
+    }),
+  },
+  {
+    reason: "a custom session store is set",
+    cfg: (dir) => ({
+      agents: { entries: { main: {}, scribe: {} } },
+      session: { store: path.join(dir, "{agentId}", "sessions.json") },
+    }),
+  },
+  {
+    reason: "the folder is a link",
+    prepare: (dir) => {
+      fs.renameSync(path.join(dir, "former"), path.join(dir, "..", "elsewhere"));
+      fs.symlinkSync(path.join(dir, "..", "elsewhere"), path.join(dir, "former"));
+    },
+  },
+])("leaves the folder alone when $reason", async ({ databases, cfg, prepare }) => {
+  const { env, agentsDir, database } = await createDatabases(databases ?? { former: "scribe" });
+  prepare?.(agentsDir);
+  const folders = fs.readdirSync(agentsDir);
+  const before = fs.readFileSync(database);
+  const config = cfg?.(agentsDir) ?? { agents: { entries: { main: {}, scribe: {} } } };
+  expect(await restoreMovedFolder(env, async () => config)).toBeUndefined();
+  expect(fs.readdirSync(agentsDir)).toEqual(folders);
+  expect(fs.readFileSync(database)).toEqual(before);
+});
+
+it("leaves the folder alone while a process has its database open", async () => {
+  const { env, agentsDir, database } = await createDatabases({ former: "scribe" });
+  openOpenClawAgentDatabase({ agentId: "scribe", env, path: database });
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, scribe: {} } } };
+  expect(await restoreMovedFolder(env, async () => cfg)).toBeUndefined();
+  expect(fs.existsSync(path.join(agentsDir, "former"))).toBe(true);
 });
