@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
   resolveToolResultBudget,
   runWithToolResultDelivery,
@@ -669,3 +670,166 @@ it.each([0, 4])(
     }
   },
 );
+
+it("keeps yesterday's unfinished conversations eligible after midnight for scheduled from-today scribes", () => {
+  const tz = "America/New_York";
+  const now = Date.parse("2026-12-29T00:05:00-05:00");
+  const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
+  const twoDaysAgo = Date.parse("2026-12-27T23:50:00-05:00");
+  const todayEarly = Date.parse("2026-12-29T00:01:00-05:00");
+
+  const scheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    now,
+  )!;
+  scheduled.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:two-days", updatedAt: twoDaysAgo },
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:today", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(scheduled.isListedAt("agent:main:two-days", twoDaysAgo)).toBe(false);
+  expect(scheduled.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(true);
+  expect(scheduled.isListedAt("agent:main:today", todayEarly)).toBe(true);
+  expect(scheduled.carryoverSources()).toEqual([
+    { sessionKey: "agent:main:yesterday", updatedAt: yesterdayLate },
+  ]);
+  expect(
+    scheduledKnowledgeScribeBindings({
+      declarationKey: "knowledge:scribe:conversations",
+      createdAtMs: Date.parse("2026-12-29T09:00:00-05:00"),
+      payload: {
+        kind: "agentTurn",
+        message: "- Conversations: active only, from today on (new conversations only).",
+      },
+    }),
+  ).toEqual({
+    knowledge_scribe: "conversations",
+    knowledge_scribe_started_at: Date.parse("2026-12-29T09:00:00-05:00"),
+  });
+
+  const startedToday = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    Date.parse("2026-12-29T09:00:00-05:00"),
+    Date.parse("2026-12-29T09:00:00-05:00"),
+  )!;
+  startedToday.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:today", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(startedToday.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(false);
+  expect(startedToday.isListedAt("agent:main:today", todayEarly)).toBe(true);
+  expect(startedToday.carryoverSources()).toEqual([]);
+
+  const onceStart = Date.parse("2026-12-28T23:58:00-05:00");
+  const once = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Run the Knowledge scribe "Learn from conversations" once, in this conversation.',
+      "- Runs once, now, in this turn. Nothing is scheduled.",
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    onceStart,
+  )!;
+  once.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:two-days", updatedAt: twoDaysAgo },
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:next-day", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(once.isListedAt("agent:main:two-days", twoDaysAgo)).toBe(false);
+  expect(once.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(true);
+  expect(once.isListedAt("agent:main:next-day", todayEarly)).toBe(false);
+
+  const newYearNow = Date.parse("2027-01-01T00:05:00-05:00");
+  const newYearsEve = Date.parse("2026-12-31T23:55:00-05:00");
+  const newYearScheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    newYearNow,
+  )!;
+  newYearScheduled.observe(
+    "sessions_list",
+    { details: { sessions: [{ key: "agent:main:nye", updatedAt: newYearsEve }], hasMore: false } },
+    false,
+  );
+  expect(newYearScheduled.isListedAt("agent:main:nye", newYearsEve)).toBe(true);
+});
+
+it("filters invalid carryover sessionKeys without failing carryoverSources", () => {
+  const tz = "America/New_York";
+  const now = Date.parse("2026-12-29T00:05:00-05:00");
+  const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
+  const scheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    now,
+  )!;
+  scheduled.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:has space", updatedAt: yesterdayLate },
+          { key: `agent:main:${"x".repeat(512)}`, updatedAt: yesterdayLate },
+          { key: "", updatedAt: yesterdayLate },
+          { key: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(scheduled.carryoverSources()).toEqual([
+    { sessionKey: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+  ]);
+});
