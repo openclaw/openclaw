@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it } from "vitest";
 import {
+  bindInProcessSessionRun,
+  readInProcessLaunchRestriction,
+  takeInProcessFreshChildSession,
+} from "./in-process-session-run.js";
+import {
   bindSessionSendDeliveryContext,
   readSessionSendDeliveryAdmission,
   withSessionSendDelivery,
@@ -17,6 +22,34 @@ const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
 };
 
 describe("live peer input identity", () => {
+  it("keeps a completion restriction on the prepared run and physical store only", () => {
+    const { runId, target } = delivery;
+    const origin = { ...delivery.source, taskId: "root" };
+    const owner = { ...target, storePath: "store-a" };
+    const request = bindInProcessSessionRun(
+      { sessionKey: target.sessionKey, idempotencyKey: runId },
+      {
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        lifecycleRevision: "original",
+        runId,
+        launchRestriction: { agentId: owner.agentId, storePath: owner.storePath, origin },
+      },
+    );
+    expect(request).not.toHaveProperty("launchRestriction");
+    expect(takeInProcessFreshChildSession(request)).toBeUndefined();
+    expect(readInProcessLaunchRestriction(request, runId, owner)).toEqual(origin);
+    expect(readInProcessLaunchRestriction({ ...request }, runId, owner)).toBeUndefined();
+    expect(readInProcessLaunchRestriction(request, "different", owner)).toBeUndefined();
+    for (const key of ["agentId", "sessionKey", "sessionId", "storePath"]) {
+      expect(
+        readInProcessLaunchRestriction(request, runId, { ...owner, [key]: "other" }),
+      ).toBeUndefined();
+    }
+    request.expectedExistingSessionLifecycleRevision = "replacement";
+    expect(readInProcessLaunchRestriction(request, runId, owner)).toBeUndefined();
+  });
+
   it("limits overflow lineage to the admitted run and target without changing the delivery", () => {
     const origin = { ...delivery.source, taskId: "root" };
     const read = (runId: string, target: typeof delivery.target) =>

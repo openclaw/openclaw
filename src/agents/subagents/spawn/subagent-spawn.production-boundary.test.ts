@@ -1235,12 +1235,15 @@ describe("recursive spawn production boundary", () => {
   });
 
   it.each([
-    { yielded: true, known: true },
-    { yielded: false, known: true },
-    { yielded: true, known: false },
+    { yielded: true, known: true, full: false },
+    { yielded: false, known: true, full: false },
+    { yielded: true, known: false, full: false },
+    { yielded: true, known: true, full: true },
+    { yielded: false, known: true, full: true },
   ])(
-    "preserves a restricted follow-up on its supervised child's completion (yielded=$yielded, known=$known)",
-    async ({ yielded, known }) => {
+    "preserves a restricted follow-up on its supervised child's completion (yielded=$yielded, known=$known, full=$full)",
+    async ({ yielded, known, full }) => {
+      const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
       const { bindContinuationTurn, prepareLaunchTurn, reserveTaskLaunch } =
         await import("./subagent-launch-budget.js");
       const { mergeAcceptedSessionSpawnsForRun } = await import("../../accepted-session-spawn.js");
@@ -1279,7 +1282,30 @@ describe("recursive spawn production boundary", () => {
       const launch = (turnId: string) =>
         reserveTaskLaunch({ ...requester, entry: read(), limit: 1, turnId, requestId: "helper" });
       const failures: unknown[] = [];
+      const peerKey = (name: string) => `agent:main:dashboard:${name}`;
       try {
+        if (full) {
+          const task = expectDefined(related, "restricted task");
+          const other = { ...task, taskId: "other" };
+          const updatedAt = Date.now();
+          await upsertSessionEntryCore(requester, {
+            subagentLaunchTurns: Array.from({ length: DEDUPE_MAX - 1 }, (_, i) => ({
+              runId: "older-" + i,
+              origin: other,
+              updatedAt,
+            })),
+          });
+          for (const origin of [task, other]) {
+            await upsertSessionEntryCore(
+              { ...requester, sessionKey: peerKey(origin.taskId) },
+              {
+                sessionId: origin.taskId,
+                updatedAt,
+                subagentLaunchTurns: [{ runId: "initial", origin, updatedAt }],
+              },
+            );
+          }
+        }
         await bindContinuationTurn(null, {
           ...requester,
           runId: parentRunId,
@@ -1345,8 +1371,56 @@ describe("recursive spawn production boundary", () => {
         ).toBe(yielded ? "subagent_settle" : "subagent_announce");
         expect(await launch(wake.runId)).toEqual(denial);
         const continuation = read()?.subagentLaunchTurns?.find((row) => row.runId === wake.runId);
-        expect(continuation?.origin).toBeNull();
-        expect(continuation?.restrictedOrigin).toEqual(related);
+        if (full) {
+          expect(continuation).toBeUndefined();
+          expect(read()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(read()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          const attempts = [];
+          for (const [name, calls] of [
+            ["task", 3],
+            ["other", 4],
+          ] as const) {
+            const sessionKey = peerKey(name);
+            const turnId = "return-to-" + name;
+            const recipient = holdModelRun(bound, "peer result");
+            const send = () => sendFollowup(bound, sessionKey, turnId, wake);
+            try {
+              expect((await send()).details).toMatchObject({ status: "accepted", runId: turnId });
+              await waitForEmbeddedRun(bound, turnId, recipient.started, calls);
+              const live = expectDefined(getRpcSource(turnId), "admitted peer");
+              recipient.finish();
+              await live.input.settlement.promise;
+              expect((await send()).details).toMatchObject({ status: "accepted", runId: turnId });
+              expect(runEmbeddedAgent).toHaveBeenCalledTimes(calls);
+            } finally {
+              recipient.finish();
+            }
+            attempts.push(
+              await reserveTaskLaunch({
+                ...requester,
+                sessionKey,
+                turnId,
+                entry: readSession(bound, sessionKey),
+                limit: 1,
+                requestId: "helper",
+              }),
+            );
+          }
+          expect(attempts).toMatchObject([
+            denial,
+            { origin: { sessionKey: peerKey("other"), taskId: "return-to-other" } },
+          ]);
+          expect(readSession(bound, peerKey("task"))?.subagentLaunchTurns).toContainEqual(
+            expect.objectContaining({
+              runId: "return-to-task",
+              origin: null,
+              restrictedOrigin: related,
+            }),
+          );
+        } else {
+          expect(continuation?.origin).toBeNull();
+          expect(continuation?.restrictedOrigin).toEqual(related);
+        }
         expect(read()?.subagentTaskLaunches).toBeUndefined();
         await prepareLaunchTurn({ ...requester, runId: "independent", userTurn: true });
         expect(await launch("independent")).toMatchObject({ origin: { taskId: "independent" } });

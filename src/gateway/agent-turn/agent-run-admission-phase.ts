@@ -49,6 +49,7 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
+import { readInProcessLaunchRestriction } from "../in-process-session-run.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import {
   isDirectGatewayUserClient,
@@ -369,6 +370,7 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
+      const identity = getRpcSourceIdentity(activeRunAbort.entry);
       const sendAdmission = readSessionSendDeliveryAdmission({
         runId: params.runId,
         sessionKey: params.resolvedSessionKey,
@@ -386,11 +388,14 @@ export async function prepareAgentRunDispatch(
       if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
         activeRunAbort.entry.adapter.subagentLaunchOrigin =
           entry.subagentLaunchTurns?.find((turn) => turn.runId === params.runId)?.origin ??
-          sendAdmission?.restrictedOrigin;
+          sendAdmission?.restrictedOrigin ??
+          (parentHandoff
+            ? readInProcessLaunchRestriction(params.request, params.runId, identity)
+            : undefined);
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
-        agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
+        agentId: identity.agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
         privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
