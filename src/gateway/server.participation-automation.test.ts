@@ -28,6 +28,7 @@ it.each(["isolated", "current"] as const)(
         const saved = createDeferred<string>();
         const ran = createDeferred<{ tools: string[]; output: string }>();
         let sequence = 0;
+        let planned = false;
         let tools: string[] = [];
         const text = (response: ServerResponse, value: string) => {
           const id = `guest-automation-${++sequence}`;
@@ -62,6 +63,11 @@ it.each(["isolated", "current"] as const)(
               return;
             }
             if (!output) {
+              writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
+              return;
+            }
+            if (!planned) {
+              planned = true;
               writeToolCall(response, "automations", {
                 action: "add",
                 job: {
@@ -149,6 +155,7 @@ it("lets a guest change their own automation through the agent", async () => {
       const saved = createDeferred<string>();
       const changed = createDeferred<string>();
       let id: string | undefined;
+      let planned = false;
       let sequence = 0;
       providerReplies.reply = (body, response) => {
         const { input } = JSON.parse(body) as {
@@ -156,7 +163,8 @@ it("lets a guest change their own automation through the agent", async () => {
         };
         const last = input.at(-1);
         const changing = body.includes("CHANGE_THE_GARDEN");
-        if (last?.type === "function_call_output") {
+        const answered = last?.type === "function_call_output";
+        if (answered && (changing || planned)) {
           (changing ? changed : saved).resolve(JSON.stringify(last.output));
         } else if (changing) {
           writeToolCall(response, "automations", {
@@ -165,7 +173,11 @@ it("lets a guest change their own automation through the agent", async () => {
             patch: { payload: { kind: "agentTurn", message: "Water it twice" } },
           });
           return;
-        } else if (body.includes("SCHEDULE_THE_GARDEN")) {
+        } else if (body.includes("SCHEDULE_THE_GARDEN") && !answered) {
+          writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
+          return;
+        } else if (answered) {
+          planned = true;
           writeToolCall(response, "automations", {
             action: "add",
             job: {
