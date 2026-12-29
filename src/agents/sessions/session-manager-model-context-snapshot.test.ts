@@ -426,6 +426,9 @@ it.each([
   ["more messages than the limit since the summary", 1],
   ["a hidden message without a summary", 0],
   ["placed background results past the limit without a summary", 1],
+  ["a retired provider checkpoint", 1],
+  ["a supported provider replay", 0],
+  ["the last model reply before the loaded messages", 1],
 ] as const)("loads a chat once with %s", (kind, expectedReads) =>
   withTranscriptState("load-once", async ({ scope: target }) => {
     const { source } = await seedUser(target);
@@ -442,7 +445,27 @@ it.each([
         excludeFromContext: true,
         ...(pending ? { openclawModelPlacement: "pending" as const } : {}),
       });
-    let keptId = await source.appendMessageAsync(assistantText("last old answer"));
+    const replayType =
+      kind === "a retired provider checkpoint"
+        ? "openai-responses-compaction"
+        : kind === "a supported provider replay"
+          ? "openai-responses"
+          : undefined;
+    let keptId = await source.appendMessageAsync(
+      Object.assign(
+        assistantText("last old answer"),
+        replayType && {
+          providerReplay: {
+            v: 1 as const,
+            type: replayType,
+            data: "synthetic",
+            provider: "openai",
+            api: "openai-responses",
+            model: "synthetic",
+          },
+        },
+      ),
+    );
     assert(keptId);
     let resultId: string | undefined;
     const resultIds: (string | undefined)[] = [];
@@ -451,6 +474,8 @@ it.each([
       await source.appendMessageAsync(assistantText("kept after the hidden entry"));
     } else if (kind === "kept messages past the limit") {
       keptId = oldIds[5];
+    } else if (kind === "the last model reply before the loaded messages") {
+      keptId = await source.appendMessageAsync(userMessage("latest question", 39));
     } else if (kind === "a kept reply before the summary") {
       await source.appendMessageAsync(userMessage("kept question", 40));
     } else if (kind.endsWith("background result")) {
@@ -480,23 +505,28 @@ it.each([
     const since =
       kind === "more messages than the limit since the summary"
         ? 25
-        : expandsPastLimit
-          ? summarized
-            ? 16
-            : 12
-          : 3;
+        : kind === "the last model reply before the loaded messages"
+          ? 18
+          : expandsPastLimit
+            ? summarized
+              ? 16
+              : 12
+            : 3;
     for (let index = 0; index < since; index++) {
       await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));
     }
     await withActor(target, async () => {
       const manager = await openCohort(target);
       const read = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
-      const { messages } = await withRestoredMocks([read], async () => {
-        const context = await manager[sessionManagerReadInitialContext]();
+      const context = await withRestoredMocks([read], async () => {
+        const loaded = await manager[sessionManagerReadInitialContext]();
         expect(read).toHaveBeenCalledTimes(expectedReads);
-        return context;
+        return loaded;
       });
-      expect(messages).toEqual(await readMessages(target, { limits: contextLimits }));
+      const fresh = await SessionManager.openModelContextAsync(target, { limits: contextLimits });
+      expect(context).toEqual(fresh.buildSessionContext());
+      const { messages } = context;
+      expect(JSON.stringify(messages)).not.toContain("openai-responses-compaction");
       expect(JSON.stringify(messages)).toContain("new 2");
       if (kind === "a hidden first kept entry") {
         expect(JSON.stringify(messages)).toContain("kept after the hidden entry");

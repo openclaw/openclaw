@@ -3,6 +3,7 @@ import {
   buildSessionContext as buildCoreSessionContext,
   iterateSessionContextEntries,
 } from "../../../packages/agent-core/src/harness/session/session.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
@@ -26,6 +27,7 @@ import type {
   SessionForkHistoryBudget,
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
+import { isRetiredCompactionReplay } from "../../config/sessions/session-model-context-entry.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -158,7 +160,16 @@ function loadedModelWindow(
       : boundary
         ? context.completeActivePath === true && loaded + skipped === context.totalEvents
         : !context.truncated;
-  return complete && Array.from(iterateSessionContextEntries(branch)).length <= maxEvents;
+  const replies = branch.flatMap((entry) =>
+    entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+  );
+  return (
+    complete &&
+    (!context.truncated ||
+      replies.some((reply) => !isTranscriptArtifactProvider(reply.provider))) &&
+    !replies.some((reply) => isRetiredCompactionReplay(reply.providerReplay)) &&
+    Array.from(iterateSessionContextEntries(branch)).length <= maxEvents
+  );
 }
 
 export class SessionManager extends SessionManagerBranching {
