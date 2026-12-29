@@ -190,10 +190,10 @@ const MINIMAX_PROVIDER_HOOKS = {
       ? extraParams
       : { ...extraParams, maxTokens };
   },
-  resolveRequestOutputTokens: (model, options, transportLimit) => {
+  resolveRequestOutputTokens: (model, options) => {
     const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
     return maxTokens === undefined
-      ? transportLimit
+      ? undefined
       : Math.min(options.maxTokens ?? maxTokens, model.maxTokens);
   },
   wrapStreamFn: wrapMinimaxProviderStream,

@@ -639,6 +639,13 @@ describe("minimax provider hooks", () => {
         reasoning: "max",
       }),
     ).toBe(65_536);
+    expect(
+      await apiProvider.resolveRequestOutputTokens?.(
+        { ...m31Model, id: "MiniMax-M4" },
+        { reasoning: "max" },
+        48_384,
+      ),
+    ).toBeUndefined();
   });
 
   it("uses the generated Flash fallback for policy and both request hooks", () => {
