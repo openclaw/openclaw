@@ -631,6 +631,162 @@ it.each([
   expect((await read(parent)).subagentTaskLaunches).toEqual(before);
 });
 
+it.each(["owned", "sibling", "unrelated", "tracked", "missing", "stale", "unset"] as const)(
+  "forwards an untracked sender without a fresh allowance (%s)",
+  async (kind) => {
+    const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
+    const cfg = {
+      agents: {
+        entries: { main: {} },
+        defaults: { subagents: kind === "unset" ? {} : { maxLaunchesPerTask: 5 } },
+      },
+      tools: { sessions: { visibility: "agent" as const } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const session = (id: string) => ({
+      ...parent,
+      sessionKey: `agent:main:dashboard:${id}`,
+      sessionId: id,
+    });
+    const sender = session("sender");
+    const child = session("child");
+    const next = session("next");
+    const now = Date.now();
+    const origin = { ...parent, taskId: "root-task" };
+    const links = Array.from({ length: DEDUPE_MAX }, (_, index) => ({
+      runId: "prior-" + index,
+      origin,
+      updatedAt: now,
+    }));
+    const launches = [
+      { taskId: origin.taskId, updatedAt: now, requests: ["sender", "child", "next"] },
+    ];
+    await replaceSessionEntry(parent, {
+      sessionId: parent.sessionId,
+      updatedAt: now,
+      subagentTaskLaunches: launches,
+    });
+    for (const current of [sender, child, next]) {
+      if (current === sender && kind === "missing") {
+        continue;
+      }
+      const owner =
+        kind === "owned" && current !== sender ? (current === child ? sender : child) : parent;
+      await replaceSessionEntry(current, {
+        sessionId: current.sessionId,
+        updatedAt: now,
+        spawnedBy: owner.sessionKey,
+        parentSessionKey: owner.sessionKey,
+        parentSessionId: owner.sessionId,
+        spawnDepth: owner === parent ? 1 : 2,
+        subagentLaunchTurns:
+          current === sender ? links : [{ runId: current.sessionId, origin, updatedAt: now }],
+      });
+    }
+    const senderRun =
+      kind === "tracked" || kind === "unrelated" ? links[0]!.runId : "missed-resume";
+    if (kind !== "missing") {
+      await prepareLaunchTurn({ ...sender, runId: "missed-resume" }, links[0]!.runId);
+      expect((await read(sender)).subagentLaunchHistoryPruned).toBe("untracked-turn");
+      if (kind === "unrelated") {
+        await replaceSessionEntry(sender, {
+          ...(await read(sender)),
+          subagentLaunchTurns: links.map((link) => ({
+            runId: link.runId,
+            updatedAt: link.updatedAt,
+            origin: { ...origin, taskId: "independent" },
+          })),
+        });
+      }
+    }
+    const beforeSender = kind === "missing" ? undefined : await read(sender);
+    const beforeChild = await read(child);
+    const send = async (
+      source: typeof parent,
+      target: typeof parent,
+      turnId: string,
+      runId: string,
+    ) => {
+      const selected = await resolveGatewaySessionStoreTargetInWorker({
+        cfg,
+        key: target.sessionKey,
+        agentId: target.agentId,
+        projection: "full",
+      });
+      const gateway = vi
+        .fn()
+        .mockResolvedValueOnce({ key: target.sessionKey, agentId: target.agentId })
+        .mockResolvedValue({ status: "accepted", runId });
+      const result = await createSessionsSendTool({
+        config: cfg,
+        agentId: source.agentId,
+        agentSessionKey: source.sessionKey,
+        agentSessionId: kind === "stale" ? "retired" : source.sessionId,
+        requesterTurnRunId: turnId,
+        completionOwner: "caller",
+        expectedTargetSessionId: target.sessionId,
+        expectedTargetStorePath: selected.readSource?.path ?? selected.storePath,
+        idempotencyKey: runId,
+        callGateway: gateway,
+      }).execute("send", {
+        sessionKey: target.sessionKey,
+        message: "continue",
+        mode: "followup",
+        timeoutSeconds: 0,
+      });
+      const dispatches = gateway.mock.calls.filter(([request]) => request.method === "agent");
+      if (kind === "missing" || kind === "stale") {
+        expect(result.details).toMatchObject({ status: "forbidden" });
+        expect(dispatches).toHaveLength(0);
+      } else {
+        expect(result.details).not.toHaveProperty("error");
+        expect(result.details).toMatchObject({ status: "accepted", runId });
+        expect(dispatches).toHaveLength(1);
+      }
+      expect(subagentRuns.has(runId)).toBe(false);
+    };
+    await send(sender, child, senderRun, "first-forward");
+    if (kind === "owned" || kind === "sibling") {
+      for (const [source, runId] of [
+        [child, "first-forward"],
+        [next, "second-forward"],
+      ] as const) {
+        if (source === next) {
+          await send(child, next, "first-forward", runId);
+        }
+        const entry = await read(source);
+        expect(
+          await reserveTaskLaunch({
+            ...source,
+            entry,
+            limit: 5,
+            turnId: runId,
+            requestId: "helper",
+          }),
+        ).toEqual({ error: expect.stringContaining("cannot safely track this continuation") });
+        expect(entry.subagentLaunchHistoryPruned).toBe("untracked-turn");
+        expect(entry.subagentTaskLaunches).toBeUndefined();
+        expect(entry.subagentLaunchTurns).toEqual([
+          { runId: source.sessionId, origin, updatedAt: now },
+        ]);
+        expect(await prepareLaunchTurn({ ...source, runId: source.sessionId })).toEqual(origin);
+      }
+    } else if (kind === "tracked") {
+      expect(
+        (await read(child)).subagentLaunchTurns?.find((link) => link.runId === "first-forward")
+          ?.origin,
+      ).toEqual(origin);
+      expect((await read(child)).subagentLaunchHistoryPruned).toBeUndefined();
+    } else {
+      expect(await read(child)).toEqual(beforeChild);
+    }
+    if (beforeSender) {
+      expect(await read(sender)).toEqual(beforeSender);
+    }
+    expect((await read(parent)).subagentTaskLaunches).toEqual(launches);
+  },
+);
+
 it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
   "binds an owned persistent child follow-up before dispatch (%s sender)",
   async (sender) => {

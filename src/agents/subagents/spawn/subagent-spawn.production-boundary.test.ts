@@ -340,9 +340,14 @@ describe("recursive spawn production boundary", () => {
     );
   }
 
-  it.each(["owned", "sibling"] as const)(
-    "delivers an idle %s follow-up once when every launch link is replayable",
-    async (kind) => {
+  it.each([
+    ["owned", "recipient"],
+    ["sibling", "recipient"],
+    ["owned", "sender"],
+    ["sibling", "sender"],
+  ] as const)(
+    "delivers an idle %s follow-up once with replayable %s history",
+    async (kind, saturated) => {
       const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
       const { createSessionRowProjection } =
         await import("../../../gateway/session-row-projection.js");
@@ -372,7 +377,10 @@ describe("recursive spawn production boundary", () => {
           ? sender
           : { ...sender, sessionKey: "agent:main:dashboard:root", sessionId: "root" };
       const target = { ...sender, sessionKey: "agent:main:dashboard:idle", sessionId: "idle" };
-      const origin = { ...owner, taskId: kind === "owned" ? parentRunId : "root-task" };
+      const origin = {
+        ...owner,
+        taskId: kind === "owned" && saturated === "recipient" ? parentRunId : "root-task",
+      };
       const lineage = {
         parentSessionKey: owner.sessionKey,
         parentSessionId: owner.sessionId,
@@ -409,11 +417,22 @@ describe("recursive spawn production boundary", () => {
             subagentLaunchTurns: [{ runId: parentRunId, origin, updatedAt }],
           });
         }
+        const { prepareLaunchTurn } = await import("./subagent-launch-budget.js");
+        if (saturated === "sender") {
+          await upsertSessionEntryCore(sender, { subagentLaunchTurns: links });
+          expect(
+            await prepareLaunchTurn({ ...sender, runId: parentRunId }, links[0]!.runId),
+          ).toBeUndefined();
+          expect(readSession(bound, sender.sessionKey)?.subagentLaunchHistoryPruned).toBe(
+            "untracked-turn",
+          );
+        }
+        const targetLinks = saturated === "recipient" ? links : [links[0]!];
         await upsertSessionEntryCore(target, {
           sessionId: target.sessionId,
           updatedAt,
           ...lineage,
-          subagentLaunchTurns: links,
+          subagentLaunchTurns: targetLinks,
         });
         const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
         onTestFinished(() => projection.dispose());
@@ -425,7 +444,15 @@ describe("recursive spawn production boundary", () => {
         await waitForEmbeddedRun(bound, input, held.started);
         const live = expectDefined(getRpcSource(input), "accepted follow-up");
         if (kind === "owned") {
-          expect(subagentRuns.get(input)?.launchOrigin).toMatchObject(origin);
+          expect(subagentRuns.get(input)).toMatchObject({
+            requesterSessionKey: sender.sessionKey,
+            requesterTurnRunId: parentRunId,
+          });
+          if (saturated === "recipient") {
+            expect(subagentRuns.get(input)?.launchOrigin).toMatchObject(origin);
+          } else {
+            expect(subagentRuns.get(input)?.launchOrigin).toBeUndefined();
+          }
         } else {
           expect(subagentRuns.has(input)).toBe(false);
         }
@@ -445,10 +472,9 @@ describe("recursive spawn production boundary", () => {
         expect((await send()).details).toMatchObject({ status: "accepted", runId: input });
         expect(runEmbeddedAgent).toHaveBeenCalledOnce();
         const entry = readSession(bound, target.sessionKey);
-        expect(entry?.subagentLaunchTurns).toEqual(links);
+        expect(entry?.subagentLaunchTurns).toEqual(targetLinks);
         expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
         expect(entry?.subagentTaskLaunches).toBeUndefined();
-        const { prepareLaunchTurn } = await import("./subagent-launch-budget.js");
         expect(await prepareLaunchTurn({ ...target, runId: links[0]!.runId })).toEqual(origin);
         expect(readSession(bound, owner.sessionKey)?.subagentTaskLaunches).toEqual(launches);
       } catch (error) {

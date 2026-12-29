@@ -148,10 +148,10 @@ export async function dispatchSessionsSendFollowup(
     if (!sender || !options.targetSession || !options.requesterTurnRunId) {
       throw new Error("Child followup requires its original task session.");
     }
-    const { bindContinuationTurn, prepareLaunchTurn } =
+    const { bindContinuationTurn, prepareLaunchContinuation } =
       await import("../subagents/spawn/subagent-launch-budget.js");
     params.assertSendCurrent?.();
-    launchOrigin = await prepareLaunchTurn({
+    const prepared = await prepareLaunchContinuation({
       agentId: options.requesterAgentId,
       sessionKey: options.requesterSessionKey,
       sessionId: sender.sessionId,
@@ -159,12 +159,13 @@ export async function dispatchSessionsSendFollowup(
       runId: options.requesterTurnRunId,
       sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
     });
-    if (!launchOrigin && options.ownChild) {
+    if (prepared === undefined && options.ownChild) {
       throw new Error("Child followup requires its original task session.");
     }
-    if (launchOrigin) {
+    launchOrigin = prepared ?? undefined;
+    if (prepared !== undefined) {
       params.assertSendCurrent?.();
-      await bindContinuationTurn(launchOrigin, {
+      await bindContinuationTurn(prepared, {
         agentId,
         sessionKey,
         sessionId: options.targetSession.sessionId,
