@@ -12,6 +12,7 @@ import {
   type SqliteIntegrityOperation,
 } from "./sqlite-integrity.js";
 import { runSqliteSchemaReadSnapshotSync } from "./sqlite-pinned-read-snapshot.js";
+import { readSqliteSchemaObjects } from "./sqlite-schema-admission.js";
 import {
   createSqliteTableContractReader,
   getCanonicalSqliteNamedIndexContracts,
@@ -263,11 +264,14 @@ export function repairCanonicalSqliteIndexes(
 type SqliteIndexCorruptionPlan = {
   indexes: string[];
   fts: boolean;
+  all?: boolean;
 };
 
 type IndexCorruptionInspectionOptions = {
   ftsSchemas?: readonly string[];
   ftsOnly?: boolean;
+  /** Recovery only: on page damage, rebuild every index instead of refusing. */
+  allowStructuralDamage?: boolean;
 };
 
 export function inspectSqliteIndexCorruption(
@@ -286,6 +290,7 @@ export function inspectSqliteIndexCorruption(
     if (options.ftsOnly && !ftsTables) {
       throw new Error("Startup repair requires only canonical FTS integrity findings");
     }
+    let all = false;
     for (const finding of ftsTables ? [] : findings) {
       if (finding === "ok") {
         continue;
@@ -297,12 +302,23 @@ export function inspectSqliteIndexCorruption(
             )
           : null;
       const name = match?.[1];
-      if (!name) {
+      if (name) {
+        names.add(name);
+      } else if (options.allowStructuralDamage) {
+        all = true;
+      } else {
         throw new Error(`Unrecognized SQLite integrity finding: ${String(finding)}`);
       }
-      names.add(name);
     }
     const tables = new Set<string>();
+    if (all) {
+      // Findings do not name every damaged index.
+      for (const row of readSqliteSchemaObjects(database)) {
+        if (row.type === "index") {
+          names.add(String(row.name));
+        }
+      }
+    }
     for (const name of names) {
       const index = database
         .prepare("SELECT tbl_name FROM main.sqlite_schema WHERE type = 'index' AND name = ?")
@@ -320,7 +336,11 @@ export function inspectSqliteIndexCorruption(
       const rows = statement.iterate();
       while (!rows.next().done) {}
     }
-    return { indexes: ftsTables ?? [...names].toSorted(), fts: ftsTables !== undefined };
+    return {
+      indexes: ftsTables ?? (all ? ["all"] : [...names].toSorted()),
+      fts: ftsTables !== undefined,
+      all,
+    };
   });
 }
 
@@ -340,7 +360,10 @@ function runIndexCorruptionRepair(
       }
       options.backup();
       repaired = plan.indexes;
-      for (const name of repaired) {
+      if (plan.all) {
+        database.exec("REINDEX;");
+      }
+      for (const name of plan.all ? [] : repaired) {
         const identifier = quoteSqliteIdentifier(name);
         database.exec(
           plan.fts

@@ -153,6 +153,7 @@ type DoctorIndexRepairOptions = {
   assertCurrent: () => void;
   ftsSchemas?: readonly string[];
   ftsOnly?: boolean;
+  allowStructuralDamage?: boolean;
   describeRepair?: (indexes: readonly string[]) => string;
 };
 

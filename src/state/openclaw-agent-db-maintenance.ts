@@ -87,6 +87,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     env?: NodeJS.ProcessEnv;
     register?: boolean;
     integrityCheck?: "quick" | "full";
+    allowStructuralIndexDamage?: boolean;
   },
   maintenance: OpenClawStateLeaseContext,
 ): Promise<void> {
@@ -132,6 +133,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     const repairIndexes = async () => {
       const changes = await repairDoctorSqliteIndexCorruptionAsync(database, pathname, {
         ftsSchemas: AGENT_FTS_SCHEMAS,
+        allowStructuralDamage: options.allowStructuralIndexDamage,
         label: `agent ${agentId}`,
         assertCurrent: () => {
           assertOwned();

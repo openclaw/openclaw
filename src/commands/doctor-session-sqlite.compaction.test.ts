@@ -336,6 +336,97 @@ it.each(["newer schema", "mismatched older schema"] as const)(
   },
 );
 
+it.each([
+  { page: "cache_entries", damage: loseLastCell, finding: "wrong # of entries in", moved: true },
+  {
+    page: "idx_agent_cache_updated",
+    damage: loseLastCell,
+    finding: "wrong # of entries in",
+    moved: false,
+  },
+  {
+    page: "idx_agent_cache_updated",
+    damage: shortenLastCell,
+    finding: "rowid not at end-of-record for row 2 of",
+    moved: false,
+  },
+])("recovers a damaged $page page ($finding index)", async ({ page, damage, finding, moved }) => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  const query = "SELECT key, value_json FROM cache_entries NOT INDEXED ORDER BY key";
+  let rows: unknown[];
+  {
+    using database = openSqlite(sqlitePath);
+    database.exec(`INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
+      VALUES ('doctor', 'a', '1', 100, 1), ('doctor', 'b', '2', 200, 1);
+      PRAGMA wal_checkpoint(TRUNCATE);`);
+    rows = database.prepare(query).all();
+  }
+  damagePage(sqlitePath, page, damage);
+  quarantine(store, sqlitePath, "damaged page");
+  const damaged = fs.readFileSync(sqlitePath);
+  {
+    using database = openSqlite(sqlitePath, true);
+    const findings = JSON.stringify(database.prepare("PRAGMA integrity_check").all());
+    expect(findings).toContain("Fragmentation of ");
+    expect(findings).toContain(`${finding} index idx_agent_cache_updated`);
+  }
+
+  const report = await runStore(store, "recover");
+
+  expect(report.targets[0]?.issues).toEqual([]);
+  if (moved) {
+    const files = expectDefined(report.targets[0]?.corruptRecovery, "moved files").movedFiles;
+    const aside = files.find((file) => file.startsWith(`${sqlitePath}.corrupt-`));
+    expect(fs.readFileSync(expectDefined(aside, "moved database"))).toEqual(damaged);
+    expect(fs.existsSync(sqlitePath)).toBe(false);
+  } else {
+    expect(report.targets[0]?.corruptRecovery).toBeUndefined();
+    expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
+    expectDatabase(sqlitePath, {
+      "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+      [query]: rows,
+    });
+  }
+});
+
+it.each(["REINDEX", "PRAGMA integrity_check"])(
+  "keeps a repairable database in place when %s fails on a full disk",
+  async (failing) => {
+    const { sqlitePath, store } = await createImportedStoreForCompaction();
+    createCanonicalCacheIndexDrift(sqlitePath);
+    const openDatabase = nodeSqlite.openNodeSqliteDatabase;
+    using spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+    spy.mockImplementation((file, options) => {
+      const database = openDatabase(file, options);
+      const exec = database.exec.bind(database);
+      const prepare = database.prepare.bind(database);
+      let rebuilding = false;
+      const run = (sql: string) => {
+        rebuilding ||= sql.startsWith("REINDEX");
+        if (rebuilding && sql.startsWith(failing)) {
+          throw Object.assign(new Error("database or disk is full"), {
+            code: "ERR_SQLITE_ERROR",
+            errcode: 13,
+          });
+        }
+      };
+      database.exec = (sql) => {
+        run(sql);
+        exec(sql);
+      };
+      database.prepare = (sql, prepareOptions) => {
+        run(sql);
+        return prepare(sql, prepareOptions);
+      };
+      return database;
+    });
+    const report = await runStore(store, "recover");
+    expectIssue(report, /database or disk is full/u, "sqlite_recovery_inspect_failed");
+    expect(report.targets[0]?.corruptRecovery).toBeUndefined();
+    expect(fs.existsSync(sqlitePath)).toBe(true);
+  },
+);
+
 it("validates the trusted SQLite override when recovering a migration manifest", async () => {
   const store = createLegacyStore();
   const target = {
@@ -394,6 +485,25 @@ function rewriteIndexSchema(database: DatabaseSync, query: string) {
   const row = database.prepare("PRAGMA schema_version;").get();
   const version = Number(row?.schema_version ?? (row ? Object.values(row)[0] : undefined));
   database.exec(`PRAGMA schema_version = ${version + 1};`);
+}
+
+function loseLastCell(page: Buffer): void {
+  page.writeUInt16BE(page.readUInt16BE(3) - 1, 3);
+}
+
+function shortenLastCell(page: Buffer): void {
+  const cell = page.readUInt16BE(8 + 2 * (page.readUInt16BE(3) - 1));
+  page.writeUInt8(page.readUInt8(cell) - 1, cell);
+}
+
+function damagePage(sqlitePath: string, name: string, damage: (page: Buffer) => void): void {
+  using database = openSqlite(sqlitePath, true);
+  const size = Number(database.prepare("PRAGMA page_size").get()?.page_size);
+  const root = database.prepare("SELECT rootpage FROM sqlite_schema WHERE name = ?").get(name);
+  const end = Number(root?.rootpage) * size;
+  const bytes = fs.readFileSync(sqlitePath);
+  damage(bytes.subarray(end - size, end));
+  fs.writeFileSync(sqlitePath, bytes);
 }
 
 function createUnsafeIndexDrift(sqlitePath: string): void {
