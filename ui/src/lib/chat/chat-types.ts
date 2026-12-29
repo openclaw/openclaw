@@ -283,8 +283,6 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
-      /** Places the notice in the transcript column, instead of centered, with this spacing. */
-      columnStyle?: string;
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;
