@@ -98,6 +98,7 @@ const unselectedCheckpoint = {
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
   onSummaryReady?: () => void;
+  precomputed?: PromptCacheIdleCompaction;
   itemId?: string;
 };
 type CompactionWorkOutcome =
@@ -195,13 +196,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     await this.abort();
     const abortController = new AbortController();
     this.compactionAbortController = abortController;
-    const { itemId = generateSessionEntryId(), ...requestConstraints } = constraints ?? {};
+    const {
+      itemId = generateSessionEntryId(),
+      precomputed,
+      ...requestConstraints
+    } = constraints ?? {};
     this.emit({ type: "compaction_start", reason: "manual", itemId });
 
     try {
       let outcome: CompactionWorkOutcome;
       try {
-        outcome = await this.runCompactionWork({
+        const work: CompactionWorkOptions = {
           itemId,
           customInstructions,
           mode: "manual",
@@ -209,7 +214,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           ...requestConstraints,
           settings: this.settingsManager.getCompactionSettings(),
           signal: abortController.signal,
-        });
+        };
+        outcome =
+          (precomputed && (await this.commitPrecomputed(work, precomputed))) ??
+          (await this.runCompactionWork(work));
       } catch (error) {
         const message = compactionErrorMessage(error, "Compaction failed");
         const aborted =
@@ -385,6 +393,28 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   abortCompaction(): void {
     this.compactionAbortController?.abort();
     this.autoCompactionAbortController?.abort();
+  }
+
+  /** Resolves to undefined when the summary was not written and an ordinary one must replace it. */
+  private async commitPrecomputed(
+    work: CompactionWorkOptions,
+    precomputed: PromptCacheIdleCompaction,
+  ): Promise<CompactionWorkOutcome | undefined> {
+    const isFinal = () => work.signal.aborted || precomputed.applicationAttempted === true;
+    try {
+      const outcome = await this.runCompactionWork({
+        ...work,
+        precomputed,
+        tokensBefore: estimateContextTokens(this.agent.state.messages).tokens,
+      });
+      return outcome.status === "completed" || isFinal() ? outcome : undefined;
+    } catch (error) {
+      if (isFinal()) {
+        throw error;
+      }
+      log.info(`Prepared summary not applied: ${formatErrorMessage(error)}`);
+      return undefined;
+    }
   }
 
   private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {

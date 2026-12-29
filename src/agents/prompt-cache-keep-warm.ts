@@ -84,9 +84,11 @@ import { resolveFastModeState } from "./fast-mode.js";
 import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
+  coversCompactionTrigger,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
@@ -1624,6 +1626,8 @@ async function writeEarlySummary(
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
+  /** Writes it at any fill level, for a compaction that is about to run. */
+  requested = false,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1649,8 +1653,10 @@ export async function startEarlySummary(
     contextWindow,
   );
   if (
+    !requested &&
     promptTokens <
-    resolveCompactionTrigger(contextWindow, reserveTokens) - resolveEarlySummaryLead(contextWindow)
+      resolveCompactionTrigger(contextWindow, reserveTokens) -
+        resolveEarlySummaryLead(contextWindow)
   ) {
     return undefined;
   }
@@ -1740,6 +1746,75 @@ export async function startEarlySummary(
   }
   state.early.set(key, early);
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
+}
+
+/**
+ * A summary that a compaction of this chat can commit without sending its history again: one that
+ * is held, one being written, or with `write` a new one read from the prompt cache.
+ */
+export async function takeCompactionSummary(params: {
+  candidate: Omit<Candidate, "dueAtMs">;
+  route: Route;
+  write: boolean;
+  signal: AbortSignal;
+  onProgress: () => void;
+}): Promise<PromptCacheIdleCompaction | undefined> {
+  const { route, signal } = params;
+  const cfg = getRuntimeConfig();
+  const candidate = { ...params.candidate, dueAtMs: 0 };
+  const key = candidateKey(candidate.agentId, candidate.sessionKey);
+  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    return undefined;
+  }
+  const answers = (other: Route) =>
+    other.provider === route.provider && other.model === route.model;
+  const readHeld = async () => {
+    const session = await readCandidateSession(candidate, signal);
+    const idle = session && restoreCandidateSummary(cfg, candidate, session);
+    if (
+      !idle ||
+      idle.applicationAttempted ||
+      !answers(idle.route) ||
+      !coversCompactionTrigger(idle, resolveFreshSessionTotalTokens(session.entry) ?? 0)
+    ) {
+      return undefined;
+    }
+    const manager = await SessionManager.openModelContextAsync(session.target, {
+      signal,
+      limits: TRANSCRIPT_LIMITS,
+    });
+    return (await readsForeignIdleSummary(idle, manager, signal)) ? idle : undefined;
+  };
+  const held = await readHeld();
+  if (held) {
+    return held;
+  }
+  const early = state.early.get(key);
+  if (early && !answers(early.route)) {
+    early.cancel();
+    return undefined;
+  }
+  if (!early && !params.write) {
+    return undefined;
+  }
+  // A summary can queue behind another chat's. Sending the history again beats waiting for that.
+  const watch = setInterval(() => {
+    const running = state.early.get(key);
+    if (running && !running.sent) {
+      running.cancel();
+    } else {
+      params.onProgress();
+    }
+  }, EARLY_SUMMARY_RECHECK_MS);
+  try {
+    await racePromiseWithAbortSignal(
+      early?.done ?? startEarlySummary(params.candidate, signal, true),
+      signal,
+    );
+  } finally {
+    clearInterval(watch);
+  }
+  return await readHeld();
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
