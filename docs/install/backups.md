@@ -335,7 +335,7 @@ full archive from the same installation. Keep the Gateway stopped until both are
 so that it does not run automations from the older archive:
 
 - Follow steps 1 to 5 of [Restore a full archive](#restore-a-full-archive).
-- If the archive is from before version 2026.11.5, run `openclaw doctor --fix` now. It creates the credential files that the newer database needs.
+- If the archive is from before version 2026.11.5, run `OPENCLAW_SERVICE_REPAIR_POLICY=external openclaw doctor --fix` now. It creates the credential files that the newer database needs. The variable stops Doctor from starting an installed Gateway service on the older data. In PowerShell, set it first with `$env:OPENCLAW_SERVICE_REPAIR_POLICY="external"`.
 - Put the newer databases in place with steps 1 to 4 below.
 - Finish with steps 6 to 8 of the full archive procedure.
 
