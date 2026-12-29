@@ -1,5 +1,6 @@
 import { AsyncResource } from "node:async_hooks";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -448,10 +449,63 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
     });
     const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
     using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
-    await expectRecoveryRefusedInPlace(sqlitePath, store, /database or disk is full/u);
+    const message = await expectRecoveryRefusedInPlace(
+      sqlitePath,
+      store,
+      /original database was left in place and live repair did not start.*database or disk is full/u,
+    );
+    expect(message).toContain(`temporary folder ${os.tmpdir()}`);
+    expect(message).toMatch(/has free space, then retry recovery\.$/u);
     expect(repair).not.toHaveBeenCalled();
   },
 );
+
+it("explains a full temporary folder after the repair is already in place", async () => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  seedCacheEntries(sqlitePath);
+  damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+  quarantine(store, sqlitePath, "damaged page");
+  const copyFile = fs.copyFileSync;
+  let inspections = 0;
+  using spy = vi.spyOn(fs, "copyFileSync");
+  spy.mockImplementation((source, destination, mode) => {
+    if (source === sqlitePath && ++inspections === 2) {
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    }
+    copyFile(source, destination, mode);
+  });
+  const report = await runStore(store, "recover");
+  expect(inspections).toBe(2);
+  const message = report.targets[0]?.issues[0]?.message;
+  expect(message).toContain("Index maintenance on the original database finished");
+  expect(message).toContain(`temporary folder ${os.tmpdir()}`);
+  expect(message).toContain("ENOSPC: no space left on device");
+  expect(message).toContain("openclaw doctor --fix");
+  expect(message).not.toContain("left in place");
+  expect(readQuarantine(sqlitePath, { env: store.env })).toBeDefined();
+  expectDatabase(sqlitePath, { "PRAGMA integrity_check": [{ integrity_check: "ok" }] });
+});
+
+it("tries the rebuild only once when live maintenance declines the database", async () => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  setSchemaVersions(sqlitePath, 0, 0);
+  seedCacheEntries(sqlitePath);
+  damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+  const openDatabase = nodeSqlite.openNodeSqliteDatabase;
+  let rebuilds = 0;
+  using spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  spy.mockImplementation((file, options) => {
+    const database = openDatabase(file, options);
+    const exec = database.exec.bind(database);
+    database.exec = (sql) => {
+      rebuilds += sql.startsWith("REINDEX") ? 1 : 0;
+      exec(sql);
+    };
+    return database;
+  });
+  await expectRecoveryRefusedInPlace(sqlitePath, store, /Fragmentation of /u);
+  expect(rebuilds).toBe(1);
+});
 
 it("validates the trusted SQLite override when recovering a migration manifest", async () => {
   const store = createLegacyStore();
@@ -560,6 +614,7 @@ async function expectRecoveryRefusedInPlace(
   expect(
     fs.readdirSync(path.dirname(sqlitePath)).some((entry) => entry.includes(".corrupt-")),
   ).toBe(false);
+  return report.targets[0]?.issues[0]?.message;
 }
 
 function loseLastCell(page: Buffer): void {

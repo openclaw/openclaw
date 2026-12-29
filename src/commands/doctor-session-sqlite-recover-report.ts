@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { readErrorName } from "../infra/errors.js";
@@ -22,7 +23,10 @@ import {
   resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
-import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteCorruptionError,
+} from "../infra/sqlite-error-diagnostics.js";
 import { repairSqliteIndexCorruption } from "../infra/sqlite-index-schema.js";
 import {
   assertSqliteIntegrity,
@@ -349,7 +353,15 @@ async function recoverCorruptSqliteTargets(
     }
     if (inspection.trial && !inspection.trial.ok) {
       reports.push(
-        createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.trial.error),
+        createRecoverInspectionFailureTargetReport(
+          target,
+          sqlitePath,
+          describeTemporaryStorageFailure(
+            inspection.trial.error,
+            "The original database was left in place and live repair did not start",
+            "retry recovery",
+          ),
+        ),
       );
       continue;
     }
@@ -398,9 +410,16 @@ async function repairCanonicalIndexesForRecovery(
     );
     maintenance.assertOwned();
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
-    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths);
+    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, false);
     if (!inspection.ok) {
-      return inspection;
+      return {
+        ok: false,
+        error: describeTemporaryStorageFailure(
+          inspection.error,
+          "Index maintenance on the original database finished, but its final check did not",
+          `run "${formatCliCommand("openclaw doctor --fix", databaseOptions.env)}" to check the database and release any quarantine`,
+        ),
+      };
     }
     if (!clearOpenClawAgentDatabaseOpenFailure(sqlitePath, { env: databaseOptions.env })) {
       throw new Error(
@@ -416,6 +435,7 @@ async function repairCanonicalIndexesForRecovery(
 function inspectSqliteForRecovery(
   sqlitePath: string,
   sourcePaths: readonly string[],
+  tryRebuild = true,
 ): { ok: true } | { error: unknown; ok: false; ftsOnly?: boolean; trial?: IndexRebuildTrial } {
   let inspectionDir: string | undefined;
   let database: DatabaseSync | undefined;
@@ -444,6 +464,7 @@ function inspectSqliteForRecovery(
         );
       } catch {}
       if (
+        tryRebuild &&
         isCanonicalAgentIndexCorruptionError(error) &&
         error.findings.some((finding) => String(finding).startsWith("*** in database "))
       ) {
@@ -470,7 +491,7 @@ function inspectSqliteForRecovery(
 
 function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebuildTrial {
   try {
-    repairSqliteIndexCorruption(database, sqlitePath, {
+    repairSqliteIndexCorruption(database, `the temporary copy of ${sqlitePath}`, {
       rebuildAllIndexes: true,
       assertCurrent: () => {},
       backup: () => {},
@@ -479,6 +500,16 @@ function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebui
   } catch (error) {
     return { error, ok: false };
   }
+}
+
+function describeTemporaryStorageFailure(error: unknown, state: string, nextStep: string): unknown {
+  if (classifyGatewayStorageFailure(error) === undefined) {
+    return error;
+  }
+  return new Error(
+    `${state}, because recovery ran into a storage error while using the temporary folder ${os.tmpdir()}: ${String(error)}. Make sure that folder is writable and has free space, then ${nextStep}.`,
+    { cause: error },
+  );
 }
 
 function recoverCorruptSqliteTarget(
