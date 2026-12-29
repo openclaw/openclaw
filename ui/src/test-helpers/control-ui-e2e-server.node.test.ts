@@ -11,7 +11,8 @@ it("serves raw preview assets with immutable caching without caching documents o
   try {
     await mkdir(path.join(root, "assets"));
     await writeFile(path.join(root, "index.html"), "<!doctype html><title>Cache fixture</title>");
-    await writeFile(path.join(root, "assets", "entry-abcdefgh.js"), "export const ready = true;");
+    const source = "export const ready = true;".padEnd(2048);
+    await writeFile(path.join(root, "assets", "entry-abcdefgh.js"), source);
     for (const [extension, body] of [
       ["gz", gzipSync("unused gzip sidecar")],
       ["br", brotliCompressSync("unused Brotli sidecar")],
@@ -26,7 +27,7 @@ it("serves raw preview assets with immutable caching without caching documents o
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
       expect(response.headers.get("content-encoding")).toBeNull();
-      expect(await response.text()).toBe("export const ready = true;");
+      expect(await response.text()).toBe(source);
     }
     const document = await fetch(new URL("/", server.baseUrl));
     expect(document.status).toBe(200);

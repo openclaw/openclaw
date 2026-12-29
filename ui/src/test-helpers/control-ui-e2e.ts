@@ -343,6 +343,7 @@ function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
           void stat(assetPath).then(
             (file) => {
               if (file.isFile()) {
+                req.headers["accept-encoding"] = "identity";
                 res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
               }
               next();
