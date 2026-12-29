@@ -253,6 +253,45 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it.each(["primary", "alternate", "changed"] as const)(
+    "does not enumerate an unauthorized directory: %s",
+    async (reason) => {
+      const runShellCommand = vi.fn(async () => ({
+        code: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      }));
+      const readDirectory = vi.fn(async () => {
+        throw new Error("changed /private/host/path");
+      });
+      const socket = await connect({
+        runShellCommand,
+        copySourceAdmission: {
+          resolvePolicyPaths: async (): Promise<[string, ...string[]]> =>
+            reason === "primary"
+              ? ["/workspace/private"]
+              : reason === "alternate"
+                ? ["/workspace/public", "/workspace/private"]
+                : ["/workspace/public"],
+          readDirectory,
+        },
+      });
+      await expect(
+        rpc(socket, "fs/readDirectory", {
+          path: uri("public"),
+          sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }),
+        }),
+      ).rejects.toMatchObject({
+        message:
+          reason === "changed"
+            ? "Cannot list sandbox directory: /workspace/public"
+            : "Codex fs sandbox denied read access to /workspace/public",
+      });
+      expect(readDirectory).toHaveBeenCalledTimes(reason === "changed" ? 1 : 0);
+      expect(runShellCommand).not.toHaveBeenCalled();
+      socket.close();
+    },
+  );
   it("enforces all applicable directory policy paths before listing", async () => {
     const copyFile = vi.fn(async () => undefined);
     const readDirectory = vi.fn(async () => []);

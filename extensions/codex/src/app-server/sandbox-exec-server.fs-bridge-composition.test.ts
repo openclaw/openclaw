@@ -263,6 +263,17 @@ it.runIf(process.platform !== "win32")(
         sandbox: policy,
       });
 
+    await fs.mkdir(local("private/nested"));
+    await fs.writeFile(local("private/nested/secret.txt"), "denied");
+    await expect(
+      rpc(socket, "fs/readDirectory", {
+        path: "file:///workspace/public/aliasdir/nested",
+        sandbox: policy,
+      }),
+    ).rejects.toThrow(
+      /^Codex fs sandbox denied read access to \/workspace\/public\/aliasdir\/nested$/,
+    );
+
     await expect(copy("public/ok.txt", "public/copied.txt")).resolves.toEqual({});
     await expect(fs.readFile(local("public/copied.txt"), "utf8")).resolves.toBe("allowed");
 

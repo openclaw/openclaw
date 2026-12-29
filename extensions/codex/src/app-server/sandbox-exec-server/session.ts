@@ -533,6 +533,68 @@ export class CodexSandboxExecSession {
     }
   }
 
+  private async readAdmittedDirectory(
+    params: {
+      sourcePath: string;
+      fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
+      copyScope: object;
+      signal: AbortSignal;
+    },
+    readPolicy: Awaited<ReturnType<typeof authorizePhysicalCopySourceReadPath>>,
+  ): Promise<DirectoryEntry[]> {
+    const fsBridge = this.execServer.fsBridge;
+    params.signal.throwIfAborted();
+    const admission = fsBridge.copySourceAdmission;
+    const readAdmittedDirectory = admission?.readDirectory.bind(admission);
+
+    if (!readAdmittedDirectory) {
+      throw new Error(
+        `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
+      );
+    }
+    const published = await admission?.readPublishedDirectory?.({
+      filePath: params.sourcePath,
+      signal: params.signal,
+    });
+    const refreshed = published
+      ? await authorizePhysicalCopySourceReadPath(
+          fsBridge,
+          params.fsSandboxPolicy,
+          params.sourcePath,
+          true,
+          params.copyScope,
+          params.signal,
+        )
+      : readPolicy;
+    if (!refreshed.expectedPolicyPath) {
+      throw new Error("Sandbox copy source lost authorization");
+    }
+    params.signal.throwIfAborted();
+    const listed = await readAdmittedDirectory({
+      ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
+      filePath: params.sourcePath,
+      expectedPolicyPath: refreshed.expectedPolicyPath,
+      ...(refreshed.expectedPolicyPaths === undefined
+        ? {}
+        : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
+      signal: params.signal,
+    });
+    const admitted = new Map(listed.map((entry) => [entry.name, entry]));
+    for (const entry of published ?? []) {
+      const match = admitted.get(entry.name);
+      if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
+        throw new Error(
+          "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
+        );
+      }
+    }
+    return (published ?? listed).map((entry) => ({
+      fileName: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile,
+    }));
+  }
+
   private async readDirectory(params: JsonValue | undefined): Promise<JsonObject> {
     const record = requireObject(params, "fs/readDirectory params");
     const filePath = resolveExecServerPath(
@@ -540,9 +602,39 @@ export class CodexSandboxExecSession {
       "read-directory path",
     );
     const fsSandboxPolicy = resolveFsSandboxPolicy(this.execServer, record);
-    return {
-      entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy),
-    };
+    const signal = this.closeController.signal;
+    const fsBridge = this.execServer.fsBridge;
+    if (!fsSandboxPolicy || fsSandboxPolicy.unrestricted || !fsBridge.copySourceAdmission) {
+      return { entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy, signal) };
+    }
+    assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
+    const copyScope = {};
+    try {
+      const readPolicy = await authorizePhysicalCopySourceReadPath(
+        fsBridge,
+        fsSandboxPolicy,
+        filePath,
+        true,
+        copyScope,
+        signal,
+      );
+      return {
+        entries: await this.readAdmittedDirectory(
+          { sourcePath: filePath, fsSandboxPolicy, copyScope, signal },
+          readPolicy,
+        ),
+      };
+    } catch (cause) {
+      signal.throwIfAborted();
+      // Never expose a resolved host path or fall back to an unpinned listing.
+      if (
+        cause instanceof Error &&
+        cause.message.startsWith("Codex fs sandbox denied read access to ")
+      ) {
+        throw new Error(`Codex fs sandbox denied read access to ${filePath}`, { cause });
+      }
+      throw new Error(`Cannot list sandbox directory: ${filePath}`, { cause });
+    }
   }
 
   private async listDirectoryEntries(
@@ -695,62 +787,15 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      const admission = fsBridge.copySourceAdmission;
-      const readAdmittedDirectory = admission?.readDirectory.bind(admission);
-      let entries: DirectoryEntry[];
-      if (expectedPolicyPath !== undefined) {
-        if (!readAdmittedDirectory) {
-          throw new Error(
-            `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
-          );
-        }
-        const published = await admission?.readPublishedDirectory?.({
-          filePath: params.sourcePath,
-          signal: params.signal,
-        });
-        const refreshed = published
-          ? await authorizePhysicalCopySourceReadPath(
-              fsBridge,
-              params.fsSandboxPolicy,
+      const entries =
+        expectedPolicyPath !== undefined
+          ? await this.readAdmittedDirectory(params, readPolicy)
+          : await this.listDirectoryEntries(
               params.sourcePath,
-              true,
-              params.copyScope,
+              params.fsSandboxPolicy,
               params.signal,
-            )
-          : readPolicy;
-        if (!refreshed.expectedPolicyPath) {
-          throw new Error("Sandbox copy source lost authorization");
-        }
-        const listed = await readAdmittedDirectory({
-          ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
-          filePath: params.sourcePath,
-          expectedPolicyPath: refreshed.expectedPolicyPath,
-          ...(refreshed.expectedPolicyPaths === undefined
-            ? {}
-            : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
-          signal: params.signal,
-        });
-        const admitted = new Map(listed.map((entry) => [entry.name, entry]));
-        for (const entry of published ?? []) {
-          const match = admitted.get(entry.name);
-          if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
-            throw new Error(
-              "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
             );
-          }
-        }
-        entries = (published ?? listed).map((entry) => ({
-          fileName: entry.name,
-          isDirectory: entry.isDirectory,
-          isFile: entry.isFile,
-        }));
-      } else {
-        entries = await this.listDirectoryEntries(
-          params.sourcePath,
-          params.fsSandboxPolicy,
-          params.signal,
-        );
-      }
+      params.signal.throwIfAborted();
       for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
