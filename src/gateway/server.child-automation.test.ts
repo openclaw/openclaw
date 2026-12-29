@@ -26,6 +26,7 @@ it.for([
         const finished = createDeferred();
         const outputs: string[] = [];
         let started = false;
+        let planned = false;
         const text = (response: ServerResponse, value: string) =>
           writeOpenAiResponsesText(response, {
             text: value,
@@ -87,6 +88,11 @@ it.for([
               jobId,
               job: { payload: { kind: "agentTurn", message: "Water the garden twice." } },
             });
+            return;
+          }
+          if (!planned) {
+            planned = true;
+            writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
             return;
           }
           writeToolCall(response, "automations", {
