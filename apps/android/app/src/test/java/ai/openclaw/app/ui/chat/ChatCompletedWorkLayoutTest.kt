@@ -12,6 +12,12 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatTranscriptCache
+import ai.openclaw.app.chat.GatewayCacheDatabase
+import ai.openclaw.app.chat.RoomChatTranscriptCache
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
@@ -320,6 +326,21 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun liveToolActivityStartsCollapsed() {
+    val script = toolCall("confirmed-script", "exec", """{"input":"1 + 1"}""")
+    val unpaired = """[{"itemId":"tool:confirmed-script","toolCallId":"confirmed-script","name":"exec","kind":"tool","phase":"end","title":"Exec","unpairedCall":true}]"""
+    showToolResults(listOf(script), preparedActivity("confirmed-script-start" to unpaired))
+    val confirmed = toolGroup().assert(hasText("Commands"))
+    confirmed.performClick()
+    composeRule.onNodeWithText(nativeString("Script execution")).assertIsDisplayed()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"confirmed-script","args":{"input":"1 + 1"}}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","status":"completed"}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "confirmed-script" && it.activity?.status == "completed" } } }
+    capture("explicit-live-completion")
+    assertions.checkSucceeds { confirmed.assert(hasText("Ran commands")) }
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed() }
+    resetLiveTools()
     showToolResults(emptyList())
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
@@ -761,6 +782,72 @@ class ChatCompletedWorkLayoutTest {
     group.performClick()
     showToolResults(listOf(toolResult("failed-progress", "mcp__openclaw__progress_card", "validation error", true)))
     inspectOutput(nativeString("Failed"), "validation error")
+
+    val output = "Progress card updated (rev 7, 1/2 done)"
+    val saved = ChatMessage("saved-progress", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("saved-progress", "mcp__openclaw__progress_card", null, output, false))), 1)
+    val cacheName = "progress-writer-${UUID.randomUUID()}.db"
+    val copyName = "progress-reader-${UUID.randomUUID()}.db"
+    lateinit var writer: GatewayCacheDatabase
+    drainWithMainLooper { writer = GatewayCacheDatabase.open(app, cacheName) }
+    try {
+      drainWithMainLooper { RoomChatTranscriptCache(writer).saveTranscript(AndroidScreenshotFixture.gatewayId, "main", OTHER_SESSION, listOf(saved)) }
+    } finally {
+      writer.close()
+    }
+    val closed = app.getDatabasePath(cacheName)
+    assertTrue(!File(closed.path + "-wal").exists() || File(closed.path + "-wal").length() == 0L)
+    closed.copyTo(app.getDatabasePath(copyName))
+    lateinit var reader: GatewayCacheDatabase
+    drainWithMainLooper { reader = GatewayCacheDatabase.open(app, copyName) }
+    val previousCache = ReflectionHelpers.getField<ChatTranscriptCache?>(controller, "transcriptCache")
+    val previousRequest = ReflectionHelpers.getField<suspend (String, String, String?) -> String>(controller, "requestGatewayForGateway")
+    try {
+      lateinit var payload: String
+      drainWithMainLooper {
+        payload =
+          reader
+            .dao()
+            .messages(AndroidScreenshotFixture.gatewayId, "main", OTHER_SESSION)
+            .single()
+            .textPartsJson
+      }
+      val offline: suspend (String, String, String?) -> String = { _, _, _ -> error("offline") }
+      ReflectionHelpers.setField(controller, "transcriptCache", RoomChatTranscriptCache(reader))
+      ReflectionHelpers.setField(controller, "requestGatewayForGateway", offline)
+      composeRule.runOnIdle { model.switchChatSession(OTHER_SESSION, "main") }
+      composeRule.waitUntil { composeRule.runOnIdle { controller.messagesFromCache.value && !model.chatHistoryLoading.value && model.chatMessages.value.size == 1 } }
+      val restored =
+        checkNotNull(
+          model.chatMessages.value
+            .single()
+            .content
+            .single()
+            .toolActivity,
+        )
+      assertEquals(saved.content.single().toolActivity, restored)
+      toolGroup().performClick()
+      capture("saved-progress-details")
+      val progress = composeRule.onNode(hasText(nativeString("Progress update")) and hasClickAction())
+      progress.assertIsDisplayed().performClick()
+      composeRule.onNodeWithText(output).assertIsDisplayed()
+      capture("saved-progress-output")
+      lateinit var retainedPayload: String
+      drainWithMainLooper {
+        retainedPayload =
+          reader
+            .dao()
+            .messages(AndroidScreenshotFixture.gatewayId, "main", OTHER_SESSION)
+            .single()
+            .textPartsJson
+      }
+      assertEquals(payload, retainedPayload)
+    } finally {
+      ReflectionHelpers.setField(controller, "requestGatewayForGateway", previousRequest)
+      ReflectionHelpers.setField(controller, "transcriptCache", previousCache)
+      reader.close()
+      app.deleteDatabase(copyName)
+      app.deleteDatabase(cacheName)
+    }
   }
 
   @Test

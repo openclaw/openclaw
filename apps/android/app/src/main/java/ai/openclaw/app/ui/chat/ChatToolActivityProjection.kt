@@ -104,6 +104,8 @@ internal fun PreparedChatHistory.projectToolActivity(
             activity =
               if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
                 call.activity
+              } else if (tool.activity?.unpairedCall == true && tool.activity.status == null && key !in group.settledToolKeys && call.activity?.phase == "end" && call.activity.status == "completed") {
+                tool.activity.copy(phase = "end", status = "completed")
               } else if (tool.activityPrepared) {
                 tool.activity
               } else {

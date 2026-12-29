@@ -301,6 +301,41 @@ class ChatUnifiedToolActivityTest {
     assertTrue(gap.single().isComplete)
     assertEquals(command.toolCallId, gap.single().toolCallId)
     assertTrue(bridge.update("next-turn", emptyList()).isEmpty())
+    val unpaired = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec", name = "exec", unpairedCall = true)
+    val pendingScript = ChatMessage("script-call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))), 2, runId = "run", activity = listOf(unpaired))
+    val explicit = command.copy(isComplete = true, activity = unpaired.copy(status = "completed", unpairedCall = false))
+    val neutral = timeline(listOf(user, pendingScript), listOf(command.copy(isComplete = true, activity = null))).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Commands", toolActivitySummary(neutral))
+    val confirmed = timeline(listOf(user, pendingScript), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Ran commands", toolActivitySummary(confirmed))
+    assertEquals(neutral.tools.single().identity, confirmed.tools.single().identity)
+    assertEquals(listOf(unpaired), pendingScript.activity)
+    val hidden = pendingScript.copy(activity = listOf(unpaired.copy(hideFromChannelProgress = true)))
+    assertEquals("", toolActivitySummary(timeline(listOf(user, hidden), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
+    val wrongRun = timeline(listOf(user, pendingScript), listOf(explicit.copy(runId = "other-run"))).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    assertEquals(
+      null,
+      wrongRun
+        .flatMap { it.tools }
+        .single { it.identity == neutral.tools.single().identity }
+        .activity.activity
+        ?.status,
+    )
+    val durable = result("exec").copy(activity = listOf(unpaired.copy(status = "failed", unpairedCall = false)))
+    val authoritative = timeline(listOf(user, pendingScript, durable), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(
+      "failed",
+      authoritative.tools
+        .single()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "output",
+      authoritative.tools
+        .single()
+        .activity.result,
+    )
     val call = result("exec").copy(id = "history-call", role = "assistant", content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))), activity = listOf(checkNotNull(command.activity)))
     val pending = timeline(listOf(user, call), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals("Running commands", toolActivitySummary(pending))

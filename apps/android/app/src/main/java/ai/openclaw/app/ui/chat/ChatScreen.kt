@@ -3020,7 +3020,7 @@ private fun ToolActivityItem(
   val kind = completedToolKind(tool.name)
   val resultPresentation = completedToolResultPresentation(tool)
   val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
-  if (kind == CompletedToolKind.Progress && (routineProgress || !resultPresentation.expandable)) {
+  if (kind == CompletedToolKind.Progress && ((routineProgress && tool.arguments != null) || !resultPresentation.expandable)) {
     ProgressToolReceipt(tool)
     return
   }
@@ -3036,7 +3036,9 @@ private fun ToolActivityItem(
       ?.trim()
   val command = if (kind == CompletedToolKind.Command) completedCommandText(tool, singleLine = false) else null
   val summary =
-    if (kind == CompletedToolKind.Command) {
+    if (kind == CompletedToolKind.Progress) {
+      progressReceiptLabel(tool)
+    } else if (kind == CompletedToolKind.Command) {
       command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
         ?: if (normalizedToolName(tool.name) == "exec") {
           tool.arguments
