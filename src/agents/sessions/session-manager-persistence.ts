@@ -257,8 +257,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           (reload?.ok === false ? committedTranscriptViewError(reload.error) : undefined),
       };
     };
-    // The transaction places the entry after the rows it finds. Checking the loaded version first
-    // would only fail an append that other writers, such as finished commands, can overtake.
     const mutationAt =
       expectedMutationAt === undefined && !acceptsNewerRows
         ? this.transcriptMutationAt
