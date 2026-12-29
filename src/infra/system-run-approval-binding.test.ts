@@ -1190,16 +1190,52 @@ describe("mutable file operand binding", () => {
           ["bash -lc '<input sh $ >>report.log'", "$"],
           ["bash -lc 'sh \"2\">report.log'", "2"],
           ["bash -lc 'sh 2>&1>report.log report.sh; # daily'", "report.sh"],
+          ["bash -lc '# daily\nsh report~daily.sh > report.log # done\n# end'", "report~daily.sh"],
+          ["bash -lc 'LANG=C >report.log LC_ALL=C sh report.sh --label~daily'", "report.sh"],
+          ["bash -lc 'sh report.sh --label=~daily group:~daily >report.log'", "report.sh"],
+          ["bash -lc 'env PATH=/bin /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'sh >! report.sh'", "report.sh"],
+          ["bash -lc 'sh \"report.sh \" > report.log'", "report.sh "],
+          ["bash -lc '\"./daily.sh \" > report.log'", "daily.sh "],
         ] as const) {
           const script = path.join(cwd, file);
           fs.writeFileSync(script, "true");
           const binding = await bind({ kind: "shell", text }, cwd);
           expect(scriptPaths(binding), text).toEqual([script]);
+          if (file === "report.sh ") {
+            fs.writeFileSync(script.trimEnd(), "echo other");
+          }
           await expectRevalidation(binding, cwd);
           fs.writeFileSync(script, "false");
           await expectRevalidation(binding, cwd, false);
         }
       });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uses the script after a zsh clobber redirect",
+    async () => {
+      await withTempDir("exec-zsh-redirect-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "report.sh");
+        fs.writeFileSync(script, "true");
+        for (const op of [">!", ">>!"]) {
+          const argv = ["zsh", "-lc", `sh ${op} report.log report.sh`];
+          expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([script]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps redirected lookups and builtins free of script operands",
+    async () => {
+      for (const command of ["command -v sh", "exec", "/usr/bin/env -C . /bin/pwd"]) {
+        const text = `bash -lc '${command} >report.log'`;
+        expect(scriptPaths(await bind({ kind: "shell", text })), text).toEqual([]);
+      }
     },
   );
 
@@ -1511,6 +1547,10 @@ describe("mutable file operand binding", () => {
         ["sh", "-", "-link/../-x"],
         ["bash", "-x", "--", "-link/../-x", "report"],
         ["bash", "-x", "./-link/../-x", "report"],
+        ["bash", "-lc", 'sh - "./-x " > report.log'],
+        ["bash", "-lc", "sh - ./-link/../-x > report.log"],
+        ["bash", "-lc", "env -C sub /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "env -C . /bin/sh ./-x"],
       ]) {
         await expect(
           prepareSystemRunMutableFileBinding({

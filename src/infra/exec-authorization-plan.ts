@@ -142,9 +142,9 @@ function isExactShellPath(token: string | undefined, source?: string): token is 
 export async function resolveShellScriptPath(
   token: string | undefined,
   cwd?: string,
-  source?: string,
+  literal = false,
 ): Promise<string | undefined> {
-  if (!isExactShellPath(token, source)) {
+  if (!token || (!literal && !isExactShellPath(token))) {
     return undefined;
   }
   const base = cwd || process.cwd();

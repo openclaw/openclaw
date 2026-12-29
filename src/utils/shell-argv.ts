@@ -51,10 +51,10 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
-  omitFileRedirects?: boolean;
+  fileRedirects?: { zsh: boolean; onRedirect: () => void };
   allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
-  onUnquotedTilde?: (argvIndex: number) => void;
+  onUnquotedTilde?: (argvIndex: number, prefix: string) => void;
   onUnquotedZshExpansion?: (argvIndex: number) => void;
 };
 
@@ -85,10 +85,12 @@ function splitQuotedArgs(
   options?: ShellSyntaxOptions,
 ): string[] | null {
   const rejectShellSyntax = options?.rejectShellSyntax;
+  const redirects = rejectShellSyntax && options?.fileRedirects;
   const redirect =
-    rejectShellSyntax && options?.omitFileRedirects
-      ? /&>>?|\d*(?:>[>&|]?|<(?!<)[>&]?)/uy
-      : undefined;
+    redirects &&
+    (redirects.zsh
+      ? /&>>?[!|]?|\d?(?:>>?&?[!|]?|<(?!<)[>&]?)/uy
+      : /&>>?|\d*(?:>[>&|]?|<(?!<)[>&]?)/uy);
   let redirectTarget = false;
   const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
@@ -157,18 +159,34 @@ function splitQuotedArgs(
           return null;
         }
         redirectTarget = true;
+        redirects.onRedirect();
         i = redirect.lastIndex - 1;
         continue;
       }
     }
-    if (
-      redirect &&
-      (ch === ";" || ch === "\n" || (ch === "#" && !wordStarted)) &&
-      /^[;\n]?[ \t]*(?:#[^\n]*)?(?:\n[ \t\n]*)?$/u.test(raw.slice(i))
-    ) {
+    if (redirect && (ch === ";" || ch === "\n")) {
+      if (ch === "\n" && !tokens.length && !wordStarted && !redirectTarget) {
+        continue;
+      }
+      if (
+        !raw
+          .slice(i + 1)
+          .split("\n")
+          .every((line) => /^[ \t]*(?:#.*)?$/u.test(line))
+      ) {
+        return null;
+      }
       break;
     }
     if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
+      if (redirect) {
+        const end = raw.indexOf("\n", i);
+        if (end === -1) {
+          break;
+        }
+        i = end - 1;
+        continue;
+      }
       if (rejectShellSyntax) {
         return null;
       }
@@ -197,7 +215,7 @@ function splitQuotedArgs(
       if (!options?.onUnquotedTilde) {
         return null;
       }
-      options.onUnquotedTilde(tokens.length);
+      options.onUnquotedTilde(tokens.length, buf);
     } else if (
       rejectShellSyntax &&
       (/[;&|<>`\r\n(){}]/u.test(ch) ||

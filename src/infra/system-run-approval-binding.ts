@@ -1,7 +1,7 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
-import { isEnvAssignmentToken } from "./command-carriers.js";
+import { isEnvAssignmentToken, parseEnvInvocationPrelude } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -49,6 +49,7 @@ import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
+  isLookupPreservingAssignment,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
@@ -223,6 +224,7 @@ export function toSystemRunApprovalMismatchError(params: {
 
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
+  literalPath?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
@@ -272,6 +274,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
       : await resolveShellScriptPath(
           target.programFile ?? params.argv[target.argvIndex],
           params.cwd,
+          params.literalPath,
         );
   if (!filePath) {
     return {
@@ -359,6 +362,40 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
+function redirectedLoginCommand(words: string[]): string[] | null {
+  const first = words.findIndex((word) => !isEnvAssignmentToken(word));
+  if (first === -1) {
+    return [];
+  }
+  const argv = words.slice(first);
+  const step = resolveMutableShellStep(argv);
+  const env = parseEnvInvocationPrelude(argv);
+  const assignments = words.slice(0, first);
+  if (step.blockedCommand === "lookup" || (argv.length === 1 && argv[0] === "exec")) {
+    return [];
+  }
+  if (env?.splitArgv) {
+    return argv;
+  }
+  if (env) {
+    const options = argv.slice(1, env.commandIndex);
+    const flag = options[0];
+    const sameCwd = (flag === "-C" || flag === "--chdir") && options[1] === ".";
+    const skip = sameCwd ? 2 : flag === "-C." || flag === "--chdir=." ? 1 : 0;
+    assignments.push(...options.slice(skip));
+    if (!assignments.every(isEnvAssignmentToken)) {
+      return argv;
+    }
+  }
+  if (hasPosixShellStartupEnvironment({ argv: assignments, executable: step.executable })) {
+    return null;
+  }
+  const child = env ? argv.slice(env.commandIndex) : argv;
+  return !assignments.every(isLookupPreservingAssignment) && !path.isAbsolute(child[0] ?? "")
+    ? null
+    : child;
+}
+
 async function resolveCompoundLoginPayload(
   command: string,
   shellArgv: string[],
@@ -367,12 +404,6 @@ async function resolveCompoundLoginPayload(
   env?: NodeJS.ProcessEnv,
 ): Promise<string[] | null> {
   const expanded = hasUnquotedShellExpansionSource(command, zsh);
-  if (!expanded && /[<>]/u.test(command)) {
-    const argv = splitShellArgs(command, { rejectShellSyntax: true, omitFileRedirects: true });
-    if (argv) {
-      return argv;
-    }
-  }
   if (!expanded && !command.includes("=")) {
     return [];
   }
@@ -471,20 +502,46 @@ async function prepareMutableFileBindingsForArgv(params: {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
     } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
       const text = extractShellWrapperInlineCommand(argv) ?? "";
-      const zsh =
-        /[=#^]/u.test(text) &&
-        path.basename(resolveExecWrapperTrustPlan(argv).argv[0] ?? "") === "zsh";
+      const zsh = resolveMutableShellStep(argv).executable === "zsh";
       const expansions = new Set<number>();
       const expanded = (index: number) => {
         expansions.add(index);
       };
-      const payloadArgv =
-        splitShellArgs(text, {
-          rejectShellSyntax: true,
-          onUnquotedTilde: expanded,
-          onUnquotedZshExpansion: zsh ? expanded : undefined,
-          onUnquotedGlob: expanded,
-        }) ?? (await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env));
+      const redirects = /[<>]/u.test(text);
+      let redirectedLogin = false;
+      let payloadArgv = splitShellArgs(text, {
+        rejectShellSyntax: true,
+        allowLiteralTilde: redirects,
+        fileRedirects: redirects
+          ? {
+              zsh,
+              onRedirect: () => {
+                redirectedLogin = true;
+              },
+            }
+          : undefined,
+        onUnquotedTilde: (index, prefix) => {
+          if (
+            !redirects ||
+            !prefix ||
+            (zsh ? prefix.includes("=") : isEnvAssignmentToken(prefix))
+          ) {
+            expanded(index);
+          }
+        },
+        onUnquotedZshExpansion: zsh ? expanded : undefined,
+        onUnquotedGlob: expanded,
+      });
+      if (redirectedLogin && payloadArgv) {
+        payloadArgv =
+          expansions.size || (text.includes("#") && hasUnquotedShellExpansionSource(text, zsh))
+            ? null
+            : redirectedLoginCommand(payloadArgv);
+      }
+      if (!payloadArgv) {
+        redirectedLogin = false;
+        payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
+      }
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
@@ -515,6 +572,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: bindingArgv,
+            literalPath: redirectedLogin && process.platform !== "win32",
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,

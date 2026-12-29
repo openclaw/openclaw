@@ -397,8 +397,9 @@ function isMutableScriptRunner(executable: string): boolean {
 async function resolveDirectScriptExecutableIndex(
   unwrapped: { argv: string[]; baseIndex: number },
   cwd: string | undefined,
+  literal: boolean,
 ): Promise<number | null> {
-  const executable = readTrimmedArgToken(unwrapped.argv, 0);
+  const executable = literal ? (unwrapped.argv[0] ?? "") : readTrimmedArgToken(unwrapped.argv, 0);
   if (
     PACKAGE_MANAGER_EXECUTABLES.has(normalizeExecutableToken(executable)) ||
     !looksLikeExplicitPathToken(executable) ||
@@ -414,6 +415,7 @@ async function resolveMutableFileOperandIndex(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
+  literal = false,
 ): Promise<number | null> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
@@ -460,7 +462,7 @@ async function resolveMutableFileOperandIndex(
     return null;
   }
   if (!isMutableScriptRunner(executable)) {
-    return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
+    return await resolveDirectScriptExecutableIndex(unwrapped, cwd, literal);
   }
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
@@ -695,6 +697,7 @@ export const PROGRAM_SEARCH_DENIED = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  literalPath?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
@@ -779,7 +782,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
-  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  const literal = params.literalPath;
+  const argvIndex = await resolveMutableFileOperandIndex(
+    params.argv,
+    params.cwd,
+    unwrapped,
+    literal,
+  );
   if (argvIndex === null) {
     const unbound =
       params.shellCommand === null
@@ -796,11 +805,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: null };
   }
-  const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
+  const rawOperand = literal ? params.argv[argvIndex] : readTrimmedArgToken(params.argv, argvIndex);
   if (
     !rawOperand ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
-      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
+      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd, literal)))
   ) {
     return {
       ok: false,
