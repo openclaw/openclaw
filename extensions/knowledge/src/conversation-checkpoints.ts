@@ -62,6 +62,13 @@ function legacyKeys(line: string) {
     .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
 }
 
+function exactLegacySkipKey(line: string) {
+  const [, key, status] = /^\s*[-*+]\s+(agent:\S+)\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
+  return key && status && tokens(key)[0] !== key && skipStatus.test(status.trim())
+    ? key
+    : undefined;
+}
+
 function integer(value: string | undefined) {
   const number = Number(value);
   return value && /^\d+$/u.test(value) && Number.isSafeInteger(number) ? number : undefined;
@@ -129,12 +136,8 @@ function tabCursor(line: string, receipts: Receipts) {
     ? []
     : [...new Set(first.flatMap(legacyKeys))].filter((name) => name !== key && hasReceipt(name));
   const owned = whole ? key : provenAliases.length === 1 ? provenAliases[0] : undefined;
-  const exact =
-    !/\s/u.test(key) &&
-    (bare ||
-      (key.startsWith("agent:") &&
-        first.length === 1 &&
-        (requestId !== undefined || /^\d{13}$/u.test(activity ?? ""))));
+  const legacyKey = key.startsWith("agent:") && first.length === 1 && !/\s/u.test(key);
+  const exact = bare || legacyKey;
   const mentions =
     owned !== undefined
       ? [owned]
@@ -161,13 +164,11 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
-  // Legacy tab rows stored the full key before the time, even with an annotation after it.
-  const legacyNames =
-    first.length === 1 && /^agent:\S+$/u.test(key)
-      ? /[:.]$/u.test(key)
-        ? [key, ...legacyKeys(key)]
-        : [key]
-      : names.flatMap(legacyKeys);
+  const legacyNames = legacyKey
+    ? /[:.]$/u.test(key)
+      ? [key, ...legacyKeys(key)]
+      : [key]
+    : names.flatMap(legacyKeys);
   return {
     names: owned !== undefined ? [owned] : structured ? [key] : legacyNames,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
@@ -201,11 +202,13 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       separated = true;
       continue;
     }
+    const reason = /^(?:[-*+] )?reason\s*[:=]/iu.test(next.trimStart());
     const explicitContinuation =
       /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next);
     if (
-      (separated && !/^\s/u.test(next) && !explicitContinuation) ||
-      tokens(next).some((t) => t.startsWith("agent:"))
+      !reason &&
+      ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
+        tokens(next).some((t) => t.startsWith("agent:")))
     ) {
       break;
     }
@@ -213,6 +216,7 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
     if (progressLine(next)) {
       dates.push(...times(next));
     } else if (
+      !reason &&
       /^(?:\S+\t|[-*+] |#)/u.test(next) &&
       !/^\p{L}[\p{L}\d_-]*:\t/u.test(next) &&
       !progressLabel.test(next)
@@ -261,6 +265,8 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
     }
     const remaining = line.replaceAll(key, "");
     if (
+      !tab &&
+      !exactLegacySkipKey(line) &&
       tokens(line).some(
         (t) => t.startsWith("agent:") && t !== key && t !== key + ":" && t !== key + ".",
       )
@@ -428,7 +434,8 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     for (const [n, line] of page.lines.entries()) {
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
-      const keys = new Set(partial ? [partial.key] : tab ? tab.names : legacyKeys(line));
+      const exact = partial?.key ?? (tab ? undefined : exactLegacySkipKey(line));
+      const keys = new Set(exact !== undefined ? [exact] : (tab?.names ?? legacyKeys(line)));
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, number[]>();
         const positions = pages.get(page) ?? [];

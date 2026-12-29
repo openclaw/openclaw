@@ -324,6 +324,48 @@ it.each([
   expect(() => find(key)).toThrow("is ambiguous");
 });
 
+it.each(["agent:main:signal:group:example=", "agent:main:project[blue]"])(
+  "reads a legacy annotation mentioning another chat only for %s",
+  (sessionKey) => {
+    const other = "agent:main:other";
+    const row = `${sessionKey}\t${iso}\tsee ${other}`;
+    const resolve = conversationCheckpoints(new Map([[1, note(1, row + "\n")]]), receipts);
+    const saved = resolve(sessionKey);
+    expect(saved.cursor?.through).toBe(through);
+    expect(saved.write(through + 1, through + 5, nextReceipt).body.split("\n")).toContain(row);
+    expect(resolve(other).cursor).toBeUndefined();
+  },
+);
+
+it.each(["agent:main:signal:group:example=", "agent:main:project[blue]"])(
+  "rejects a newer timed skip for the exact key %s",
+  (sessionKey) => {
+    const later = new Date(through + 60_000).toISOString();
+    const page = note(1, `${sessionKey}\t${iso}\n${sessionKey}\t${later}\tskipped\n`);
+    const resolve = conversationCheckpoints(new Map([[1, page]]), receipts);
+    expect(() => resolve(sessionKey)).toThrow("is ambiguous");
+  },
+);
+
+it("reads explicit skip progress after a blank line and an unindented reason", () => {
+  const page = note(1, `- ${key} — skipped\n\nreason: history unavailable\nthrough: ${iso}\n`);
+  const resolve = conversationCheckpoints(new Map([[1, page]]), receipts);
+  expect(() => resolve(key)).toThrow("is ambiguous");
+});
+
+it.each([
+  ["agent:main:signal:group:example=", "agent:main:signal:group:example"],
+  ["agent:main:project[blue]", "agent:main:project"],
+])("retains a qualified Markdown skip for %s but not %s", (sessionKey, other) => {
+  const later = new Date(through + 60_000).toISOString();
+  const body =
+    `${sessionKey}\t${iso}\n- ${sessionKey} — skipped\n\n` +
+    `reason: history unavailable\nthrough: ${later}\n`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
+  expect(() => resolve(sessionKey)).toThrow("is ambiguous");
+  expect(resolve(other).cursor).toBeUndefined();
+});
+
 it("does not credit a skipped activity just because the next column is a UUID", () => {
   const page = note(1, [key, iso, "skipped", unrelated].join("\t"));
   expect(() => conversationCheckpoints(new Map([[1, page]]), receipts)(key)).toThrow(
