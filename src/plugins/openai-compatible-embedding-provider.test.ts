@@ -615,7 +615,7 @@ it("withholds configured provider credentials when the effective embedding desti
     respond: () => vectors([1, 2, 3]),
   });
   const providerBaseUrl = `${server.baseUrl}?tenant=a/`;
-  const remoteBaseUrl = `${server.baseUrl}?tenant=a`;
+  const remoteBaseUrl = `${server.baseUrl}?tenant=b`;
   const { provider } = await createProvider({
     provider: "custom",
     config: {
@@ -637,9 +637,44 @@ it("withholds configured provider credentials when the effective embedding desti
 
   await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
   expect(server.requests).toHaveLength(1);
-  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=b");
   expect(server.requests[0]?.headers.authorization).toBeUndefined();
   expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
+});
+
+it("preserves released provider header selection for an existing trailing-slash base URL", async () => {
+  const server = await startEmbeddingServer({
+    respond: () => vectors([1, 2, 3]),
+  });
+  const { provider, runtime } = await createProvider({
+    provider: "custom",
+    config: {
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: `${server.baseUrl}//`,
+            apiKey: "provider-key",
+            headers: { "x-provider-route": "provider" },
+            models: [],
+          },
+        },
+      },
+    },
+    model: "embedding-model",
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings");
+  expect(server.requests[0]?.headers.authorization).toBeUndefined();
+  expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
+  expect(runtime?.cacheKeyData).toMatchObject({
+    headers: { accept: "application/json", "content-type": "application/json" },
+  });
+  expect(
+    (runtime?.cacheKeyData as { headers?: Record<string, string> } | undefined)?.headers,
+  ).not.toHaveProperty("x-provider-route");
 });
 
 it("preserves an explicit qualified model when the configured entry has a different spelling", async () => {

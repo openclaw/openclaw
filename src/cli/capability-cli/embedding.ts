@@ -61,8 +61,17 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             : memorySearch.resolveMemorySearchConfig(cfg, agentId)
           : undefined;
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
+        let providerConfig = cfg;
+        if (flagProvider && configuredMemory) {
+          const { normalizeConfiguredEmbeddingProviderBaseUrl } =
+            await import("../../plugins/embedding-provider-config.js");
+          providerConfig = normalizeConfiguredEmbeddingProviderBaseUrl({
+            config: cfg,
+            provider: flagProvider,
+          });
+        }
         const result = await createEmbeddingProvider({
-          config: cfg,
+          config: providerConfig,
           agentDir,
           provider: flagProvider ?? configuredMemory?.provider ?? explicitProvider ?? "auto",
           fallback: "none",

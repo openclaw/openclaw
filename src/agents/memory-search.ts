@@ -16,6 +16,8 @@ import {
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   resolveConfiguredOpenAICompatibleProvider,
+  resolveOpenAICompatibleEmbeddingModelPrefixes,
+  stripOpenAICompatibleEmbeddingModelPrefix,
 } from "../plugins/embedding-provider-config.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
@@ -498,27 +500,8 @@ function normalizeInheritedEmbeddingModel(
   if (!trimmed || !savedProvider) {
     return trimmed;
   }
-  const adapterPrefixes = new Set(
-    [
-      requestedProvider.trim(),
-      normalizeProviderId(requestedProvider),
-      OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
-    ]
-      .filter((prefix): prefix is string => Boolean(prefix))
-      .map((prefix) => `${prefix}/`),
-  );
-  const savedPrefixes = new Set(
-    [savedProvider, normalizeProviderId(savedProvider), OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID]
-      .filter((prefix): prefix is string => Boolean(prefix))
-      .map((prefix) => `${prefix}/`),
-  );
-  let wireModel = trimmed;
-  for (const prefix of savedPrefixes) {
-    if (wireModel.startsWith(prefix)) {
-      wireModel = wireModel.slice(prefix.length);
-      break;
-    }
-  }
+  const wireModel = stripOpenAICompatibleEmbeddingModelPrefix(trimmed, savedProvider);
+  const adapterPrefixes = resolveOpenAICompatibleEmbeddingModelPrefixes(requestedProvider);
   if ([...adapterPrefixes].some((adapterPrefix) => wireModel.startsWith(adapterPrefix))) {
     return `${requestedProvider.trim()}/${wireModel}`;
   }

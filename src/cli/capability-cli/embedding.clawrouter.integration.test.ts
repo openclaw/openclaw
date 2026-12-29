@@ -687,3 +687,123 @@ it("uses the explicit core provider id with a case-variant saved memory provider
     }
   }
 });
+
+it("matches provider-only credentials after normalizing a trailing query slash", async () => {
+  const requests: Array<{
+    url?: string;
+    authorization?: string;
+    providerHeader?: string | string[];
+    body: { model?: string; dimensions?: number };
+  }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            const body = JSON.parse(text) as { model?: string; dimensions?: number };
+            requests.push({
+              url: request.url,
+              authorization: request.headers.authorization,
+              providerHeader: request.headers["x-provider-route"],
+              body,
+            });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  const runOnce = async (label: string, remoteBaseUrl?: string) => {
+    const baseUrl = `http://127.0.0.1:${fixture.claim.port}/v1`;
+    await withOpenClawTestState({ label }, async (state) => {
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: {
+              memory: {
+                search: {
+                  provider: "embedding",
+                  model: "bge-m3",
+                  outputDimensionality: 4,
+                },
+              },
+            },
+          },
+        },
+        memory: {
+          search: {
+            enabled: true,
+            provider: "embedding",
+            model: "bge-m3",
+            outputDimensionality: 4,
+            ...(remoteBaseUrl ? { remote: { baseUrl: remoteBaseUrl } } : {}),
+          },
+        },
+        models: {
+          providers: {
+            embedding: {
+              api: "openai-completions",
+              baseUrl: `${baseUrl}?tenant=a/`,
+              apiKey: "synthetic-provider-key",
+              headers: { "x-provider-route": "provider" },
+              models: [],
+            },
+          },
+        },
+        plugins: { enabled: false },
+      });
+      const argv =
+        "infer embedding create --agent main --provider embedding --text hello --json".split(" ");
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await program.parseAsync(argv, { from: "user" });
+      expect(output).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: true,
+          provider: "openai-compatible",
+          model: "bge-m3",
+          outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+        }),
+        2,
+      );
+    });
+  };
+  try {
+    await runOnce("embedding-query-slash-provider-only");
+    await runOnce(
+      "embedding-query-slash-distinct-tenant",
+      `http://127.0.0.1:${fixture.claim.port}/v1?tenant=b`,
+    );
+    expect(requests).toEqual([
+      {
+        url: "/v1/embeddings?tenant=a",
+        authorization: "Bearer synthetic-provider-key",
+        providerHeader: "provider",
+        body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+      },
+      {
+        url: "/v1/embeddings?tenant=b",
+        authorization: undefined,
+        providerHeader: undefined,
+        body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+      },
+    ]);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
