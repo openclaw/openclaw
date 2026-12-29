@@ -152,13 +152,18 @@ describe("handleRestartCommand", () => {
     expect(adopt.mock.invocationCallOrder[0]).toBeLessThan(restart.mock.invocationCallOrder[0]!);
   });
 
-  it("retries an unstarted restart after a disconnect interrupts the first write", async () => {
+  it.each(["backoff", "write"] as const)("replays /restart after stopped %s", async (phase) => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("restart", { text: "/restart" });
-      const complete = vi.spyOn(queue, "complete").mockRejectedValueOnce(new Error("busy"));
-      const dispatch = async () => {
-        const stop = new AbortController();
+      const first = new AbortController();
+      const complete = vi.spyOn(queue, "complete").mockImplementationOnce(async () => {
+        if (phase === "write") {
+          first.abort();
+        }
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      });
+      const dispatch = async (stop: AbortController) => {
         let source: ChannelIngressDispatchLifecycle | undefined;
         const drain = createChannelIngressDrain({
           queue,
@@ -183,11 +188,11 @@ describe("handleRestartCommand", () => {
           drain.dispose();
         }
       };
-      await expect(dispatch()).rejects.toThrow("ingress drain stopped during claim write");
+      await expect(dispatch(first)).rejects.toThrow("ingress drain stopped during claim write");
       expectNoRestart();
       expect(await queue.listClaims()).toEqual([]);
       expect(await queue.listPending()).toMatchObject([{ id: "restart", attempts: 0 }]);
-      await dispatch();
+      await dispatch(new AbortController());
       expect(mocks.schedule).toHaveBeenCalledOnce();
       expect(complete).toHaveBeenCalledTimes(2);
       expect(await queue.listPending()).toEqual([]);

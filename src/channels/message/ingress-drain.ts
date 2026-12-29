@@ -16,7 +16,7 @@ import {
   registerLiveIngressDrainInstance,
   retainRetiredIngressClaim,
 } from "./ingress-claim-owner.js";
-import { createIngressWriter } from "./ingress-claim-writes.js";
+import { canRetryIngressClaimWrite, createIngressWriter } from "./ingress-claim-writes.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
 import {
   activeClaimKey,
@@ -415,18 +415,22 @@ export function createChannelIngressDrainOwner<
             try {
               await completeClaimWithRetry(state.claim, lifetime);
             } catch (error) {
-              // Only an interrupted retry before the first commit can return a
-              // dispatch to pending. Keep the release inside the joined write.
               if (
-                !(error instanceof IngressDispatchStoppedError) ||
                 !batch ||
                 !("beforeDispatch" in batch) ||
                 state.guillotined ||
-                state.superseded
+                state.superseded ||
+                !isStopped() ||
+                !canRetryIngressClaimWrite(error)
               ) {
                 throw error;
               }
-              stopped = error;
+              stopped =
+                error instanceof IngressDispatchStoppedError
+                  ? error
+                  : new IngressDispatchStoppedError("ingress drain stopped during claim write", {
+                      cause: error,
+                    });
               state.phase = "cancelled";
               await releaseClaim(state.claim, { recordAttempt: false });
             }

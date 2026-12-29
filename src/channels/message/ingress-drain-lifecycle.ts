@@ -22,8 +22,6 @@ export type ChannelIngressDispatchLifecycle = {
 };
 
 export function adoptBeforeDispatch(source: TurnAdoptionLifecycle | undefined) {
-  // Only a handoff before the first effect may replay after a stopped write.
-  // Consumed input must continue to acknowledge without this context.
   source?.assertDispatchable?.();
   return source?.onAdopted({ beforeDispatch: true });
 }

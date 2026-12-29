@@ -17,6 +17,10 @@ import {
 
 const INGRESS_CLAIM_WRITE_RETRY_MAX_ATTEMPTS = 8;
 
+export function canRetryIngressClaimWrite(error: unknown): boolean {
+  return !isIngressAdoptionLostError(error) && !hasSqliteWorkerOutcomeUnknown(error);
+}
+
 export async function retryIngressClaimWrite(params: {
   claim: ChannelIngressQueueClaimRef;
   label: "tombstone" | "dead-letter" | "release" | "checkpoint";
@@ -39,7 +43,7 @@ export async function retryIngressClaimWrite(params: {
       }
       return committed;
     } catch (err) {
-      if (isIngressAdoptionLostError(err) || hasSqliteWorkerOutcomeUnknown(err)) {
+      if (!canRetryIngressClaimWrite(err)) {
         throw err;
       }
       attempt += 1;
@@ -65,8 +69,6 @@ export async function retryIngressClaimWrite(params: {
       try {
         await sleepWithAbort(delayMs, params.abortSignal, { ref: false });
       } catch (error) {
-        // Only interrupted backoff cancels untouched peers. A rejected write,
-        // including one racing shutdown, keeps its own failure and custody.
         if (params.abortSignal?.aborted) {
           throw new IngressDispatchStoppedError("ingress drain stopped during claim write", {
             cause: error,

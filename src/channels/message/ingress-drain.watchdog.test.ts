@@ -518,8 +518,8 @@ describe("channel ingress drain watchdog", () => {
     });
   });
 
-  it.each(["backoff", "write"] as const)(
-    "charges the peer only for a real failed write when shutdown races the first %s",
+  it.each(["backoff", "write", "before dispatch"] as const)(
+    "charges the peer only for a consumed input's failed write at shutdown (%s)",
     async (phase) => {
       await withTempState(async (stateDir) => {
         const queue = createTestIngressQueue(stateDir);
@@ -531,7 +531,7 @@ describe("channel ingress drain watchdog", () => {
           await queue.enqueue(id, { text: id }, { laneKey: id });
         }
         const write = vi.spyOn(queue, "complete").mockImplementation(async () => {
-          if (phase === "write") {
+          if (phase !== "backoff") {
             stop.abort(reason);
           }
           throw reason;
@@ -555,7 +555,10 @@ describe("channel ingress drain watchdog", () => {
           await drain.waitForIdle();
           const batch = expectDefined(fanInChannelIngressLifecycles(sources).lifecycle, "batch");
           batch.assertDispatchable?.();
-          const adoption = Promise.allSettled([batch.onAdopted()]);
+          const unstarted = phase === "before dispatch";
+          const adoption = Promise.allSettled([
+            unstarted ? batch.onAdopted({ beforeDispatch: true }) : batch.onAdopted(),
+          ]);
           if (phase === "backoff") {
             await vi.advanceTimersByTimeAsync(0);
             stop.abort(reason);
@@ -566,6 +569,17 @@ describe("channel ingress drain watchdog", () => {
           }
           expect(result.status).toBe("rejected");
           expect(write).toHaveBeenCalledOnce();
+          if (unstarted) {
+            expect(result).toMatchObject({
+              reason: { message: "ingress drain stopped during claim write", cause: reason },
+            });
+            expect(await queue.listClaims()).toEqual([]);
+            expect(await queue.listPending({ orderBy: "id" })).toMatchObject([
+              { id: "first", attempts: 0 },
+              { id: "peer", attempts: 0 },
+            ]);
+            return;
+          }
           expect((await queue.listClaims()).map((claim) => claim.id)).toEqual(["first"]);
           const pending = await queue.listPending();
           expect(pending).toHaveLength(1);
@@ -588,9 +602,14 @@ describe("channel ingress drain watchdog", () => {
     },
   );
 
-  it.each(["released", "unknown"] as const)(
-    "joins a pre-dispatch retry interruption through a %s release",
-    async (outcome) => {
+  it.each([
+    ["backoff", "released"],
+    ["backoff", "unknown"],
+    ["write", "released"],
+    ["write", "unknown"],
+  ] as const)(
+    "joins duplicate adoptions after a pre-dispatch %s stops and waits for a %s release",
+    async (phase, outcome) => {
       await withTempState(async (stateDir) => {
         const queue = createTestIngressQueue(stateDir);
         const id = `interrupted-${outcome}`;
@@ -611,7 +630,13 @@ describe("channel ingress drain watchdog", () => {
           true,
         );
         const unknown = new SqliteWorkerError("Synthetic lost release outcome", "outcome-unknown");
-        const complete = vi.spyOn(queue, "complete").mockRejectedValueOnce(new Error("busy"));
+        const finishWrite = createDeferredCore();
+        const complete = vi.spyOn(queue, "complete").mockImplementationOnce(async () => {
+          if (phase === "write") {
+            await finishWrite.promise;
+          }
+          throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        });
         const resume = createDeferredCore();
         const release = queue.release.bind(queue);
         const attempts = vi.spyOn(queue, "release").mockImplementationOnce(async (...args) => {
@@ -640,6 +665,7 @@ describe("channel ingress drain watchdog", () => {
             },
           );
           joins.push(disposal);
+          finishWrite.resolve();
           await vi.advanceTimersByTimeAsync(0);
           expect(attempts).toHaveBeenCalledOnce();
           expect(disposed).not.toHaveBeenCalled();
@@ -662,11 +688,66 @@ describe("channel ingress drain watchdog", () => {
           expect(await queue.listPending()).toHaveLength(outcome === "unknown" ? 0 : 1);
         } finally {
           stop.abort();
+          finishWrite.resolve();
           resume.resolve();
           await Promise.allSettled(joins);
           complete.mockRestore();
           attempts.mockRestore();
           owner.dispose();
+        }
+      });
+    },
+  );
+
+  it.each(["unknown", "reclaimed", "committed"] as const)(
+    "never reopens a stopped pre-dispatch write whose original claim is %s",
+    async (outcome) => {
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue(stateDir);
+        await queue.enqueue("original", { text: "input" });
+        const stop = new AbortController();
+        const owner = await deferNext(queue, stop.signal);
+        const complete = queue.complete.bind(queue);
+        const release = queue.release.bind(queue);
+        const attempts = vi.spyOn(queue, "release");
+        const failure = new Error("lost reply", {
+          cause: new SqliteWorkerError("lost result", "outcome-unknown"),
+        });
+        const write = vi.spyOn(queue, "complete").mockImplementationOnce(async (claim) => {
+          stop.abort();
+          if (outcome === "unknown") {
+            throw failure;
+          }
+          if (outcome === "reclaimed") {
+            await release(claim, { recordAttempt: false });
+            await queue.claim("original", { ownerId: "replacement" });
+            return complete(claim);
+          }
+          await complete(claim);
+          throw new Error("adapter failed after commit");
+        });
+        try {
+          const adoption = owner.lifecycle.onAdopted({ beforeDispatch: true });
+          if (outcome === "unknown") {
+            await expect(adoption).rejects.toBe(failure);
+            expect(await queue.listClaims()).toMatchObject([{ id: "original" }]);
+          } else if (outcome === "reclaimed") {
+            await expect(adoption).rejects.toSatisfy(isIngressAdoptionLostError);
+            expect(await queue.listClaims()).toMatchObject([
+              { id: "original", claim: { ownerId: "replacement" } },
+            ]);
+          } else {
+            await expect(adoption).rejects.toThrow("ingress drain stopped during claim write");
+            expect((await queue.enqueue("original", { text: "duplicate" })).kind).toBe("completed");
+          }
+          expect(write).toHaveBeenCalledOnce();
+          expect(attempts).toHaveBeenCalledTimes(outcome === "committed" ? 1 : 0);
+          expect(await queue.listPending()).toEqual([]);
+        } finally {
+          stop.abort();
+          write.mockRestore();
+          attempts.mockRestore();
+          owner.drain.dispose();
         }
       });
     },
