@@ -632,6 +632,9 @@ it.each([
   "missing-user",
   "missing-claim",
   "late-login",
+  "native-unchanged",
+  "native-user-change",
+  "native-workspace-change",
   "changed-again",
   "changed-on-reread",
   "changed-before-write",
@@ -655,7 +658,8 @@ it.each([
   }
   const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
   const remoteRead = scenario === "read-remote-workspace";
-  const nativeLogin = scenario.startsWith("read-native-");
+  const nativeRecording = scenario.startsWith("native-");
+  const nativeLogin = nativeRecording || scenario.startsWith("read-native-");
   const localRead = scenario.startsWith("read-") || scenario === "ultrafast-read";
   const textOnly = scenario.endsWith("text-only");
   const api = platform ? "openai-responses" : "openai-chatgpt-responses";
@@ -702,6 +706,7 @@ it.each([
   if (catalog || selectedRead) {
     params.cyberAccessProgram = "daybreak_blue";
   }
+  let audioPrepared = false;
   const resumeCatalog = scenario.startsWith("resume-catalog-");
   const resume = scenario.startsWith("resume-");
   if (resume) {
@@ -732,7 +737,10 @@ it.each([
   } else if (!textOnly && !localRead) {
     params.hostCapabilities = {
       ...params.hostCapabilities,
-      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+      prepareInputAudio: async () => {
+        audioPrepared = true;
+        return [{ mimeType: "audio/wav", data: "UklGRg==" }];
+      },
     };
   }
   const file = path.join(params.workspaceDir, "d’accord.wav");
@@ -808,7 +816,10 @@ it.each([
       }
       if (
         scenario === "changed-again" ||
-        (reads === 1 && (scenario === "late-login" || scenario === "changed-on-reread"))
+        (reads === 1 &&
+          ["late-login", "changed-on-reread", "native-unchanged", "native-user-change"].includes(
+            scenario,
+          ))
       ) {
         await harness.notify({
           method: "account/updated",
@@ -829,13 +840,18 @@ it.each([
         userId:
           scenario === "missing-user"
             ? null
-            : scenario.endsWith("different-user") || (scenario === "changed-on-reread" && reads > 1)
+            : scenario.endsWith("different-user") ||
+                ((scenario === "changed-on-reread" || scenario === "native-user-change") &&
+                  reads > 1)
               ? "other-user"
               : "approved-user",
         workspaceRouting: observed
           ? {
               chatgptAccountId:
-                (changedWorkspace || ownedSwitch) && reads === 1 ? "other" : observed,
+                ((changedWorkspace || ownedSwitch) && reads === 1) ||
+                (scenario === "native-workspace-change" && audioPrepared)
+                  ? "other"
+                  : observed,
             }
           : null,
       };
@@ -912,7 +928,7 @@ it.each([
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: remoteRead
       ? { appServer: { transport: "stdio", remoteWorkspaceRoot: "/remote-only" } }
-      : unixLogin
+      : unixLogin || nativeRecording
         ? {
             appServer: { transport: "unix", homeScope: "user", url: "unix:///fixture/native.sock" },
           }
@@ -1043,6 +1059,7 @@ it.each([
     [
       "approved",
       "late-login",
+      "native-unchanged",
       "owned-key",
       "sandbox-owned-key",
       "catalog-audio",

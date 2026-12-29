@@ -70,18 +70,31 @@ export async function verifyCodexRecordingAccount(params: {
   }
   let revision = client.getModelCatalogRevision();
   let account = await readAccount();
+  let identity = expected;
+  if (params.nativeLogin) {
+    const chatgptUserId = account?.userId;
+    const chatgptAccountId = account?.workspaceRouting?.chatgptAccountId;
+    if (
+      !chatgptUserId ||
+      !chatgptAccountId ||
+      !matchesCodexRecordingAccount(account, expected, true)
+    ) {
+      throw recordingAccountChanged();
+    }
+    identity = { chatgptUserId, chatgptAccountId };
+  }
   if (revision !== client.getModelCatalogRevision()) {
     revision = client.getModelCatalogRevision();
     account = await readAccount();
   }
   const assertCurrent = () => {
     if (
-      !matchesCodexRecordingAccount(account, expected, params.nativeLogin) ||
+      !matchesCodexRecordingAccount(account, identity) ||
       client.getModelCatalogRevision() !== revision
     ) {
       throw recordingAccountChanged();
     }
   };
   assertCurrent();
-  return { account, assertCurrent };
+  return { account, identity, assertCurrent };
 }

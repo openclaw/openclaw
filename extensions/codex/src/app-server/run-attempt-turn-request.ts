@@ -175,6 +175,7 @@ export async function prepareCodexAttemptTurnRequest(
   };
   let cyberAccessProgram: ReturnType<typeof resolveCompatibleCyberAccessProgram>;
   let cyberAccessProgramFallback: EmbeddedRunAttemptResult["cyberAccessProgramFallback"];
+  let nativeRecordingIdentity: ReturnType<typeof resolveCodexRecordingIdentity>;
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
     assertCodexSessionRuntimeOwnership(
@@ -220,6 +221,59 @@ export async function prepareCodexAttemptTurnRequest(
     const turnContext = splitCodexExtraSystemPrompt(runtimeParams).turn;
     if (!inferenceRoute) {
       assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+    }
+    const recorder = params.userTurnTranscriptRecorder;
+    const retained = params.skipPreparedUserTurnMessage
+      ? (recorder?.getPersistedMessage?.() ??
+        recorder?.getPendingInputMessage?.() ??
+        recorder?.message)
+      : undefined;
+    const retainedRecording = Boolean(retained?.["__openclaw"]?.chatSendRuntime?.recordingRevision);
+    const shared = !ownsCodexAppServerProcess(turnAppServer.start);
+    const nativeLogin =
+      shared &&
+      turnAppServer.start.homeScope === "user" &&
+      !connection.startupPreparedAuth &&
+      !connection.startupClientAuthProfileId;
+    const preparingAudio = Boolean(
+      runtimeParams.hostCapabilities.prepareInputAudio || retainedRecording,
+    );
+    const recordingIdentity =
+      preparingAudio || toolBridge.readAudio
+        ? resolveCodexRecordingIdentity(turnClient, connection.startupPreparedAuth)
+        : undefined;
+    const readAccount = (signal = runAbortController.signal, requireProgram = false) =>
+      turnClient
+        .request<CodexGetAccountResponse>(
+          "account/read",
+          { refreshToken: false },
+          {
+            assertCurrent: assertTurnCurrent,
+            signal,
+            timeoutMs: params.timeoutMs,
+          },
+        )
+        .catch((error: unknown) => {
+          if (signal.aborted || isCodexAppServerRequestTimeoutError(error)) {
+            throw error;
+          }
+          assertTurnCurrent();
+          if (requireProgram) {
+            throw error;
+          }
+          return undefined;
+        });
+    const verifyAccount = (signal = runAbortController.signal) =>
+      verifyCodexRecordingAccount({
+        client: turnClient,
+        expected: nativeRecordingIdentity ?? recordingIdentity,
+        nativeLogin,
+        readAccount: () => readAccount(signal),
+      });
+    const nativeAdmission = nativeLogin && preparingAudio ? await verifyAccount() : undefined;
+    if (nativeAdmission) {
+      nativeAdmission.assertCurrent();
+      nativeRecordingIdentity = nativeAdmission.identity;
     }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
@@ -270,65 +324,25 @@ export async function prepareCodexAttemptTurnRequest(
       (cyberAccessProgram !== "standard" || publishedCatalog)
         ? cyberAccessProgram
         : undefined;
-    const recorder = params.userTurnTranscriptRecorder;
-    const retained = params.skipPreparedUserTurnMessage
-      ? (recorder?.getPersistedMessage?.() ??
-        recorder?.getPendingInputMessage?.() ??
-        recorder?.message)
-      : undefined;
     const hasAudio =
-      turnStartParams.input.some((part) => part.type === "audio") ||
-      Boolean(retained?.["__openclaw"]?.chatSendRuntime?.recordingRevision);
+      turnStartParams.input.some((part) => part.type === "audio") || retainedRecording;
     if (hasAudio && params.recordingAccount) {
       assertCodexRecordingLogin(turnClient, params.recordingAccount);
     }
-    const usesAudio = hasAudio || Boolean(toolBridge.readAudio);
-    const recordingIdentity = usesAudio
-      ? resolveCodexRecordingIdentity(turnClient, connection.startupPreparedAuth)
-      : undefined;
-    const sharedRecordingAccount = usesAudio && !ownsCodexAppServerProcess(turnAppServer.start);
-    const nativeLogin =
-      sharedRecordingAccount &&
-      turnAppServer.start.homeScope === "user" &&
-      !connection.startupPreparedAuth &&
-      !connection.startupClientAuthProfileId;
-    const verifyRecording = hasAudio && sharedRecordingAccount;
+    const verifyRecording = hasAudio && shared;
     let account: CodexGetAccountResponse | undefined;
-    const readAccount = (signal = runAbortController.signal) =>
-      turnClient
-        .request<CodexGetAccountResponse>(
-          "account/read",
-          { refreshToken: false },
-          {
-            assertCurrent: assertTurnCurrent,
-            signal,
-            timeoutMs: params.timeoutMs,
-          },
-        )
-        .catch((error: unknown) => {
-          if (signal.aborted || isCodexAppServerRequestTimeoutError(error)) {
-            throw error;
-          }
-          assertTurnCurrent();
-          if (!verifyRecording && selected && selected !== "standard") {
-            throw error;
-          }
-          return undefined;
-        });
-    const verifyAccount = (signal = runAbortController.signal) =>
-      verifyCodexRecordingAccount({
-        client: turnClient,
-        expected: recordingIdentity,
-        nativeLogin,
-        readAccount: () => readAccount(signal),
-      });
     if (selected || verifyRecording || (hasAudio && publishedCatalog)) {
       if (verifyRecording) {
-        const verified = await verifyAccount();
+        const verified = nativeAdmission ?? (await verifyAccount());
         account = verified.account;
-        assertAccountCurrent = verified.assertCurrent;
+        if (!nativeAdmission) {
+          assertAccountCurrent = verified.assertCurrent;
+        }
       } else {
-        account = await readAccount();
+        account = await readAccount(
+          runAbortController.signal,
+          Boolean(selected && selected !== "standard"),
+        );
         const revision = turnClient.getModelCatalogRevision();
         assertAccountCurrent = () => {
           if (turnClient.getModelCatalogRevision() !== revision) {
@@ -617,6 +631,9 @@ export async function prepareCodexAttemptTurnRequest(
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
       const recordingModel = verifyRecording ? await resolveRecordingModel(account) : selectedModel;
+      if (hasAudio && nativeAdmission) {
+        assertAccountCurrent = (await verifyAccount()).assertCurrent;
+      }
       assertTurnCurrent();
       const checkDestination = (selection: typeof recordingModel, key: string) => {
         if (params.recordingAccount) {
@@ -641,8 +658,7 @@ export async function prepareCodexAttemptTurnRequest(
       };
       toolBridge.readAudio?.start(turnStartParams.input, async (signal) => {
         assertTurnCurrent();
-        const verified =
-          sharedRecordingAccount || recordingIdentity ? await verifyAccount(signal) : undefined;
+        const verified = shared || recordingIdentity ? await verifyAccount(signal) : undefined;
         const destination =
           verified?.account ??
           (account || readCodexAccessProgramCatalog(turnClient)
@@ -655,7 +671,7 @@ export async function prepareCodexAttemptTurnRequest(
         assertTurnCurrent();
         verified?.assertCurrent();
         if (
-          (!verified || nativeLogin) &&
+          (!verified || (nativeLogin && !nativeRecordingIdentity)) &&
           turnClient.getModelCatalogRevision() !== admittedRevision
         ) {
           throw recordingAccountChanged();

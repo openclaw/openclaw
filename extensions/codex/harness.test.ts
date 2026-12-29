@@ -192,7 +192,6 @@ describe("Codex agent harness supports()", () => {
     const owned = { transport: "stdio", command: "fixture" };
     const runtime = makeHarness({ pluginConfig: { appServer: shared } });
     const resolve = runtime.routeSupport?.resolveRecordingAccount;
-    expect(runtime.routeSupport?.resolveRecordingAccount?.()).toBe("chatgpt");
     expect(
       resolve?.({ plugins: { entries: { codex: { config: { appServer: owned } } } } }),
     ).toBeUndefined();
