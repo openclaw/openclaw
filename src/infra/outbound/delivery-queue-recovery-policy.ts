@@ -101,19 +101,6 @@ export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptI
           : undefined;
 }
 
-const PERMANENT_ERROR_PATTERNS: readonly RegExp[] = [
-  /no conversation reference found/i,
-  /chat not found/i,
-  /user not found/i,
-  /bot.*not.*member/i,
-  /bot was blocked by the user/i,
-  /forbidden: bot was kicked/i,
-  /chat_id is empty/i,
-  /recipient is not a valid/i,
-  /ambiguous .* recipient/i,
-  /User .* not in room/i,
-];
-
 export function resolveMaxRetries(entry: QueuedDelivery): number {
   const configured = entry.maxRetries;
   return typeof configured === "number" && Number.isInteger(configured) && configured > 0
@@ -136,8 +123,4 @@ export function describeRetryExhaustion(entry: QueuedDelivery, now: number): str
   return entry.onlyUnsentFailures === true && entry.maxRetries === undefined
     ? `expired unsent after ${Math.floor((now - entry.enqueuedAt) / 60_000)}m (${attempts} attempts)`
     : `exceeded max retries (${attempts})`;
-}
-
-export function isPermanentDeliveryError(error: string): boolean {
-  return PERMANENT_ERROR_PATTERNS.some((re) => re.test(error));
 }

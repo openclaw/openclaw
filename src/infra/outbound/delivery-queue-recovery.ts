@@ -73,7 +73,6 @@ import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js"
 import {
   describeRetryExhaustion,
   isAmbiguousFinalTextCandidate,
-  isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
   resolveRecoveryMaxRetries,
@@ -1018,10 +1017,7 @@ async function drainQueuedEntry(
       ...payloadOutcomes.flatMap((outcome) => (outcome.status === "failed" ? [outcome.error] : [])),
     ];
     const permanentPlatformRejection = findTerminalBatchRejection(failureErrors);
-    if (
-      permanentPlatformRejection ||
-      failureErrors.every((error) => isPermanentDeliveryError(formatErrorMessage(error)))
-    ) {
+    if (permanentPlatformRejection) {
       if (replay === "blind") {
         return await settleUnconfirmedFinal(errMsg);
       }
@@ -1030,9 +1026,7 @@ async function drainQueuedEntry(
           ...opts,
           error: errMsg,
           claimedAttemptId: producerClaimId,
-          ...(permanentPlatformRejection
-            ? { rejectionError: permanentPlatformRejection.message }
-            : {}),
+          rejectionError: permanentPlatformRejection.message,
           events: messageSentEvents,
           terminals: failedOutboundAuditTerminals({
             payloadCount: entry.preparedBatch.sourcePayloadCount,
@@ -1243,15 +1237,11 @@ async function processQueuedRecovery(
         if (context.kind === "startup") {
           context.summary.failed += 1;
         }
-        if (isPermanentDeliveryError(error)) {
-          log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
-        } else {
-          log.warn(
-            context.kind === "startup"
-              ? `Retry failed for delivery ${failed.id}: ${error}`
-              : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
-          );
-        }
+        log.warn(
+          context.kind === "startup"
+            ? `Retry failed for delivery ${failed.id}: ${error}`
+            : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
+        );
       },
     },
     stateContext,

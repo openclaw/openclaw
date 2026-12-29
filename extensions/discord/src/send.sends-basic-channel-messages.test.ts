@@ -7,6 +7,7 @@ import {
   type APIMessageTopLevelComponent,
 } from "discord-api-types/v10";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -708,22 +709,47 @@ it("reports a media-only upload rejected with HTTP 413", async () => {
   expect(fallback).not.toHaveProperty("files");
 });
 
-it("reports blocked DMs from a native Discord REST error", async () => {
-  const isMessage = (request: { path?: string }) => request.path?.endsWith("/messages") === true;
-  const loopback = await loopbackRest({
-    status: (request) => (isMessage(request) ? 403 : 200),
-    respond: (request) =>
-      isMessage(request)
-        ? { message: "Cannot send messages to this user", code: 50007 }
-        : { id: "789", type: ChannelType.DM },
-  });
-  await expect(
-    sendMessageDiscord("user:123", "hello", clientOptions(loopback.rest)),
-  ).rejects.toMatchObject({
-    message: "discord dm failed: user blocks dms or privacy settings disallow it (code=50007)",
-    status: 403,
-  });
-});
+it.each([50007, 50013])(
+  "marks native Discord rejection %s without depending on its prose",
+  async (code) => {
+    const isMessage = (request: { path?: string }) => request.path?.endsWith("/messages") === true;
+    const loopback = await loopbackRest({
+      status: (request) => (isMessage(request) ? 403 : 200),
+      respond: (request) =>
+        isMessage(request)
+          ? { message: "Provider wording changed", code }
+          : { id: "789", type: ChannelType.DM },
+    });
+    const error = await sendMessageDiscord("user:123", "hello", clientOptions(loopback.rest)).catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({
+      status: 403,
+      cause: expect.any(PlatformMessageNotDispatchedError),
+    });
+    expect((error as Error).cause).toMatchObject({ retryable: false });
+  },
+);
+
+it.each(["partial", "ambiguous"] as const)(
+  "does not mark a rejection after %s delivery as unsent",
+  async (kind) => {
+    const { rest, postMock } = makeDiscordRest();
+    queue(
+      postMock,
+      kind === "partial" ? { id: "accepted", channel_id: "789" } : httpError(502),
+      discordApiError(403, { code: 50013, message: "Provider wording changed" }),
+    );
+    const error = await sendMessageDiscord(
+      "channel:789",
+      kind === "partial" ? "a".repeat(2500) : "hello",
+      { ...clientOptions(rest), retry },
+    ).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toHaveProperty("cause.code", "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED");
+    expect(postMock).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("does not mask unrelated media upload failures", async () => {
   const { send, postMock } = sendHarness();

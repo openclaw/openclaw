@@ -675,6 +675,12 @@ describe("delivery-queue recovery", () => {
   });
   it.each([
     ["pre-connect failure", [preConnectFailure], undefined, undefined],
+    [
+      "misleading prose",
+      [new PlatformMessageNotDispatchedError("chat not found", { cause: undefined })],
+      undefined,
+      undefined,
+    ],
     ["not dispatched after suppression", [notDispatched], "adapter_returned_no_send", undefined],
     ["unmarked failure", [new Error("network down")], undefined, "unmarked"],
     ["transient-first batch", [notDispatched, permanentRejection], undefined, undefined],
@@ -1009,13 +1015,21 @@ describe("delivery-queue recovery", () => {
   });
 
   it.each([
-    ["permanent", "chat not found", undefined],
-    ["transient", "provider lookup timed out", 1],
+    [
+      "permanent",
+      new PlatformMessageNotDispatchedError("lookup denied", {
+        cause: undefined,
+        retryable: false,
+      }),
+      undefined,
+    ],
+    ["misleading prose", new Error("chat not found"), 1],
+    ["transient", new Error("provider lookup timed out"), 1],
   ] as const)(
     "classifies a thrown %s unknown-send reconciliation with the delivery error policy",
     async (_kind, error, retryCount) => {
       const id = await enqueueUnknown({ text: "unknown" });
-      const reconcileUnknownSend = vi.fn().mockRejectedValue(new Error(error));
+      const reconcileUnknownSend = vi.fn().mockRejectedValue(error);
       installReconciler(reconcileUnknownSend);
       const { result } = await recover({ deliver });
       expect(reconcileUnknownSend).toHaveBeenCalledOnce();
@@ -1151,11 +1165,14 @@ describe("delivery-queue recovery", () => {
     },
   );
   it("terminalizes permanent provider errors without backoff", async () => {
-    const id = await enqueue({ channel: "matrix", to: "!room:example" });
+    const id = await enqueue({ channel: "msteams", to: "user:user-aad" });
     deliver = vi
       .fn()
       .mockRejectedValue(
-        new Error("MatrixError: [403] User @bot:example not in room !room:example"),
+        new PlatformMessageNotDispatchedError(
+          "No conversation reference found for user:user-aad. The bot must receive a message from this conversation before it can send proactively.",
+          { cause: undefined, retryable: false },
+        ),
       );
     expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
     expect(deliver).toHaveBeenCalledOnce();

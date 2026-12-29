@@ -1,4 +1,5 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveChannelMediaMaxBytes, type OpenClawConfig } from "../runtime-api.js";
 import {
@@ -161,9 +162,10 @@ export async function resolveMSTeamsSendContext(params: {
   })();
 
   if (!found) {
-    throw new Error(
+    throw new PlatformMessageNotDispatchedError(
       `No conversation reference found for ${recipient.type}:${recipient.id}. ` +
         `The bot must receive a message from this conversation before it can send proactively.`,
+      { cause: undefined, retryable: false },
     );
   }
 
