@@ -157,6 +157,7 @@ export type CreateManagedWorktreeParams = {
   baseRef?: string;
   profiles?: string[];
   checkoutCommit?: string;
+  checkoutFromRef?: boolean;
   ownerKind?: ManagedWorktreeOwnerKind;
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
@@ -187,7 +188,7 @@ export type CreateManagedWorktreeParams = {
 
 export type CreateEmptyManagedWorktreeParams = Omit<
   CreateManagedWorktreeParams,
-  "repoRoot" | "baseRef" | "checkoutCommit" | "profiles" | "prepareCheckout"
+  "repoRoot" | "baseRef" | "checkoutCommit" | "checkoutFromRef" | "profiles" | "prepareCheckout"
 > & {
   ownerKind: "session";
   ownerId: string;
