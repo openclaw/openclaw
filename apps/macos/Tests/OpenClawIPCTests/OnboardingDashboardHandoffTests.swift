@@ -48,7 +48,9 @@ private actor DesktopWizardFixture {
             #expect(params["desktopAction"] as? String == "setup")
             return """
             {"sessionId":"setup","done":false,"step":{"id":"consent","type":"select","executor":"client",
-            "initialValue":"skip","options":[{"value":"skip","label":"Skip"},{"value":"allow","label":"Allow"}]}}
+            "message":"Allow OpenClaw to see and control this computer?","initialValue":"skip",
+            "options":[{"value":"skip","label":"Skip for now"},
+            {"value":"allow","label":"Allow and test on Fixture Mac"}]}}
             """
         case "wizard.cancel":
             #expect(params["sessionId"] as? String == "setup")
@@ -292,6 +294,37 @@ struct OnboardingDashboardHandoffTests {
         #expect(!eligible(actions: ["test", "off"]))
     }
 
+    private func captureDesktop(_ setup: OnboardingDesktopSetup, name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"] else { return }
+        _ = AppKitTestSupport.application
+        let hosting = NSHostingView(rootView: OnboardingDesktopSetupView(model: setup, complete: {})
+            .frame(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.locale, Locale(identifier: "en_US"))
+            .environment(\.colorScheme, .light))
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.setFrameSize(hosting.fittingSize)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        hosting.layoutSubtreeIfNeeded()
+        let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let output = URL(fileURLWithPath: directory, isDirectory: true)
+        try png.write(to: output.appendingPathComponent("\(name)-window.png"))
+        let record: [String: Any] = [
+            "name": name, "source": "OnboardingDesktopSetupView", "synthetic": true,
+            "requiresVisualInspection": true,
+        ]
+        try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+            .write(to: output.appendingPathComponent("\(name)-capture-status.json"))
+    }
+
     private func freshActivation(utility: Bool, scenario: String) async throws {
         let suiteName = "OnboardingFreshActivationHandoffTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -390,13 +423,17 @@ struct OnboardingDashboardHandoffTests {
                 #expect(setup.finished)
                 expectedMethods += ["wizard.next", "computer.status"]
             } else {
+                try #require(scenario == "off")
+                try self.captureDesktop(setup, name: "onboarding-desktop-consent")
                 await setup.answer(step, value: AnyCodable("allow"))
                 #expect(setup.outcome == "saved")
                 #expect(setup.desktop?.lastTest == nil)
+                try self.captureDesktop(setup, name: "onboarding-desktop-saved")
                 await setup.start("off")
                 let confirmation = try #require(setup.step)
                 await setup.answer(confirmation, value: AnyCodable(true))
                 #expect(setup.outcome == "off")
+                try self.captureDesktop(setup, name: "onboarding-desktop-off")
                 expectedMethods += [
                     "wizard.next", "wizard.next", "computer.status",
                     "wizard.start", "wizard.next", "computer.status",

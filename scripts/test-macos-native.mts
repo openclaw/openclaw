@@ -574,6 +574,9 @@ await runWithFailedTrailer("macos-native", async () => {
                 "gateway-status-after",
                 "gateway-status-pending-newer",
                 "gateway-status-healthy-newer",
+                "onboarding-desktop-consent",
+                "onboarding-desktop-saved",
+                "onboarding-desktop-off",
               ]
             : ["thread-reasoning", "thread-tool-activity", "model-initial", "thread-restored"];
         const allowed = new RegExp(
