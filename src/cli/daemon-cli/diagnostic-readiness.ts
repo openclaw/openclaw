@@ -196,9 +196,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
             env,
             configPath: resolveConfigPath(env),
           });
-          return (
-            summary.valid && isLoopbackGatewayStartupEligible(cfg, command.programArguments, env)
-          );
+          return summary.valid && isLoopbackGatewayStartupEligible(cfg, command);
         })
         .catch(() => false);
       opts.signal?.throwIfAborted();

@@ -188,17 +188,22 @@ describe("resolveGatewayProbeSnapshot", () => {
     },
   );
 
-  it.each([true, false])(
-    "checks state ownership on a refusal without readiness (owned=%s)",
-    async (owned) => {
+  it.each([
+    [undefined, "run"],
+    ["dead", "run"],
+    ["live", undefined],
+    ["unknown", undefined],
+  ] as const)(
+    "checks state ownership on a refusal without readiness (owner=%s)",
+    async (state, expected) => {
       mocks.resolveGatewayProbeAuthResolution.mockResolvedValue({ auth: {} });
-      readOwner.mockReturnValueOnce(owned ? { state: "live", port: 33541 } : undefined);
+      readOwner.mockReturnValueOnce(state && { state, port: 33541 });
       mocks.probeGateway.mockResolvedValueOnce({
         ...unreachableProbe(),
         connectSocketCode: "ECONNREFUSED",
       });
       const result = await resolveGatewayProbeSnapshot({ gateway: { mode: "local", port: 18789 } });
-      expect(result.gatewayProbe?.startupCommand).toBe(owned ? undefined : "run");
+      expect(result.gatewayProbe?.startupCommand).toBe(expected);
     },
   );
 

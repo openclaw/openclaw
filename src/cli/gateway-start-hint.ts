@@ -1,21 +1,23 @@
+import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { hasConfiguredSecretInput } from "../config/types.secrets.js";
+import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { resolveGatewayAuth } from "../gateway/auth-resolve.js";
 import { defaultGatewayBindMode } from "../gateway/net.js";
 import {
   formatExternalSupervisorActionRequired,
   isGatewayExternallySupervised,
 } from "../infra/gateway-supervision.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { formatCliCommand } from "./command-format.js";
 
 export function isLoopbackGatewayStartupEligible(
   cfg: OpenClawConfig,
-  serviceArgs?: readonly string[],
-  serviceEnv?: NodeJS.ProcessEnv,
+  service?: GatewayServiceCommandConfig | null,
 ) {
-  // Limit advice to loopback launches whose bind and auth follow the inspected config.
   if (
-    serviceArgs?.some((arg) =>
+    service?.stateIdentityUnverified ||
+    service?.reloadPending ||
+    service?.programArguments.some((arg) =>
       /^--(?:bind|tailscale|auth|token|password|password-file|profile|dev)(?:=|$)/u.test(arg),
     )
   ) {
@@ -28,18 +30,25 @@ export function isLoopbackGatewayStartupEligible(
   ) {
     return false;
   }
-  if (!gateway.bind && serviceEnv?.FLY_APP_NAME?.trim() && serviceEnv.FLY_MACHINE_ID?.trim()) {
+  const env: NodeJS.ProcessEnv = service ? (service.environment ?? {}) : process.env;
+  if (!gateway.bind && env.FLY_APP_NAME?.trim() && env.FLY_MACHINE_ID?.trim()) {
     return false;
   }
   const auth = gateway.auth;
-  return (
-    auth?.mode !== "trusted-proxy" &&
-    (auth?.mode !== "password" ||
-      hasConfiguredSecretInput(auth.password, cfg.secrets?.defaults) ||
-      Boolean(
-        resolveGatewayAuth({ authConfig: auth, env: serviceEnv ?? process.env }).password?.trim(),
-      ))
-  );
+  if (auth?.mode !== "password") {
+    return auth?.mode !== "trusted-proxy";
+  }
+  const ref = resolveConfigSecretRef({
+    config: cfg,
+    path: "gateway.auth.password",
+    value: auth.password,
+    defaults: cfg.secrets?.defaults,
+    includeResolved: true,
+  });
+  if (ref) {
+    return ref.source === "env" && Boolean(resolveEnvironmentValue(env, ref.id)?.trim());
+  }
+  return Boolean(resolveGatewayAuth({ authConfig: auth, env }).password?.trim());
 }
 
 export async function canSuggestGatewayStartup(
@@ -47,10 +56,9 @@ export async function canSuggestGatewayStartup(
 ): Promise<boolean> {
   try {
     const { readGatewayOwnerLease } = await import("../infra/gateway-owner-lease.js");
-    // The lease is exclusive to the state directory, even across different ports.
-    return readGatewayOwnerLease({ env })?.state !== "live";
+    const owner = readGatewayOwnerLease({ env });
+    return owner === undefined || owner.state === "dead";
   } catch {
-    // Ownership could not be verified. Preserve the original connection diagnostic.
     return false;
   }
 }

@@ -603,6 +603,36 @@ describe("gatherDaemonStatus", () => {
       expect(probeInput().localStartupEligible).toBe(args.length === 0);
     },
   );
+  it.each([
+    ["shell only", undefined, false, false],
+    ["service environment", undefined, true, true],
+    ["saved password", "from-config", false, true],
+    [
+      "shell-only reference",
+      { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" },
+      false,
+      false,
+    ],
+  ] as const)(
+    "checks the installed password independently of the shell: %s",
+    async (_source, password, installed, expected) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      setTestEnvValue("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
+      daemonLoadedConfig = {
+        gateway: { mode: "local", bind: "loopback", auth: { mode: "password", password } },
+      };
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: {
+          ...daemonEnvironment,
+          ...(installed ? { OPENCLAW_GATEWAY_PASSWORD: "from-service" } : {}),
+        },
+      });
+      await gatherStatus({ deep: true });
+      expect(probeInput().localStartupEligible).toBe(expected);
+    },
+  );
   it("withholds startup for a different service state directory sharing the config", async () => {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
     daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };

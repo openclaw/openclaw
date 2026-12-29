@@ -433,11 +433,7 @@ async function gatherDaemonStatusImpl(
           localPortOverride,
           localStartupEligible:
             isLoopbackGatewayStartupEligible(cliCfg) &&
-            isLoopbackGatewayStartupEligible(
-              daemonCfg,
-              targetServiceCommand?.programArguments,
-              mergedDaemonEnv,
-            ) &&
+            isLoopbackGatewayStartupEligible(daemonCfg, targetServiceCommand) &&
             (!serviceTargetsProbe ||
               (daemonPort === summary.cliPort &&
                 resolveStateDir(mergedDaemonEnv) === resolveStateDir(process.env) &&

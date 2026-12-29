@@ -36,7 +36,9 @@ vi.mock("../../daemon/service.js", () => ({
 vi.mock("./status.config.js", () => ({
   readDaemonStatusConfig: async ({ env }: { env: NodeJS.ProcessEnv }) => ({
     summary: { valid: true },
-    cfg: { gateway: { mode: env.GATEWAY_MODE, bind: "loopback" } },
+    cfg: {
+      gateway: { mode: env.GATEWAY_MODE, bind: "loopback", auth: { mode: env.GATEWAY_AUTH_MODE } },
+    },
   }),
 }));
 const { waitForGatewayDiagnosticReadiness } = await import("./diagnostic-readiness.js");
@@ -137,16 +139,18 @@ it.each<{ envUrl?: string; url?: string; config?: OpenClawConfig }>([
 });
 
 it.each([
-  ["local", [], true],
-  ["remote", [], false],
-  ["local", ["--bind=lan"], false],
-  ["local", ["--auth=password"], false],
+  [{ GATEWAY_MODE: "local" }, [], true],
+  [{ GATEWAY_MODE: "remote" }, [], false],
+  [{ GATEWAY_MODE: "local" }, ["--bind=lan"], false],
+  [{ GATEWAY_MODE: "local" }, ["--auth=password"], false],
+  [{ GATEWAY_MODE: "local", GATEWAY_AUTH_MODE: "password" }, [], false],
 ] as const)(
-  "checks the stopped service's resolved %s mode and %j arguments for start advice",
-  async (mode, args, expected) => {
+  "checks the stopped service's environment %j and arguments %j independently of shell credentials",
+  async (environment, args, expected) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "shell-only");
     readCommand.mockResolvedValue({
       programArguments: [...nativeCommand.programArguments, ...args],
-      environment: { GATEWAY_MODE: mode },
+      environment,
     });
     const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
     expect(result?.waitOutcome).toBe("stopped-free");
