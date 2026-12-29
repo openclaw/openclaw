@@ -93,8 +93,9 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
   }
 
-  buildSteeringTranscriptPrefix(): AgentMessage[] {
+  buildSteeringTranscriptPrefix(steerId = ""): AgentMessage[] {
     return buildCodexSteeringMessagesSnapshot({
+      steerId,
       runParams: this.params,
       turnId: this.turnId,
       upstreamUserText: this.options.upstreamUserText,
@@ -103,6 +104,10 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       assistantProjection: this.assistantProjection,
       toolMessages: this.toolTranscriptProjection.transcriptMessages,
     });
+  }
+
+  settleSteeringHolds(steerId: string): void {
+    this.assistantProjection.settleSteeringHolds(steerId);
   }
 
   markSteeringTranscriptMessagePersisted(mirrorIdentity: string): void {

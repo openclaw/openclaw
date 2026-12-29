@@ -422,6 +422,113 @@ describe("Codex app-server steering queue", () => {
     harness.client.close();
   });
 
+  it.each(["refused", "beforeSubmit"] as const)(
+    "settles held output once when a steer is definitively not submitted (%s)",
+    async (mode) => {
+      const harness = createClientHarness({
+        onWrite: (line, send) => {
+          const request = JSON.parse(line);
+          send({
+            id: request.id,
+            error: {
+              code: -32602,
+              message: "Input exceeds the maximum length of 1048576 characters.",
+            },
+          });
+        },
+      });
+      const onNotSubmitted = vi.fn();
+      const beforeSubmit = vi.fn(async () => {
+        if (mode === "beforeSubmit") {
+          throw new Error("transcript write failed");
+        }
+      });
+      const queue = createQueue(harness.client, { beforeSubmit, onNotSubmitted });
+
+      const result = queue.queue("steer me", { debounceMs: 0 }).catch(captureError);
+      await tick();
+
+      expect(await result).toBeInstanceOf(Error);
+      expect(harness.writes).toHaveLength(mode === "refused" ? 1 : 0);
+      expect(onNotSubmitted.mock.calls).toEqual([["openclaw:turn-1:steer:1"]]);
+      harness.client.close();
+    },
+  );
+
+  it("settles only the refused steer while an earlier one awaits consumption", async () => {
+    let writes = 0;
+    const harness = createClientHarness({
+      onWrite: (line, send) => {
+        const request = JSON.parse(line);
+        send(
+          ++writes === 1
+            ? { id: request.id, result: turn }
+            : {
+                id: request.id,
+                error: { code: -32602, message: "Input exceeds the maximum length." },
+              },
+        );
+      },
+    });
+    const onNotSubmitted = vi.fn();
+    const queue = createQueue(harness.client, { beforeSubmit: resolved, onNotSubmitted });
+    const first = queue.queue("first steer", { debounceMs: 0 });
+    await tick();
+    const second = queue.queue("second steer", { debounceMs: 0 }).catch(captureError);
+    await tick();
+
+    expect(await second).toBeInstanceOf(Error);
+    expect(onNotSubmitted.mock.calls).toEqual([["openclaw:turn-1:steer:2"]]);
+    confirm(queue, harness.writes[0] ?? "{}", "first steer");
+    await first;
+    harness.client.close();
+  });
+
+  it("does not settle held output when input preparation fails before beforeSubmit", async () => {
+    const harness = createReplyHarness();
+    const onNotSubmitted = vi.fn();
+    const beforeSubmit = vi.fn(resolved);
+    const queue = createQueue(harness.client, {
+      beforeSubmit,
+      onNotSubmitted,
+      prepareMessage: async () => {
+        throw new Error("image hydration failed");
+      },
+    });
+    const result = queue.queue("steer me", { debounceMs: 0 }).catch(captureError);
+    await tick();
+
+    expect(await result).toBeInstanceOf(Error);
+    expect(beforeSubmit).not.toHaveBeenCalled();
+    expect(onNotSubmitted).not.toHaveBeenCalled();
+    harness.client.close();
+  });
+
+  it("keeps held output while a steer is accepted or accepted-unconfirmed", async () => {
+    const onNotSubmitted = vi.fn();
+    const harness = createReplyHarness();
+    const queue = createQueue(harness.client, { beforeSubmit: resolved, onNotSubmitted });
+    const pending = queue.queue("steer me", { debounceMs: 0 });
+    await tick();
+    confirm(queue, harness.writes[0] ?? "{}");
+    await pending;
+    harness.client.close();
+
+    const silent = createClientHarness();
+    const unanswered = createQueue(silent.client, {
+      requestTimeoutMs: 1_000,
+      beforeSubmit: resolved,
+      onNotSubmitted,
+    });
+    const result = unanswered.queue("steer me", { debounceMs: 0 }).catch(captureError);
+    await tick();
+    await tick(5_000);
+    expect(await result).toBeInstanceOf(CodexSteeringAcceptedUnconfirmedError);
+
+    expect(onNotSubmitted).not.toHaveBeenCalled();
+    silent.client.close();
+  });
+
   registerCodexSteeringConfirmationCases({ createQueue, createReplyHarness });
 
   it("batches ordered text and images under one correlated user-message id", async () => {
