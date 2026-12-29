@@ -42,10 +42,12 @@ const role = (scopes: GatewayOperatorRoleDefinition["scopes"]) => ({
 });
 
 it.each([
-  ["writer", ["runs", "runs", "runs", "runs"]],
-  ["scheduler", ["runs", "refused", "refused", "refused"]],
-  ["reader", ["refused", "refused", "refused", "refused"]],
-] as const)("starts only what an owner with the %s role may run", async (name, expected) => {
+  ["writer", "a", ["runs", "runs", "runs", "runs"]],
+  ["scheduler", "a", ["runs", "refused", "refused", "refused"]],
+  ["reader", "a", ["refused", "refused", "refused", "refused"]],
+  ["scheduler", "no", ["runs", "runs", "runs", "runs"]],
+  ["reader", "no", ["runs", "runs", "runs", "runs"]],
+] as const)("starts what an owner with the %s role and %s saved sign-in may run", async (name, signIn, expected) => {
   onTestFinished(clearRuntimeConfigSnapshot);
   const options = { scenario: "minimal", prepareProfileCatalog: true } as const;
   await withOpenClawTestState(options, async (state) => {
@@ -83,7 +85,8 @@ it.each([
       expect(String(error)).toContain("Your role on this Gateway does not allow it");
       return "refused";
     };
-    const startTurn = async (job: CronStoredJob) => {
+    const accessSource = signIn === "a" ? { kind: "gateway" as const } : undefined;
+    const mintRun = async (job: CronStoredJob) => {
       const occurrence = await admitScheduledOccurrence({
         cfg,
         job,
@@ -99,14 +102,18 @@ it.each([
           toolsAllow: ["*"],
         });
         minted.release();
-        return minted.result.status === "ready" ? "runs" : outcome(JSON.stringify(minted.result));
+        return minted.result;
       } finally {
         occurrence.release();
       }
     };
+    const startTurn = async (job: CronStoredJob) => {
+      const result = await mintRun(job);
+      return result.status === "ready" ? "runs" : outcome(JSON.stringify(result));
+    };
     const results: string[] = [];
     for (const definition of Object.values(JOBS)) {
-      const job = scheduledTestJob({ ...definition, ownerProfileId: owner.id });
+      const job = scheduledTestJob({ ...definition, ownerProfileId: owner.id, accessSource });
       if (job.payload.kind === "command") {
         results.push(
           await runCronHostCommand({ job, deliveryAttemptFence: null }, () => context).then(
@@ -117,11 +124,22 @@ it.each([
         continue;
       }
       results.push(await startTurn(job));
-      if (job.schedule.kind !== "every") {
+      if (accessSource && job.schedule.kind !== "every") {
         const watcher = await admitCronHostRun({ job, context }).then(() => "runs", outcome);
         expect(watcher).toBe(results.at(-1));
       }
     }
     expect(results).toEqual(expected);
+    if (name === "writer") {
+      const script = (ownerScript?: true) =>
+        scheduledTestJob({
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: { kind: "script", script: "return 1", toolsAllow: ["*"] },
+          ownerProfileId: owner.id,
+          accessSource: { kind: "gateway", ownerScript },
+        });
+      expect((await mintRun(script())).status).toBe("ready");
+      expect((await mintRun(script(true))).status).toBe("fail");
+    }
   });
 });

@@ -148,7 +148,10 @@ it.each([
 
 it("changes an older automation's sign-in record only for a new owner or an OpenClaw ID", () => {
   const previousJob: CronStoredJob = { ...toolJob(["read"]), ownerProfileId: "alice" };
-  const edited = (saver: Parameters<typeof applyCronSaver>[0]["saver"], ownerProfileId = "alice") => {
+  const edited = (
+    saver: Parameters<typeof applyCronSaver>[0]["saver"],
+    ownerProfileId = "alice",
+  ) => {
     const job: CronStoredJob = {
       ...structuredClone(previousJob),
       ownerProfileId,

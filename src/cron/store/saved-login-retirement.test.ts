@@ -17,7 +17,9 @@ it("keeps a job saved with the Gateway token running for its person", () => {
       ...job,
       operatorSource: login({ profileId: "gateway-owner", localOperator: true }),
     }),
-  ).toEqual({ config: { ...job, ownerProfileId: "gateway-owner", accessSource: { kind: "gateway" } } });
+  ).toEqual({
+    config: { ...job, ownerProfileId: "gateway-owner", accessSource: { kind: "gateway" } },
+  });
 });
 
 it("keeps the recorded owner over the person who saved last", () => {
@@ -129,6 +131,10 @@ it.each([
     payload: { kind: "operatorScript", script: "return 1" },
     toolsAllowProvenance: { version: 1, callerOrigin: { kind: "unknown" } },
     operatorSource: login({ profileId: "alice", scopes }),
+  });
+  expect(config.accessSource).toEqual({
+    kind: "gateway",
+    ...(trusted ? { ownerScript: true } : {}),
   });
   expect(config.scheduledToolPolicy).toEqual(trusted ? { version: 1, mode: "trusted" } : undefined);
   expect(config.payload).toEqual({

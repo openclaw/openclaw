@@ -19,6 +19,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
@@ -273,6 +274,11 @@ export async function admitScheduledOccurrence(
           (job.payload.kind === "script" || job.trigger !== undefined)
         ) {
           assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+          if (job.accessSource?.ownerScript) {
+            throw new TypeError(
+              operatorRefusalText("owner-only", "authorize scheduled messaging for this script"),
+            );
+          }
         }
         const facts = assembleScheduledAdmissionFacts(
           {

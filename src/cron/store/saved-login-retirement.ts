@@ -149,6 +149,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
             payload: { ...payload, kind: "script", toolsAllow },
             scheduledToolPolicy: createTrustedCronScheduledToolPolicy(),
             toolsAllowProvenance: undefined,
+            accessSource: { ...accessSource, ownerScript: true },
           }
         : {}),
       ...(disabledError ? { enabled: false } : {}),

@@ -16,10 +16,7 @@ export function suspendedCronProfile(job: CronStoredJob) {
   return job.openClawIdSuspension ? job.ownerProfileId : undefined;
 }
 
-export function selectOpenClawIdJobs(
-  jobs: readonly CronStoredJob[],
-  lineage?: ScheduleLineage,
-) {
+export function selectOpenClawIdJobs(jobs: readonly CronStoredJob[], lineage?: ScheduleLineage) {
   return jobs.filter(
     ({ accessSource: source }) =>
       source?.kind === "openclaw-id" &&
