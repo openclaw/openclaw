@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { MessagePort, Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
   it.each([
     { mode: "commit", label: "commit connection" },
     { mode: "stalled", label: "commit connection behind a stalled status check" },
+    { mode: "unreadable", label: "commit connection whose status check cannot start" },
     { mode: "idle", label: "idle connection" },
   ])(
     "isolates a silent $label without replaying writes",
@@ -21,15 +23,22 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
       const schema = `${harness.prefix}_${mode}`;
       const target = new URL(harness.connection!);
       const directory = harness.directories.make("pg-blackhole-");
-      const signal = new SharedArrayBuffer(4);
+      const signal = new SharedArrayBuffer(8);
+      const proxyState = new Int32Array(signal);
       const proxy = new Worker(
         `const net = require("node:net");
        const { parentPort, workerData } = require("node:worker_threads");
        const dropped = new Int32Array(workerData.signal);
        let accepted = 0;
-       const server = net.createServer((downstream) => {
+       const server = net.createServer({ allowHalfOpen: true }, (downstream) => {
          const original = accepted++ === 0;
-         if (!original && workerData.stall) return void downstream.resume();
+         if (!original && workerData.stall) {
+           Atomics.add(dropped, 1, 1);
+           downstream.on("close", () => Atomics.sub(dropped, 1, 1));
+           downstream.on("error", () => downstream.destroy());
+           downstream.on("end", () => setTimeout(() => downstream.write(Buffer.from([0])), 100));
+           return void downstream.resume();
+         }
          const upstream = net.connect(workerData.target);
          downstream.on("data", (bytes) => upstream.write(bytes));
          upstream.on("data", (bytes) => {
@@ -72,6 +81,12 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
         target.hostname = "";
         target.port = "5432";
         target.searchParams.set("host", directory);
+        const rootCert = `${directory}/root.crt`;
+        if (mode === "unreadable") {
+          fs.writeFileSync(rootCert, "");
+          target.searchParams.set("sslmode", "disable");
+          target.searchParams.set("sslrootcert", rootCert);
+        }
         const writer = open(target.href, 1000);
         const peers = Array.from({ length: 4 }, () => open(harness.connection!));
         const peerPids = peers.map((db) =>
@@ -85,7 +100,10 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
               : "INSERT INTO entries VALUES (7)",
           );
         });
-        Atomics.store(new Int32Array(signal), 0, 1);
+        if (mode === "unreadable") {
+          fs.rmSync(rootCert);
+        }
+        Atomics.store(proxyState, 0, 1);
         using clock = vi.spyOn(Date, "now");
         clock.mockReturnValue(Date.now() + 60_000);
         // oxlint-disable-next-line typescript/unbound-method
@@ -117,6 +135,13 @@ describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
           expect(writer.isOpen).toBe(true);
         }
         expect(performance.now() - started).toBeLessThan(mode === "stalled" ? 30_000 : 20_000);
+        const closeBy = performance.now() + 2_000;
+        while (Atomics.load(proxyState, 1) > 0 && performance.now() < closeBy) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 50);
+          });
+        }
+        expect(Atomics.load(proxyState, 1)).toBe(0);
         expect(
           peers.map((db) => run(() => db.query("SELECT pg_backend_pid() AS pid").rows)),
         ).toEqual(peerPids);
