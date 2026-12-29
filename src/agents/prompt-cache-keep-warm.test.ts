@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { keepSqliteWorkersWarm } from "../../test/setup-removed-databases.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -61,6 +62,7 @@ const runPass = async (signal: AbortSignal) => {
 };
 
 const keepWarmInfo = vi.hoisted(() => vi.fn());
+keepSqliteWorkersWarm();
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
