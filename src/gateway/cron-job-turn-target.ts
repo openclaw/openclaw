@@ -11,7 +11,7 @@ export async function captureCronJobTurnTarget(params: {
   agentId: string;
   sessionKey: string;
   context: GatewayRequestContext;
-  purpose: "followup" | "notice";
+  purpose: "followup" | "notice" | "repair";
 }): Promise<SessionEventTarget> {
   const { job, agentId, sessionKey, context } = params;
   const assertJobCurrent = () => {
@@ -23,7 +23,7 @@ export async function captureCronJobTurnTarget(params: {
     const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
       ...options,
       assertCaptureCurrent: assertJobCurrent,
-      ...(params.purpose === "notice" ? { assertCurrent: assertJobCurrent } : {}),
+      ...(params.purpose === "followup" ? {} : { assertCurrent: assertJobCurrent }),
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
     if (
@@ -48,6 +48,6 @@ export async function captureCronJobTurnTarget(params: {
   }
   return await capture({
     scheduledRequester: requester,
-    ...(params.purpose === "followup" ? { scheduledFollowup: true } : {}),
+    ...(params.purpose === "notice" ? {} : { scheduledFollowup: true }),
   });
 }
