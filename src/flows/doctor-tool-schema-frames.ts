@@ -90,8 +90,6 @@ async function canHarnessServeModel(params: {
   );
   const loaded = !shared;
   if (!shared) {
-    // Report failures below as findings: the loader's own log and Doctor's load
-    // report would repeat them, and the latter would fail the whole command.
     const ignore = () => {};
     const acquisition = withPluginLoadDiagnostics(() =>
       acquirePluginRegistryForInspection({
@@ -105,7 +103,16 @@ async function canHarnessServeModel(params: {
     shared = { sources, acquisition };
     inspections.push(shared);
   }
-  const { registry } = await shared.acquisition;
+  let registry: Awaited<typeof shared.acquisition>["registry"];
+  try {
+    ({ registry } = await shared.acquisition);
+  } catch (error) {
+    if (loaded) {
+      const summary = `Plugin ${onlyPluginIds.join(", ")} could not be loaded`;
+      findings.push(harnessInspectionFinding(summary, error));
+    }
+    return false;
+  }
   if (loaded) {
     for (const id of onlyPluginIds) {
       const reasons = registry.diagnostics

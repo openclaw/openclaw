@@ -370,11 +370,12 @@ it.each([
       );
     }
     if (failure) {
-      expect(findings).toContainEqual(
-        expect.objectContaining({
-          requirement: `foo ${failure === "load" ? "load" : "cleanup"} failed`,
-        }),
-      );
+      expect(
+        findings.filter(
+          (finding) =>
+            finding.requirement === `foo ${failure === "load" ? "load" : "cleanup"} failed`,
+        ),
+      ).toHaveLength(1);
     }
   });
 });
@@ -473,7 +474,6 @@ it.each([
             expect(output.split(failure)).toHaveLength(2);
             expect(output).not.toContain("registration error");
             expect(output).toContain("could not prepare its selected model context");
-            // Doctor exits nonzero for collected load errors; a model check must not add any.
             expect(loadDiagnostics).toEqual([]);
           } else {
             expect(findings.map((finding) => finding.errorCode)).toEqual([
