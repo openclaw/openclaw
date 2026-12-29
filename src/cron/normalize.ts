@@ -472,6 +472,8 @@ export function normalizeCronJobInput(
       "schedule" in next &&
       isRecord(next.schedule) &&
       next.schedule.kind === "at" &&
+      next.lifetime === undefined &&
+      next.declarationKey === undefined &&
       !("deleteAfterRun" in next)
     ) {
       next.deleteAfterRun = true;

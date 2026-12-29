@@ -610,8 +610,11 @@ it("keeps invalid add target/payload guidance in JSON mode before RPC", async ()
   }
 });
 
-it("accepts a positional every interval without delivery", async () => {
-  expect(await add("every 1h", "summary", "--name", "job", "--no-deliver")).toMatchObject({
+it("accepts a positional every interval with a lifetime and no delivery", async () => {
+  expect(
+    await add("every 1h", "summary", "--name", "job", "--no-deliver", "--lifetime", "lasting"),
+  ).toMatchObject({
+    lifetime: "lasting",
     schedule: { kind: "every", everyMs: 3_600_000 },
     payload: { kind: "agentTurn", message: "summary" },
     delivery: { mode: "none" },
@@ -785,6 +788,7 @@ it.each([
     },
   ],
   ["disables failure alerts", ["--no-failure-alert"], { failureAlert: false }],
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "converts to a zoned one-shot with keep-after-run",
     ["--at", "+002027-01-15T12:00:00", "--tz", "America/New_York", "--keep-after-run"],

@@ -1507,6 +1507,15 @@ it.each(["at", "every"] as const)(
       return nextJob;
     };
 
+    const labeled = mutate(
+      { ...base, deleteAfterRun: kind === "at" },
+      { lifetime: "lasting", deleteAfterRun: false },
+      startedAt + 1_000,
+      false,
+    );
+    const relabeled = mutate(labeled, { lifetime: "temporary" }, startedAt + 2_000, false);
+    expect(relabeled.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+    expect(relabeled.state.nextRunAtMs).toBe(atMs);
     const paused = mutate(base, { enabled: false }, startedAt + 1_000);
     if (kind === "at") {
       expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });

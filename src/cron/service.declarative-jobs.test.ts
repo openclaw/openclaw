@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
+import { normalizeCronJobCreate } from "./normalize.js";
 import { toPublicCronJob } from "./public-job.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
@@ -55,6 +56,34 @@ async function add(cron: CronService, input = declaration(), options?: CronAddOp
 function expectUpdate(result: Awaited<ReturnType<typeof add>>, id: string, job?: unknown) {
   expect(result).toMatchObject({ created: false, updated: true, id, ...(job ? { job } : {}) });
 }
+
+it("distinguishes an omitted deletion default from an explicit conflicting redeclaration", async () => {
+  const { cron } = await setup();
+  const input = declaration({
+    schedule: { kind: "at", at: new Date(Date.now() + 60000).toISOString() },
+  });
+  const created = await add(cron, input);
+  expect(created.job.deleteAfterRun).toBe(true);
+  const marked = await add(cron, { ...input, lifetime: "temporary" });
+  expect(marked.job).toMatchObject({
+    id: created.job.id,
+    lifetime: "temporary",
+    deleteAfterRun: false,
+  });
+  const normalized = normalizeCronJobCreate(input);
+  if (!normalized) {
+    throw new Error("missing normalized job");
+  }
+  const saved = await add(cron, normalized);
+  expect(saved.job).toMatchObject({
+    id: created.job.id,
+    lifetime: "temporary",
+    deleteAfterRun: false,
+  });
+  await expect(add(cron, { ...normalized, deleteAfterRun: true })).rejects.toThrow(
+    /deleteAfterRun.*lifetime/,
+  );
+});
 
 const retiredTriggerState = {
   triggerState: { owner: "retired" },

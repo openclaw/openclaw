@@ -3,6 +3,28 @@ import { expect, it } from "vitest";
 import { expectText } from "../test-utils/text-assertions.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
 
+it.each(["temporary", "lasting"] as const)(
+  "leaves cleanup of a %s one-shot to the scheduler",
+  (lifetime) => {
+    const { commandBody } = buildCronCommandBody({
+      job: {
+        id: "once",
+        name: "Check",
+        lifetime,
+        schedule: { kind: "at", at: "2026-12-01T09:00:00Z" },
+        payload: { kind: "agentTurn", message: "Check" },
+      },
+      cfg: {},
+      message: "Check",
+      baseSessionKey: "cron:once",
+      formattedTime: "09:00",
+      timeLine: "",
+    });
+    expect(commandBody).not.toContain("remove it if");
+    expect(commandBody).not.toContain('"stop":true');
+  },
+);
+
 it("keeps a hook job name inside the external content frame", () => {
   const forbiddenId = "0123456789abcdef";
   const name =

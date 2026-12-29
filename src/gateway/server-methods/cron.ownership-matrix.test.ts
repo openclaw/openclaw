@@ -860,6 +860,18 @@ describe("cron ownership access matrix", () => {
       { context: owned.context, client: createCronCallerClient("ops", "default", S_A) },
     );
     expect(ownerGet.respond.mock.calls[0]?.[2]?.message).toBeUndefined();
+    for (const target of [legacy, owned]) {
+      const changed = await updateAs(
+        "scoped",
+        { id: target.id, patch: { lifetime: "lasting" } },
+        target.context,
+      );
+      expect(changed.respond.mock.calls[0]?.[0]).toBe(true);
+      expect(await target.stored()).toMatchObject({
+        lifetime: "lasting",
+        scheduledToolPolicy: trusted,
+      });
+    }
     const narrowed = await updateAs("scoped", { id: owned.id, patch: { delivery } }, owned.context);
     expect(narrowed.respond.mock.calls[0]?.[0]).toBe(true);
     expect((await owned.stored())?.scheduledToolPolicy).toEqual(policy(S_A, "default"));

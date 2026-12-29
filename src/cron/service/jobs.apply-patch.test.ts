@@ -4,6 +4,10 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
+import {
+  resolveCronOperatorExecutionRevision,
+  resolveCronScriptCopyEditRevision,
+} from "./jobs-tool-policy.js";
 import { applyJobPatch, createJob } from "./jobs.js";
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
@@ -32,6 +36,26 @@ const clearedFailureDestination = {
 const failureDefaults = { channel: "slack", to: "C123", accountId: "bot-b" };
 
 describe("applyJobPatch schedule retention", () => {
+  it("keeps execution ownership on a lifetime change without concealing payload edits", () => {
+    const before = makeJob({ schedule: { kind: "every", everyMs: 60000 } });
+    const after = structuredClone(before);
+    applyJobPatch(after, { lifetime: "temporary" });
+    const original = resolveCronOperatorExecutionRevision(before);
+    expect(resolveCronScriptCopyEditRevision(before, after)).toBe(original);
+    applyJobPatch(after, { payload: { kind: "agentTurn", message: "A different task" } });
+    expect(resolveCronScriptCopyEditRevision(before, after)).not.toBe(original);
+  });
+  it("keeps the selected lifetime across schedule changes and rejects destructive overrides", () => {
+    const job = makeJob({ schedule: { kind: "every", everyMs: 60_000 }, lifetime: "temporary" });
+    applyJobPatch(job, { schedule: { kind: "at", at: "2026-07-19T09:00:00.000Z" } });
+    expect(job.deleteAfterRun).not.toBe(true);
+    const before = structuredClone(job);
+    expect(() => applyJobPatch(job, { deleteAfterRun: true, name: "changed" })).toThrow(
+      /deleteAfterRun.*lifetime/,
+    );
+    expect(job).toEqual(before);
+  });
+
   it.each([
     { kind: "stream", command: ["true"], mode: "line" },
     { kind: "event", source: "custom-events", options: {} },

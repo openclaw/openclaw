@@ -760,6 +760,17 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it("disarms a once watcher after a lifetime edit during its run", async () => {
+    const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, { lifetime: "lasting" });
+    await finishWatcherRun({ ...pending, recover: false });
+    expect(await readStoredJob(h.storePath, jobId)).toMatchObject({
+      lifetime: "lasting",
+      enabled: false,
+    });
+  });
+
   it("keeps a task replacement after later settings and prompt restoration", async () => {
     const pending = await pendingWatcher({});
     const { h, jobId } = pending;
