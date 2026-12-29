@@ -20,7 +20,8 @@ public actor OpenClawIDNodeHTTPStream {
         let bytes = try OpenClawIDNodeTunnelCodec.requestHead(path: path, headers: headers, method: method)
         let stream = try await tunnel.openStream()
         do {
-            try await openClawIDNodeDeadline(.seconds(10), clock: .init()) { try await stream.write(bytes) }
+            let budget = NativeTimeouts.milliseconds("id.httpWriteHead", default: 10000)
+            try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) { try await stream.write(bytes) }
             return OpenClawIDNodeHTTPStream(stream: stream)
         } catch {
             await stream.reset(code: 4)
@@ -37,7 +38,8 @@ public actor OpenClawIDNodeHTTPStream {
         let task = Task {
             if let previous { try await previous.value }
             try Task.checkCancellation()
-            try await openClawIDNodeDeadline(.seconds(120), clock: .init()) { try await stream.write(frame) }
+            let budget = NativeTimeouts.milliseconds("id.httpWriteBody", default: 120_000)
+            try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) { try await stream.write(frame) }
         }
         self.writer = task
         do {
@@ -66,7 +68,8 @@ public actor OpenClawIDNodeHTTPStream {
         if let head = self.head { return try await self.waitForHead(head) }
         let reader = self.reader
         let task = Task {
-            try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
+            let budget = NativeTimeouts.milliseconds("id.httpReadHead", default: 120_000)
+            return try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                 guard let bytes = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHeadBytes) else {
                     throw OpenClawIDNodeTransportError.truncatedFrame
                 }
@@ -101,7 +104,8 @@ public actor OpenClawIDNodeHTTPStream {
         _ = try await self.responseHead()
         let reader = self.reader
         do {
-            return try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
+            let budget = NativeTimeouts.milliseconds("id.httpReadBody", default: 120_000)
+            return try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                 try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHTTPDataBytes)
             }
         } catch {

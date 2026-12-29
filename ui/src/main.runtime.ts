@@ -20,6 +20,7 @@ import kbdStyles from "./components/kbd.css?inline";
 export async function startControlUi(
   initial: ReturnType<typeof prepareApplicationStartup>,
   earlyGateway?: EarlyApplicationGateway,
+  timeouts?: Readonly<Record<string, number>>,
 ): Promise<void> {
   const waitForAsset = (asset: Element) =>
     new Promise<void>((resolve) => {
@@ -74,6 +75,11 @@ export async function startControlUi(
   if (isProd && ownsServiceWorker && "serviceWorker" in navigator) {
     const swUrl = new URL(inferControlUiPublicAssetPath("sw.js"), window.location.origin);
     swUrl.searchParams.set("v", currentControlUiBuildId);
+    for (const key of ["ui.offline.navigation", "ui.offline.shell", "ui.offline.assets"]) {
+      if (timeouts?.[key] !== undefined) {
+        swUrl.searchParams.set(key, String(timeouts[key]));
+      }
+    }
     if (document.documentElement.dataset.openclawProxySessionEntry === "true") {
       swUrl.searchParams.set("session-entry", "1");
     }

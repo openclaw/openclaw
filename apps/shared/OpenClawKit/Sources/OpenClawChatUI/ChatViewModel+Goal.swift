@@ -39,7 +39,7 @@ public struct OpenClawChatGoalMutation: Sendable {
         return OpenClawChatGatewayRequest(
             method: self.action == .clear ? "sessions.goal.clear" : "sessions.goal.update",
             params: params,
-            timeoutMs: 30000)
+            defaultTimeoutMs: 30000)
     }
 }
 

@@ -112,10 +112,11 @@ final class ManagedProcess: @unchecked Sendable {
         terminateWhenClosingStdin: Bool = false,
         gracefulShutdownTimeout: Duration = .zero) -> ManagedProcess
     {
+        let grace = Duration.milliseconds(AppTimeouts.milliseconds("macos.process.terminateGrace", default: 250))
         var configuration = configuration
         configuration.platformOptions.createSession = true
         configuration.platformOptions.teardownSequence = [
-            .send(signal: .terminate, toProcessGroup: true, allowedDurationToNextStep: .milliseconds(250)),
+            .send(signal: .terminate, toProcessGroup: true, allowedDurationToNextStep: grace),
         ]
         let state = State(childHandles: childHandles)
         let (wakeEvents, wakeContinuation) = AsyncStream.makeStream(
@@ -180,7 +181,7 @@ final class ManagedProcess: @unchecked Sendable {
                     }
                     try? await Task.sleep(for: .milliseconds(10))
                     try? execution.send(signal: .terminate, toProcessGroup: true)
-                    _ = await self.waitForExit(pid, timeout: .milliseconds(250))
+                    _ = await self.waitForExit(pid, timeout: grace)
                     await killGroup()
                 }
                 return result.terminationStatus

@@ -38,6 +38,14 @@ const gatewayJob = (module: string, ...durations: number[]) =>
 
 it.each([
   [
+    "public asset becomes the shipped service worker",
+    "ui/public/asset.js",
+    "ui/public/sw.js",
+    "fetch(url, { signal: AbortSignal.timeout(5000) });",
+    "fetch(url, { signal: AbortSignal.timeout(5000) });",
+    ["1 fixed AbortSignal.timeout: 5000"],
+  ],
+  [
     "moved import",
     "src/tasks/job.ts",
     "src/tasks/nested/job.ts",

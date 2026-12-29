@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDropdownMenu
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.wear.shared.OperationTimeout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -85,7 +86,13 @@ internal data class ChatMermaidRequest(
   override fun payload(id: String): JSONObject =
     JSONObject()
       .put("id", id)
-      .put("source", source)
+      .put(
+        "timeouts",
+        JSONObject()
+          .put("mermaid.frame-load", OperationTimeout.MermaidFrameLoad.millis)
+          .put("mermaid.render", OperationTimeout.MermaidRender.millis)
+          .put("mermaid.image-decode", OperationTimeout.MermaidImageDecode.millis),
+      ).put("source", source)
       .put("widthCssPx", widthPx / density)
       .put("theme", theme.payload())
 }

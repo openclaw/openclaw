@@ -182,6 +182,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
+    case "packages/gateway-client/src/client-timeout-defaults.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
     case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":

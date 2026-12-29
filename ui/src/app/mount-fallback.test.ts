@@ -311,6 +311,27 @@ describe("Control UI mount fallback", () => {
     );
   });
 
+  it.each([250, 30_000])(
+    "waits the configured mount budget before probing (%s ms)",
+    async (budget) => {
+      const { win, fetch, signals } = pendingProbe();
+      win.document.documentElement.setAttribute(
+        "data-openclaw-bootstrap-config",
+        JSON.stringify({
+          timeouts: { "ui.document.mount": budget, "ui.document.mount-probe": 90 },
+        }),
+      );
+      installShell(win);
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(90);
+      expect(signals[0]?.aborted).toBe(true);
+      rendered(win);
+    },
+  );
+
   it("gives a slow module download a fresh grace window after DOMContentLoaded", async () => {
     const fetch = vi.fn().mockRejectedValue(new Error("offline"));
     const win = createIsolatedWindow(undefined, fetch);
@@ -529,8 +550,14 @@ describe("Control UI mount fallback", () => {
 
   it.each([2, 3])("bounds recovery navigations after attempt %s", async (attempt) => {
     const fetch = vi.fn().mockRejectedValue(new Error("offline"));
-    boot(fetch, `http://localhost:3000/?openclaw_mount_recovery=${attempt}`, "complete");
+    const win = boot(
+      fetch,
+      `http://localhost:3000/?openclaw_mount_recovery=${attempt}`,
+      "complete",
+    );
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    const actions = fallbackElement(win).querySelector(".mount-fallback__actions")!;
+    expect(win.getComputedStyle(actions).display).toBe(attempt < 3 ? "none" : "flex");
     if (attempt < 3) {
       expect(fetch).toHaveBeenCalledOnce();
       expect(new URL(fetch.mock.calls[0]![0]).searchParams.get("openclaw_mount_recovery")).toBe(
@@ -581,6 +608,23 @@ describe("Control UI mount fallback", () => {
       expect(win.document.getElementById("openclaw-mount-fallback")?.hidden).toBe(true);
     },
   );
+
+  it("backs off failed document probes and stops the scheduled retry on first render", async () => {
+    const { win, fetch } = pendingProbe(false);
+    installShell(win);
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    let attempts = 1;
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetch).toHaveBeenCalledTimes(attempts);
+      await vi.advanceTimersByTimeAsync(1);
+      attempts += 1;
+      expect(fetch).toHaveBeenCalledTimes(attempts);
+    }
+    rendered(win);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+  });
 
   it.each([false, true])("keeps retrying beyond six failures (stalled: %s)", async (stalled) => {
     const { win, fetch, signals } = pendingProbe(stalled);

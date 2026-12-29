@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { bindUiTimeouts } from "../../../lib/ui-timeouts.ts";
 import { consultRunResult } from "./consult.test-support.ts";
 import { steerRealtimeTalkActiveConsult, submitRealtimeTalkConsult } from "./shared.ts";
 
@@ -306,27 +307,30 @@ describe("RealtimeTalkSession consult handoff", () => {
   );
 
   it("keeps source-reply final text when the empty-final wait completes later", async () => {
+    vi.useFakeTimers();
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.talk.chat-reply" ? 180_000 : undefined)));
     const waitResult = createDeferred<{ runId: string; status: "ok" }>();
     const { request, submit, start } = consultFixture(
       (events) => {
-        setImmediate(() => {
+        window.setTimeout(() => {
           events.final();
-          setImmediate(() => {
-            events.reply("The source reply still wins.");
-          });
-        });
+          window.setTimeout(() => events.reply("The source reply still wins."), 10);
+        }, 250);
       },
       () => waitResult.promise,
     );
 
-    await start();
+    const consult = start();
+    await vi.advanceTimersByTimeAsync(260);
+    await consult;
     waitResult.resolve({ runId: "run-1", status: "ok" });
     await Promise.resolve();
 
-    expect(request).toHaveBeenCalledWith("agent.wait", {
-      runId: "run-1",
-      timeoutMs: 120_000,
-    });
+    expect(request).toHaveBeenCalledWith(
+      "agent.wait",
+      { runId: "run-1", timeoutMs: 179_750 },
+      { signal: expect.any(AbortSignal), timeoutMs: 179_750 },
+    );
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith("call-1", {
       result: "The source reply still wins.",
@@ -356,10 +360,11 @@ describe("RealtimeTalkSession consult handoff", () => {
     await vi.advanceTimersByTimeAsync(1);
     await consult;
 
-    expect(request).toHaveBeenCalledWith("agent.wait", {
-      runId: "run-1",
-      timeoutMs: 120_000,
-    });
+    expect(request).toHaveBeenCalledWith(
+      "agent.wait",
+      { runId: "run-1", timeoutMs: 120_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 120_000, defaultTimeout: true },
+    );
     expect(submit).toHaveBeenCalledWith("call-1", { result });
   });
 
@@ -459,7 +464,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       expect(request).toHaveBeenCalledWith(
         "chat.history",
         { sessionKey: "agent:main:main", agentId: "main", limit: 200 },
-        { signal: expect.any(AbortSignal) },
+        { signal: expect.any(AbortSignal), timeoutMs: 10_000, defaultTimeout: true },
       );
       expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result });
     });

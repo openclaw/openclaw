@@ -1,4 +1,5 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { WizardStartResult } from "../../../../packages/gateway-protocol/src/index.ts";
@@ -6,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardNextResult, WizardStep } from "../../api/types.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { isWizardNotFoundError } from "../../lib/gateway-errors.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 type WizardGatewayClient = Pick<GatewayBrowserClient, "request">;
 
@@ -13,26 +15,37 @@ async function requestWithTimeout<T>(
   client: WizardGatewayClient,
   method: string,
   params: unknown,
-  onLateResult?: (result: T) => void,
+  onLateResult?: (result: unknown) => void,
 ): Promise<T> {
   let timedOut = false;
-  const request = client.request<T>(method, params).then((result) => {
-    if (timedOut) {
-      onLateResult?.(result);
-    }
-    return result;
-  });
-  return await raceWithTimeout(request, WIZARD_STEP_TIMEOUT_MS, () => {
+  const controller = new AbortController();
+  const stepMs = resolveUiTimeoutMs("ui.channels.wizard-step", WIZARD_STEP_TIMEOUT_MS);
+  const request = client
+    .request<T>(method, params, {
+      timeoutMs: onLateResult ? addTimerTimeoutGraceMs(stepMs) : null,
+      signal: controller.signal,
+      ...(onLateResult ? { retainSentResultOnAbort: true, onLateResponse: onLateResult } : {}),
+      background: true,
+    })
+    .then((result) => {
+      if (timedOut) {
+        onLateResult?.(result);
+      }
+      return result;
+    });
+  return await raceWithTimeout(request, stepMs, () => {
     timedOut = true;
+    controller.abort();
     throw new Error(`wizard request timed out: ${method}`);
   });
 }
 
-function cancelRunningWizardResult(client: WizardGatewayClient, result: WizardStartResult): void {
-  if (!result.sessionId || result.done) {
+function cancelRunningWizardResult(client: WizardGatewayClient, payload: unknown): void {
+  const result = asNullableRecord(payload);
+  if (result?.done !== false || typeof result.sessionId !== "string" || !result.sessionId) {
     return;
   }
-  void client.request("wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
+  void requestWithTimeout(client, "wizard.cancel", { sessionId: result.sessionId }).catch(() => {});
 }
 
 export type ChannelWizardState =
@@ -191,7 +204,7 @@ export function createChannelWizard(
             flow: "channels",
             ...(channel ? { channel } : {}),
           },
-          (lateResult) => cancelRunningWizardResult(client, lateResult),
+          cancelRunningWizardResult.bind(null, client),
         );
         if (currentGeneration !== generation) {
           cancelRunningWizardResult(client, result);

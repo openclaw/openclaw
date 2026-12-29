@@ -566,6 +566,82 @@ fn canonical_cli_guard_failure_is_not_retried_or_rolled_back() {
 }
 
 #[test]
+fn activation_health_bounds_the_configured_status_process() {
+    const MODE: &str = "OPENCLAW_TEST_ACTIVATION_PROBE_CASE";
+    let Ok(mode) = std::env::var(MODE) else {
+        for mode in ["omitted", "healthy", "stall", "stderr"] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(MODE, mode)
+                .env_remove("OPENCLAW_TIMEOUTS");
+            if mode != "omitted" {
+                child.env(
+                    "OPENCLAW_TIMEOUTS",
+                    r#"{"desktop.gateway.activation-health":500}"#,
+                );
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{mode}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed"));
+        }
+        return;
+    };
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("probe-case"), &mode).unwrap();
+    let cli = fixture.cli();
+    let confirmed = inspect(&cli).unwrap();
+    let started = Instant::now();
+    let result = activate(&cli, &fixture.runtime(), &confirmed, &|| true);
+    let elapsed = started.elapsed();
+
+    let calls = fs::read_to_string(fixture.0.join("status-args")).unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(&calls[..2], &["gateway status --deep --json --no-probe"; 2]);
+    if mode == "omitted" {
+        assert_eq!(calls[2], "gateway status --deep --json");
+    } else {
+        let millis: u64 = calls[2]
+            .strip_prefix("gateway status --deep --json --timeout ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=500).contains(&millis));
+    }
+    assert_eq!(fixture.installs(), 1);
+    if mode == "stall" || mode == "stderr" {
+        let error = result.unwrap_err();
+        if mode == "stall" {
+            assert!(error.contains("timed out"), "{error}");
+        }
+        assert!(error.contains("Gateway runtime inspection"), "{error}");
+        assert!(error.contains("fixture probe diagnostic"), "{error}");
+        assert!(
+            error.contains("No automatic rollback was performed"),
+            "{error}"
+        );
+        if mode == "stall" {
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+            let pid = fs::read_to_string(fixture.0.join("probe.pid")).unwrap();
+            assert!(!Command::new("/bin/sh")
+                .args(["-c", r#"kill -0 "$1""#, "sh", pid.trim()])
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+    } else {
+        result.unwrap();
+    }
+}
+
+#[test]
 fn failed_health_reports_manual_previous_runtime_command_without_rollback() {
     let fixture = Fixture::new();
     let cli = fixture.cli();

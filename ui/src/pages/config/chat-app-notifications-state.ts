@@ -1,7 +1,4 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  isGatewayProtocolResponseError,
-} from "@openclaw/gateway-client/browser";
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type {
@@ -18,6 +15,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { gatewayRequestTimeouts } from "../../lib/ui-timeouts.ts";
 
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
@@ -284,7 +282,7 @@ export class ChatAppNotificationsState {
           {
             entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          gatewayRequestTimeouts(),
         ),
       (result) => {
         if (result.status !== "ok") {
@@ -348,7 +346,7 @@ export class ChatAppNotificationsState {
               senderId: prompt.senderId,
             },
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          gatewayRequestTimeouts(),
         ),
       async () => {
         this.prompt = null;

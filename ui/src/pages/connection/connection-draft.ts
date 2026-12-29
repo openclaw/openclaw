@@ -19,6 +19,7 @@ import {
   readSystemInfo,
   SYSTEM_INFO_POLL_INTERVAL_MS,
 } from "../../lib/system-info.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 const CONNECTION_PING_SAMPLE_LIMIT = 100;
 
@@ -231,7 +232,7 @@ export class ConnectionDraft {
           "last-heartbeat",
           {},
           {
-            timeoutMs: SYSTEM_INFO_POLL_INTERVAL_MS,
+            ...resolveUiRequestTimeoutMs("ui.system-info.request", SYSTEM_INFO_POLL_INTERVAL_MS),
             signal: request.controller.signal,
           },
         );

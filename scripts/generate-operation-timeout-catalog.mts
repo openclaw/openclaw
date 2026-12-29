@@ -56,6 +56,7 @@ function eligible(file: string) {
       file,
     ) &&
     (file === "Dockerfile" ||
+      file === "apps/linux/omarchy/bridge.cpp" ||
       JS.test(file) ||
       /\.(?:kt|swift|rs|go|py|sh|ps1|ya?ml|service)$|\/openclaw\.plugin\.json$|^ui\/index\.html$/u.test(
         file,
@@ -238,13 +239,14 @@ function imported(
     return imported(binding.node, binding.scope, file, depth + 1);
   }
   if (path?.isFunctionDeclaration()) {
-    return { name: id.name, module: file };
+    return { name: id.name, module: file.replace(/\.ts$/u, "") };
   }
   return undefined;
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
   ["packages/normalization-core/src/timeout-defaults", "operation"],
+  ["@openclaw/normalization-core/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",
@@ -388,8 +390,12 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
       const [keyNode, valueNode, defaultNode] = node.arguments;
       const line = node.loc!.start.line;
       const target = imported(node.callee, scope, file);
-      const owner = target && owners.get(target.module);
-      if (owner && KEYED_CALL.test(target.name)) {
+      const surface = target && owners.get(target.module);
+      const owner =
+        surface === "operation" && file.startsWith("apps/linux/scripts/")
+          ? "environment operation"
+          : surface;
+      if (target && owner && KEYED_CALL.test(target.name)) {
         const unit = target.name.endsWith("Seconds") ? "s" : "ms";
         const record = (
           keyExpr: t.Node | undefined,
@@ -417,7 +423,7 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
         record(keyNode, valueNode, scope, line);
         if (t.isIdentifier(keyNode) && scope.getBinding(keyNode.name)?.kind === "param") {
           const fn = path.getFunctionParent();
-          if (fn?.isFunctionDeclaration() && fn.node.id) {
+          if (fn?.isFunctionDeclaration() && fn.node.id && !KEYED_CALL.test(fn.node.id.name)) {
             const k = fn.node.params.findIndex((p) => t.isIdentifier(p, { name: keyNode.name }));
             const v = fn.node.params.findIndex(
               (p) => t.isIdentifier(valueNode) && t.isIdentifier(p, { name: valueNode.name }),
@@ -794,12 +800,12 @@ function native({ file, text: source }: Source, add: Add) {
     text = maskRustTestItems(text);
   }
   const line = (i: number) => text.slice(0, i).split("\n").length;
-  if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.py") {
+  if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.cpp") {
     const api = file.endsWith(".swift")
-      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
+      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|timeouts\s*\.probeWindow|OpenClawChatGatewayRequest)\(\s*/gu
       : file.endsWith(".rs")
         ? /\b(?:openclaw_gateway_client|crate)::(operation_timeout|configured_timeout_ms|configured_timeout)\(\s*/gu
-        : /\b(TIMEOUTS\.get)\(\s*/gu;
+        : /\b(timeoutMs)\(\s*/gu;
     for (const m of text.matchAll(api)) {
       if (/^\s*(?:\/\/|#|\*)/u.test(text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index))) {
         continue;
@@ -816,7 +822,7 @@ function native({ file, text: source }: Source, add: Add) {
               .find((a) => a.startsWith("defaultTimeoutMs:"))
               ?.replace(/^defaultTimeoutMs:\s*/u, "")
           : args[1];
-        const valueUnit = m[1]!.endsWith(".seconds") ? "s" : "ms";
+        const valueUnit = /\.(?:seconds|probeWindow)$/u.test(m[1]!) ? "s" : "ms";
         const val =
           chat && !value
             ? atom(text.match(/defaultTimeoutMs:\s*Int\s*=\s*([\d_]+)/u)?.[1] ?? "defaultTimeoutMs")
@@ -826,7 +832,7 @@ function native({ file, text: source }: Source, add: Add) {
         add(
           file.endsWith(".swift")
             ? apple
-            : file.endsWith(".py")
+            : file.endsWith(".cpp")
               ? "omarchy"
               : file.startsWith("apps/linux/")
                 ? "desktop"

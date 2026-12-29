@@ -32,7 +32,7 @@ extension GatewayConnection {
                     params: ["key": AnyCodable(scope.sessionKey)].merging(
                         scope.agentID.map { ["agentId": AnyCodable($0)] } ?? [:],
                         uniquingKeysWith: { _, new in new }),
-                    timeoutMs: 10000)
+                    timeoutMs: AppTimeouts.rpc("macos.chat.subscription", default: 10000))
                 _ = try await self.request(
                     request,
                     ifCurrentServerLease: lease)

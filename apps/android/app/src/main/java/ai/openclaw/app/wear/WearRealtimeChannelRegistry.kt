@@ -1,5 +1,6 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearRealtimeAudioFrameType
 import ai.openclaw.wear.shared.WearRealtimeAudioFraming
@@ -81,9 +82,9 @@ private class GoogleWearRealtimeChannelTransport(
 internal class WearRealtimeChannelRegistry(
   private val scope: CoroutineScope,
   private val transport: WearRealtimeChannelTransport,
-  private val connectionReadyTimeoutMillis: Long = DEFAULT_CONNECTION_READY_TIMEOUT_MILLIS,
-  private val pendingConnectionTimeoutMillis: Long = WearProtocol.REALTIME_AUDIO_PENDING_CHANNEL_TIMEOUT_MILLIS,
-  private val retireCallbackTimeoutMillis: Long = DEFAULT_RETIRE_CALLBACK_TIMEOUT_MILLIS,
+  private val connectionReadyTimeoutMillis: Long? = null,
+  private val pendingConnectionTimeoutMillis: Long? = null,
+  private val retireCallbackTimeoutMillis: Long? = null,
   private val maxStagedConnectionsPerNode: Int = DEFAULT_MAX_STAGED_CONNECTIONS_PER_NODE,
   private val maxStagedConnections: Int = DEFAULT_MAX_STAGED_CONNECTIONS,
 ) {
@@ -236,8 +237,8 @@ internal class WearRealtimeChannelRegistry(
     lifecycleMutex.withLock {
       latestClaimSequences[nodeId] = sequence
     }
-    val deadlineNanos =
-      System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(connectionReadyTimeoutMillis)
+    val readyTimeoutMillis = connectionReadyTimeoutMillis ?: OperationTimeout.WatchChannelReady.millis
+    val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readyTimeoutMillis)
     while (true) {
       currentCoroutineContext().ensureActive()
       when (val selection = reserveClaim(key, attemptId, sequence)) {
@@ -425,8 +426,9 @@ internal class WearRealtimeChannelRegistry(
   }
 
   private fun schedulePendingExpiry(connection: Connection) {
+    val timeoutMillis = pendingConnectionTimeoutMillis ?: OperationTimeout.WatchChannelPending.millis
     scope.launch {
-      delay(pendingConnectionTimeoutMillis)
+      delay(timeoutMillis)
       val expired =
         lifecycleMutex.withLock {
           pendingConnections.remove(connection.key, connection)
@@ -459,6 +461,7 @@ internal class WearRealtimeChannelRegistry(
   private suspend fun Connection.retire(transport: WearRealtimeChannelTransport) {
     if (retirementStarted.compareAndSet(false, true)) {
       val retiringOwner = owner
+      val timeoutMillis = retireCallbackTimeoutMillis ?: OperationTimeout.WatchChannelRetire.millis
       withContext(NonCancellable) {
         try {
           activation.complete(false)
@@ -467,12 +470,12 @@ internal class WearRealtimeChannelRegistry(
               cleanupScope.launch {
                 runCatching { stopTalk(owner) }
               }
-            withTimeoutOrNull(retireCallbackTimeoutMillis) {
+            withTimeoutOrNull(timeoutMillis) {
               stopJob.join()
             }
           }
           val closedWithinHandoff =
-            withTimeoutOrNull(retireCallbackTimeoutMillis) {
+            withTimeoutOrNull(timeoutMillis) {
               runCatching { close(transport) }.isSuccess
             } == true
           if (!closedWithinHandoff) {
@@ -536,11 +539,9 @@ internal class WearRealtimeChannelRegistry(
 
   private companion object {
     const val CONNECTION_POLL_MILLIS = 25L
-    const val DEFAULT_CONNECTION_READY_TIMEOUT_MILLIS = 3_000L
-    const val DEFAULT_RETIRE_CALLBACK_TIMEOUT_MILLIS = 1_000L
     const val DEFAULT_MAX_STAGED_CONNECTIONS_PER_NODE = 4
     const val DEFAULT_MAX_STAGED_CONNECTIONS = 16
-    const val RETIRE_COMPLETION_TIMEOUT_MILLIS = 2_500L
+    val RETIRE_COMPLETION_TIMEOUT_MILLIS get() = OperationTimeout.WatchChannelCleanup.millis
   }
 }
 

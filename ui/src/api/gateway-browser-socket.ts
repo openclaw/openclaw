@@ -17,6 +17,7 @@ import { gatewayWebSocketTransportUrl, uiDevGatewayResourceUrl } from "../dev-ga
 import { t } from "../i18n/index.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 
 declare global {
   interface Window {
@@ -190,7 +191,7 @@ export class SessionReplyParts {
 export function createBrowserGatewaySocket(
   url: string,
   handlers: GatewayProtocolSocketHandlers,
-  timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  timeoutMs = resolveUiTimeoutMs("ui.gateway.handshake", DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
 ): GatewayProtocolSocket {
   const transportUrl = gatewayWebSocketTransportUrl(url);
   const socket =

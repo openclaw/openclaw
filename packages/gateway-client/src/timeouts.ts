@@ -1,4 +1,13 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
+import { resolveSafeTimeoutDelayMs } from "./timer-delay.js";
+
+export {
+  addSafeTimeoutDelayGraceMs,
+  MAX_SAFE_TIMEOUT_DELAY_MS,
+  resolveFiniteTimeoutDelayMs,
+  resolveSafeTimeoutDelayMs,
+} from "./timer-delay.js";
 
 function isTestRuntimeEnv(env: NodeJS.ProcessEnv): boolean {
   return (
@@ -11,12 +20,14 @@ function isTestRuntimeEnv(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-export const MAX_SAFE_TIMEOUT_DELAY_MS = 2_147_483_647;
 export const DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS = 30_000;
 
 export function startGatewayConnectTimeout(
   onTimeout: () => void,
-  timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  timeoutMs = resolvePackageTimeoutMs(
+    "gateway-client.handshake",
+    DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  ),
 ): ReturnType<typeof setTimeout> {
   const timer = setTimeout(onTimeout, resolveSafeTimeoutDelayMs(timeoutMs));
   timer.unref?.();
@@ -33,41 +44,6 @@ export function clearGatewayConnectTimeout(timer: ReturnType<typeof setTimeout> 
 export const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000;
 export const MIN_CONNECT_CHALLENGE_TIMEOUT_MS = 250;
 export const MAX_CONNECT_CHALLENGE_TIMEOUT_MS = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
-
-export function resolveSafeTimeoutDelayMs(delayMs: number, opts?: { minMs?: number }): number {
-  const rawMinMs = opts?.minMs ?? 1;
-  const minMs = Math.min(
-    MAX_SAFE_TIMEOUT_DELAY_MS,
-    Math.max(0, Number.isFinite(rawMinMs) ? Math.floor(rawMinMs) : 1),
-  );
-  const candidateMs = Number.isFinite(delayMs) ? Math.floor(delayMs) : minMs;
-  return Math.min(MAX_SAFE_TIMEOUT_DELAY_MS, Math.max(minMs, candidateMs));
-}
-
-export function addSafeTimeoutDelayGraceMs(
-  delayMs: number,
-  graceMs: number,
-  opts?: { minMs?: number },
-): number {
-  if (!Number.isFinite(delayMs) || !Number.isFinite(graceMs)) {
-    return resolveSafeTimeoutDelayMs(MAX_SAFE_TIMEOUT_DELAY_MS, opts);
-  }
-  const withGrace = delayMs + graceMs;
-  return resolveSafeTimeoutDelayMs(
-    Number.isFinite(withGrace) ? withGrace : MAX_SAFE_TIMEOUT_DELAY_MS,
-    opts,
-  );
-}
-
-export function resolveFiniteTimeoutDelayMs(
-  delayMs: number | null | undefined,
-  fallbackMs: number,
-  opts?: { minMs?: number },
-): number {
-  const candidateMs =
-    typeof delayMs === "number" && Number.isFinite(delayMs) ? delayMs : fallbackMs;
-  return resolveSafeTimeoutDelayMs(candidateMs, opts);
-}
 
 export function clampConnectChallengeTimeoutMs(
   timeoutMs: number,

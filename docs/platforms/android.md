@@ -14,11 +14,11 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+Install the Gateway on macOS, Linux, or Windows (WSL2) with [Getting Started](/start/getting-started), then connect your phone.
 
 ## Install outside Google Play
 
-Selected GitHub Releases include `OpenClaw-Android.apk` and `OpenClaw-Android-SHA256SUMS.txt`. The latest Gateway release may not have them. List releases that contain both files:
+Find GitHub Releases with both the APK and its checksum:
 
 ```bash
 gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
@@ -29,7 +29,7 @@ gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
   } | select(.apk and .checksum)'
 ```
 
-Pick a release, then download and verify that exact tag before sideloading:
+Download and verify the chosen tag before sideloading:
 
 ```bash
 release_tag=vYYYY.M.PATCH
@@ -52,14 +52,14 @@ Google Play and standalone APK installs use different update channels and may ha
 </Warning>
 
 <Note>
-Building a release artifact (APK or app bundle) from source or a fork requires your own Android signing identity. Debug builds use an automatically generated debug signing key. The official OpenClaw release key is not included in the repository. See [Sign your app](https://developer.android.com/studio/publish/app-signing).
+Release builds require [your own signing identity](https://developer.android.com/studio/publish/app-signing). Debug builds use a generated key.
 </Note>
 
 ## App and Gateway compatibility
 
 The app and Gateway do not need matching release versions. Chat and UI must support the Gateway's current protocol; device capabilities may use the previous one within the [compatibility window](/gateway/protocol/versioning).
 
-New features may require updates on both sides. If a connection reports `protocol mismatch`, check available updates for both the app and Gateway.
+For `protocol mismatch`, check updates for both the Android app and Gateway.
 
 ## Connection runbook
 
@@ -239,9 +239,19 @@ Choose **Deny** or **Allow once** in chat. Tap the command for details and **Alw
 
 Chat shows pending Gateway questions as native cards for operator connections with `operator.questions` (or `operator.admin`). Cards support single- and multi-select options, free-text **Other** answers, and an expiry countdown. Secret answers are masked and sent without trimming.
 
+### Operation timeouts
+
+Open **Operation timeouts** under **Settings → Gateway**, **Manual setup** before pairing, or **Controls** on Wear. See **Keys and defaults** for millisecond ranges. Save `{"gatewayConnect":60000}` for one minute or `{}` to reset. Restart clients.
+
+`talkCatalogWarmup` (10s) covers retries independently of `gatewayRequest`. Shorter caller limits win. Queued requests allow `voiceAgentWait` (10s) plus `voiceAgentWaitGrace` (5s).
+
+`voiceHistory` (12s after completion) and `voiceHistoryRecovery` (25s) limit when Talk starts 15s reads. Overrides also cap in-flight reads.
+
+Longer Mermaid phase limits extend the 20s watchdog unless you set `renderMermaid`.
+
 ## Wear OS companion
 
-The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
+Wear OS uses the paired phone's connection without storing Gateway credentials. Update both apps to select agents and sessions, read transcripts, type or dictate replies, stop runs, start realtime Talk, control the phone's Gateway connection, receive notifications, and hear optional spoken replies.
 
 - Messages stay with the chat where you started them. If your phone or that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** and unconfirmed replies offer **Send again**. Check the chat first; the original may still arrive. Opening an unconfirmed reply keeps its notification. After a confirmed failure, edit the draft and tap **Send**.

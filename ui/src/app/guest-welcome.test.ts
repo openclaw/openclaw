@@ -1,6 +1,7 @@
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /* @vitest-environment jsdom */
-
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../packages/gateway-client/src/pending-request.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { GUEST_WELCOME_ENSURE_METHOD, type GuestWelcomeOptions } from "./guest-welcome-handle.ts";
 import { GuestWelcome } from "./guest-welcome.ts";
@@ -89,7 +90,11 @@ afterEach(() => {
 describe("GuestWelcome", () => {
   it("asks once after a guest connects and lands Home on the created session once per browser", async () => {
     const first = await ready(true);
-    expect(first.client.request).toHaveBeenCalledExactlyOnceWith(GUEST_WELCOME_ENSURE_METHOD, {});
+    expect(first.client.request).toHaveBeenCalledExactlyOnceWith(
+      GUEST_WELCOME_ENSURE_METHOD,
+      {},
+      { signal: expect.any(AbortSignal) },
+    );
     expect(first.openSession).toHaveBeenCalledWith(READY.sessionKey, READY.agentId);
     expect(first.owner.presentation).toEqual({ kind: "hidden" });
     first.stop();
@@ -177,26 +182,69 @@ describe("GuestWelcome", () => {
     expect(openSession).toHaveBeenCalledOnce();
   });
 
-  it("turns setup that stays pending for three minutes into a retryable failure", async () => {
-    const pending = { status: "pending", retryAfterMs: 5_000 };
-    const { connect, owner, responses } = harness({
-      responses: Array.from({ length: 40 }, () => pending),
-    });
-    const client = connect();
-    await vi.advanceTimersByTimeAsync(3 * 60_000 - 1);
-    expect(owner.presentation).toEqual({ kind: "pending" });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(owner.presentation).toEqual({ kind: "failed", message: null });
-    const calls = client.request.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(client.request).toHaveBeenCalledTimes(calls);
+  it.each([undefined, 750, 200_000])(
+    "stops waiting for guest setup at its budget (%s ms)",
+    async (override) => {
+      const stop = bindUiTimeouts((key) =>
+        key === "ui.guest-welcome.setup" ? override : undefined,
+      );
+      try {
+        const pending = { status: "pending", retryAfterMs: 5_000 };
+        const { connect, owner, responses } = harness({
+          responses: Array.from({ length: 45 }, () => pending),
+        });
+        const client = connect();
+        await vi.advanceTimersByTimeAsync((override ?? 180_000) - 1);
+        expect(owner.presentation).toEqual({ kind: "pending" });
+        const beforeExpiry = client.request.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(client.request).toHaveBeenCalledTimes(beforeExpiry);
+        expect(owner.presentation).toEqual({ kind: "failed", message: null });
+        const calls = client.request.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(client.request).toHaveBeenCalledTimes(calls);
 
-    responses.splice(0, responses.length, { ...READY, created: true });
-    owner.retry();
-    expect(owner.presentation).toEqual({ kind: "pending" });
-    await vi.runAllTimersAsync();
-    expect(client.request).toHaveBeenCalledTimes(calls + 1);
-    expect(owner.presentation).toEqual({ kind: "hidden" });
+        responses.splice(0, responses.length, { ...READY, created: true });
+        owner.retry();
+        expect(owner.presentation).toEqual({ kind: "pending" });
+        await vi.runAllTimersAsync();
+        expect(client.request).toHaveBeenCalledTimes(calls + 1);
+        expect(owner.presentation).toEqual({ kind: "hidden" });
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("retires a stalled pending poll at the setup deadline and ignores its late ready response", async () => {
+    const stop = bindUiTimeouts((key) => (key === "ui.guest-welcome.setup" ? 750 : undefined));
+    try {
+      const { connect, owner, openSession } = harness({});
+      const queue = new GatewayPendingRequests({ createRequestId: () => "guest" });
+      const send = vi.fn();
+      const client = connect({
+        request: vi
+          .fn()
+          .mockResolvedValueOnce({ status: "pending", retryAfterMs: 500 })
+          .mockImplementation((method, params, options) =>
+            queue.request({ send }, method, params, options),
+          ),
+      });
+      await vi.advanceTimersByTimeAsync(749);
+      expect(client.request).toHaveBeenCalledTimes(2);
+      expect(queue.hasPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(owner.presentation).toEqual({ kind: "failed", message: null });
+      expect(queue.hasPending).toBe(false);
+      const frame = send.mock.calls[0]?.[0];
+      assert(typeof frame === "string");
+      const { id } = JSON.parse(frame);
+      queue.handleResponse({ type: "res", id, ok: true, payload: { ...READY, created: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(openSession).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 
   it("shows failures and transport errors, and tries again on request", async () => {

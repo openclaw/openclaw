@@ -1,5 +1,7 @@
 import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
 import { fetchControlUiResource } from "../../../app/browser-http.ts";
+import { configuredUiTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 
 export type ChatMediaPlaybackMode = "native" | "transcode";
 
@@ -26,15 +28,6 @@ export function appendChatMediaPlaybackParam(source: string): string {
   return `${path}?${params.toString()}${hash}`;
 }
 
-export function buildChatMediaFetchHeaders(authToken: string | null | undefined): Headers {
-  const headers = new Headers();
-  const token = authToken?.trim();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  return headers;
-}
-
 export async function waitForChatMediaPlayback(params: {
   source: string;
   authToken?: string | null;
@@ -43,7 +36,12 @@ export async function waitForChatMediaPlayback(params: {
 }): Promise<ChatMediaPlaybackReadiness> {
   const headers = buildChatMediaFetchHeaders(params.authToken);
   headers.set("Accept", "audio/*, video/*");
-  const deadline = Date.now() + CHAT_MEDIA_PLAYBACK_MAX_WAIT_MS;
+  const waitMs = configuredUiTimeoutMs("ui.chat.media-playback-wait");
+  const deadline = Date.now() + (waitMs ?? CHAT_MEDIA_PLAYBACK_MAX_WAIT_MS);
+  const requestMs = resolveUiTimeoutMs(
+    "ui.chat.media-playback-request",
+    CHAT_MEDIA_PLAYBACK_REQUEST_TIMEOUT_MS,
+  );
 
   for (let attempt = 0; ; attempt += 1) {
     if (params.signal.aborted) {
@@ -57,7 +55,7 @@ export async function waitForChatMediaPlayback(params: {
       const playbackSource = params.source;
       const playbackHeaders = headers;
       const playbackSignal = params.signal;
-      const playbackTimeoutMs = Math.min(CHAT_MEDIA_PLAYBACK_REQUEST_TIMEOUT_MS, remainingMs);
+      const playbackTimeoutMs = Math.min(requestMs, remainingMs);
       const controller = new AbortController();
       const response = await raceWithTimeout(
         () =>
@@ -89,7 +87,9 @@ export async function waitForChatMediaPlayback(params: {
         return response.ok ? "ready" : "unavailable";
       }
       params.onPending?.();
-      const retryDelay = CHAT_MEDIA_PLAYBACK_RETRY_DELAYS_MS[attempt];
+      const retryDelay =
+        CHAT_MEDIA_PLAYBACK_RETRY_DELAYS_MS[attempt] ??
+        (waitMs === undefined ? undefined : CHAT_MEDIA_PLAYBACK_RETRY_DELAYS_MS.at(-1));
       if (retryDelay === undefined) {
         return "unavailable";
       }

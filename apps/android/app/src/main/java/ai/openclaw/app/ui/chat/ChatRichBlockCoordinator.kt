@@ -1,19 +1,28 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.wear.shared.OperationTimeout
 import org.json.JSONObject
 
 internal enum class ChatRichBlockKind(
   val assetDirectory: String,
   val entryPoint: String,
   val bridgeName: String,
-  val timeoutMillis: Long,
+  private val timeout: OperationTimeout,
   val cacheBytes: Int,
   val maxBitmapPixels: Int,
 ) {
-  Math("katex", "renderMath", "ChatMathBridge", 3_000, 4 * 1024 * 1024, 1024 * 1024),
+  Math("katex", "renderMath", "ChatMathBridge", OperationTimeout.RenderMath, 4 * 1024 * 1024, 1024 * 1024),
 
-  // The shared Mermaid renderer has a 15 s watchdog; leave time for its result and image decode.
-  Mermaid("mermaid", "renderMermaid", "ChatMermaidBridge", 20_000, 12 * 1024 * 1024, 4 * 1024 * 1024),
+  Mermaid("mermaid", "renderMermaid", "ChatMermaidBridge", OperationTimeout.RenderMermaid, 12 * 1024 * 1024, 4 * 1024 * 1024),
+  ;
+
+  val timeoutMillis: Long
+    get() {
+      if (this != Mermaid) return timeout.millis
+      timeout.overrideMs?.let { return it }
+      val phases = listOf(OperationTimeout.MermaidFrameLoad, OperationTimeout.MermaidRender, OperationTimeout.MermaidImageDecode)
+      return checkNotNull(timeout.fallbackMs) + phases.sumOf { (it.millis - checkNotNull(it.fallbackMs)).coerceAtLeast(0) }
+    }
 }
 
 internal sealed interface ChatRichBlockRequest {

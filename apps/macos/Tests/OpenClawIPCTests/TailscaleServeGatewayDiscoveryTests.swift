@@ -5,7 +5,8 @@ import Testing
 @testable import OpenClawDiscovery
 
 struct TailscaleServeGatewayDiscoveryTests {
-    @Test func `discovers serve gateway from tailnet peers`() async {
+    @Test(arguments: [nil, 125, 2500] as [Int?])
+    func `discovers serve gateway from tailnet peers within the configured probe window`(_ probeMs: Int?) async {
         let statusJson = """
         {
           "Self": {
@@ -34,12 +35,17 @@ struct TailscaleServeGatewayDiscoveryTests {
         """
 
         let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { statusJson },
-            probeHost: { host, _ in
-                host == "gateway-host.tailnet-example.ts.net"
+            tailscaleStatus: { _, _ in statusJson },
+            probeHost: { host, timeout in
+                #expect(timeout == (probeMs.map { Double($0) / 1000 } ?? 1.6))
+                return host == "gateway-host.tailnet-example.ts.net"
             })
+        let timeouts = DiscoveryTimeouts(milliseconds: { key in
+            key == "macos.discovery.serveProbe" ? probeMs : nil
+        })
 
-        let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
+        let beacons = await TailscaleServeGatewayDiscovery.discover(
+            timeoutSeconds: 10, timeouts: timeouts, context: context)
         #expect(beacons.count == 1)
         #expect(beacons.first?.displayName == "gateway-host")
         #expect(beacons.first?.tailnetDns == "gateway-host.tailnet-example.ts.net")
@@ -47,9 +53,35 @@ struct TailscaleServeGatewayDiscoveryTests {
         #expect(beacons.first?.port == 443)
     }
 
+    @Test(arguments: [false, true], [nil, 2.0] as [TimeInterval?])
+    func `only an overall deadline charges status time to the probe window`(
+        configured: Bool, perCall: TimeInterval?) async
+    {
+        let timeouts = DiscoveryTimeouts(milliseconds: { key in
+            key == "macos.discovery.serve" && configured ? 2400 : nil
+        })
+        let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
+            tailscaleStatus: { deadline, statusTimeout in
+                #expect((deadline != nil) == (configured && perCall == nil))
+                #expect(statusTimeout == 1)
+                return #"{"Peer":{"gateway":{"DNSName":"gateway.example.test"}}}"#
+            },
+            probeHost: { host, timeout in
+                #expect(host == "gateway.example.test")
+                #expect(timeout == (perCall ?? 2.4) * 0.45)
+                return true
+            })
+        let beacons = await TailscaleServeGatewayDiscovery.discover(
+            timeoutSeconds: perCall,
+            probeWindow: timeouts.probeWindow("macos.discovery.serve", default: 2.4),
+            timeouts: timeouts,
+            context: context)
+        #expect(beacons.count == 1)
+    }
+
     @Test func `returns empty when status unavailable`() async {
         let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { nil },
+            tailscaleStatus: { _, _ in nil },
             probeHost: { _, _ in true })
 
         let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)

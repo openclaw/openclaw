@@ -674,7 +674,7 @@ describe("chat pane initialization", () => {
     expect(request).toHaveBeenCalledWith(
       "chat.startup",
       expect.objectContaining({ sessionKey: canonicalSessionKey }),
-      { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 30_000, defaultTimeout: true },
     );
   });
 

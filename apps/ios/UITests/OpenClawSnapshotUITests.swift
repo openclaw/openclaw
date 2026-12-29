@@ -44,6 +44,35 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testTimeoutKeyMustMatchADeviceOperation() throws {
+        self.launchApp(for: Self.settingsFallbackTarget)
+        let app = try XCTUnwrap(self.app)
+        let editor = app.buttons["Operation timeouts"]
+        for _ in 0..<8 where !editor.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(editor.isHittable)
+        editor.tap()
+        let key = app.textFields["Timeout key"]
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        key.tap()
+        key.typeText("ios.gateway.foregroundHeath")
+        let milliseconds = app.textFields["Milliseconds"]
+        milliseconds.tap()
+        milliseconds.typeText("45000")
+        let save = app.buttons["Save"]
+        XCTAssertFalse(save.isEnabled, "A misspelled key must not create an ineffective override")
+
+        app.buttons["Choose a supported timeout key"].tap()
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("ios.gateway.foregroundHealth")
+        app.buttons["ios.gateway.foregroundHealth"].tap()
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(key.value as? String, "ios.gateway.foregroundHealth")
+        XCTAssertEqual(milliseconds.value as? String, "45000")
+    }
+
     func testCappedSearchPreviewStartsUnderFilters() throws {
         self.launchApp(for: Self.controlScreenshotTarget, additionalArguments: ["--openclaw-group-controls-fixture"])
         let app = try XCTUnwrap(self.app)

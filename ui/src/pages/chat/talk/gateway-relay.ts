@@ -1,4 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import {
   validateTalkSessionCancelOutputResult,
   type TalkCatalogResult,
@@ -8,6 +7,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
 import {
   floatToPcm16,
@@ -94,15 +94,11 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       this.handleIncomingRelayEvent(evt.payload as GatewayRelayEvent);
     });
     const catalog = await this.ctx.client
-      .request<TalkCatalogResult>(
-        "talk.catalog",
-        {
-          sessionKey: this.ctx.sessionKey,
-          provider: this.session.provider,
-          ...(this.session.model ? { model: this.session.model } : {}),
-        },
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-      )
+      .request<TalkCatalogResult>("talk.catalog", {
+        sessionKey: this.ctx.sessionKey,
+        provider: this.session.provider,
+        ...(this.session.model ? { model: this.session.model } : {}),
+      })
       .catch(() => undefined);
     if (this.closed) {
       const startupError = this.currentStartupError();
@@ -170,7 +166,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
             sessionId: this.session.relaySessionId,
             disposition,
           },
-          { timeoutMs: RELAY_CLOSE_TIMEOUT_MS },
+          resolveUiRequestTimeoutMs("ui.talk.relay-close", RELAY_CLOSE_TIMEOUT_MS),
         )
         .then(() => undefined);
       void this.closeCompletion.catch(() => {
@@ -261,7 +257,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       !this.closed && this.pendingAudioAppends > 0
         ? window.setTimeout(
             () => this.fail(t("chat.composer.realtimeTalkRelayUnresponsive")),
-            AUDIO_APPEND_LIVENESS_TIMEOUT_MS,
+            resolveUiTimeoutMs("ui.talk.relay-append-idle", AUDIO_APPEND_LIVENESS_TIMEOUT_MS),
           )
         : undefined;
   }

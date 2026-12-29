@@ -1,7 +1,4 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  isGatewayProtocolResponseError,
-} from "@openclaw/gateway-client/browser";
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import type { SessionsStorageStatusResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
@@ -39,6 +36,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestTimeouts } from "../../lib/ui-timeouts.ts";
 import { BackupsSettings } from "./backups-settings.tsx";
 import { createSettingsStatus } from "./settings-status.ts";
 import { SESSION_STORAGE_SETTINGS_TARGET_ID } from "./settings-targets.ts";
@@ -205,7 +203,10 @@ export function SessionStorageSettings(props: SettingsProps) {
     const completion = currentClient.request<SessionsStorageStatusResult>(
       "sessions.storage.run",
       {},
-      { signal: operation.signal, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      {
+        signal: operation.signal,
+        ...gatewayRequestTimeouts(),
+      },
     );
     void presentRun(completion, operation, ownsConnection);
   }

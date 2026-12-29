@@ -150,6 +150,7 @@ private enum RealtimeAudioSendOutcome {
 private actor RealtimeAudioSender {
     private let request: @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data
     private var relaySessionId: String?
+    private let timeoutMs = RealtimeTalkRelaySession.audioAppendLivenessTimeoutMs
 
     init(
         relaySessionId: String,
@@ -175,7 +176,7 @@ private actor RealtimeAudioSender {
             let response = try await self.request(
                 "talk.session.appendAudio",
                 payload,
-                RealtimeTalkRelaySession.audioAppendLivenessTimeoutMs)
+                self.timeoutMs)
             try Task.checkCancellation()
             _ = try JSONDecoder().decode(TalkSessionOkResult.self, from: response)
             return .sent
@@ -188,8 +189,6 @@ private actor RealtimeAudioSender {
 @MainActor
 public final class RealtimeTalkRelaySession {
     private static let agentControlToolName = "openclaw_agent_control"
-    private static let terminalReplyWaitMs = 10000
-    private static let terminalReplyRequestTimeoutMs: Double = 15000
 
     public struct Options: Sendable {
         public let sessionKey: String
@@ -249,9 +248,15 @@ public final class RealtimeTalkRelaySession {
     private nonisolated static let bargeInRmsThreshold: Float = 0.08
     private nonisolated static let bargeInCooldownMs: Double = 900
     private nonisolated static let minOutputBeforeBargeInMs: Double = 250
-    private nonisolated static let startupReadyTimeoutSeconds = 12
+    private nonisolated static var startupReadyTimeoutSeconds: Double {
+        NativeTimeouts.seconds("talk.startupReady", default: 12)
+    }
+
     nonisolated static let maxPendingInputAudioMs: Double = 3000
-    nonisolated static let audioAppendLivenessTimeoutMs: Double = 30000
+    nonisolated static var audioAppendLivenessTimeoutMs: Double {
+        Double(NativeTimeouts.milliseconds("talk.session.appendAudio", default: 30000))
+    }
+
     nonisolated static let maxBufferedOutputChunks = 3000
 
     private let transport: RealtimeTalkRelayTransport
@@ -522,7 +527,8 @@ public final class RealtimeTalkRelaySession {
             if await transport.supportsCloseDisposition() {
                 payload["disposition"] = AnyCodable("detach")
             }
-            let response = try await transport.request("talk.session.close", payload, 8000)
+            let response = try await transport.request(
+                "talk.session.close", payload, Double(NativeTimeouts.milliseconds("talk.session.close", default: 8000)))
             let result = try JSONDecoder().decode(TalkSessionOkResult.self, from: response)
             guard result.ok else { throw URLError(.badServerResponse) }
         }
@@ -599,7 +605,8 @@ public final class RealtimeTalkRelaySession {
         if let voiceChangeId = self.options.voiceChangeId?.trimmedNonEmpty {
             payload["voiceChangeId"] = AnyCodable(voiceChangeId)
         }
-        let response = try await self.transport.request("talk.session.create", payload, 20000)
+        let response = try await self.transport.request(
+            "talk.session.create", payload, Double(NativeTimeouts.milliseconds("talk.session.create", default: 20000)))
         return try JSONDecoder().decode(TalkSessionCreateResult.self, from: response)
     }
 
@@ -646,8 +653,10 @@ public final class RealtimeTalkRelaySession {
         _ payload: [String: AnyCodable],
         lifecycleGeneration: UInt64) async throws -> Data
     {
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
-        var timeoutMs: Double = 8000
+        let configuredMs = NativeTimeouts.overrideMilliseconds("talk.catalog").map(Double.init)
+        let total = (configuredMs ?? 10000) / 1000
+        let deadline = ProcessInfo.processInfo.systemUptime + total
+        var timeoutMs = configuredMs ?? 8000
         while true {
             try Task.checkCancellation()
             guard await self.lifecycleStatus(lifecycleGeneration) == .current else { throw CancellationError() }
@@ -825,7 +834,7 @@ extension RealtimeTalkRelaySession {
     }
 
     private func waitForStartupResult(
-        timeoutSeconds: Int,
+        timeoutSeconds: Double,
         lifecycleGeneration: UInt64) async -> StartupWaitResult
     {
         if self.isClosed { return .cancelled }
@@ -834,7 +843,7 @@ extension RealtimeTalkRelaySession {
         return await withCheckedContinuation { continuation in
             self.startupWaiter = continuation
             Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(0, timeoutSeconds)) * 1_000_000_000)
+                try? await Task.sleep(for: .seconds(max(0, timeoutSeconds)))
                 self?.timeoutStartupWaiterIfNeeded(lifecycleGeneration: lifecycleGeneration)
             }
         }
@@ -954,14 +963,19 @@ extension RealtimeTalkRelaySession {
                             localized: "Realtime tool call did not return a run id"),
                     ])
                 }
+                let window = ConsultWindow(completionMs: NativeTimeouts.overrideMilliseconds("talk.toolChatCompletion"))
                 let completion = await self.waitForChatCompletion(
                     runId: runId,
-                    stream: completionStream)
+                    stream: completionStream,
+                    deadline: window.events)
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
                 let text = if completion.failed || completion.text != nil {
                     completion.text
                 } else {
-                    try await self.terminalReplyText(runId: runId, lifecycleGeneration: lifecycleGeneration)
+                    try await self.terminalReplyText(
+                        runId: runId,
+                        window: window,
+                        lifecycleGeneration: lifecycleGeneration)
                 }
                 result = completion.failed
                     ? ["error": AnyCodable("OpenClaw tool call failed")]
@@ -1039,20 +1053,49 @@ extension RealtimeTalkRelaySession {
             lifecycleGeneration: lifecycleGeneration)
     }
 
-    private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
+    struct ConsultWindow {
+        let events: ContinuousClock.Instant
+        let terminalReply: ContinuousClock.Instant?
+
+        init(completionMs: Int?) {
+            self.events = ContinuousClock.now.advanced(by: .milliseconds(completionMs ?? 120_000))
+            self.terminalReply = completionMs == nil ? nil : self.events
+        }
+
+        func terminalBudget(waitMs: Int, graceMs: Int, now: ContinuousClock.Instant = .now)
+            -> (waitMs: Int, graceMs: Int)?
+        {
+            RealtimeTalkTerminalReply.waitBudget(
+                remaining: self.terminalReply.map { now.duration(to: $0) } ?? .milliseconds(waitMs + graceMs),
+                waitMs: waitMs,
+                graceMs: graceMs)
+        }
+    }
+
+    private func terminalReplyText(
+        runId: String,
+        window: ConsultWindow,
+        lifecycleGeneration: UInt64) async throws -> String?
+    {
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        guard let budget = window.terminalBudget(
+            waitMs: NativeTimeouts.milliseconds("talk.terminalReplyWait", default: 10000),
+            graceMs: NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000))
+        else { return nil }
         let payload: [String: AnyCodable] = [
             "runId": AnyCodable(runId),
-            "timeoutMs": AnyCodable(Self.terminalReplyWaitMs),
+            "timeoutMs": AnyCodable(budget.waitMs),
         ]
-        let response = try? await self.transport.request("agent.wait", payload, Self.terminalReplyRequestTimeoutMs)
+        let response = try? await self.transport.request("agent.wait", payload, Double(budget.waitMs + budget.graceMs))
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        if let deadline = window.terminalReply, ContinuousClock.now >= deadline { return nil }
         return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(
         runId: String,
-        stream: AsyncStream<EventFrame>) async -> ChatCompletionResult
+        stream: AsyncStream<EventFrame>,
+        deadline: ContinuousClock.Instant) async -> ChatCompletionResult
     {
         await withTaskGroup(of: ChatCompletionResult.self) { group in
             group.addTask {
@@ -1077,7 +1120,7 @@ extension RealtimeTalkRelaySession {
                 return ChatCompletionResult(text: nil, failed: true)
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: 120 * 1_000_000_000)
+                try? await ContinuousClock().sleep(until: deadline)
                 return ChatCompletionResult(text: nil, failed: true)
             }
             let result = await group.next() ?? ChatCompletionResult(text: nil, failed: true)
@@ -1093,7 +1136,8 @@ extension RealtimeTalkRelaySession {
         lifecycleGeneration: UInt64) async throws -> T
     {
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        let response = try await self.transport.request(method, payload, 30000)
+        let response = try await self.transport.request(
+            method, payload, Double(NativeTimeouts.milliseconds(method, default: 30000)))
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
         return try JSONDecoder().decode(type, from: response)
     }
@@ -1176,7 +1220,10 @@ extension RealtimeTalkRelaySession {
                 "turnId": AnyCodable(turnId),
             ]
             do {
-                let response = try await transport.request("talk.session.cancelOutput", payload, 8000)
+                let response = try await transport.request(
+                    "talk.session.cancelOutput",
+                    payload,
+                    Double(NativeTimeouts.milliseconds("talk.session.cancelOutput", default: 8000)))
                 let result = try JSONDecoder().decode(TalkSessionCancelOutputResult.self, from: response)
                 guard result.ok else { throw URLError(.badServerResponse) }
                 guard let self, self.isCurrentOutputCancellation(cancellationGeneration) else { return }
@@ -1395,7 +1442,7 @@ extension RealtimeTalkRelaySession {
     // periphery:ignore - package tests observe startup cancellation without waiting out the timeout.
     func _test_waitForStartupCancelled(timeoutSeconds: Int) async -> Bool {
         if case .cancelled = await self.waitForStartupResult(
-            timeoutSeconds: timeoutSeconds,
+            timeoutSeconds: Double(timeoutSeconds),
             lifecycleGeneration: self.lifecycleGeneration)
         {
             return true

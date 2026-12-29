@@ -19,6 +19,25 @@ struct CloudflareAccessTransferTests {
         }
     }
 
+    @Test func `transfer polls respect the sign-in window independently of the HTTP timeout`() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let start = ContinuousClock.now
+        let normal = CloudflareAccessTransfer.PollingWindow(defaults: defaults, now: start)
+        #expect(normal.nextTimeout(attempt: 0, now: start) == 60)
+        #expect(normal.nextTimeout(attempt: 10, now: start) == nil)
+        #expect(normal.nextTimeout(attempt: 5, now: start.advanced(by: .seconds(300))) == nil)
+        defaults.set(["ios.gateway.accessSignIn": 420_000], forKey: "timeouts")
+        let extended = CloudflareAccessTransfer.PollingWindow(defaults: defaults, now: start)
+        #expect(extended.nextTimeout(attempt: 11, now: start.advanced(by: .seconds(310))) == 60)
+        #expect(extended.nextTimeout(attempt: 12, now: start.advanced(by: .seconds(418))) == 2)
+        defaults.set(["ios.gateway.accessSignIn": 5000, "ios.gateway.accessRequest": 1000], forKey: "timeouts")
+        let short = CloudflareAccessTransfer.PollingWindow(defaults: defaults, now: start)
+        #expect(short.nextTimeout(attempt: 0, now: start) == 1)
+        #expect(short.nextTimeout(attempt: 1, now: start.advanced(by: .seconds(5))) == nil)
+    }
+
     @MainActor
     @Test func `every browser attempt gets a fresh key and cancellation stops polling`() async throws {
         var urls: [URL] = []

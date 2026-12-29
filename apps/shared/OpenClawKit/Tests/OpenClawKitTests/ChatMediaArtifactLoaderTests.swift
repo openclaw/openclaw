@@ -28,6 +28,7 @@ struct ChatMediaArtifactLoaderTests {
             #expect(path == "/media")
             return (url, allowsStreaming, { request in
                 #expect(!allowsStreaming)
+                #expect(request.timeoutInterval == 60)
                 #expect(request.value(forHTTPHeaderField: "Accept") == "video/*")
                 #expect(request.value(forHTTPHeaderField: "Range") == nil)
                 return try self.response(url: url, status: 200)

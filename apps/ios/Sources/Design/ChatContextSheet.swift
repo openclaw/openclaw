@@ -205,7 +205,11 @@ struct ChatContextWeightRead: Hashable {
               let bytes = try? JSONEncoder().encode(Params(key: key, agentId: self.target.agentID)),
               let json = String(bytes: bytes, encoding: .utf8),
               let data = try? await app.operatorSession.request(
-                  method: "sessions.usage", paramsJSON: json, timeoutSeconds: 30, ifCurrentRoute: route),
+                  method: "sessions.usage",
+                  paramsJSON: json,
+                  timeoutMilliseconds: NativeTimeouts.milliseconds(
+                      "ios.usage.read",
+                      default: 30000), ifCurrentRoute: route),
               let page = try? await GatewayPayloadDecoding.decode(Page.self, from: data)
         else { return .unavailable }
         let row = page.sessions.first { $0.key.caseInsensitiveCompare(key) == .orderedSame } ??

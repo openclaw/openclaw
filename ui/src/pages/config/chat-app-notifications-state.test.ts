@@ -178,7 +178,7 @@ describe("chat app notification settings", () => {
         profileId: "alice",
         identity: { channelId: "telegram", accountId: "default", senderId: "42" },
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
     );
   });
 
@@ -289,7 +289,7 @@ describe("chat app notification settings", () => {
           },
         },
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
     );
   });
 
@@ -329,7 +329,7 @@ describe("chat app notification settings", () => {
             },
           },
         },
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
       );
 
       reply.resolve({ status: receipt, body: {} });

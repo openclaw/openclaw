@@ -1,5 +1,5 @@
 import { SESSION_CREATE_RETRY_WINDOW_MS } from "../../../../packages/gateway-protocol/src/session-limits.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
@@ -123,7 +123,11 @@ export class DraftSessionStartup {
           attachments: params.attachments,
           idempotencyKey: runId,
         },
-        { timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS, signal, retainSentResultOnAbort: true },
+        {
+          ...startupAdmissionTimeouts(),
+          signal,
+          retainSentResultOnAbort: true,
+        },
       ),
       runId,
     );

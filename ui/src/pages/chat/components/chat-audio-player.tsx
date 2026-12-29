@@ -8,6 +8,7 @@ import { observeResize } from "../../../lib/reactive/observers.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { AttachmentCardHeader, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import {
   openAttachmentCardFromClick,
@@ -30,7 +31,8 @@ import {
   shouldFetchChatAudioWaveform,
   type CachedChatAudioBlob,
 } from "./chat-audio-waveform.ts";
-import { buildChatMediaFetchHeaders, type ChatMediaPlaybackMode } from "./chat-media-playback.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
+import type { ChatMediaPlaybackMode } from "./chat-media-playback.ts";
 import { ChatMediaSourceOwner } from "./chat-media-source.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 
@@ -281,7 +283,7 @@ function ChatAudioPlayerContent(
     waveformController = controller;
     const timeout = setTimeout(
       () => controller.abort(new DOMException("waveform fetch timed out", "TimeoutError")),
-      WAVEFORM_FETCH_TIMEOUT_MS,
+      resolveUiTimeoutMs("ui.chat.waveform-fetch", WAVEFORM_FETCH_TIMEOUT_MS),
     );
     let response: Response;
     let bytes: ArrayBuffer;

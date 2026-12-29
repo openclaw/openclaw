@@ -42,7 +42,9 @@ public struct GatewayServerEventSubscription: Sendable {
 
 public actor GatewayNodeSession {
     @TaskLocal private static var executingLifecycleCallbackID: UUID?
-    private static let pluginSurfaceRefreshTimeoutMs = 8000.0
+    private static var pluginSurfaceRefreshTimeoutMs: Double {
+        Double(NativeTimeouts.milliseconds("gateway.surfaceRefresh", default: 8000))
+    }
 
     private static let staleRouteInvokeMessage = "UNAVAILABLE: node route changed before dispatch"
     private struct ComputerInvokeReceipt {
@@ -71,7 +73,10 @@ public actor GatewayNodeSession {
     private let logger = Logger(subsystem: "ai.openclaw", category: "node.gateway")
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
-    static let defaultInvokeTimeoutMs = 30000
+    static var defaultInvokeTimeoutMs: Int {
+        NativeTimeouts.milliseconds("gateway.nodeInvoke", default: 30000)
+    }
+
     static let maxInvokeTimeoutMs = Int(Int32.max)
     private static let computerInvokeReceiptLimit = 256
     private var channel: GatewayChannelActor?
@@ -396,7 +401,7 @@ public actor GatewayNodeSession {
 
     @discardableResult
     public func refreshCanvasHostRoute(replacing observedURL: String?) async -> GatewayCanvasHostRoute? {
-        _ = await self.refreshCanvasHostUrl(replacing: observedURL)
+        if self.currentCanvasHostUrl() == observedURL { await self.refreshCanvasHostUrl() }
         return self.currentCanvasHostRoute()
     }
 
@@ -411,15 +416,24 @@ public actor GatewayNodeSession {
             timeoutMs: Self.pluginSurfaceRefreshTimeoutMs)
     }
 
+    @discardableResult
+    public func refreshPluginSurfaceUrl(surface: String) async -> String? {
+        await self.refreshPluginSurfaceUrl(surface: surface, timeoutMs: Self.pluginSurfaceRefreshTimeoutMs)
+    }
+
     // periphery:ignore - Shipped public refresh API; keep until a breaking OpenClawKit window.
     @discardableResult
-    public func refreshPluginSurfaceUrl(surface: String, timeoutSeconds: Int = 8) async -> String? {
+    public func refreshPluginSurfaceUrl(surface: String, timeoutSeconds: Int) async -> String? {
+        await self.refreshPluginSurfaceUrl(surface: surface, timeoutMs: Double(timeoutSeconds) * 1000)
+    }
+
+    private func refreshPluginSurfaceUrl(surface: String, timeoutMs: Double) async -> String? {
         let trimmedSurface = surface.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSurface.isEmpty else { return nil }
         return await self.refreshPluginSurfaceUrl(
             surface: trimmedSurface,
             observedURL: self.pluginSurfaceUrls[trimmedSurface],
-            timeoutMs: Double(timeoutSeconds) * 1000)
+            timeoutMs: timeoutMs)
     }
 
     private func refreshPluginSurfaceUrl(
@@ -497,9 +511,14 @@ public actor GatewayNodeSession {
         await self.refreshPluginSurfaceUrl(surface: "canvas", replacing: observedURL)
     }
 
+    @discardableResult
+    public func refreshCanvasHostUrl() async -> String? {
+        await self.refreshPluginSurfaceUrl(surface: "canvas")
+    }
+
     // periphery:ignore - Shipped public refresh API; keep until a breaking OpenClawKit window.
     @discardableResult
-    public func refreshCanvasHostUrl(timeoutSeconds: Int = 8) async -> String? {
+    public func refreshCanvasHostUrl(timeoutSeconds: Int) async -> String? {
         await self.refreshPluginSurfaceUrl(surface: "canvas", timeoutSeconds: timeoutSeconds)
     }
 
@@ -692,7 +711,7 @@ public actor GatewayNodeSession {
     public func requestEventResult(
         event: String,
         payloadJSON: String?,
-        timeoutMs: Double = 8000,
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds("gateway.nodeEventResult", default: 8000)),
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute) async throws -> NodeEventResult?
     {
         let params: [String: AnyCodable] = [
@@ -710,7 +729,23 @@ public actor GatewayNodeSession {
     public func request(
         method: String,
         paramsJSON: String?,
-        timeoutSeconds: Int = 15,
+        timeoutMilliseconds: Int? = nil,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+    {
+        let params = try self.decodeParamsJSON(paramsJSON)
+        return try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMilliseconds.map(Double.init),
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+    }
+
+    public func request(
+        method: String,
+        paramsJSON: String?,
+        timeoutSeconds: Int,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
     {
@@ -718,7 +753,7 @@ public actor GatewayNodeSession {
         return try await self.request(
             method: method,
             params: params,
-            timeoutMs: Double(timeoutSeconds * 1000),
+            timeoutMs: Double(timeoutSeconds) * 1000,
             ifCurrentRoute: expectedRoute,
             distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
     }
@@ -726,9 +761,56 @@ public actor GatewayNodeSession {
     public func request(
         method: String,
         params: [String: AnyCodable]?,
-        timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
         distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
+    {
+        try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: nil,
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+            reportSocketLoss: reportSocketLoss)
+    }
+
+    public func request(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
+    {
+        try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+            reportSocketLoss: reportSocketLoss)
+    }
+
+    public func request(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double?,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async throws -> Data
+    {
+        try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: false)
+    }
+
+    private func request(
+        method: String,
+        params: [String: AnyCodable]?,
+        requestTimeoutMs timeoutMs: Double?,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
+        distinguishPreDispatchRouteChange: Bool,
         reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
@@ -750,8 +832,37 @@ public actor GatewayNodeSession {
     public func request<Value: Decodable & Sendable>(
         method: String,
         params: [String: AnyCodable]?,
-        timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        as type: Value.Type) async throws -> Value
+    {
+        try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: nil,
+            ifCurrentRoute: expectedRoute,
+            as: type)
+    }
+
+    public func request<Value: Decodable & Sendable>(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        as type: Value.Type) async throws -> Value
+    {
+        try await self.request(
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
+            as: type)
+    }
+
+    private func request<Value: Decodable & Sendable>(
+        method: String,
+        params: [String: AnyCodable]?,
+        requestTimeoutMs timeoutMs: Double?,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
         as type: Value.Type) async throws -> Value
     {
         try await self.request(ifCurrentRoute: expectedRoute) { channel in

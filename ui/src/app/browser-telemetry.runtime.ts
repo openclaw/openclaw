@@ -18,6 +18,7 @@ import { type ChatReplyStage, setGatewayRequestTracer } from "../api/gateway-req
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import {
   BROWSER_TELEMETRY_EXPORT_METHOD,
   BROWSER_TELEMETRY_OFF_REASON,
@@ -78,6 +79,7 @@ function createInteractionTracker(
   getTracer: () => Tracer | undefined,
   otel: () => OTELApi | undefined,
 ) {
+  const interactionMaxMs = resolveUiTimeoutMs("ui.telemetry.interaction", INTERACTION_MAX_MS);
   let current: Interaction | undefined;
   const activeInteractions = new Set<Interaction>();
   const longTasks: Array<{ start: number; end: number }> = [];
@@ -87,7 +89,7 @@ function createInteractionTracker(
       longTasks.push({ start, end: start + entry.duration });
     }
     // No interaction outlives its cap plus one idle window.
-    const horizon = Date.now() - INTERACTION_MAX_MS - INTERACTION_IDLE_MS;
+    const horizon = Date.now() - interactionMaxMs - INTERACTION_IDLE_MS;
     while (longTasks[0] && longTasks[0].end < horizon) {
       longTasks.shift();
     }
@@ -178,7 +180,7 @@ function createInteractionTracker(
     // A request still open at the cap keeps its own span; the click ends at the cutoff.
     interaction.cap = setTimeout(
       () => finish(interaction, interaction.open > 0 ? Date.now() : interaction.lastEnd),
-      INTERACTION_MAX_MS,
+      interactionMaxMs,
     );
     settleLater(interaction);
   };
@@ -635,7 +637,13 @@ function createChatReplyTracker(
         return;
       }
       pendingSend = { runId, context: contextOf(span), interaction };
-      open.set(runId, { span, cap: setTimeout(() => end(runId, "timeout"), CHAT_REPLY_MAX_MS) });
+      open.set(runId, {
+        span,
+        cap: setTimeout(
+          () => end(runId, "timeout"),
+          resolveUiTimeoutMs("ui.telemetry.chat-reply", CHAT_REPLY_MAX_MS),
+        ),
+      });
     },
     takeSend() {
       const send = pendingSend;

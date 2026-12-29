@@ -1,6 +1,16 @@
+import Foundation
 import Synchronization
 import Testing
 @testable import OpenClawDiscovery
+
+@MainActor
+private protocol GatewayDiscoveryRefresh {
+    func refreshWideAreaFallbackNow(timeoutSeconds: TimeInterval)
+    func refreshTailscaleServeFallbackNow(timeoutSeconds: TimeInterval)
+    func refreshRemoteFallbackNow(timeoutSeconds: TimeInterval)
+}
+
+extension GatewayDiscoveryModel: GatewayDiscoveryRefresh {}
 
 @MainActor
 struct GatewayDiscoveryModelTests {
@@ -12,14 +22,30 @@ struct GatewayDiscoveryModelTests {
         #expect(model.statusText == "Stopped")
     }
 
+    @Test func `explicit zero refresh does not read the configured refresh budget`() {
+        let reads = Mutex(0)
+        let model = GatewayDiscoveryModel(timeoutOverride: { key in
+            guard key == "macos.discovery.refresh" else { return nil }
+            reads.withLock { $0 += 1 }
+            return 0
+        })
+        defer { model.stop() }
+        let refresh: any GatewayDiscoveryRefresh = model
+        refresh.refreshRemoteFallbackNow(timeoutSeconds: 0)
+        #expect(reads.withLock { $0 } == 0)
+        model.refreshRemoteFallbackNow()
+        #expect(reads.withLock { $0 } > 0)
+    }
+
     @Test func `inactive discovery neither resolves its display name nor retains its model`() {
         let displayNameReads = Mutex(0)
+        let makeModel = GatewayDiscoveryModel.init(localDisplayName:filterLocalGateways:)
         weak var released: GatewayDiscoveryModel?
         do {
-            let model = GatewayDiscoveryModel(localDisplayName: displayNameReads.withLock { reads in
+            let model = makeModel(displayNameReads.withLock { reads in
                 reads += 1
                 return "Test Mac"
-            })
+            }, true)
             released = model
             #expect(model.gateways.isEmpty)
             #expect(displayNameReads.withLock { $0 } == 0)

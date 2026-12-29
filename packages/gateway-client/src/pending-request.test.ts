@@ -63,6 +63,65 @@ function refuse(
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it("delivers only the first successful late reply for a sent request on the same connection", async () => {
+  const { requests, sender, frame, accept, frames } = fixture();
+  const onLateResponse = vi.fn();
+  const options = { timeoutMs: 100, onLateResponse };
+  const start = (held = false) =>
+    requests.request(sender, "wizard.start", {}, options, held).catch((error: unknown) => error);
+  const pending = [start(), start(), start(), start(), start(true), start(), start()];
+  accept(frame(4), "timely");
+  refuse(requests, frame(5), "startup-sidecars");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await pending[4]).toMatchObject({ requestSent: false });
+  expect(await pending[5]).toEqual({ runId: "timely" });
+  expect(await pending[6]).toMatchObject({ requestSent: false });
+  for (const result of pending.slice(0, 4)) {
+    expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+  }
+  requests.releaseHeldRequests(() => true);
+  expect(frames).toHaveLength(6);
+  expectSettled(requests);
+  await vi.advanceTimersByTimeAsync(60_000);
+  accept(frame(1), "second");
+  accept(frame(1), "duplicate");
+  refuse(requests, frame(2), "startup-sidecars");
+  accept(frame(2), "refused");
+  accept(frame(0), "first");
+  accept(frame(4), "timely duplicate");
+  accept(frame(5), "retry not sent");
+  requests.flush(new Error("closed"));
+  accept(frame(3), "disconnected");
+  expect(onLateResponse.mock.calls).toEqual([[{ runId: "second" }], [{ runId: "first" }]]);
+  expectSettled(requests);
+});
+
+it("bounds unconfirmed starts without dropping older replies or blocking ordinary requests", async () => {
+  const { requests, sender, frame, frames, accept } = fixture();
+  const onLateResponse = vi.fn();
+  const options = { timeoutMs: 100, onLateResponse };
+  const start = () =>
+    requests.request(sender, "wizard.start", {}, options).catch((error: unknown) => error);
+  const pending = Array.from({ length: 32 }, start);
+  await vi.advanceTimersByTimeAsync(100);
+  await Promise.all(pending);
+  expectSettled(requests);
+  const blocked = start();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await blocked).toMatchObject({ message: expect.stringMatching(/unconfirmed/i) });
+  expect(frames).toHaveLength(32);
+  const ordinary = requests.request(sender, "health");
+  accept(frame(32), "ordinary");
+  await expect(ordinary).resolves.toEqual({ runId: "ordinary" });
+  accept(frame(0), "late");
+  expect(onLateResponse).toHaveBeenCalledExactlyOnceWith({ runId: "late" });
+  const replacement = start();
+  accept(frame(33), "replacement");
+  expect(await replacement).toEqual({ runId: "replacement" });
+  requests.flush(new Error("closed"));
+  expectSettled(requests);
+});
+
 it("backs off repeated startup refusals without shortening server hints", async () => {
   const { requests, sender, frames, frame } = fixture();
   const result = requests.request(sender, "models.list", {}, { timeoutMs: 60_000 });

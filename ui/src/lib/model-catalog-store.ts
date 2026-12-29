@@ -127,15 +127,20 @@ export function peekModelCatalog(
 
 export async function loadModelCatalog(
   client: ModelCatalogClient,
-  options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
+  options: ModelsListParams &
+    Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs"> & { defaultTimeout?: true },
 ): Promise<ModelCatalogResult> {
-  const { signal, timeoutMs, ...requestOptions } = options;
+  const { signal, timeoutMs, defaultTimeout, ...requestOptions } = options;
   signal?.throwIfAborted();
   const params = modelCatalogParams(requestOptions);
   const key = modelCatalogKey(params);
   if (!params.refresh) {
     const snapshot = modelCatalogCache.get(client)?.snapshot;
-    if (snapshot && (timeoutMs == null || timeoutMs >= 1_000) && snapshot.matches(params, key)) {
+    if (
+      snapshot &&
+      (timeoutMs == null || timeoutMs >= snapshot.timeoutMs) &&
+      snapshot.matches(params, key)
+    ) {
       // Short URLs acquire their scope from publication; the lookup below still
       // requires the exact projection before reusing its result.
       await racePromiseWithAbortSignal(snapshot.promise, signal, (aborted) => aborted.reason);
@@ -155,6 +160,7 @@ export async function loadModelCatalog(
       !existing.retired &&
       !existing.controller.signal.aborted &&
       existing.timeoutMs === timeoutMs &&
+      existing.defaultTimeout === defaultTimeout &&
       (existing.scope.refresh === true) === (params.refresh === true)
     ) {
       return await subscribeToSharedRequest(existing, {}, signal);
@@ -169,6 +175,7 @@ export async function loadModelCatalog(
   const pending: ModelCatalogRequest = {
     scope: params,
     timeoutMs,
+    defaultTimeout,
     retired: false,
     statusChanged: false,
     controller,
@@ -185,6 +192,7 @@ export async function loadModelCatalog(
           ? client.request<ModelCatalogResult>("models.list", params)
           : client.request<ModelCatalogResult>("models.list", params, {
               timeoutMs,
+              ...(defaultTimeout && { defaultTimeout }),
               signal: controller.signal,
             }));
       } catch (error) {
@@ -202,10 +210,12 @@ export async function loadModelCatalog(
       pending.subscribers.size &&
       !controller.signal.aborted
     ) {
-      void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
-        pending.resolve,
-        pending.reject,
-      );
+      void loadModelCatalog(client, {
+        ...params,
+        timeoutMs,
+        defaultTimeout,
+        signal: controller.signal,
+      }).then(pending.resolve, pending.reject);
     } else {
       complete();
     }

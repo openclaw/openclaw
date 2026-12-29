@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { PageRetryWindow } from "../page-retry-window.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
@@ -10,8 +11,10 @@ export class DraftEnvironmentInventory {
   #request: object | undefined;
   #complete: Promise<void> = Promise.resolve();
   #refresh: Promise<void> | undefined;
-  #retryAttempt = 0;
-  #retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #retryWindow = new PageRetryWindow(
+    "ui.new-session.environment-retry",
+    CLOUD_PROFILE_RETRY_DELAYS_MS,
+  );
 
   constructor(
     private readonly input: () => {
@@ -41,8 +44,7 @@ export class DraftEnvironmentInventory {
     const request = {};
     this.#request = request;
     this.#refresh = undefined;
-    globalThis.clearTimeout(this.#retryTimer);
-    this.#retryTimer = undefined;
+    this.#retryWindow.cancel();
     this.#status = "pending";
     const result = skip
       ? Promise.resolve([])
@@ -60,22 +62,14 @@ export class DraftEnvironmentInventory {
           : environments.filter((env) => !env.id.startsWith("node:ssh:"));
         this.ready = true;
         this.#status = "complete";
-        this.#retryAttempt = 0;
+        this.#retryWindow.reset();
       })
       .catch(() => {
         if (this.#request !== request) {
           return;
         }
         this.#status = "error";
-        if (this.#retryAttempt < CLOUD_PROFILE_RETRY_DELAYS_MS.length) {
-          this.#retryTimer = globalThis.setTimeout(
-            () => {
-              this.#retryTimer = undefined;
-              void this.start();
-            },
-            CLOUD_PROFILE_RETRY_DELAYS_MS[this.#retryAttempt++],
-          );
-        }
+        this.#retryWindow.schedule(() => void this.start());
       })
       .finally(() => {
         if (this.#request === request) {
@@ -111,8 +105,6 @@ export class DraftEnvironmentInventory {
     if (clear) {
       this.environments = null;
     }
-    globalThis.clearTimeout(this.#retryTimer);
-    this.#retryTimer = undefined;
-    this.#retryAttempt = 0;
+    this.#retryWindow.reset();
   }
 }

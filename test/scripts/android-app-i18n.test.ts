@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildAndroidAppI18nCatalog,
+  buildPendingWearResources,
   checkAndroidAppI18n,
   decodeAndroidResourceValue,
   escapeAndroidResourceValue,
@@ -329,6 +330,51 @@ describe("Android app i18n resources", () => {
     } finally {
       generatedOverrides.clear();
       generatedReadSequences.clear();
+    }
+  });
+
+  it("fills only pending Wear keys from artifacts or English until the locale refresh catches up", async () => {
+    const wearRoot = path.resolve("apps/android/wear/src/main/res");
+    const english =
+      '<resources><string name="range">Range: %1$d–%2$d</string><string name="label">Timing</string></resources>';
+    const sites = [
+      { id: "native.android.range", source: "Range: %1$d–%2$d" },
+      { id: "native.android.label", source: "Timing" },
+    ].map(({ id, source }) => ({
+      id,
+      source,
+      kind: "resource-string",
+      path: "apps/android/wear/src/main/res/values/strings.xml",
+      surface: "android",
+    }));
+    setNativeArtifactFixtures(undefined, { "native.android.label": "fixture translation" });
+    const frenchSnapshot = path.join(wearRoot, "values-fr/strings.xml");
+    try {
+      generatedOverrides.set(path.join(wearRoot, "values/strings.xml"), english);
+      generatedOverrides.set(
+        path.resolve("apps/.i18n/native-source.json"),
+        JSON.stringify({ version: 3, sites }),
+      );
+      generatedOverrides.set(frenchSnapshot, "<resources/>");
+      generatedOverrides.set(
+        path.join(wearRoot, "values-de/strings.xml"),
+        '<resources><string name="label">existing value</string></resources>',
+      );
+
+      const pending = await buildPendingWearResources();
+      expect(parseStringValues(pending.get("values-fr") ?? "")).toEqual(
+        new Map([
+          ["range", "Range: %1$d–%2$d"],
+          ["label", "fixture translation"],
+        ]),
+      );
+      expect(parseStringValues(pending.get("values-de") ?? "")).toEqual(
+        new Map([["range", "Range: %1$d–%2$d"]]),
+      );
+      generatedOverrides.set(frenchSnapshot, english);
+      expect((await buildPendingWearResources()).has("values-fr")).toBe(false);
+    } finally {
+      generatedOverrides.clear();
     }
   });
 

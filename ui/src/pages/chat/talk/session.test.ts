@@ -39,7 +39,7 @@ vi.mock("./webrtc.ts", async (importOriginal) => ({
   }),
 }));
 
-const requestTimeoutOptions = { timeoutMs: 30_000 };
+const requestTimeoutOptions = { timeoutMs: 30_000, defaultTimeout: true };
 
 function createWebRtcSession(voiceSessionId = "voice-1") {
   return { provider: "openai", transport: "webrtc", voiceSessionId, clientSecret: "secret" };
@@ -179,7 +179,7 @@ describe("RealtimeTalkSession", () => {
     expect(request).toHaveBeenCalledWith(
       "talk.session.close",
       { sessionId: "relay-stale" },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, defaultTimeout: true },
     );
     expect(GatewayRelayRealtimeTalkTransport).not.toHaveBeenCalled();
   });
@@ -225,6 +225,7 @@ describe("RealtimeTalkSession", () => {
         {
           signal: expect.any(AbortSignal),
           timeoutMs: 30_000,
+          defaultTimeout: true,
         },
       ),
     );
@@ -355,12 +356,7 @@ describe("RealtimeTalkSession", () => {
 
     await session.start();
 
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      "talk.catalog",
-      { sessionKey: "main" },
-      requestTimeoutOptions,
-    );
+    expect(request).toHaveBeenNthCalledWith(1, "talk.catalog", { sessionKey: "main" });
     expect(request).toHaveBeenNthCalledWith(
       2,
       "talk.client.create",

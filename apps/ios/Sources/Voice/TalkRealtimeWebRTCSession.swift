@@ -165,11 +165,14 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let mediaStreamID = "openclaw-ios-realtime"
     private static let audioTrackID = "openclaw-ios-audio"
     private static let dataChannelLabel = "oai-events"
-    private static let toolCallTimeoutSeconds = 12
-    private static let toolResultTimeoutSeconds = 45
-    private static let agentWaitSliceSeconds = 3
-    private static let agentWaitRequestGraceSeconds = 15
-    private static let historyFallbackTimeoutSeconds = 5
+    private static var toolCallTimeoutMs: Int {
+        NativeTimeouts.milliseconds("ios.talk.toolCall", default: 12000)
+    }
+
+    private static var agentWaitSliceMs: Int {
+        NativeTimeouts.milliseconds("ios.talk.toolWait", default: 3000)
+    }
+
     private static let stillWorkingDelaySeconds = 6
     private static let assistantPlaybackDrainGraceSeconds = 1.8
 
@@ -248,7 +251,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         sessionKey: String,
         voiceSessionId: String? = nil,
         transcriptStore: TalkRealtimeTranscriptStore,
-        transcriptHoldTimeoutSeconds: Double = 5,
+        transcriptHoldTimeoutSeconds: Double = NativeTimeouts.seconds("ios.talk.transcriptHold", default: 5),
         transcriptHoldSleep: @escaping @MainActor (UInt64) async throws -> Void = {
             try await Task.sleep(nanoseconds: $0)
         },
@@ -514,7 +517,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 _ = try await gateway.request(
                     method: "talk.client.transcript",
                     paramsJSON: json,
-                    timeoutSeconds: 5,
+                    timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.transcriptWrite", default: 5000),
                     ifCurrentRoute: gatewayRoute)
             },
             failureLog: { [weak self] entryId, error in
@@ -737,7 +740,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                     try await gateway.request(
                         method: "talk.client.toolCall",
                         paramsJSON: json,
-                        timeoutSeconds: Self.toolCallTimeoutSeconds)
+                        timeoutMilliseconds: Self.toolCallTimeoutMs)
                 }.value
             } onCancel: {
                 completion.cancel()
@@ -756,8 +759,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.activeToolRuns[callId] = run
             let result = try await waitForChatResult(
                 run: run,
-                stream: completion.events,
-                timeoutSeconds: Self.toolResultTimeoutSeconds)
+                stream: completion.events)
             if Task.isCancelled || self.stopped {
                 return
             }
@@ -799,7 +801,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             let res = try await gateway.request(
                 method: "talk.client.steer",
                 paramsJSON: json,
-                timeoutSeconds: Self.toolCallTimeoutSeconds)
+                timeoutMilliseconds: Self.toolCallTimeoutMs)
             let message = Self.controlResultMessage(from: res) ?? "OpenClaw updated the active run."
             self.submitToolResult(callId: callId, result: ["result": message])
         } catch is CancellationError {
@@ -874,7 +876,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 sessionKey: run.target.sessionKey,
                 agentID: run.target.agentID,
                 runID: run.id,
-                requestTimeoutMs: 5000)
+                requestTimeoutMs: NativeTimeouts.milliseconds("ios.talk.abort", default: 5000))
             _ = try? await gateway.request(request)
         }
     }
@@ -888,11 +890,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
     private func waitForChatResult(
         run: ConsultRun,
-        stream: AsyncStream<EventFrame>,
-        timeoutSeconds: Int = 120) async throws -> String
+        stream: AsyncStream<EventFrame>) async throws -> String
     {
         let runId = run.id
         let target = run.target
+        let timeoutMs = NativeTimeouts.overrideMilliseconds("ios.talk.toolResult")
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(timeoutMs ?? 45000))
         let observedReply = ObservedConsultReply()
         let outcome = try await withThrowingTaskGroup(of: ConsultWaitOutcome.self) { group in
             group.addTask { [runId, target] in
@@ -936,11 +939,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
                     gateway: gateway,
                     target: target,
                     runId: runId,
-                    timeoutSeconds: timeoutSeconds,
+                    deadline: deadline,
                     observedReply: observedReply))
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds) * 1_000_000_000)
+                try await ContinuousClock().sleep(until: deadline)
                 throw Self.failure(12, "OpenClaw realtime tool call timed out")
             }
             guard let result = try await group.next() else {
@@ -953,7 +956,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
         case let .text(text):
             return text
         case .emptyFinal:
-            return await Self.replyForEmptyFinal(gateway: self.gateway, runId: runId, observedReply: observedReply)
+            return await Self.replyForEmptyFinal(
+                gateway: self.gateway,
+                runId: runId,
+                deadline: timeoutMs == nil ? nil : deadline,
+                observedReply: observedReply)
         }
     }
 
@@ -961,20 +968,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
         gateway: GatewayNodeSession,
         target: OpenClawChatSessionTarget,
         runId: String,
-        timeoutSeconds: Int,
+        deadline: ContinuousClock.Instant,
         observedReply: ObservedConsultReply) async throws -> String
     {
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
         var sawProviderStart = false
         var inputRunIDs: [String]? = [runId]
-        while Date() < deadline {
-            try Task.checkCancellation()
-            let remaining = max(1, Int(ceil(deadline.timeIntervalSinceNow)))
-            let waitSeconds = min(Self.agentWaitSliceSeconds, remaining)
-            let wait = try await Self.agentWait(
-                gateway: gateway,
-                runId: runId,
-                timeoutSeconds: waitSeconds)
+        while let wait = try await Self.agentWait(gateway: gateway, runId: runId, deadline: deadline) {
             let status = wait.status?.lowercased() ?? "unknown"
             if wait.startedAt != nil || wait.providerStarted == true {
                 sawProviderStart = true
@@ -987,9 +986,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                     target: target,
                     runID: runId,
                     inputRunIDs: &inputRunIDs,
-                    deadline: min(
-                        deadline,
-                        Date().addingTimeInterval(TimeInterval(Self.historyFallbackTimeoutSeconds))))
+                    deadline: deadline)
                 {
                     return text
                 }
@@ -1008,30 +1005,62 @@ final class TalkRealtimeWebRTCSession: NSObject {
     static func replyForEmptyFinal(
         gateway: GatewayNodeSession,
         runId: String,
+        deadline: ContinuousClock.Instant?,
         observedReply: ObservedConsultReply) async -> String
     {
         if let text = await observedReply.text {
             return text
         }
-        let wait = try? await Self.agentWait(
-            gateway: gateway,
-            runId: runId,
-            timeoutSeconds: Self.agentWaitSliceSeconds)
+        let wait = try? await Self.agentWait(gateway: gateway, runId: runId, deadline: deadline)
         return wait?.terminalReply?.visibleText ?? "OpenClaw finished with no text."
     }
 
     private static func agentWait(
         gateway: GatewayNodeSession,
         runId: String,
-        timeoutSeconds: Int) async throws -> AgentWaitResponse
+        deadline: ContinuousClock.Instant?) async throws -> AgentWaitResponse?
     {
-        let timeoutMs = max(1, timeoutSeconds) * 1000
+        try Task.checkCancellation()
+        let waitMs = self.agentWaitSliceMs
+        let graceMs = NativeTimeouts.milliseconds("ios.talk.toolWaitGrace", default: 15000)
+        guard let budget = RealtimeTalkTerminalReply.waitBudget(
+            remaining: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .milliseconds(waitMs + graceMs),
+            waitMs: waitMs,
+            graceMs: graceMs)
+        else { return nil }
         let request = OpenClawChatGatewayRequests.agentWait(
             runID: runId,
-            timeoutMs: timeoutMs,
-            requestGraceMs: Self.agentWaitRequestGraceSeconds * 1000)
+            timeoutMs: budget.waitMs,
+            requestGraceMs: budget.graceMs)
         let response = try await gateway.request(request)
+        if let deadline, ContinuousClock.now >= deadline { return nil }
         return try JSONDecoder().decode(AgentWaitResponse.self, from: response)
+    }
+
+    struct HistoryWindow {
+        let pollUntil: ContinuousClock.Instant
+        let readUntil: ContinuousClock.Instant
+        private let hasHistoryLimit: Bool
+
+        init(consultDeadline: ContinuousClock.Instant, historyMs: Int?, now: ContinuousClock.Instant = .now) {
+            self.hasHistoryLimit = historyMs != nil
+            self.pollUntil = min(consultDeadline, now.advanced(by: .milliseconds(historyMs ?? 5000)))
+            self.readUntil = historyMs == nil ? consultDeadline : self.pollUntil
+        }
+
+        func request(
+            _ request: OpenClawChatGatewayRequest,
+            now: ContinuousClock.Instant = .now,
+            defaults: UserDefaults = .standard) -> OpenClawChatGatewayRequest?
+        {
+            guard now < self.pollUntil else { return nil }
+            let remainingMs = now.duration(to: self.readUntil) / .milliseconds(1)
+            let rpcMs = self.hasHistoryLimit
+                ? NativeTimeouts.overrideMilliseconds("chat.rpc.\(request.method)", defaults: defaults)
+                .map(Double.init) ?? remainingMs
+                : request.timeoutMs
+            return .init(method: request.method, params: request.params, timeoutMs: min(rpcMs, remainingMs))
+        }
     }
 
     private static func waitForAssistantTextFromHistory(
@@ -1039,16 +1068,20 @@ final class TalkRealtimeWebRTCSession: NSObject {
         target: OpenClawChatSessionTarget,
         runID: String,
         inputRunIDs: inout [String]?,
-        deadline: Date) async throws -> String?
+        deadline: ContinuousClock.Instant) async throws -> String?
     {
-        while Date() < deadline {
+        let window = HistoryWindow(
+            consultDeadline: deadline, historyMs: NativeTimeouts.overrideMilliseconds("ios.talk.toolHistory"))
+        while ContinuousClock.now < window.pollUntil {
             try Task.checkCancellation()
             let request = OpenClawChatGatewayRequests.history(
                 sessionKey: target.sessionKey,
                 agentID: target.agentID,
                 inputRunIDs: inputRunIDs)
+            guard let bounded = window.request(request) else { return nil }
             do {
-                let response = try await gateway.request(request)
+                let response = try await gateway.request(bounded)
+                guard ContinuousClock.now < window.readUntil else { return nil }
                 let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: response)
                 if let text = OpenClawChatHistoryPresentation.replyText(
                     from: history.messages ?? [],
@@ -1065,7 +1098,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 }
                 throw error
             }
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try await ContinuousClock().sleep(until: min(window.pollUntil, .now.advanced(by: .milliseconds(300))))
         }
         return nil
     }
@@ -1138,7 +1171,9 @@ extension TalkRealtimeWebRTCSession {
                 }
                 self.readinessWaiter = continuation
                 self.readinessTimeout = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                        "ios.talk.mediaReady",
+                        default: 30000))) } catch { return }
                     self?.finishReadiness(error: Self.failure(21, "Realtime audio did not become ready"))
                 }
                 self.observeReadiness()
@@ -1236,7 +1271,7 @@ extension TalkRealtimeWebRTCSession {
         let res = try await gateway.request(
             method: "talk.client.create",
             paramsJSON: json,
-            timeoutSeconds: 12,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.sessionCreate", default: 12000),
             ifCurrentRoute: self.gatewayRoute)
         return try JSONDecoder().decode(TalkRealtimeClientSession.self, from: res)
     }

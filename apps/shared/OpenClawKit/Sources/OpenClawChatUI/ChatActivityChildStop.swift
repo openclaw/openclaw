@@ -41,7 +41,7 @@ public struct OpenClawChildStopTarget: Equatable, Sendable {
         var params = ["key": AnyCodable(self.key)]
         if let runID { params["runId"] = AnyCodable(runID) }
         if let agentID { params["agentId"] = AnyCodable(agentID) }
-        return OpenClawChatGatewayRequest(method: Self.method, params: params, timeoutMs: 15000)
+        return OpenClawChatGatewayRequest(method: Self.method, params: params)
     }
 }
 

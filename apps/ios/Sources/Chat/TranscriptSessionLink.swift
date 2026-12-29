@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawChatUI
+import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
@@ -64,16 +65,22 @@ extension NodeAppModel {
             lookup["includeGlobal"] = AnyCodable(true)
             lookup["includeUnknown"] = AnyCodable(true)
             let data = try await self.operatorSession.request(
-                .init(method: "sessions.resolve", params: lookup, timeoutMs: 10000), ifCurrentRoute: route)
+                .init(
+                    method: "sessions.resolve",
+                    params: lookup,
+                    timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.sessionLink", default: 10000))),
+                ifCurrentRoute: route)
             let result = try JSONDecoder().decode(Resolution.self, from: data)
             guard result.candidates == nil else { return nil }
             resolvedKey = result.key ?? key
         }
         struct Descriptor: Decodable { let session: OpenClawChatSessionEntry? }
-        let data = try await self.operatorSession.request(.init(
-            method: "sessions.describe",
-            params: ["key": AnyCodable(resolvedKey), "agentId": AnyCodable(link.agentID)],
-            timeoutMs: 10000), ifCurrentRoute: route)
+        let data = try await self.operatorSession.request(
+            .init(
+                method: "sessions.describe",
+                params: ["key": AnyCodable(resolvedKey), "agentId": AnyCodable(link.agentID)],
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.sessionLink", default: 10000))),
+            ifCurrentRoute: route)
         return try JSONDecoder().decode(Descriptor.self, from: data).session
     }
 }

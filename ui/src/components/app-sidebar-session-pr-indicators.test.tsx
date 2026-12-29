@@ -150,7 +150,7 @@ function expectSubscription(
   expect(harness.request).toHaveBeenLastCalledWith(
     SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     { sessionKeys, passiveSessionKeys },
-    { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+    { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
   );
 }
 
@@ -202,7 +202,7 @@ it("keeps session-only viewers passive and shows only their own conversation's c
   expect(harness.request).toHaveBeenLastCalledWith(
     SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     { sessionKeys: [row.key] },
-    { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+    { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
   );
   harness.publish(row.key, { pullRequests: [{ number: 7, state: "open" }] });
   await host.updateComplete;
@@ -244,7 +244,7 @@ it("observes visible rows and keeps the pushed merged summary through backoff", 
   expect(harness.request).toHaveBeenLastCalledWith(
     SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     { sessionKeys: [row.key] },
-    { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+    { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
   );
 
   const state = "merged";

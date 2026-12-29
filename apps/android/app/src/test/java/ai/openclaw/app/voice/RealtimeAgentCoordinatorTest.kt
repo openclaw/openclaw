@@ -1,5 +1,7 @@
 package ai.openclaw.app.voice
 
+import ai.openclaw.wear.shared.OperationTimeoutSettings
+import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
@@ -14,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -203,36 +206,48 @@ class RealtimeAgentCoordinatorTest {
   fun `empty final submits the run's reply from agent wait`() =
     runTest {
       val answer = "The violet badger is ready."
-      for (
-      (terminalReply, spoken) in
-      listOf(
-        """{"disposition":"visible","text":"$answer"}""" to answer,
-        """{"disposition":"empty"}""" to "",
-        """{"disposition":"visible","text":"  "}""" to "",
-      )
-      ) {
-        val coordinator =
-          coordinator(
-            responses = { method ->
-              when (method) {
-                "talk.client.toolCall" -> """{"runId":"queued-run"}"""
-                "agent.wait" -> """{"status":"ok","terminalReply":$terminalReply}"""
-                else -> "{}"
-              }
-            },
+      val store = RuntimeEnvironment.getApplication().getSharedPreferences("voice-timeouts", Context.MODE_PRIVATE)
+      OperationTimeoutSettings.install(store, watch = false)
+      try {
+        val replies =
+          listOf(
+            Triple("""{"disposition":"visible","text":"$answer"}""", answer, 10_000L to 5_000L),
+            Triple("""{"disposition":"empty"}""", "", 30_000L to 7_000L),
+            Triple("""{"disposition":"visible","text":"  "}""", "", 500L to 250L),
           )
-        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
-        coordinator.consult("call-1")
-        runCurrent()
+        for ((terminalReply, spoken, budget) in replies) {
+          val (waitMs, graceMs) = budget
+          if (waitMs != 10_000L) {
+            assertTrue(OperationTimeoutSettings.save("""{"voiceAgentWait":$waitMs,"voiceAgentWaitGrace":$graceMs}"""))
+          }
+          val coordinator =
+            coordinator(
+              responses = { method ->
+                when (method) {
+                  "talk.client.toolCall" -> """{"runId":"queued-run"}"""
+                  "agent.wait" -> """{"status":"ok","terminalReply":$terminalReply}"""
+                  else -> "{}"
+                }
+              },
+            )
+          coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+          coordinator.consult("call-1")
+          runCurrent()
 
-        assertTrue(coordinator.handleChatEvent("session-1", "queued-run", "final", null))
-        runCurrent()
+          assertTrue(coordinator.handleChatEvent("session-1", "queued-run", "final", null))
+          runCurrent()
 
-        val wait = calls.single { it.method == "agent.wait" }
-        assertTrue(wait.params.contains("\"runId\":\"queued-run\""))
-        val result = calls.single { it.method == "talk.session.submitToolResult" }
-        assertTrue(result.params, result.params.contains("\"text\":\"$spoken\""))
-        coordinator.endSession()
+          val wait = calls.single { it.method == "agent.wait" }
+          assertTrue(wait.params.contains("\"runId\":\"queued-run\""))
+          val waitParams = Json.parseToJsonElement(wait.params).jsonObject
+          assertEquals(waitMs.toString(), waitParams.getValue("timeoutMs").jsonPrimitive.content)
+          assertEquals(waitMs + graceMs, wait.timeoutMs)
+          val result = calls.single { it.method == "talk.session.submitToolResult" }
+          assertTrue(result.params, result.params.contains("\"text\":\"$spoken\""))
+          coordinator.endSession()
+        }
+      } finally {
+        OperationTimeoutSettings.save("{}")
       }
     }
 

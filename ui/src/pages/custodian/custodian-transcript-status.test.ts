@@ -50,7 +50,7 @@ it.each([false, true])(
   async (lifecycleFailure) => {
     const { request } = historyRequest(
       (call, options) => {
-        expect(options).toEqual({ timeoutMs: 15_000 });
+        expect(options).toEqual({ timeoutMs: 15_000, defaultTimeout: true });
         if (call === 1) {
           throw lifecycleFailure ? unavailable() : new Error("history request timed out");
         }

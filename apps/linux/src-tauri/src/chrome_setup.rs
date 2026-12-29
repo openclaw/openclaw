@@ -190,7 +190,7 @@ pub fn parse_request(message: Value) -> Result<Action, String> {
     Ok(action)
 }
 
-fn arguments(action: Action) -> [&'static str; 8] {
+fn arguments(action: Action, wait_ms: &str) -> [&str; 8] {
     [
         "browser",
         "extension",
@@ -203,14 +203,22 @@ fn arguments(action: Action) -> [&'static str; 8] {
         },
         "--json",
         "--wait-ms",
-        "1000",
+        wait_ms,
     ]
 }
 
 pub fn run(cli: &OpenClawCli, action: Action, spawn: &SpawnCommand<'_>) -> Result<Value, String> {
     // Pending and blocked are successful canonical JSON results, not transport
     // failures. Do not infer readiness or bootstrap support from this platform.
-    cli.bounded_json(&arguments(action), spawn)
+    let wait = openclaw_gateway_client::operation_timeout("desktop.chrome.setup-wait", 1_000)
+        .clamp(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(120),
+        );
+    let process_wait = openclaw_gateway_client::configured_timeout("desktop.chrome.setup-process")
+        .unwrap_or_else(|| wait + std::time::Duration::from_secs(59));
+    let cli_ms = wait.as_millis().to_string();
+    cli.bounded_json(&arguments(action, &cli_ms), spawn, process_wait)
         .map_err(cli_error)
 }
 
@@ -249,7 +257,7 @@ mod tests {
                 action
             );
             assert_eq!(
-                arguments(action),
+                arguments(action, "1000"),
                 [
                     "browser",
                     "extension",

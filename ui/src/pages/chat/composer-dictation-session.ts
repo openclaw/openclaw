@@ -8,6 +8,7 @@ import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import {
   floatToG711Ulaw,
@@ -657,7 +658,10 @@ export class ComposerDictationSession {
       const transcript = () => [...transcripts, partial].filter(Boolean).join(" ").trim();
       this.pauseFinalDrain = () => globalThis.clearTimeout(timer);
       this.resumeFinalDrain = () => {
-        timer = globalThis.setTimeout(() => finish(transcript()), FINAL_TRANSCRIPT_MAX_WAIT_MS);
+        timer = globalThis.setTimeout(
+          () => finish(transcript()),
+          resolveUiTimeoutMs("ui.dictation.final-transcript", FINAL_TRANSCRIPT_MAX_WAIT_MS),
+        );
       };
       this.resumeFinalDrain();
       unsubscribe = this.client.addEventListener((frame) => {

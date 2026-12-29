@@ -86,10 +86,15 @@ enum GatewayLaunchAgentManager {
     private static let disableLaunchAgentMarker = "disable-launchagent"
     /// A first-run daemon command may wait behind state integrity checks and the shared startup-
     /// migration lease. Keep the app from killing healthy migration work before it can finish.
-    static let startupMigrationTolerance: TimeInterval = 120
+    static var startupMigrationTolerance: TimeInterval {
+        AppTimeouts.seconds("macos.gateway.startup", default: 120)
+    }
+
     /// A launchd PID started at login has no install evidence, and a cold start after reboot can
     /// outlast the first-run budget (a real reboot measured about 139s on Apple silicon).
-    static let reusedLaunchdColdStartTolerance: TimeInterval = 300
+    static var reusedLaunchdColdStartTolerance: TimeInterval {
+        AppTimeouts.seconds("macos.gateway.coldStart", default: 300)
+    }
 
     private static var disableLaunchAgentMarkerURL: URL {
         #if DEBUG
@@ -245,8 +250,8 @@ enum GatewayLaunchAgentManager {
         return issues.allSatisfy { $0["code"] as? String == "gateway-path-nonminimal" }
     }
 
-    static func runningGatewayPID() async -> Int32? {
-        guard let status = try? await self.readDaemonStatus() else { return nil }
+    static func runningGatewayPID(timeout: TimeInterval? = nil) async -> Int32? {
+        guard let status = try? await self.readDaemonStatus(timeout: timeout) else { return nil }
         return self.runningGatewayPID(from: status.service)
     }
 
@@ -670,12 +675,14 @@ extension GatewayLaunchAgentManager {
         return service["loaded"] as? Bool == false && (service["command"] == nil || service["command"] is NSNull)
     }
 
-    private static func readDaemonStatus(installedCLI: InstalledServiceCLI? = nil) async throws
+    private static func readDaemonStatus(
+        installedCLI: InstalledServiceCLI? = nil,
+        timeout: TimeInterval? = nil) async throws
         -> (service: [String: Any], lastError: String?)?
     {
         let result = await self.runDaemonCommandResult(
             ["status", "--json", "--no-probe"],
-            timeout: 15,
+            timeout: timeout ?? AppTimeouts.seconds("macos.service.status", default: 15),
             quiet: true,
             installedCLI: installedCLI)
         let payload: Data?

@@ -5,6 +5,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
   generateAttachmentId,
@@ -16,7 +17,6 @@ import {
   chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
-import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
@@ -321,7 +321,12 @@ export function readChatAttachmentFile(
   const setProcessing = (processing: boolean) => {
     clearTimeout(timer);
     timer =
-      processing && !settled ? setTimeout(onTimeout, CHAT_ATTACHMENT_READ_TIMEOUT_MS) : undefined;
+      processing && !settled
+        ? setTimeout(
+            onTimeout,
+            resolveUiTimeoutMs("ui.chat.attachment-read-idle", CHAT_ATTACHMENT_READ_TIMEOUT_MS),
+          )
+        : undefined;
   };
   entry.cancel = abort;
   const listenerOptions = { signal: preparation.signal };
@@ -387,7 +392,7 @@ export function readChatAttachmentFile(
       entry.compress = undefined;
       entry.preparation = "compressing";
       reads.updateProgress(entry, 0);
-      void retryControlUiImport(() => import("./chat-attachment-video.ts"))
+      void retryControlUiImport(() => import("./chat-attachment-video.ts"), preparation.signal)
         .then(({ compressChatAttachmentVideo }) =>
           compressChatAttachmentVideo(file, videoLimit, preparation.signal, (progress) =>
             reads.updateProgress(entry, Math.max(entry.progress ?? 0, progress * 0.95)),
@@ -416,10 +421,11 @@ export function readChatAttachmentFile(
     };
     reads.updateProgress(entry, 0);
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
-    void resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing).then(
-      readPreparedFile,
-      () => finish("error"),
-    );
+    void retryControlUiImport(() => import("./chat-attachment-image-resize.ts"), preparation.signal)
+      .then(({ resizeChatAttachmentImage }) =>
+        resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing),
+      )
+      .then(readPreparedFile, () => finish("error"));
   } else {
     readPreparedFile(file);
   }

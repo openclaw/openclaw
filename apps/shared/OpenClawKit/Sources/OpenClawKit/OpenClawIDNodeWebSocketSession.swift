@@ -93,7 +93,8 @@ actor OpenClawIDNodeWebSocketIO {
             let stream = try await tunnel.openStream()
             let reader = OpenClawIDNodeFrameReader(stream: stream)
             do {
-                try await openClawIDNodeDeadline(.seconds(10), clock: .init()) {
+                let budget = NativeTimeouts.milliseconds("id.socketUpgrade", default: 10000)
+                try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                     try await stream.write(head)
                     guard let bytes = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHeadBytes) else {
                         throw OpenClawIDNodeTransportError.truncatedFrame
@@ -236,7 +237,8 @@ actor OpenClawIDNodeWebSocketIO {
         if let reader = self.reader {
             let stream = reader.stream
             do {
-                try await openClawIDNodeDeadline(.seconds(1), clock: .init()) {
+                let budget = NativeTimeouts.milliseconds("id.socketClose", default: 1000)
+                try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                     try await withTaskCancellationHandler {
                         if let previous { _ = try? await previous.value }
                         try Task.checkCancellation()

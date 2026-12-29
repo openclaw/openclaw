@@ -35,7 +35,9 @@ describe("normalization-core package exports", () => {
   });
 
   it("validates configured and environment timeouts against the numeric owner's limit", () => {
-    const resolver = new URL("./timeout-defaults.ts", import.meta.url).href;
+    const entry = buildPackageDistEntriesFromExports("normalization-core")["timeout-defaults"];
+    expect(entry).toBe("packages/normalization-core/src/timeout-defaults.ts");
+    const resolver = new URL("../../../" + entry, import.meta.url).href;
     const output = execNodeEvalSync(`
       import { registerHooks } from "node:module";
       const resolver = ${JSON.stringify(resolver)};

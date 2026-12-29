@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { downloadHref } from "../../../lib/download.ts";
 import { copyImageToClipboard } from "../../../lib/image-clipboard.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 
 const WIDGET_SNAPSHOT_REQUEST_TYPE = "openclaw:widget-snapshot-request";
 const WIDGET_SNAPSHOT_REPLY_TYPE = "openclaw:widget-snapshot";
@@ -57,7 +58,7 @@ function requestWidgetSnapshot(frame: HTMLIFrameElement | undefined): Promise<st
     const stopListening = listen(window, "message", handleMessage);
     const timeout = globalThis.setTimeout(
       () => fail(new WidgetSnapshotUnavailableError("widget snapshot request timed out")),
-      WIDGET_SNAPSHOT_TIMEOUT_MS,
+      resolveUiTimeoutMs("ui.widget.snapshot", WIDGET_SNAPSHOT_TIMEOUT_MS),
     );
     try {
       target.postMessage({ type: WIDGET_SNAPSHOT_REQUEST_TYPE, id }, "*");

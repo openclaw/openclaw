@@ -1,9 +1,11 @@
 // @vitest-environment node
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.ts";
 import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { WizardStep } from "../../api/types.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createWizardTestController as createController,
@@ -43,6 +45,14 @@ const completedAccounts = [
 ];
 const scripted = (...steps: Array<[string, unknown]>) => createController(replies(...steps));
 afterEach(() => vi.useRealTimers());
+
+const boundedStep = { timeoutMs: null, signal: expect.any(AbortSignal), background: true };
+const retainedStart = {
+  ...boundedStep,
+  timeoutMs: 125_000,
+  retainSentResultOnAbort: true,
+  onLateResponse: expect.any(Function),
+};
 
 it("does not treat a colliding owner selection as the channel presentation", async () => {
   const owner = running(
@@ -135,6 +145,7 @@ it("advances gateway-owned progress without inventing user answers", async () =>
     [
       "wizard.next",
       { sessionId: "s-progress", answer: { stepId: "step-token", value: "secret-token" } },
+      boundedStep,
     ],
     poll,
   ]);
@@ -168,10 +179,14 @@ it("ignores a gateway progress response after the wizard is cancelled", async ()
   expect(progressSignal?.aborted).toBe(true);
   expect(onChange).toHaveBeenCalledTimes(changeCountAfterCancel);
   expect(request.mock.calls.filter(([method]) => method === "wizard.next")).toHaveLength(1);
-  expect(request).toHaveBeenCalledWith("wizard.cancel", {
-    sessionId: "s-progress-cancel",
-    closeInput: true,
-  });
+  expect(request).toHaveBeenCalledWith(
+    "wizard.cancel",
+    {
+      sessionId: "s-progress-cancel",
+      closeInput: true,
+    },
+    boundedStep,
+  );
 });
 
 it("surfaces validation errors on the re-emitted step", async () => {
@@ -217,9 +232,15 @@ it.each([
     expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     await controller.cancel();
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }],
-      ["wizard.next", { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } }],
-      ...(cancellable ? [["wizard.cancel", { sessionId: "s1", closeInput: true }]] : []),
+      ["wizard.start", { flow: "channels", channel: "telegram" }, retainedStart],
+      [
+        "wizard.next",
+        { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } },
+        boundedStep,
+      ],
+      ...(cancellable
+        ? [["wizard.cancel", { sessionId: "s1", closeInput: true }, boundedStep]]
+        : []),
     ]);
   },
 );
@@ -252,7 +273,7 @@ it.each([
       expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     }
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }],
+      ["wizard.start", { flow: "channels", channel: "telegram" }, retainedStart],
     ]);
   },
 );
@@ -285,7 +306,109 @@ it("cancels a stale in-flight start so the gateway session is not leaked", async
   await start;
   await Promise.resolve();
   expect(controller.state).toEqual({ phase: "idle" });
-  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-stale" });
+  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-stale" }, boundedStep);
+});
+
+it.each([undefined, 750, 180_000])(
+  "retires a stalled channel start after its finite late-reply window (budget=%s)",
+  async (configured) => {
+    vi.useFakeTimers();
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.channels.wizard-step" ? configured : undefined)),
+    );
+    const stepMs = configured ?? 120_000;
+    const wire = new GatewayPendingRequests({ createRequestId: () => "channel-start" });
+    const send = vi.fn();
+    const { controller, request } = createController(async (method, params, options) =>
+      wire.request({ send }, method, params, options),
+    );
+    const starting = controller.start("telegram");
+    await vi.advanceTimersByTimeAsync(stepMs - 1);
+    expect(controller.state.phase).toBe("starting");
+    await vi.advanceTimersByTimeAsync(1);
+    await starting;
+    expect(controller.state).toMatchObject({
+      phase: "error",
+      message: "wizard request timed out: wizard.start",
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(wire.hasPending).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wire.hasPending).toBe(false);
+    wire.handleResponse({
+      type: "res",
+      id: JSON.parse(send.mock.calls[0]![0]).id,
+      ok: true,
+      payload: running(selectStep, "too-late"),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(
+      "wizard.cancel",
+      { sessionId: "too-late" },
+      boundedStep,
+    );
+    expect(controller.state.phase).toBe("error");
+    await vi.advanceTimersByTimeAsync(stepMs);
+    expect(wire.hasPending).toBe(false);
+  },
+);
+
+it("ignores a retired terminal answer without disturbing the replacement channel wizard", async () => {
+  vi.useFakeTimers();
+  const wire = new GatewayPendingRequests({ createRequestId: () => "channel-start" });
+  const send = vi.fn();
+  const { controller, request } = createController(async (method, params, options) =>
+    wire.request({ send }, method, params, options),
+  );
+  const first = controller.start("telegram");
+  await vi.advanceTimersByTimeAsync(125_000);
+  await first;
+  const replacement = controller.start("discord");
+  const reply = (index: number, payload: unknown) =>
+    wire.handleResponse({
+      type: "res",
+      id: JSON.parse(send.mock.calls[index]![0]).id,
+      ok: true,
+      payload,
+    });
+  reply(1, running(selectStep, "active"));
+  await replacement;
+  reply(0, { ...done(), sessionId: "terminal" });
+  reply(0, running(selectStep, "duplicate"));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(controller.state).toMatchObject({ phase: "step", channel: "discord" });
+  expect(wire.hasPending).toBe(false);
+});
+
+it("cancels a retained channel admission within a bounded cleanup request", async () => {
+  vi.useFakeTimers();
+  onTestFinished(bindUiTimeouts((key) => (key === "ui.channels.wizard-step" ? 750 : undefined)));
+  const wire = new GatewayPendingRequests({ createRequestId: () => "wizard" });
+  const send = vi.fn();
+  const { controller } = createController(async (method, params, options) =>
+    wire.request({ send }, method, params, options),
+  );
+  const starting = controller.start("telegram");
+  await vi.advanceTimersByTimeAsync(751);
+  await starting;
+  wire.handleResponse({
+    type: "res",
+    id: JSON.parse(send.mock.calls[0]![0]).id,
+    ok: true,
+    payload: running(selectStep, "late"),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(send.mock.calls[1]![0])).toMatchObject({
+    method: "wizard.cancel",
+    params: { sessionId: "late" },
+  });
+  await vi.advanceTimersByTimeAsync(749);
+  expect(wire.hasPending).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wire.hasPending).toBe(false);
+  expect(controller.state.phase).toBe("error");
 });
 
 it("cancels a session created after a local start timeout so retry can proceed", async () => {
@@ -326,7 +449,7 @@ it("cancels a session created after a local start timeout so retry can proceed",
   firstStartResult.resolve(running(selectStep, "s-timeout"));
   await Promise.resolve();
   await Promise.resolve();
-  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-timeout" });
+  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "s-timeout" }, boundedStep);
   expect(runningSession).toBeNull();
 
   await controller.start("telegram");

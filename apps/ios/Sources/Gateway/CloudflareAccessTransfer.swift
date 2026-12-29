@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import Sodium
 
 /// Matches cloudflared's encrypted token transfer without persisting its ephemeral key pair.
@@ -12,6 +13,24 @@ struct CloudflareAccessTransfer: Sendable {
     {
         self.client = client
         self.sleep = sleep
+    }
+
+    struct PollingWindow {
+        let deadline: ContinuousClock.Instant
+        let configured: Bool
+        private let pollTimeout: TimeInterval
+
+        init(defaults: UserDefaults = .standard, now: ContinuousClock.Instant = .now) {
+            let budgetMs = NativeTimeouts.overrideMilliseconds("ios.gateway.accessSignIn", defaults: defaults)
+            self.configured = budgetMs != nil
+            self.deadline = now.advanced(by: .milliseconds(budgetMs ?? 300_000))
+            self.pollTimeout = NativeTimeouts.seconds("ios.gateway.accessRequest", default: 60, defaults: defaults)
+        }
+
+        func nextTimeout(attempt: Int, now: ContinuousClock.Instant = .now) -> TimeInterval? {
+            guard self.configured || attempt < 10, now < self.deadline else { return nil }
+            return min(self.pollTimeout, now.duration(to: self.deadline) / .seconds(1))
+        }
     }
 
     func signIn(
@@ -30,14 +49,20 @@ struct CloudflareAccessTransfer: Sendable {
         try Task.checkCancellation()
         try await openBrowser(Self.browserURL(application: application, publicKey: publicKey))
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        let polling = PollingWindow()
         var request = URLRequest(url: Self.transferURL(publicKey: publicKey))
-        request.timeoutInterval = 60
         request.setValue(CloudflareAccessClient.userAgent, forHTTPHeaderField: "User-Agent")
-        for _ in 0..<10 {
+        var attempts = 0
+        while let timeout = polling.nextTimeout(attempt: attempts) {
+            attempts += 1
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw CloudflareAccessError.timedOut }
-            let (data, response) = try await self.client.request(request, 131_072)
+            request.timeoutInterval = timeout
+            let poll = request
+            let (data, response) = try await AsyncTimeout.withTimeout(
+                seconds: timeout,
+                onTimeout: { CloudflareAccessError.timedOut },
+                operation: { try await self.client.request(poll, 131_072) })
+            if polling.configured, ContinuousClock.now >= polling.deadline { throw CloudflareAccessError.timedOut }
             if response.statusCode == 200, !data.isEmpty {
                 guard let peer = response.value(forHTTPHeaderField: "service-public-key") else {
                     throw CloudflareAccessError.loginFailed
@@ -51,7 +76,7 @@ struct CloudflareAccessTransfer: Sendable {
             guard response.statusCode < 300 || (400..<500).contains(response.statusCode) else {
                 throw CloudflareAccessError.loginFailed
             }
-            try await self.sleep(.seconds(1))
+            try await self.sleep(max(.zero, min(.seconds(1), ContinuousClock.now.duration(to: polling.deadline))))
         }
         throw CloudflareAccessError.timedOut
     }

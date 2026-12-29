@@ -193,7 +193,7 @@ describe("ordinary HTML preview transport", () => {
       expect(request).toHaveBeenCalledExactlyOnceWith(
         "canvas.document.preview",
         { html },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, defaultTimeout: true },
       );
     },
   );
@@ -224,7 +224,7 @@ describe("ordinary HTML preview transport", () => {
     expect(request).toHaveBeenCalledWith(
       "canvas.document.preview",
       { html: source },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, defaultTimeout: true },
     );
     expect(frame.src).toBe("http://gateway.example:8444/mcp-app-sandbox?frames=none");
     expect(frame.hasAttribute("srcdoc")).toBe(false);
@@ -290,12 +290,16 @@ describe("ordinary HTML preview transport", () => {
       },
     });
     await view.updateComplete;
-    expect(request).toHaveBeenCalledWith("sessions.files.assets", {
-      sessionKey: "agent:sender:main",
-      agentId: "sender",
-      path: "/sender/report/index.html",
-      refs: ["a.png", "missing.png"],
-    });
+    expect(request).toHaveBeenCalledWith(
+      "sessions.files.assets",
+      {
+        sessionKey: "agent:sender:main",
+        agentId: "sender",
+        path: "/sender/report/index.html",
+        refs: ["a.png", "missing.png"],
+      },
+      { signal: expect.any(AbortSignal), timeoutMs: 30_000, defaultTimeout: true },
+    );
     expect(assetStatus(view)?.textContent).toContain(
       "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
     );

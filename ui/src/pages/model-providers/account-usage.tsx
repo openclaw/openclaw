@@ -10,6 +10,7 @@ import {
 } from "../../components/solid/provider-usage.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 export function accountCreditBalance(snapshot?: ProviderUsageSnapshot) {
   const balance = snapshot?.billing?.find(
@@ -105,7 +106,10 @@ export function createAccountUsage(scope: () => AccountUsageScope, profileId: ()
       .request<UsageSummary>(
         key.method,
         { agentId: key.agentId, profileId: key.profileId },
-        { signal: controller.signal, timeoutMs: 30_000 },
+        {
+          signal: controller.signal,
+          ...resolveUiRequestTimeoutMs("ui.model-providers.account-usage", 30_000),
+        },
       )
       .then(
         (summary): Reading => ({ account: key, snapshot: summary.providers[0] }),

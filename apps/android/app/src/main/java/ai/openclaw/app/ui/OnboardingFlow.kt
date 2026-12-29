@@ -1723,6 +1723,7 @@ private fun ManualGatewaySetupScreen(
         item {
           OnboardingHeader(title = nativeText("Manual setup"), onBack = onBack)
         }
+        item { OperationTimeoutEditor() }
         item {
           LabeledField(label = nativeString("Gateway URL")) {
             ClawTextField(value = manualHost, onValueChange = onManualHostChange, placeholder = nativeString("https://gateway.example.test"), modifier = Modifier.fillMaxWidth())

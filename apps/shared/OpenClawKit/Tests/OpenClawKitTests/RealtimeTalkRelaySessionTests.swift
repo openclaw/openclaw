@@ -668,14 +668,34 @@ struct RealtimeTalkRelaySessionTests {
         }
     }
 
+    @Test
+    func `terminal reply wait shares the remaining consult budget`() throws {
+        let builtIn = RealtimeTalkRelaySession.ConsultWindow(completionMs: nil)
+        let late = try #require(builtIn.terminalBudget(
+            waitMs: 10000, graceMs: 5000, now: builtIn.events.advanced(by: .seconds(-2))))
+        #expect(late.waitMs == 10000)
+        #expect(late.graceMs == 5000)
+
+        let configured = RealtimeTalkRelaySession.ConsultWindow(completionMs: 120_000)
+        let expired = configured.terminalBudget(waitMs: 10000, graceMs: 5000, now: configured.events)
+        #expect(expired == nil)
+        for (remaining, wait, grace) in [(250, 250, 0), (12000, 10000, 2000), (20000, 10000, 5000)] {
+            let budget = try #require(configured.terminalBudget(
+                waitMs: 10000, graceMs: 5000, now: configured.events.advanced(by: .milliseconds(-remaining))))
+            #expect(budget.waitMs == wait)
+            #expect(budget.graceMs == grace)
+        }
+    }
+
     @Test(arguments: [
-        (#"{"status":"ok","terminalReply":{"disposition":"visible","text":"The violet badger is ready."}}"#,
-         "The violet badger is ready."),
+        (
+            #"{"status":"ok","terminalReply":{"disposition":"visible","text":"The violet badger is ready."}}"#,
+            "The violet badger is ready."),
         (#"{"status":"ok","terminalReply":{"disposition":"empty"}}"#, "OpenClaw finished with no text."),
     ])
     func `empty consult final speaks the run's reply from agent wait`(
         waitResponse: String,
-        spoken: String) async throws
+        spoken: String) async
     {
         let requests = RealtimeRelayStartupRequestLog()
         let events = AsyncStream<EventFrame>.makeStream()

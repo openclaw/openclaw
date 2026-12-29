@@ -22,7 +22,11 @@ export function expectClose(
   disposition: "abort" | "detach",
 ) {
   expect(requestCallsFor(client, "talk.session.close")).toEqual([
-    ["talk.session.close", { sessionId: "relay-1", disposition }, { timeoutMs: 8_000 }],
+    [
+      "talk.session.close",
+      { sessionId: "relay-1", disposition },
+      { timeoutMs: 8_000, defaultTimeout: true },
+    ],
   ]);
 }
 export function relayEvent(payload: Record<string, unknown>) {

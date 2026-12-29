@@ -13,6 +13,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
@@ -85,6 +86,14 @@ export function captureChatHistoryRun(
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
+
+function historyRequestBudget() {
+  return resolveUiRequestTimeoutMs("ui.chat.history-request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+}
+
+function historyRetryWindow() {
+  return resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+}
 
 export type ChatHistoryRecovery = Promise<
   ChatHistoryResponse & { observation?: ChatHistoryObservation }
@@ -214,8 +223,10 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const deadline = new AbortController();
+    const window = historyRetryWindow();
+    const attemptBudget = historyRequestBudget();
     const subscribers = new Set([consumer]);
-    const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
+    const attempt = async (signal: AbortSignal, afterTimeout: boolean, remainingMs: number) => {
       const initial = prepared;
       prepared = undefined;
       let retain = false;
@@ -247,7 +258,12 @@ export function requestSharedHistory(
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: retain ? controller.signal : signal,
-              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              ...(window.defaultTimeout &&
+                attemptBudget.defaultTimeout && { defaultTimeout: true }),
+              timeoutMs:
+                retain && attemptBudget.defaultTimeout
+                  ? window.timeoutMs
+                  : Math.min(retain ? window.timeoutMs : remainingMs, attemptBudget.timeoutMs),
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
@@ -269,6 +285,7 @@ export function requestSharedHistory(
     const promise = retryChatHistoryRead({
       method,
       controller: deadline,
+      timeoutMs: window.timeoutMs,
       signal: controller.signal,
       isCurrent: () => [...subscribers].some((entry) => entry.isCurrent()),
       request: attempt,
@@ -340,14 +357,18 @@ export async function requestOlderChatHistoryPage(
   signal?: AbortSignal,
   compactFill = false,
 ): Promise<ChatHistoryResult> {
+  const window = compactFill
+    ? resolveUiRequestTimeoutMs("ui.chat.history-compact-fill", COMPACT_FILL_TIMEOUT_MS)
+    : historyRetryWindow();
+  const attemptBudget = historyRequestBudget();
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
       controller: new AbortController(),
       signal,
-      timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
+      timeoutMs: window.timeoutMs,
       isCurrent,
-      request: (readSignal) =>
+      request: (readSignal, _afterTimeout, remainingMs) =>
         client.request<ChatHistoryResult>(
           "chat.history",
           {
@@ -362,7 +383,14 @@ export async function requestOlderChatHistoryPage(
               : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
-          { signal: readSignal },
+          {
+            signal: readSignal,
+            ...(!attemptBudget.defaultTimeout
+              ? { timeoutMs: Math.min(remainingMs, attemptBudget.timeoutMs) }
+              : !window.defaultTimeout
+                ? { timeoutMs: remainingMs }
+                : {}),
+          },
         ),
     }),
   );

@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 
 type PosterEntry = {
   controller: AbortController;
@@ -57,7 +58,7 @@ function createPoster(
     listen(signal, "abort", abort, { once: true });
     const start = () => {
       active += 1;
-      const timeout = setTimeout(abort, 2000);
+      const timeout = setTimeout(abort, resolveUiTimeoutMs("ui.media.video-poster", 2000));
       cleanup = () => {
         clearTimeout(timeout);
         active -= 1;

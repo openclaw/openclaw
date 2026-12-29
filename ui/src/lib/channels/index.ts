@@ -1,3 +1,4 @@
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ChannelsPairingApproveParams,
@@ -24,6 +25,7 @@ import {
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
+import { configuredUiTimeoutMs } from "../ui-timeouts.ts";
 import type {
   ChannelConfigBase,
   ChannelConfigEdit,
@@ -394,10 +396,17 @@ export function createChannelCapability(gateway: {
         }
         return;
       }
-      const res = await client.request<ChannelsStatusSnapshot | null>("channels.status", {
-        probe,
-        timeoutMs: 8000,
-      });
+      const timeoutMs = probe ? configuredUiTimeoutMs("ui.channels.probe") : undefined;
+      const res = await client.request<ChannelsStatusSnapshot | null>(
+        "channels.status",
+        {
+          probe,
+          timeoutMs: timeoutMs ?? 8_000,
+        },
+        ...(timeoutMs === undefined
+          ? ([] as const)
+          : ([{ timeoutMs: addTimerTimeoutGraceMs(timeoutMs) }] as const)),
+      );
       if (!isCurrent() || channelsInvalidated) {
         return;
       }

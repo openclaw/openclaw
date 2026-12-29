@@ -58,7 +58,7 @@ function expectSubscription(
       ...(refreshSessionKeys ? { refreshSessionKeys } : {}),
       ...(passiveSessionKeys ? { passiveSessionKeys } : {}),
     },
-    { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+    { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
   );
 }
 

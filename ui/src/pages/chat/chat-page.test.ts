@@ -574,7 +574,11 @@ describe("chat page split layout host", () => {
       expect(request).toHaveBeenLastCalledWith(
         SESSION_VIEWERS_SET_METHOD,
         { sessionKeys },
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, signal: expect.any(AbortSignal) },
+        {
+          timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+          defaultTimeout: true,
+          signal: expect.any(AbortSignal),
+        },
       );
     page.data = { sessionKey: "main" };
     document.body.append(page);

@@ -87,6 +87,9 @@ enum ApplicationRelocator {
             loadAverage: Double?,
             activeProcessorCount: Int) -> Int32
         {
+            if let override = AppTimeouts.overrideMilliseconds("macos.app.handoff") {
+                return Int32(clamping: override)
+            }
             guard let loadAverage,
                   loadAverage.isFinite,
                   loadAverage > 0,

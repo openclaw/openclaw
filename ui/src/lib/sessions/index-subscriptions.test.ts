@@ -16,7 +16,10 @@ import {
   preloadSessionMessageSubscriptions,
 } from "./session-scoped-operations.ts";
 
-const subscriptionRequestOptions = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+const subscriptionRequestOptions = {
+  timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  defaultTimeout: true,
+};
 type Params = Record<string, unknown>;
 type SubscribeOptions = NonNullable<Parameters<SessionCapability["subscribeMessages"]>[1]>;
 

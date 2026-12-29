@@ -43,12 +43,21 @@ const CHAT_EVENT: &str = "quickchat:chat-event";
 const SEND_PREPARED_EVENT: &str = "quickchat:send-prepared";
 const GATEWAY_DEVICE_IDENTITY_FILE: &str = "quickchat-gateway-device.json";
 const AGENTS_CACHE_TTL: Duration = Duration::from_secs(60);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(35);
-#[cfg(any(target_os = "linux", test))]
-const SUSPEND_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+fn request_timeout() -> Duration {
+    openclaw_gateway_client::operation_timeout("desktop.gateway.request", 15_000)
+}
+
+pub(crate) fn terminal_receipt_wait() -> Duration {
+    openclaw_gateway_client::operation_timeout("desktop.quickchat.terminal-receipt", 5_000)
+}
+
+pub(crate) fn terminal_receipt_budget(wait: Duration) -> Duration {
+    wait + openclaw_gateway_client::operation_timeout(
+        "desktop.quickchat.terminal-receipt-grace",
+        10_000,
+    )
+}
+
 const DRIVER_TICK: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const PAIRING_REQUIRED_DETAIL_CODE: &str = "PAIRING_REQUIRED";
@@ -368,7 +377,6 @@ enum GatewayRequest {
         target: ChatRoutingTarget,
         generation: GatewayGeneration,
         offset: Option<u64>,
-        deadline: Instant,
     },
     #[cfg(target_os = "linux")]
     SuspendPrepare {
@@ -424,10 +432,23 @@ impl DesktopMethod {
 type RequestCompletion =
     Box<dyn FnOnce(Result<Value, RequestFailure>) -> Option<RequestFailure> + Send>;
 
+struct RequestDeadlines {
+    command: Instant,
+    operation: Option<Instant>,
+}
+
+impl RequestDeadlines {
+    fn at_dispatch(self, now: Instant) -> Instant {
+        self.operation
+            .unwrap_or_else(|| now + request_timeout())
+            .min(self.command)
+    }
+}
+
 enum DriverCommand {
     Request {
         request: GatewayRequest,
-        budget: Option<Duration>,
+        deadline: RequestDeadlines,
         complete: RequestCompletion,
     },
     Reconfigure,
@@ -828,7 +849,9 @@ impl GatewayClient {
         &self,
         generation: GatewayGeneration,
     ) -> Result<(), String> {
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let timeout = openclaw_gateway_client::configured_timeout("desktop.gateway.auth-ready")
+            .unwrap_or_else(request_timeout);
+        tokio::time::timeout(timeout, async {
             loop {
                 let changed = self.inner.connection_changed.notified();
                 tokio::pin!(changed);
@@ -1051,13 +1074,20 @@ impl GatewayClient {
         run_id: String,
         generation: GatewayGeneration,
         timeout_ms: u64,
+        parent: Option<Instant>,
     ) -> Result<Value, String> {
+        let budget =
+            (timeout_ms != 0).then(|| terminal_receipt_budget(Duration::from_millis(timeout_ms)));
         let receipt: Value = self
-            .request(GatewayRequest::AgentWait {
-                run_id: run_id.clone(),
-                generation,
-                timeout_ms,
-            })
+            .request_with_budget(
+                GatewayRequest::AgentWait {
+                    run_id: run_id.clone(),
+                    generation,
+                    timeout_ms,
+                },
+                budget,
+                parent,
+            )
             .await?;
         self.with_generation(generation, || {
             if receipt["runId"] != run_id {
@@ -1071,8 +1101,15 @@ impl GatewayClient {
         &self,
         run_id: String,
         generation: GatewayGeneration,
+        deadline: Option<Instant>,
     ) -> Result<Option<ConfirmedTerminalReply>, String> {
-        let receipt = self.chat_run_result(run_id, generation, 5000).await?;
+        let configured = terminal_receipt_wait();
+        let wait = deadline.map_or(configured, |end| {
+            configured.min(end.saturating_duration_since(Instant::now()))
+        });
+        let receipt = self
+            .chat_run_result(run_id, generation, wait.as_millis() as u64, deadline)
+            .await?;
         Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
@@ -1091,9 +1128,9 @@ impl GatewayClient {
                     target: target.clone(),
                     generation,
                     offset,
-                    deadline,
                 },
                 Some(remaining),
+                Some(deadline),
             ),
         )
         .await
@@ -1143,17 +1180,20 @@ impl GatewayClient {
         request_id: String,
         route: GatewaySleepRoute,
     ) -> Result<SleepPrepareOutcome, String> {
-        let response: SuspendPrepareResponse =
-            tokio::time::timeout(SUSPEND_REQUEST_TIMEOUT, async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendPrepare { request_id, route },
-                    Some(SUSPEND_REQUEST_TIMEOUT),
-                )
-                .await
-            })
+        let timeout =
+            openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
+        let deadline = Instant::now() + timeout;
+        let response: SuspendPrepareResponse = tokio::time::timeout_at(deadline.into(), async {
+            self.wait_for_sleep_connection(&route).await?;
+            self.request_with_budget(
+                GatewayRequest::SuspendPrepare { request_id, route },
+                Some(deadline.saturating_duration_since(Instant::now())),
+                Some(deadline),
+            )
             .await
-            .map_err(|_| "Gateway sleep preparation timed out.".to_string())??;
+        })
+        .await
+        .map_err(|_| "Gateway sleep preparation timed out.".to_string())??;
         Ok(response.into_outcome())
     }
 
@@ -1163,20 +1203,23 @@ impl GatewayClient {
         suspension_id: String,
         route: GatewaySleepRoute,
     ) -> Result<bool, String> {
-        let response: SuspendResumeResponse =
-            tokio::time::timeout(SUSPEND_REQUEST_TIMEOUT, async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendResume {
-                        suspension_id,
-                        route,
-                    },
-                    Some(SUSPEND_REQUEST_TIMEOUT),
-                )
-                .await
-            })
+        let timeout =
+            openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
+        let deadline = Instant::now() + timeout;
+        let response: SuspendResumeResponse = tokio::time::timeout_at(deadline.into(), async {
+            self.wait_for_sleep_connection(&route).await?;
+            self.request_with_budget(
+                GatewayRequest::SuspendResume {
+                    suspension_id,
+                    route,
+                },
+                Some(deadline.saturating_duration_since(Instant::now())),
+                Some(deadline),
+            )
             .await
-            .map_err(|_| "Gateway sleep resume timed out.".to_string())??;
+        })
+        .await
+        .map_err(|_| "Gateway sleep resume timed out.".to_string())??;
         Ok(response.resumed)
     }
 
@@ -1252,13 +1295,14 @@ impl GatewayClient {
         &self,
         request: GatewayRequest,
     ) -> Result<T, RequestFailure> {
-        self.request_with_budget(request, None).await
+        self.request_with_budget(request, None, None).await
     }
 
     async fn request_with_budget<T: DeserializeOwned + Send + 'static>(
         &self,
         request: GatewayRequest,
         budget: Option<Duration>,
+        parent: Option<Instant>,
     ) -> Result<T, RequestFailure> {
         if !self.is_connected() {
             return Err("Gateway unreachable — retrying".to_string().into());
@@ -1272,15 +1316,26 @@ impl GatewayClient {
             .ok_or_else(|| "Gateway unreachable — retrying".to_string())?;
         let (reply, response) = oneshot::channel();
         let complete = complete_request(request.method(), reply);
-        commands
-            .send(DriverCommand::Request {
-                request,
-                budget,
-                complete,
-            })
+        let operation = budget.map(|time| Instant::now() + time);
+        let permit = commands
+            .reserve()
             .await
             .map_err(|_| "Gateway unreachable — retrying".to_string())?;
-        tokio::time::timeout(COMMAND_TIMEOUT, response)
+        let command_wait = openclaw_gateway_client::configured_timeout("desktop.gateway.command")
+            .unwrap_or_else(|| {
+                budget
+                    .unwrap_or_else(request_timeout)
+                    .max(request_timeout())
+                    + Duration::from_secs(20)
+            });
+        let command = Instant::now() + command_wait;
+        let command = parent.map_or(command, |end| command.min(end));
+        permit.send(DriverCommand::Request {
+            request,
+            deadline: RequestDeadlines { command, operation },
+            complete,
+        });
+        tokio::time::timeout_at(command.into(), response)
             .await
             .map_err(|_| "Gateway request timed out.".to_string())?
             .map_err(|_| "Gateway connection closed before the request completed.".to_string())?
@@ -1406,10 +1461,19 @@ impl GatewayClient {
         let shared_config = SharedGatewayClientConfig::new(&config.ws_url)
             .map_err(RequestFailure::from_shared)?
             .tls_trust(trust)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .challenge_timeout(HANDSHAKE_TIMEOUT)
-            .request_timeout(REQUEST_TIMEOUT)
-            .write_timeout(REQUEST_TIMEOUT)
+            .connect_timeout(openclaw_gateway_client::operation_timeout(
+                "desktop.gateway.connect",
+                10_000,
+            ))
+            .challenge_timeout(openclaw_gateway_client::operation_timeout(
+                "desktop.gateway.challenge",
+                5_000,
+            ))
+            .request_timeout(request_timeout())
+            .write_timeout(
+                openclaw_gateway_client::configured_timeout("desktop.gateway.write")
+                    .unwrap_or_else(request_timeout),
+            )
             .max_message_bytes(MAX_MESSAGE_BYTES)
             .max_frame_bytes(MAX_FRAME_BYTES)
             .max_in_flight(16);
@@ -1457,13 +1521,13 @@ impl GatewayClient {
         };
         let agents = await_session_result_while_dispatching(
             &session,
-            request_agents_list_session(&session, Instant::now() + REQUEST_TIMEOUT),
+            request_agents_list_session(&session, Instant::now() + request_timeout()),
             &dispatch,
         )
         .await?;
         let accent = await_session_result_while_dispatching(
             &session,
-            request_gateway_accent_session(&session, Instant::now() + REQUEST_TIMEOUT),
+            request_gateway_accent_session(&session, Instant::now() + request_timeout()),
             &dispatch,
         )
         .await?;
@@ -1501,7 +1565,7 @@ impl GatewayClient {
             if config_changed.swap(false, Ordering::SeqCst) {
                 let accent = await_session_result_while_dispatching(
                     &session,
-                    request_gateway_accent_session(&session, Instant::now() + REQUEST_TIMEOUT),
+                    request_gateway_accent_session(&session, Instant::now() + request_timeout()),
                     &dispatch,
                 )
                 .await?;
@@ -1520,8 +1584,12 @@ impl GatewayClient {
                     };
                     match command {
                         DriverCommand::Reconfigure => return Ok(()),
-                        DriverCommand::Request { request, budget, complete } => {
-                            let deadline = Instant::now() + budget.unwrap_or(REQUEST_TIMEOUT);
+                        DriverCommand::Request { request, deadline, complete } => {
+                            let deadline = deadline.at_dispatch(Instant::now());
+                            if deadline <= Instant::now() {
+                                let _ = complete(Err("Gateway request timed out.".to_string().into()));
+                                continue;
+                            }
                             let result = perform_request_while_dispatching(
                                 app,
                                 self,
@@ -2072,10 +2140,7 @@ async fn perform_session_request(
     let authority = RequestDispatch {
         generation,
         connection_generation,
-        deadline: match &request {
-            GatewayRequest::ChatHistory { deadline, .. } => *deadline,
-            _ => deadline,
-        },
+        deadline,
         #[cfg(target_os = "linux")]
         sleep_route: None,
     };
@@ -2502,14 +2567,14 @@ pub(crate) mod tests {
         generation: u64,
         socket: &SharedGatewaySession,
         request: GatewayRequest,
-        budget: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> Result<Value, RequestFailure> {
         perform_session_request(
             client,
             generation,
             socket,
             request,
-            Instant::now() + budget.unwrap_or(REQUEST_TIMEOUT),
+            deadline.unwrap_or_else(|| Instant::now() + request_timeout()),
         )
         .await
     }
@@ -2602,13 +2667,18 @@ pub(crate) mod tests {
                 while let Some(command) = receiver.recv().await {
                     if let DriverCommand::Request {
                         request,
-                        budget,
+                        deadline,
                         complete,
                     } = command
                     {
-                        let result =
-                            perform_request(&driver_client, generation, &socket, request, budget)
-                                .await;
+                        let result = perform_request(
+                            &driver_client,
+                            generation,
+                            &socket,
+                            request,
+                            Some(deadline.at_dispatch(Instant::now())),
+                        )
+                        .await;
                         let _ = complete(result);
                     }
                 }
@@ -2666,7 +2736,10 @@ pub(crate) mod tests {
             commands
                 .send(DriverCommand::Request {
                     request: GatewayRequest::AgentsList,
-                    budget: Some(Duration::from_secs(1)),
+                    deadline: RequestDeadlines {
+                        command: Instant::now() + Duration::from_secs(1),
+                        operation: None,
+                    },
                     complete: complete_request::<AgentsListResult>("agents.list", reply),
                 })
                 .await
@@ -2879,6 +2952,67 @@ pub(crate) mod tests {
                 assert!(frame["params"].get("generation").is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn receipt_grace_and_snapshot_rpc_cannot_extend_recovery() {
+        let client = GatewayClient::new();
+        let (commands, mut receiver) = mpsc::channel(2);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+        client
+            .inner
+            .connection_state
+            .store(GatewayConnectionState::Up as u64, Ordering::SeqCst);
+        let generation = client.generation();
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut receipt =
+            Box::pin(client.confirm_terminal_reply("run".into(), generation, Some(end)));
+        let mut snapshot = Box::pin(client.chat_run_result("run".into(), generation, 0, Some(end)));
+        assert!(futures_util::poll!(receipt.as_mut()).is_pending());
+        assert!(futures_util::poll!(snapshot.as_mut()).is_pending());
+        for snapshot in [false, true] {
+            let DriverCommand::Request {
+                request: GatewayRequest::AgentWait { timeout_ms, .. },
+                deadline,
+                ..
+            } = receiver.try_recv().unwrap()
+            else {
+                panic!("expected a receipt check");
+            };
+            assert_eq!(timeout_ms == 0, snapshot);
+            assert!(timeout_ms <= 2000);
+            assert_eq!(deadline.at_dispatch(Instant::now()), end);
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_queued_send_does_not_get_a_fresh_rpc_budget() {
+        let mut fixture = RpcFixture::new().await;
+        let client = &fixture.client;
+        let commands = client.inner.commands.lock().unwrap().clone().unwrap();
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(DriverCommand::Request {
+                request: GatewayRequest::ChatSend {
+                    generation: client.generation(),
+                    params: ChatSendParams {
+                        session_key: "global".into(),
+                        agent_id: Some("work".into()),
+                        message: "expired draft".into(),
+                        idempotency_key: "expired-key".into(),
+                    },
+                },
+                deadline: RequestDeadlines {
+                    command: Instant::now(),
+                    operation: None,
+                },
+                complete: complete_request::<Value>("chat.send", reply),
+            })
+            .await
+            .unwrap();
+        fixture.no_request().await;
+        assert!(response.await.unwrap().is_err());
+        assert!(fixture.chat_frames().is_empty());
     }
 
     #[tokio::test]
@@ -3632,7 +3766,10 @@ esac
         commands
             .send(DriverCommand::Request {
                 request: GatewayRequest::AgentsList,
-                budget: Some(SUSPEND_REQUEST_TIMEOUT),
+                deadline: RequestDeadlines {
+                    command: Instant::now() + Duration::from_secs(3),
+                    operation: None,
+                },
                 complete: complete_request::<AgentsListResult>("agents.list", reply),
             })
             .await
@@ -3646,14 +3783,15 @@ esac
         let command = receiver.recv().await.expect("budgeted request");
         let DriverCommand::Request {
             request,
-            budget,
+            deadline,
             complete,
         } = command
         else {
             panic!("expected request command");
         };
+        let deadline = Some(deadline.at_dispatch(Instant::now()));
         let failure =
-            match perform_request(&GatewayClient::new(), 0, &socket, request, budget).await {
+            match perform_request(&GatewayClient::new(), 0, &socket, request, deadline).await {
                 Ok(_) => panic!("hung request should time out"),
                 Err(failure) => failure,
             };
@@ -3771,15 +3909,20 @@ esac
             async fn dispatch(&mut self, command: DriverCommand) {
                 let DriverCommand::Request {
                     request,
-                    budget,
+                    deadline,
                     complete,
                 } = command
                 else {
                     panic!("expected sleep request");
                 };
-                let result =
-                    perform_request(&self.client, self.generation, &self.socket, request, budget)
-                        .await;
+                let result = perform_request(
+                    &self.client,
+                    self.generation,
+                    &self.socket,
+                    request,
+                    Some(deadline.at_dispatch(Instant::now())),
+                )
+                .await;
                 let _ = complete(result);
             }
 

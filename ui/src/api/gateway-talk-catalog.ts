@@ -3,33 +3,29 @@ import {
   resolveSafeTimeoutDelayMs,
   type GatewayProtocolRequestOptions,
 } from "@openclaw/gateway-client/browser";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 
 export async function requestTalkCatalog<T>(
   request: (options: GatewayProtocolRequestOptions) => Promise<T>,
   connectionSignal: AbortSignal,
-  options?: GatewayProtocolRequestOptions,
+  options: GatewayProtocolRequestOptions,
 ): Promise<T> {
-  const timeoutMs = Math.min(
-    resolveSafeTimeoutDelayMs(options?.timeoutMs ?? 10_000, { minMs: 0 }),
-    10_000,
-  );
-  const deadline = performance.now() + timeoutMs;
-  const signal = options?.signal
+  const requested = options.timeoutMs;
+  let timeoutMs = requested == null ? null : resolveSafeTimeoutDelayMs(requested, { minMs: 0 });
+  const deadline = timeoutMs === null ? Infinity : performance.now() + timeoutMs;
+  const signal = options.signal
     ? AbortSignal.any([options.signal, connectionSignal])
     : connectionSignal;
-  let requestOpts = { ...options, signal, timeoutMs };
   for (;;) {
     try {
-      return await request(requestOpts);
+      return await request({ ...options, signal, timeoutMs });
     } catch (error) {
       if (
         !isGatewayProtocolResponseError(error) ||
         error.gatewayCode !== "UNAVAILABLE" ||
         !error.retryable ||
-        !isRecord(error.details) ||
-        error.details.reason !== "talk-catalog-warming"
+        asOptionalRecord(error.details)?.reason !== "talk-catalog-warming"
       ) {
         throw error;
       }
@@ -42,7 +38,9 @@ export async function requestTalkCatalog<T>(
       if (remaining <= 0) {
         throw error;
       }
-      requestOpts = { ...options, signal, timeoutMs: remaining };
+      if (timeoutMs !== null) {
+        timeoutMs = remaining;
+      }
     }
   }
 }

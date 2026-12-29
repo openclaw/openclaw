@@ -16,6 +16,7 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   restoreChatEditorDraft,
@@ -59,6 +60,10 @@ import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 const COMPACT_FILL_RELEASE_MS = 2_000;
+
+function compactFillReleaseMs() {
+  return resolveUiTimeoutMs("ui.chat.history-compact-release", COMPACT_FILL_RELEASE_MS);
+}
 
 type OlderRead = {
   controller: AbortController;
@@ -272,7 +277,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !readerIntent &&
       opening.compactOpeningSessionKey === state.sessionKey &&
       transcript.hasMessageRows;
-    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    const background = compact && (opening.compactOpeningMs ?? 0) >= compactFillReleaseMs();
     if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
       return compact && !background && history.loadingOlder;
     }
@@ -510,7 +515,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
                 history.olderError = waitError;
                 read.waiters.resolve(false);
               }
-            }, COMPACT_FILL_RELEASE_MS);
+            }, compactFillReleaseMs());
           }
           first = await readOlderHistoryWindow(window, signal, compactFill);
           if (!first) {

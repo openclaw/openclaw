@@ -15,8 +15,6 @@ final class TailscaleService {
 
     private static let tailscaleAPIEndpoint = "http://100.100.100.100/api/data"
 
-    private nonisolated static let apiTimeoutInterval: TimeInterval = 5.0
-
     private let logger = Logger(subsystem: "ai.openclaw", category: "tailscale")
 
     private(set) var isInstalled = false
@@ -244,7 +242,11 @@ final class TailscaleService {
 
     private nonisolated static func makeStatusDataLoader() -> StatusDataLoader {
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = Self.apiTimeoutInterval
+        let seconds = AppTimeouts.overrideMilliseconds("macos.tailscale.api").map { Double($0) / 1000 }
+        configuration.timeoutIntervalForRequest = seconds ?? 5
+        if let seconds {
+            configuration.timeoutIntervalForResource = seconds
+        }
         let session = URLSession(configuration: configuration)
         return { url in
             try await session.data(from: url)

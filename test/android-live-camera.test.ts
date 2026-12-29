@@ -11,7 +11,12 @@ const source = readFileSync(
 type Track = { stopped: boolean; stop(): void };
 type CameraConstraints = { facingMode: { exact?: string; ideal?: string } };
 type Camera = {
-  setAudio(muted: boolean, playbackEnabled: boolean, labels?: string[]): void;
+  setAudio(
+    muted: boolean,
+    playbackEnabled: boolean,
+    labels?: string[],
+    iceTimeoutMs?: number,
+  ): void;
   answer(sdp: string): Promise<void>;
   share(): Promise<void>;
   switchCamera(): Promise<void>;
@@ -28,7 +33,15 @@ type Camera = {
 };
 async function openMedia(
   direction = "sendonly",
-  { rejectSwitch = false, initialFacing }: { rejectSwitch?: boolean; initialFacing?: string } = {},
+  {
+    rejectSwitch = false,
+    initialFacing,
+    pendingIce,
+  }: {
+    rejectSwitch?: boolean;
+    initialFacing?: string;
+    pendingIce?: { timeoutMs: number; setTimeout: (expire: () => void, delayMs: number) => void };
+  } = {},
   initialAudio: {
     muted: boolean;
     playbackEnabled: boolean;
@@ -83,12 +96,13 @@ async function openMedia(
       }
     }
   }
-  class Peer {
+  class Peer extends EventTarget {
     ontrack?: (event: { track: Track }) => void;
-    iceGatheringState = "complete";
+    iceGatheringState = pendingIce ? "gathering" : "complete";
     connectionState = "connected";
     video!: { currentDirection: string | null };
     constructor() {
+      super();
       peers.push(this);
     }
     addTrack(track: typeof microphone) {
@@ -151,6 +165,7 @@ async function openMedia(
   const window: { OpenClawCamera?: Camera; addEventListener(): void } = { addEventListener() {} };
   runInNewContext(source, {
     window,
+    setTimeout: pendingIce?.setTimeout,
     document: { getElementById: () => preview, addEventListener() {} },
     Audio,
     MediaStream: class {
@@ -224,6 +239,7 @@ async function openMedia(
     initialAudio.muted,
     initialAudio.playbackEnabled,
     initialAudio.labels,
+    pendingIce?.timeoutMs ?? 15_000,
   );
   await offer;
   return {
@@ -244,6 +260,25 @@ async function openMedia(
     cameraConstraints,
   };
 }
+
+test("unfinished ICE gathering expires at the deadline supplied by Android", async () => {
+  for (const timeoutMs of [125, 45_000]) {
+    const delays: number[] = [];
+    await assert.rejects(
+      openMedia("sendonly", {
+        pendingIce: {
+          timeoutMs,
+          setTimeout(expire, delayMs) {
+            delays.push(delayMs);
+            queueMicrotask(expire);
+          },
+        },
+      }),
+      /Native media startup failed/,
+    );
+    assert.deepEqual(delays, [timeoutMs]);
+  }
+});
 
 test("rejected video answer stops capture and reports a visible video error", async () => {
   const media = await openMedia("inactive");

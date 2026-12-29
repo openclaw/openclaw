@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDevInstallGitBranch } from "../infra/dev-install-branch.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
@@ -7,6 +8,7 @@ import {
   resolveGatewayAssistantAvatar,
 } from "./assistant-avatar.js";
 import { DEFAULT_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "./assistant-identity.js";
+import { projectControlUiTimeouts } from "./control-ui-bootstrap-contract.js";
 import { resolveControlUiBootstrapPresentation } from "./control-ui-bootstrap-presentation.js";
 import type {
   ControlUiBootstrapConfig,
@@ -120,6 +122,10 @@ export async function prepareControlUiBootstrapConfig(
   const avatarMeta = controlUiAvatarResolutionMeta(avatarProjection.resolution);
   const bootstrapConfig = {
     preferences,
+    timeouts: projectControlUiTimeouts({
+      ...config?.timeouts,
+      "session-title": resolveTimeoutMs("session-title", 0, config),
+    }),
     basePath,
     assistantName: identity.name,
     assistantAvatar: avatarProjection.avatar,

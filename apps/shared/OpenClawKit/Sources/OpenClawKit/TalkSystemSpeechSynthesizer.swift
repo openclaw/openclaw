@@ -93,7 +93,7 @@ public final class TalkSystemSpeechSynthesizer: NSObject {
         let perCharSeconds = profile?.perCharSeconds ?? 0.08
         let minSeconds = profile == nil ? 3.0 : 10.0
         let estimatedSeconds = max(minSeconds, min(300.0, Double(text.count) * perCharSeconds))
-        return estimatedSeconds * 3.0
+        return NativeTimeouts.seconds("talk.systemSpeech", default: estimatedSeconds * 3.0)
     }
 
     private func matchesCurrentUtterance(_ utteranceID: ObjectIdentifier) -> Bool {

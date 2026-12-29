@@ -1,5 +1,6 @@
 import type { TalkDictationRecoveryResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { PageRetryWindow } from "../page-retry-window.ts";
 
 type ReadyDictation = { recordingId: string; text: string };
 export type DictationDraftResult = "saved" | "handled" | undefined;
@@ -18,8 +19,7 @@ export type ComposerDictationRecoveryTarget = {
 };
 
 export class ComposerDictationRecovery {
-  private remaining = 64;
-  private timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  private readonly retryWindow = new PageRetryWindow("ui.dictation.recovery-retry", [2_000], 64);
   private ready?: ReadyDictation;
   private busy = false;
   private awaitingInsert = false;
@@ -57,14 +57,14 @@ export class ComposerDictationRecovery {
 
   dispose(): void {
     this.disposed = true;
-    globalThis.clearTimeout(this.timer);
+    this.retryWindow.cancel();
   }
 
   async fetch(pending?: readonly string[]): Promise<void> {
     if (!this.isCurrent() || this.busy || this.ready) {
       return;
     }
-    globalThis.clearTimeout(this.timer);
+    this.retryWindow.cancel();
     this.busy = true;
     try {
       for (const recordingId of pending ?? (await this.target.list())) {
@@ -81,9 +81,7 @@ export class ComposerDictationRecovery {
           return;
         }
         if (!result || result.status === "pending") {
-          if (this.remaining-- > 0) {
-            this.timer = globalThis.setTimeout(() => void this.fetch(), 2_000);
-          }
+          this.retryWindow.schedule(() => void this.fetch());
           return;
         }
         if (result.status === "ready" && result.text) {
@@ -133,7 +131,7 @@ export class ComposerDictationRecovery {
         this.awaitingInsert = !settled;
         if (settled) {
           this.ready = undefined;
-          this.remaining = 64;
+          this.retryWindow.reset();
           void this.fetch();
         }
         this.onChange(settled);

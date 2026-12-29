@@ -1445,12 +1445,20 @@ struct OnboardingAISetupTests {
     }
 
     @Test func `reconciliation deadline recomputes each RPC budget`() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let full = OnboardingAISetupModel.ReconciliationDeadline(timeout: .seconds(45))
+        defaults.set(["macos.onboarding.detect": 5000], forKey: "timeouts")
+        #expect(full.verificationMilliseconds(defaults: defaults) == 40000)
+        defaults.set(["macos.onboarding.detect": 5000, "macos.onboarding.verify": 35000], forKey: "timeouts")
+        #expect(full.verificationMilliseconds(defaults: defaults) == 35000)
         let deadline = OnboardingAISetupModel.ReconciliationDeadline(timeout: .seconds(2))
         let detectionBudget = deadline.remainingMilliseconds(cappedAt: 10000)
 
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        let verificationBudget = deadline.remainingMilliseconds(cappedAt: 10000)
+        let verificationBudget = deadline.verificationMilliseconds(defaults: defaults)
         #expect(verificationBudget < detectionBudget)
     }
 

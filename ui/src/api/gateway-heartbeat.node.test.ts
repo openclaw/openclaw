@@ -1,6 +1,12 @@
 /** @vitest-environment node */
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { getGatewaySessionMessageSubscriptionCoordinator } from "@openclaw/gateway-client/browser";
+import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { downloadBrowserDocument } from "../components/browser/browser-client.ts";
+import { requestDevicePairJoinSetup } from "../lib/device-pair-setup.ts";
+import { requestSessionPatch } from "../lib/sessions/session-requests.ts";
+import { bindUiTimeouts, resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
+import { waitForChatResult } from "../pages/chat/talk/shared.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -398,6 +404,22 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("applies the browser request deadline to a stalled session subscription", async () => {
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.gateway.request" ? 420 : undefined)));
+    const client = createClient();
+    const ws = await connect(client);
+    const coordinator = getGatewaySessionMessageSubscriptionCoordinator(client);
+    let failure: unknown;
+    void coordinator.acquire("main").catch((error: unknown) => {
+      failure = error;
+    });
+    expect(JSON.parse(ws.sent.at(-1)!).method).toBe("sessions.messages.subscribe");
+    await vi.advanceTimersByTimeAsync(419);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+  });
+
   it("times a pipelined subscription from the send, without probing during the handshake", async () => {
     const client = createClient();
     client.start();
@@ -523,6 +545,29 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves the final login wait with a generic RPC deadline (receipts=%s)",
+    async (receipts) => {
+      onTestFinished(bindUiTimeouts((key) => (key === "ui.gateway.request" ? 30_000 : undefined)));
+      const client = createClient();
+      const ws = await connect(client, 30_000, receipts ? ["long-operation-receipts-v1"] : []);
+      const result = client
+        .request("web.login.wait", { channel: "whatsapp", timeoutMs: 180_000 })
+        .catch((error: unknown) => error);
+      const id = JSON.parse(ws.sent.at(-1)!).id;
+      if (receipts) {
+        ws.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
+      }
+      for (let seq = 1; seq <= 8; seq++) {
+        await vi.advanceTimersByTimeAsync(4_000);
+        ws.emitMessage({ type: "event", event: "tick", seq });
+      }
+      ws.emitMessage({ type: "res", id, ok: true, payload: { connected: true } });
+      expect(await result).toEqual({ connected: true });
+      expect(ws.lastClose).toBeNull();
+    },
+  );
+
   it.each([
     ["ollama.pull.start", { provider: "ollama", model: "local", pullId: "op" }, null],
     ["worktrees.restore", { id: "work" }, 310_000],
@@ -605,6 +650,97 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  describe.each(["agent.wait", "browser.request"])(
+    "UI long-operation receipts for %s",
+    (method) => {
+      it.each(["legacy", "accepted", "missing", "missing with override"])("%s", async (receipt) => {
+        const talk = method === "agent.wait";
+        const key = talk ? "ui.talk.chat-reply" : "ui.browser.document-download";
+        const override = receipt === "missing with override" ? 90_000 : undefined;
+        onTestFinished(bindUiTimeouts((name) => (name === key ? override : undefined)));
+        const client = createClient();
+        const ws = await connect(
+          client,
+          30_000,
+          receipt === "legacy" ? [] : ["long-operation-receipts-v1"],
+        );
+        const runId = "run-1";
+        const sessionKey = "agent:main:demo";
+        const url = "https://assets.example.test/report";
+        const operation = talk
+          ? waitForChatResult({
+              client,
+              runId,
+              sessionKey,
+              ...resolveUiRequestTimeoutMs("ui.talk.chat-reply", 120_000),
+            })
+          : downloadBrowserDocument(client, "tab-a", url, new AbortController().signal);
+        const result = operation.catch((error: unknown) => error);
+        if (talk) {
+          ws.emitMessage({
+            type: "event",
+            event: "chat",
+            payload: { runId, sessionKey, state: "final" },
+          });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        const { id, method: sentMethod, params } = JSON.parse(ws.sent.at(-1)!);
+        expect(sentMethod).toBe(method);
+        expect(params).toEqual(
+          talk
+            ? { runId, timeoutMs: override ?? 120_000 }
+            : {
+                method: "POST",
+                path: "/download",
+                body: {
+                  targetId: "tab-a",
+                  currentDocument: true,
+                  expectedUrl: url,
+                  timeoutMs: override ?? 120_000,
+                },
+                timeoutMs: override === undefined ? 150_000 : 120_000,
+              },
+        );
+        if (receipt === "accepted") {
+          ws.emitMessage(gatewaySuccessFrame(id, { status: "accepted" }));
+        }
+        const deadline = override === undefined ? 60_000 : talk ? 90_000 : 120_000;
+        for (let elapsed = 3_000; elapsed < deadline; elapsed += 3_000) {
+          await vi.advanceTimersByTimeAsync(3_000);
+          ws.emitMessage({ type: "event", event: "tick" });
+        }
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(ws.lastClose).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        if (receipt === "missing" || receipt === "missing with override") {
+          expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+          await vi.advanceTimersByTimeAsync(1);
+          expect(wsInstances).toHaveLength(2);
+          await result;
+          return;
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(ws.lastClose).toBeNull();
+        ws.emitMessage(
+          gatewaySuccessFrame(
+            id,
+            talk
+              ? {
+                  runId,
+                  status: "ok",
+                  terminalReply: { disposition: "visible", text: "Complete." },
+                }
+              : { download: { path: "/managed/report.pdf", suggestedFilename: "Report.pdf" } },
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        expect(await result).toEqual(
+          talk ? "Complete." : { path: "/managed/report.pdf", filename: "Report.pdf" },
+        );
+      });
+    },
+  );
+
   it("delivers an error after a long operation's acceptance", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
@@ -663,11 +799,11 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
-  it("bounds even a detached command when the Gateway supports receipts", async () => {
+  it("bounds a detached command without a caller budget when the Gateway supports receipts", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
     const pending = client
-      .request("chat.send", {}, { timeoutMs: 300_000, detachedCommand: true })
+      .request("chat.send", {}, { detachedCommand: true })
       .catch(() => undefined);
     for (let seq = 1; seq <= 5; seq++) {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -680,6 +816,102 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await pending;
   });
 
+  it.each([undefined, 90_000])(
+    "uses the first-reply watchdog for a built-in archive budget but honors an explicit %s ms budget",
+    async (configured) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.sessions.archive" ? configured : undefined)),
+      );
+      const client = createClient();
+      const ws = await connect(client);
+      const pending = requestSessionPatch(client, "agent:main:demo", { archived: true }).catch(
+        () => undefined,
+      );
+      expect(JSON.parse(ws.sent.at(-1)!)).toMatchObject({ method: "sessions.patch" });
+      const deadline = configured ?? 60_000;
+      for (let elapsed = 10_000; elapsed < deadline; elapsed += 10_000) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+      }
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await pending;
+    },
+  );
+
+  it.each([
+    ["device.pair.setupCode", undefined],
+    ["device.pair.setupCode", 30_000],
+    ["talk.catalog", undefined],
+    ["talk.catalog", 10_000],
+  ] as const)(
+    "separates the short watchdog from %s's built-in budget (configured: %s)",
+    async (method, override) => {
+      const key = method === "talk.catalog" ? "ui.talk.catalog" : "ui.devices.pair-setup";
+      onTestFinished(
+        bindUiTimeouts((name) =>
+          name === key ? override : name === "ui.gateway.first-reply" ? 1_000 : undefined,
+        ),
+      );
+      const client = createClient();
+      const ws = await connect(client);
+      const pending = (
+        method === "talk.catalog" ? client.request(method, {}) : requestDevicePairJoinSetup(client)
+      ).catch(() => undefined);
+      expect(JSON.parse(ws.sent.at(-1)!)).toEqual({
+        type: "req",
+        id: expect.any(String),
+        method,
+        params: method === "talk.catalog" ? {} : { includeQr: false, joinUrl: true },
+      });
+      const deadline = override ?? 1_000;
+      let remaining = deadline;
+      while (remaining > 5_000) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+        remaining -= 5_000;
+      }
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await pending;
+    },
+  );
+
+  it.each(["sessions.title.prepare", "session.discussion.open"])(
+    "lets %s finish a long title without postponing a later request’s shorter watchdog",
+    async (method) => {
+      const client = createClient();
+      const ws = await connect(client);
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "session-title" ? 70_000 : key === "ui.gateway.first-reply" ? 2_000 : undefined,
+        ),
+      );
+      const title = client
+        .request(
+          method,
+          {},
+          method === "sessions.title.prepare" ? { timeoutMs: 75_000 } : undefined,
+        )
+        .catch(() => undefined);
+      for (let tick = 0; tick < 21; tick++) {
+        await vi.advanceTimersByTimeAsync(3_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+      }
+      expect(ws.lastClose).toBeNull();
+      const other = client.request("sessions.list").catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await Promise.all([title, other]);
+    },
+  );
+
   async function advanceWithTicks(ws: MockWebSocket, ms: number) {
     for (let elapsed = 4_000; elapsed <= ms; elapsed += 4_000) {
       await vi.advanceTimersByTimeAsync(4_000);
@@ -687,6 +919,120 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     }
     await vi.advanceTimersByTimeAsync(ms % 4_000);
   }
+
+  const builtInHistory = { timeoutMs: 30_000, defaultTimeout: true } as const;
+  it.each([
+    [40_000, { timeoutMs: 30_000 }, 40_000, "healthy"],
+    [40_000, { timeoutMs: 30_000 }, 40_000, "one-way"],
+    [90_000, { timeoutMs: 30_000 }, 90_000, "healthy"],
+    [10_000, { timeoutMs: 5_000 }, 10_000, "healthy"],
+    [500, { timeoutMs: 250 }, 500, "healthy"],
+    [undefined, builtInHistory, 60_000, "healthy"],
+    [30_000, builtInHistory, 30_000, "healthy"],
+    [10_000, builtInHistory, 10_000, "healthy"],
+    [10_000, builtInHistory, 10_000, "one-way"],
+    [10_000, { timeoutMs: 30_000 }, 30_000, "healthy"],
+    [10_000, { timeoutMs: 30_000 }, 30_000, "one-way"],
+    [10_000, { timeoutMs: 0 }, 10_000, "unsent"],
+    [10_000, { timeoutMs: null }, 10_000, "unbounded"],
+    [10_000, { ...builtInHistory, background: true }, 10_000, "background"],
+    [10_000, builtInHistory, 10_000, "nonhistory"],
+  ] as const)(
+    "first reply %s, request %j: at %i ms the connection is %s",
+    async (watchdog, options, deadline, outcome) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.gateway.first-reply" ? watchdog : undefined)),
+      );
+      const onEvent = vi.fn();
+      const client = createClient({ clientName: "openclaw-control-ui", onEvent });
+      const ws = await connect(client);
+      const sessionKey = "main";
+      const runId = "answer";
+      const send = client.request("chat.send", { sessionKey, idempotencyKey: runId });
+      ws.emitMessage(
+        gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { runId, status: "started" }),
+      );
+      await send;
+      const method = outcome === "nonhistory" ? "sessions.list" : "chat.history";
+      const failed = vi.fn();
+      void client.request(method, { sessionKey }, options).catch(failed);
+      const rpc = options.timeoutMs;
+      const beforeProbe = Math.max(0, deadline - 15_000);
+      if (beforeProbe > 0) {
+        await advanceWithTicks(ws, beforeProbe - 1);
+        expect(probes(ws)).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const shouldProbe = outcome === "healthy" || outcome === "one-way";
+      const sentProbes = probes(ws);
+      expect.soft(sentProbes.map((p) => p.method)).toEqual(shouldProbe ? ["health.ping"] : []);
+      await advanceWithTicks(ws, deadline - beforeProbe - 1);
+      const rpcTimeout = expect.objectContaining({
+        code: "CLIENT_TIMEOUT",
+        requestSent: outcome !== "unsent",
+        timeoutMs: rpc,
+      });
+      if (rpc !== null && rpc < deadline) {
+        expect(failed).toHaveBeenCalledWith(rpcTimeout);
+      } else {
+        expect(failed).not.toHaveBeenCalled();
+      }
+      expect(ws.lastClose).toBeNull();
+      if (outcome === "healthy" && sentProbes[0]) {
+        ws.emitMessage(gatewaySuccessFrame(sentProbes[0].id, {}));
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      if (outcome === "one-way" || outcome === "unbounded" || outcome === "nonhistory") {
+        expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+        return;
+      }
+      expect(ws.lastClose).toBeNull();
+      if (rpc !== null && rpc > deadline) {
+        await advanceWithTicks(ws, rpc - deadline - 1);
+        expect(failed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(failed).toHaveBeenCalledWith(rpcTimeout);
+      expect(probes(ws)).toHaveLength(shouldProbe ? 1 : 0);
+      expect(ws.lastClose).toBeNull();
+      expect(wsInstances).toHaveLength(1);
+      const payload = {
+        sessionKey,
+        runId,
+        seq: 1,
+        state: "delta",
+        message: { role: "assistant", content: "still here" },
+      };
+      ws.emitMessage({ type: "event", event: "chat", payload });
+      expect(onEvent).toHaveBeenLastCalledWith(expect.objectContaining({ payload }));
+    },
+  );
+
+  it("keeps the shared history probe alive for later watchdogs after the first read succeeds", async () => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.gateway.first-reply" ? 40_000 : undefined)),
+    );
+    const client = createClient({ clientName: "openclaw-control-ui" });
+    const ws = await connect(client);
+    await vi.advanceTimersByTimeAsync(100);
+    const first = client.request("chat.history", { sessionKey: "main" }, { timeoutMs: 40_000 });
+    const firstId = JSON.parse(ws.sent.at(-1)!).id;
+    await vi.advanceTimersByTimeAsync(400);
+    const second = client
+      .request("chat.history", { sessionKey: "other" }, { timeoutMs: 30_000 })
+      .catch((error: unknown) => error);
+    await advanceWithTicks(ws, 25_500);
+    expect(probes(ws)).toHaveLength(1);
+    ws.emitMessage(gatewaySuccessFrame(firstId, { messages: [] }));
+    await first;
+    await advanceWithTicks(ws, 14_300);
+    expect(await second).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    ws.emitMessage(gatewaySuccessFrame(probes(ws)[0]!.id, {}));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.lastClose).toBeNull();
+  });
 
   it.each(["responsive", "one-way", "hidden", "retry stalls"])(
     "checks a stalled history read without dropping live chat (%s)",

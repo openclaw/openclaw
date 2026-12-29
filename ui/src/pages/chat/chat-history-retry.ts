@@ -25,17 +25,16 @@ export async function retryChatHistoryRead<T>(options: {
   method: "chat.history" | "chat.startup";
   controller: AbortController;
   signal?: AbortSignal;
-  timeoutMs?: number;
+  timeoutMs: number;
   isCurrent: () => boolean;
-  request: (signal: AbortSignal, afterTimeout: boolean) => Promise<T>;
+  request: (signal: AbortSignal, afterTimeout: boolean, remainingMs: number) => Promise<T>;
   onRetry?: () => void;
 }): Promise<T> {
-  const { controller, method } = options;
+  const { controller, method, timeoutMs } = options;
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   let lastRetryableError: unknown;
-  const timeoutMs = options.timeoutMs ?? CHAT_HISTORY_RETRY_WINDOW_MS;
   const deadlineAt = monotonicDeadlineAfter(timeoutMs);
   const timeout = setTimeout(
     () =>
@@ -58,6 +57,7 @@ export async function retryChatHistoryRead<T>(options: {
         return await options.request(
           signal,
           lastRetryableError instanceof GatewayProtocolRequestTimeoutError,
+          Math.max(1, Math.ceil(remainingMonotonicMs(deadlineAt))),
         );
       } catch (error) {
         if (!shouldRetry() || !isRetryableChatReadError(error, method)) {

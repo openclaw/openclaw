@@ -1183,6 +1183,53 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
   };
 }
 
+function wearInventoryBySource(inventory: readonly NativeI18nInventoryEntry[]) {
+  return new Map(
+    inventory
+      .filter((entry) => entry.sites.some((site) => site.path === WEAR_STRINGS_REPO_PATH))
+      .map((entry) => [entry.source, entry]),
+  );
+}
+
+export async function buildPendingWearResources() {
+  const [base, inventory, artifacts] = await Promise.all([
+    readStrings("values", WEAR_RESOURCE_ROOT),
+    readInventory(),
+    readArtifacts(),
+  ]);
+  const bySource = wearInventoryBySource(inventory);
+  const resources = new Map<string, string>();
+  for (const [locale, translations] of artifacts) {
+    const directory = localeDirectory(locale);
+    const snapshot = await readStrings(directory, WEAR_RESOURCE_ROOT).catch((error: unknown) => {
+      if (!isMissingFileError(error)) {
+        throw error;
+      }
+      return undefined;
+    });
+    // A source PR can introduce strings before the serialized locale refresh publishes them.
+    const pending = localizeManualStrings(base, bySource, translations, "Wear").filter(
+      (entry) => !snapshot?.has(entry.key) && !/\btranslatable\s*=\s*"false"/u.test(entry.attrs),
+    );
+    if (pending.length > 0) {
+      resources.set(directory, renderStringsXml(pending, new Map()));
+    }
+  }
+  return resources;
+}
+
+async function generatePendingWearResources() {
+  const output = path.resolve(ANDROID_WEAR_MAIN_ROOT, "../../build/generated/native-i18n/res");
+  const pending = await buildPendingWearResources();
+  await rm(output, { recursive: true, force: true });
+  await mkdir(output, { recursive: true });
+  for (const [directory, xml] of pending) {
+    const dest = path.join(output, directory);
+    await mkdir(dest, { recursive: true });
+    await writeFile(path.join(dest, "pending_strings.xml"), xml);
+  }
+}
+
 export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
   const [facts, artifacts] = await Promise.all([readAndroidSourceFacts(), readArtifacts()]);
   const { inventory, thirdPartyBaseStrings, wearBaseStrings, sources, sourceToKey } = facts;
@@ -1191,11 +1238,7 @@ export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
       .filter((entry) => entry.sites.some((site) => site.path === APP_MAIN_STRINGS_REPO_PATH))
       .map((entry) => [entry.source, entry]),
   );
-  const wearInventoryBySource = new Map(
-    inventory
-      .filter((entry) => entry.sites.some((site) => site.path === WEAR_STRINGS_REPO_PATH))
-      .map((entry) => [entry.source, entry]),
-  );
+  const wearInventory = wearInventoryBySource(inventory);
   const thirdPartyInventoryBySource = new Map(
     inventory
       .filter((entry) => entry.sites.some((site) => site.path === THIRD_PARTY_STRINGS_REPO_PATH))
@@ -1239,7 +1282,7 @@ export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
     );
     const wearManual = localizeManualStrings(
       wearBaseStrings,
-      wearInventoryBySource,
+      wearInventory,
       localeTranslations,
       "Wear",
     );
@@ -1485,11 +1528,13 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const [command] = process.argv.slice(2);
   if (command === "generate") {
     await generateAndroidAppI18n();
+  } else if (command === "generate-wear") {
+    await generatePendingWearResources();
   } else if (command === "sync") {
     await syncAndroidAppI18n();
   } else if (command === "check") {
     await checkAndroidAppI18n();
   } else {
-    throw new Error("usage: node scripts/android-app-i18n.ts <generate|sync|check>");
+    throw new Error("usage: node scripts/android-app-i18n.ts <generate|generate-wear|sync|check>");
   }
 }

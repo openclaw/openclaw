@@ -11,14 +11,13 @@ struct TailscaleServeGatewayBeacon: Equatable {
 enum TailscaleServeGatewayDiscovery {
     private static let maxCandidates = 32
     private static let probeConcurrency = 6
-    private static let defaultProbeTimeoutSeconds: TimeInterval = 1.6
 
     struct DiscoveryContext {
-        var tailscaleStatus: @Sendable () async -> String?
+        var tailscaleStatus: @Sendable (Date?, TimeInterval) async -> String?
         var probeHost: @Sendable (_ host: String, _ timeout: TimeInterval) async -> Bool
 
         static let live = DiscoveryContext(
-            tailscaleStatus: { await readTailscaleStatus() },
+            tailscaleStatus: { await readTailscaleStatus(deadline: $0, timeout: $1) },
             probeHost: { host, timeout in
                 var components = URLComponents()
                 components.scheme = "wss"
@@ -29,12 +28,18 @@ enum TailscaleServeGatewayDiscovery {
     }
 
     static func discover(
-        timeoutSeconds: TimeInterval = 3.0,
+        timeoutSeconds: TimeInterval? = nil,
+        probeWindow: DiscoveryTimeouts.ProbeWindow? = nil,
+        timeouts: DiscoveryTimeouts = .init(),
         context: DiscoveryContext = .live) async -> [TailscaleServeGatewayBeacon]
     {
-        guard timeoutSeconds > 0 else { return [] }
-        guard let statusJson = await context.tailscaleStatus(),
-              let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))
+        let window = probeWindow ?? timeouts.probeWindow("macos.discovery.serve", default: 3)
+        let timeout = timeoutSeconds ?? window.seconds
+        guard timeout > 0 else { return [] }
+        let overallDeadline = timeoutSeconds == nil && window.includesStatus ? Date().addingTimeInterval(timeout) : nil
+        guard let statusJson = await context.tailscaleStatus(
+            overallDeadline, timeouts.seconds("macos.discovery.status", default: 1.0)),
+            let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))
         else {
             return []
         }
@@ -42,8 +47,9 @@ enum TailscaleServeGatewayDiscovery {
         let candidates = self.collectCandidates(status: status)
         if candidates.isEmpty { return [] }
 
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        let perProbeTimeout = min(self.defaultProbeTimeoutSeconds, max(0.5, timeoutSeconds * 0.45))
+        let deadline = overallDeadline ?? Date().addingTimeInterval(timeout)
+        let perProbeTimeout = timeouts.seconds(
+            "macos.discovery.serveProbe", default: min(1.6, max(0.5, timeout * 0.45)))
 
         var beacons: [TailscaleServeGatewayBeacon] = []
         await withTaskGroup(of: TailscaleServeGatewayBeacon?.self) { group in
@@ -58,7 +64,9 @@ enum TailscaleServeGatewayDiscovery {
                     let remaining = deadline.timeIntervalSinceNow
                     guard remaining > 0 else { return nil }
                     let timeout = min(perProbeTimeout, remaining)
-                    return await context.probeHost(candidate.host, timeout) ? candidate : nil
+                    guard await context.probeHost(candidate.host, timeout),
+                          overallDeadline.map({ Date() < $0 }) ?? true else { return nil }
+                    return candidate
                 }
             }
 
@@ -118,14 +126,14 @@ enum TailscaleServeGatewayDiscovery {
         return lower.isEmpty ? nil : lower
     }
 
-    private static func readTailscaleStatus() async -> String? {
+    private static func readTailscaleStatus(deadline: Date?, timeout: TimeInterval) async -> String? {
         await BoundedCommand.tailscaleStatus { candidate in
             guard let executable = self.resolveExecutablePath(candidate) else { return nil }
             return await BoundedCommand.run(
                 path: executable,
                 arguments: ["status", "--json"],
                 environment: self.commandEnvironment(),
-                timeout: 1.0)
+                timeout: min(deadline?.timeIntervalSinceNow ?? timeout, timeout))
         }
     }
 
@@ -194,7 +202,9 @@ final class GatewayDiscoveryProbe: NSObject, URLSessionTaskDelegate, @unchecked 
         guard !Task.isCancelled, timeout > 0, url.user == nil, url.password == nil else { return false }
         // Discovery fans out and retries during startup. Reuse the session;
         // AsyncTimeout owns each deadline and every websocket task owns its cancel.
-        let task = self.session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        let task = self.session.webSocketTask(with: request)
         task.resume()
 
         defer {

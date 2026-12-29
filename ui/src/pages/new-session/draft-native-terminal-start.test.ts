@@ -86,7 +86,7 @@ function expectNativeStart(
   expect(request).toHaveBeenCalledWith(
     "sessions.catalog.startTerminal",
     { agentId: "main", catalogId: "codex", hostId: "gateway:local", cwd: "/workspace", ...params },
-    { timeoutMs: 35_000 },
+    { timeoutMs: 35_000, defaultTimeout: true },
   );
 }
 

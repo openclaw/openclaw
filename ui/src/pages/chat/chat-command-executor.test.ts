@@ -714,6 +714,7 @@ describe("executeSlashCommand /redirect (hard kill-and-restart)", () => {
         },
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          defaultTimeout: true,
           signal: undefined,
           retainSentResultOnAbort: true,
         },

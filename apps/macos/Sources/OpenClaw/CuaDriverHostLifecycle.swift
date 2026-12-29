@@ -214,7 +214,7 @@ extension CuaDriverHostCoordinator {
     }
 
     private static func waitForProcessExit(_ processIdentifier: pid_t) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(AppTimeouts.seconds("macos.cua.stop", default: 1))
         while self.processIsAlive(processIdentifier), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }

@@ -125,7 +125,8 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
     public init(
         rootURL: URL,
         createIfMissing: Bool = true,
-        busyTimeoutMilliseconds: Int32 = 5000,
+        busyTimeoutMilliseconds: Int32 = Int32(
+            OpenClawNativeTimeoutDefaults.milliseconds("storage.clientCredentialBusy", default: 5000)),
         migration: Bool = false) throws
     {
         self.rootURL = rootURL

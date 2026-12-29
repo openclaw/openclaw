@@ -5,6 +5,12 @@ import Testing
 import Darwin.membership
 #endif
 
+private protocol NativeStateInitializer {
+    init(databaseURL: URL, busyTimeoutMilliseconds: Int32, createIfMissing: Bool, readOnly: Bool) throws
+}
+
+extension OpenClawNativeStateSQLite: NativeStateInitializer {}
+
 struct OpenClawNativeStateSQLiteTests {
     private static let currentSharedSchemaVersion: Int64 = 43
 

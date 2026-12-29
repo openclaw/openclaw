@@ -10,6 +10,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { registerDevicesEnglish } from "../i18n/locales/en-devices.ts";
 import { formatUiError } from "./format-error.ts";
+import { resolveUiRequestTimeoutMs } from "./ui-timeouts.ts";
 
 registerDevicesEnglish();
 
@@ -43,9 +44,11 @@ function requestDevicePairSetup<Result extends DevicePairSetup = DevicePairSetup
   client: GatewayRequestClient,
   params: DevicePairSetupCodeParams,
 ) {
-  return client.request<Result>("device.pair.setupCode", params, {
-    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  });
+  return client.request<Result>(
+    "device.pair.setupCode",
+    params,
+    resolveUiRequestTimeoutMs("ui.devices.pair-setup", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+  );
 }
 
 export function requestDevicePairJoinSetup(client: GatewayRequestClient) {

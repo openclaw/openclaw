@@ -1044,7 +1044,9 @@ final class GatewayIngressController {
                 guard let self else { throw CancellationError() }
                 return try await self.discoveryRequest(request, maximumBytes: maximumBytes, raw: raw, owner: owner)
             }
-            return try await deadline(min(15, request.timeoutInterval)) { try await raw(request, maximumBytes) }
+            return try await deadline(min(
+                NativeTimeouts.seconds("ios.gateway.accessRequest", default: 15),
+                request.timeoutInterval)) { try await raw(request, maximumBytes) }
         }
     }
 
@@ -1065,10 +1067,14 @@ final class GatewayIngressController {
         // registry entry until settlement; explicit retirement joins that same task.
         defer { task.cancel() }
         return try await withTaskCancellationHandler {
-            try await self.requestDeadline(min(15, request.timeoutInterval)) {
+            try await self.requestDeadline(min(
+                NativeTimeouts.seconds("ios.gateway.accessRequest", default: 15),
+                request.timeoutInterval))
+            {
                 try await withTaskCancellationHandler {
                     let (data, response) = try await task.value
-                    guard let http = response as? HTTPURLResponse else { throw CloudflareAccessError.connectionFailed }
+                    guard let http = response as? HTTPURLResponse
+                    else { throw CloudflareAccessError.connectionFailed }
                     return (data, http)
                 } onCancel: { task.cancel() }
             }

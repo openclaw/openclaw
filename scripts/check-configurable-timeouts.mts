@@ -5219,6 +5219,7 @@ export async function findNewFixedTimeouts(
     "packages",
     "extensions",
     "ui/src",
+    "ui/public/sw.js",
     "scripts",
     "skills",
     "apps",

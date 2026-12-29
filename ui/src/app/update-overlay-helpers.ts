@@ -10,6 +10,7 @@ import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { CustodianTurnAdmission } from "../components/custodian-alert-contract.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 import { resolveHeldUpdateCampaignId } from "./update-schedule-projection.ts";
 
@@ -211,7 +212,9 @@ export function createUpdateStatusRefresher(params: {
         const pending = client.request<UpdateRestartStatusResponse>(
           "update.status",
           refreshCheckout ? { refreshCheckout: true } : {},
-          { timeoutMs: refreshCheckout ? null : 5_000 },
+          refreshCheckout
+            ? { timeoutMs: null }
+            : resolveUiRequestTimeoutMs("ui.update.status", 5_000),
         );
         const progress = refreshCheckout ? refresh("background") : null;
         const response = await pending;

@@ -238,7 +238,7 @@ it("changes or clears a protected allowlist without using the value, and retains
       expectedEntry: { createdAtMs: 1, updatedAtMs: 2, allowedHosts: ["api.example.test"] },
       allowedHosts: [],
     },
-    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
   );
   await ui.waitText("Inventory temporarily unavailable");
   ui.button("Retry").click();
@@ -322,7 +322,7 @@ it("keeps the inventory usable on a Gateway without owner metadata", async () =>
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "secrets.store.list",
     {},
-    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
   );
   await ui.openMenu(protectedEntry.name);
   expect(ui.query('.oc-menu-item[data-value="edit"]')).not.toBeNull();
@@ -367,7 +367,7 @@ it("recovers a failed host edit without sending a second write until Save", asyn
   expect(request).toHaveBeenLastCalledWith(
     "secrets.store.list",
     {},
-    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
   );
   expect(request.mock.calls.filter(([method]) => method === "secrets.store.allowedHosts")).toEqual(
     Array.from({ length: 2 }, () => [
@@ -378,7 +378,7 @@ it("recovers a failed host edit without sending a second write until Save", asyn
         expectedEntry: { createdAtMs: 1, updatedAtMs: 2, allowedHosts: ["api.example.test"] },
         allowedHosts: ["new.example.test", "api.example.test"],
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
     ]),
   );
   ui.page.unmount();

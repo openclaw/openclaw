@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
@@ -7,6 +7,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { notifyBrowserAuthRestored } from "../app/browser-http.ts";
 import { AuthenticatedAvatarRouteLoader } from "./authenticated-avatar-route.ts";
+import { bindUiTimeouts } from "./ui-timeouts.ts";
 
 const loaders: AuthenticatedAvatarRouteLoader[] = [];
 const route = "/avatar/main";
@@ -58,6 +59,42 @@ const streamingResponse = (
   cancel: () => void | Promise<void>,
   headers?: HeadersInit,
 ) => new Response(new ReadableStream({ cancel }), { status, headers });
+
+it.each([
+  [undefined, 5_000],
+  [375, 375],
+  [35_000, 35_000],
+] as const)(
+  "applies the gateway-scoped avatar deadline %s to the fetch itself",
+  async (configured, expected) => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.avatar.authenticated-fetch" ? configured : undefined)),
+    );
+    const aborted = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal!.addEventListener(
+            "abort",
+            () => {
+              aborted();
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        }),
+    );
+    const loader = new AuthenticatedAvatarRouteLoader(() => {}, { gatewayContext: true });
+    loaders.push(loader);
+    loader.connect();
+    loader.resolve(route);
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(aborted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aborted).toHaveBeenCalledOnce();
+  },
+);
 
 it("cancels an advertised retry when the last consumer releases the route", async () => {
   const { fetchMock, loader, read } = setup(vi.fn().mockResolvedValue(unavailable("1")), true);

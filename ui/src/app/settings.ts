@@ -8,6 +8,7 @@ import {
   normalizeTabIconPreference,
   UI_PREFERENCE_DEFAULTS,
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
+import { projectControlUiTimeouts } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
@@ -85,6 +86,7 @@ type PersistedUiSettings = Omit<
 > &
   Partial<ProfileNavigation> & {
     token?: never;
+    timeoutsByProfile?: Record<string, Record<string, number> | undefined>;
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
     sidebarEntries?: unknown;
@@ -152,10 +154,11 @@ export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
   if (gatewayOriginScope(settings.gatewayUrl) === gatewayOriginScope(effectiveUrl)) {
     return settings;
   }
-  const session = loadGatewaySessionSelection(effectiveUrl);
+  const session = loadUiPreferences(effectiveUrl);
   return {
     ...settings,
     gatewayUrl: effectiveUrl,
+    timeouts: session.timeouts,
     token: resolveGatewayCredentialsForUrlEdit(settings.gatewayUrl, effectiveUrl, {
       token: settings.token,
       password: "",
@@ -217,6 +220,27 @@ export function readSettingsForGateway(
     parsed: record,
     available: Boolean(storage),
   };
+}
+
+function profileTimeouts(
+  parsed: Partial<PersistedUiSettings> | undefined,
+  profileId?: string | null,
+) {
+  return projectControlUiTimeouts(
+    profileId ? parsed?.timeoutsByProfile?.[profileId] : parsed?.timeouts,
+  );
+}
+
+export function readLocalUiTimeouts(
+  gatewayUrl: string,
+  profileId: string | null | undefined,
+): Record<string, number> | undefined {
+  try {
+    const parsed = readSettingsForGateway(getSafeLocalStorage(), gatewayUrl)?.parsed;
+    return profileTimeouts(parsed, profileId);
+  } catch {
+    return undefined;
+  }
 }
 
 export function profileNavigation(
@@ -409,6 +433,7 @@ export function loadUiPreferences(
       sessionKey: scopedSessionSelection.sessionKey,
       lastActiveSessionKey: scopedSessionSelection.lastActiveSessionKey,
       selectedAgentId: scopedSessionSelection.selectedAgentId,
+      timeouts: profileTimeouts(parsed, profileId),
       theme: theme === "custom" && !customTheme ? "claw" : theme,
       themeMode: mode,
       accent: normalizeAccentColor(parsed.accent),
@@ -501,6 +526,7 @@ export function patchSettings(
   saveSettings(next, {
     selectGateway: options.selectGateway ?? patch.gatewayUrl !== undefined,
     writeShortcuts: Object.hasOwn(patch, "sidebarEntries"),
+    writeTimeouts: Object.hasOwn(patch, "timeouts"),
   });
   settingsChangeListener?.(previous, next);
   return next;
@@ -511,6 +537,7 @@ export function saveSettings(
   options: {
     selectGateway?: boolean;
     writeShortcuts?: boolean;
+    writeTimeouts?: boolean;
   } = {},
 ) {
   const storage = getSafeLocalStorage();
@@ -561,6 +588,17 @@ export function saveSettings(
   );
   const persisted: PersistedUiSettings = {
     gatewayUrl: next.gatewayUrl,
+    timeouts:
+      options.writeTimeouts && !profileId
+        ? projectControlUiTimeouts(next.timeouts)
+        : source?.parsed.timeouts,
+    timeoutsByProfile:
+      profileId && options.writeTimeouts
+        ? {
+            ...source?.parsed.timeoutsByProfile,
+            [profileId]: projectControlUiTimeouts(next.timeouts),
+          }
+        : source?.parsed.timeoutsByProfile,
     theme: next.theme,
     themeMode: next.themeMode,
     accent: normalizeAccentColor(next.accent),

@@ -15,6 +15,26 @@ public enum LocationCurrentRequest {
         request: @escaping @Sendable () async throws -> CLLocation,
         withTimeout: TimeoutRunner) async throws -> CLLocation
     {
+        try await self.resolve(
+            manager: manager,
+            desiredAccuracy: desiredAccuracy,
+            maxAgeMs: maxAgeMs,
+            timeoutMs: timeoutMs,
+            defaults: .standard,
+            request: request,
+            withTimeout: withTimeout)
+    }
+
+    @MainActor
+    static func resolve(
+        manager: CLLocationManager,
+        desiredAccuracy: OpenClawLocationAccuracy,
+        maxAgeMs: Int?,
+        timeoutMs: Int?,
+        defaults: UserDefaults,
+        request: @escaping @Sendable () async throws -> CLLocation,
+        withTimeout: TimeoutRunner) async throws -> CLLocation
+    {
         let now = Date()
         if let maxAgeMs,
            let cached = manager.location,
@@ -25,7 +45,9 @@ public enum LocationCurrentRequest {
         }
 
         manager.desiredAccuracy = self.accuracyValue(desiredAccuracy)
-        let timeout = max(0, timeoutMs ?? 10000)
+        let timeout = max(
+            0,
+            timeoutMs ?? NativeTimeouts.milliseconds("location.current", default: 10000, defaults: defaults))
         return try await withTimeout(timeout, request)
     }
 

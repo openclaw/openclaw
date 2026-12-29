@@ -150,4 +150,6 @@
     <string name="reply_changed" tools:ignore="MissingTranslation">The reply or connection changed. Retry from the beginning.</string>
     <string name="reply_unavailable" tools:ignore="MissingTranslation">Full text is no longer available.</string>
     <string name="reply_failed" tools:ignore="MissingTranslation">Could not load the full reply. Try again.</string>
+    <string name="operation_timeouts">Operation timeouts</string>
+    <string name="operation_timeout_range">%1$s: %2$s ms (%3$d–%4$d)</string>
 </resources>

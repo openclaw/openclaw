@@ -347,7 +347,7 @@ final class CloudWorkerNodeProcess {
     func stop() async {
         guard self.process.isRunning else { return }
         self.process.terminate()
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(AppTimeouts.seconds("macos.cloudWorker.stop", default: 10))
         while self.process.isRunning, ContinuousClock.now < deadline {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }

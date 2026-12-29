@@ -1,14 +1,15 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  ErrorCodes,
-  isGatewayProtocolResponseError,
-} from "@openclaw/gateway-client/browser";
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import type { PluginsListResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import {
+  resolveUiRequestTimeoutMs,
+  resolveUiTimeoutMs,
+  gatewayRequestTimeouts,
+} from "../../lib/ui-timeouts.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
@@ -64,13 +65,14 @@ export class WorkshopPluginAvailabilityOwner {
     try {
       const { waitForPluginMutationAdmission } =
         await import("../../../../src/shared/plugin-lifecycle-admission.js");
+      const budget = resolveUiRequestTimeoutMs("ui.skill-workshop.plugin-admission", 60_000);
       await waitForPluginMutationAdmission(
-        60_000,
+        budget.timeoutMs,
         (timeoutMs) =>
           client.request(
             "plugins.setEnabled",
             { pluginId: SKILL_WORKSHOP_PLUGIN_ID, enabled: true },
-            { timeoutMs },
+            { ...budget, timeoutMs },
           ),
         controller.signal,
       );
@@ -104,7 +106,7 @@ export class WorkshopPluginAvailabilityOwner {
     if (!controller.signal.aborted) {
       this.publishTimer = setTimeout(
         () => void this.check(client, true),
-        WORKSHOP_PUBLISH_TIMEOUT_MS,
+        resolveUiTimeoutMs("ui.skill-workshop.publication", WORKSHOP_PUBLISH_TIMEOUT_MS),
       );
     }
   };
@@ -120,7 +122,7 @@ export class WorkshopPluginAvailabilityOwner {
       const { plugins } = await client.request<PluginsListResult>(
         "plugins.list",
         {},
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        gatewayRequestTimeouts(),
       );
       const entry = plugins.find((plugin) => plugin.id === SKILL_WORKSHOP_PLUGIN_ID);
       next = !entry

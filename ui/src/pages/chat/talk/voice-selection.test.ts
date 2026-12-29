@@ -90,7 +90,7 @@ describe("active Talk voice selection", () => {
       expect(f.completions()[0]).toEqual([
         "talk.voice.complete",
         { changeId: change.changeId, voiceSessionId: "new-call", outcome: "ready" },
-        { timeoutMs: 70_000 },
+        { timeoutMs: 70_000, defaultTimeout: true },
       ]);
       f.controller.ready(f.candidate);
       await Promise.resolve();

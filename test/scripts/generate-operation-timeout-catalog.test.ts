@@ -204,7 +204,19 @@ describe("operation timeout catalog", () => {
         file: "apps/android/wear-shared/OperationTimeout.kt",
         text: "enum class OperationTimeout {\n  GatewayRead(20_000),\n  WatchRpc(null),\n}\nprivate val watchKeys = setOf(OperationTimeout.WatchRpc)",
       },
-      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.call", 4_000)' },
+      { file: "apps/linux/omarchy/bridge.cpp", text: 'timeoutMs("bridge.call", 4000)' },
+      {
+        file: "apps/macos/Sources/Discovery.swift",
+        text: 'timeouts.probeWindow("macos.discovery.serve", default: 2.4)',
+      },
+      {
+        file: "packages/gateway-client/src/read.ts",
+        text: 'import {resolvePackageTimeoutMs} from "@openclaw/normalization-core/timeout-defaults"; resolvePackageTimeoutMs("gateway.read", 6000);',
+      },
+      {
+        file: "ui/public/sw.js",
+        text: 'function workerTimeout(key, fallback) { return fallback; } workerTimeout("ui.offline.navigation", 10_000);',
+      },
       {
         file: "crates/socket/src/lib.rs",
         text: '#[cfg(test)]\nmod tests { crate::operation_timeout("fake.socket", 1); }\nopenclaw_gateway_client::operation_timeout("socket.write", 4_500);',
@@ -216,7 +228,11 @@ describe("operation timeout catalog", () => {
       },
       {
         file: "apps/linux/scripts/stage-runtime.mjs",
-        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-runtime", 300_000);',
+        text: 'const runtime = await import("../../../packages/normalization-core/src/timeout-defaults.ts"); runtime.resolvePackageTimeoutMs("build.linux.stage-runtime", 300_000);',
+      },
+      {
+        file: "ui/src/lib/ui-timeouts.ts",
+        text: 'function resolveUiRequestTimeoutMs(key, fallback) { return fallback; } resolveUiRequestTimeoutMs("ui.gateway.request", 30_000);',
       },
       {
         file: "ui/src/pages/probe.ts",
@@ -243,9 +259,13 @@ describe("operation timeout catalog", () => {
       ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
       ["ios", "share.http", "s", 2.5],
       ["ios", "share.wait", "ms", "set by caller or enclosing policy"],
+      ["macos", "macos.discovery.serve", "s", 2.4],
       ["omarchy", "bridge.call", "ms", 4000],
       ["operation", "gateway.probe", "ms", 2000],
+      ["operation", "gateway.read", "ms", 6000],
       ["rust-native", "socket.write", "ms", 4500],
+      ["ui", "ui.gateway.request", "ms", 30_000],
+      ["ui", "ui.offline.navigation", "ms", 10_000],
       ["ui", "ui.probe", "ms", "retry policy (no fixed elapsed deadline)"],
       ["ui", "ui.request", "ms", 1200],
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],

@@ -1,6 +1,7 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
   GUEST_WELCOME_ENSURE_METHOD,
@@ -63,8 +64,9 @@ export class GuestWelcome {
   private scope: string | null = null;
   private client: GatewayBrowserClient | null = null;
   private epoch = 0;
+  private request?: AbortController;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private pendingSince: number | null = null;
+  private pendingUntil: number | null = null;
   private settled = false;
 
   constructor(private readonly options: GuestWelcomeOptions) {}
@@ -92,7 +94,7 @@ export class GuestWelcome {
     if (!this.client || this.current.kind !== "failed") {
       return;
     }
-    this.pendingSince = null;
+    this.pendingUntil = null;
     this.publish({ kind: "pending" });
     void this.ensure();
   }
@@ -113,6 +115,8 @@ export class GuestWelcome {
 
   private cancel(): void {
     this.epoch += 1;
+    this.request?.abort();
+    this.request = undefined;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -136,7 +140,7 @@ export class GuestWelcome {
       this.scope = scope;
       this.client = null;
       this.settled = false;
-      this.pendingSince = null;
+      this.pendingUntil = null;
       this.publish({ kind: "hidden" });
     }
     if (snapshot.client === this.client) {
@@ -153,7 +157,7 @@ export class GuestWelcome {
   }
 
   private fail(message: string | null): void {
-    this.pendingSince = null;
+    this.pendingUntil = null;
     this.publish({ kind: "failed", message });
   }
 
@@ -164,19 +168,36 @@ export class GuestWelcome {
     }
     this.cancel();
     const epoch = this.epoch;
+    const deadline = this.pendingUntil;
+    const remaining = deadline === null ? undefined : deadline - Date.now();
+    if (remaining !== undefined && remaining <= 0) {
+      this.fail(null);
+      return;
+    }
+    const request = new AbortController();
+    this.request = request;
+    const expiry =
+      remaining === undefined ? undefined : setTimeout(() => request.abort(), remaining);
     let result: GuestWelcomeEnsureResult | null;
     try {
-      result = parseEnsureResult(await client.request(GUEST_WELCOME_ENSURE_METHOD, {}));
+      result = parseEnsureResult(
+        await client.request(GUEST_WELCOME_ENSURE_METHOD, {}, { signal: request.signal }),
+      );
     } catch {
       if (epoch === this.epoch && this.options.gateway.snapshot.client === client) {
         this.fail(null);
       }
       return;
+    } finally {
+      clearTimeout(expiry);
+      if (this.request === request) {
+        this.request = undefined;
+      }
     }
     if (epoch !== this.epoch) {
       return;
     }
-    if (!result) {
+    if (!result || (deadline !== null && Date.now() >= deadline)) {
       this.fail(null);
       return;
     }
@@ -187,18 +208,18 @@ export class GuestWelcome {
         return;
       case "pending": {
         const now = Date.now();
-        this.pendingSince ??= now;
-        if (now - this.pendingSince >= 3 * 60_000) {
-          this.fail(null);
-          return;
-        }
+        this.pendingUntil ??= now + resolveUiTimeoutMs("ui.guest-welcome.setup", 3 * 60_000);
         this.publish({ kind: "pending" });
         this.timer = setTimeout(
           () => {
             this.timer = undefined;
             void this.ensure();
           },
-          Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, result.retryAfterMs)),
+          Math.min(
+            this.pendingUntil - now,
+            POLL_MAX_MS,
+            Math.max(POLL_MIN_MS, result.retryAfterMs),
+          ),
         );
         return;
       }
@@ -207,7 +228,7 @@ export class GuestWelcome {
         return;
       case "ready": {
         this.settled = true;
-        this.pendingSince = null;
+        this.pendingUntil = null;
         this.publish({ kind: "hidden" });
         const key =
           VISITED_KEY_PREFIX +

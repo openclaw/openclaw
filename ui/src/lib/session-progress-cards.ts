@@ -22,6 +22,7 @@ import {
   uiSessionEventMatches,
   type UiSessionDefaultsHost,
 } from "./sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 import { generateUUID } from "./uuid.ts";
 
 const CACHE_LIMIT = 100;
@@ -577,12 +578,15 @@ export function sessionProgressCardsForGateway(
         entries.get(resolved.key) === entry &&
         entry.refresh === refresh &&
         gateway.snapshot.client === client;
-      refresh.timer = setTimeout(() => {
-        if (current() && refresh.state === "pending") {
-          refresh.state = "timeout";
-          notify();
-        }
-      }, REFRESH_TIMEOUT_MS);
+      refresh.timer = setTimeout(
+        () => {
+          if (current() && refresh.state === "pending") {
+            refresh.state = "timeout";
+            notify();
+          }
+        },
+        resolveUiTimeoutMs("ui.progress-card.refresh", REFRESH_TIMEOUT_MS),
+      );
       const params: ProgressCardRefreshParams = {
         ...progressCardRequestTarget(entry.target),
         idempotencyKey: refresh.idempotencyKey,

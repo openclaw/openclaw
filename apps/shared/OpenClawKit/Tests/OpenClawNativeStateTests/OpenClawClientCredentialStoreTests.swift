@@ -3,6 +3,12 @@ import Foundation
 import Testing
 @testable import OpenClawNativeState
 
+private protocol CredentialStoreInitializer {
+    init(rootURL: URL, createIfMissing: Bool, busyTimeoutMilliseconds: Int32, migration: Bool) throws
+}
+
+extension OpenClawClientCredentialStore: CredentialStoreInitializer {}
+
 struct OpenClawClientCredentialStoreTests {
     typealias Store = OpenClawClientCredentialStore
 

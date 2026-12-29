@@ -237,6 +237,7 @@ function harness(provider?: string) {
         expect.objectContaining({ sessionKey, message: transcript, ...extra }),
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          defaultTimeout: true,
           signal: expect.any(AbortSignal),
           onSent: expect.any(Function),
           retainSentResultOnAbort: true,
@@ -633,6 +634,7 @@ it.each(["started", "text before", "empty before", "text after"])(
     h.utterance();
     await sent.promise;
     if (sequence === "started") {
+      await vi.advanceTimersByTimeAsync(2_000);
       h.emit("chat", { runId: h.getRunId(), state: "final" });
     }
     await vi.advanceTimersByTimeAsync(0);
@@ -640,10 +642,14 @@ it.each(["started", "text before", "empty before", "text after"])(
       expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("thinking");
       if (sequence === "started") {
         expect(tracks).toHaveLength(1);
-        expect(h.request).toHaveBeenCalledWith("agent.wait", {
-          runId: h.getRunId(),
-          timeoutMs: 120_000,
-        });
+        expect(h.request).toHaveBeenCalledWith(
+          "agent.wait",
+          {
+            runId: h.getRunId(),
+            timeoutMs: 118_000,
+          },
+          { timeoutMs: 118_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
+        );
       }
       h.answer("Already answered.");
       await vi.advanceTimersByTimeAsync(0);

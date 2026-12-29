@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/row-display-facts.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import * as json from "../../lib/snapshot-json.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   consumePrewarmedChatSnapshot,
   discardPrewarmedChatSnapshot,
@@ -95,9 +96,11 @@ export function waitForPrewarmedChatSnapshot(
   if (entry.prepared?.snapshot !== undefined) {
     return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
-  return raceWithTimeout(entry.ready ?? Promise.resolve(), 100, () => undefined).then(() =>
-    joinDetails && entry.prepared?.snapshot ? entry.detailsReady : undefined,
-  );
+  return raceWithTimeout(
+    entry.ready ?? Promise.resolve(),
+    resolveUiTimeoutMs("ui.chat.snapshot-prewarm", 100),
+    () => undefined,
+  ).then(() => (joinDetails && entry.prepared?.snapshot ? entry.detailsReady : undefined));
 }
 
 async function readSnapshotRecord(

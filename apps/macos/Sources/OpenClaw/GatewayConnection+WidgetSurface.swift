@@ -62,7 +62,7 @@ extension GatewayConnection {
             let data = try await self.request(
                 method: "plugin.surface.refresh",
                 params: params,
-                timeoutMs: 8000,
+                timeoutMs: AppTimeouts.rpc("macos.gateway.widget", default: 8000),
                 ifCurrentServerLease: lease)
             let response = try JSONDecoder().decode(PluginSurfaceRefreshResponse.self, from: data)
             guard !Task.isCancelled, await self.isCurrentServerLease(lease) else { return nil }

@@ -1,11 +1,11 @@
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
-import { sleepWithAbort } from "@openclaw/retry";
+import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
 import type {
   SessionPlacement,
   SessionsDispatchResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
@@ -23,8 +23,12 @@ import {
   normalizeChatSendAck,
 } from "../../pages/chat/chat-send-ack.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
+import { resolveUiRequestTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionCapability } from "./session-capability.ts";
-import { readSessionPlacementPolicy } from "./session-placement-policy.ts";
+import {
+  readSessionPlacementPolicy,
+  sessionPlacementDispatchParams,
+} from "./session-placement-policy.ts";
 import type {
   SessionPlacementStartMode,
   SessionPlacementTarget,
@@ -66,7 +70,7 @@ type PlacementResolution = (
   | { status: "rejected"; placement?: SessionPlacement }
 ) & { sessionId?: string };
 const DISPATCH_RECONCILE_INTERVAL_MS = 250;
-const DISPATCH_RECONCILE_ATTEMPTS = 1_200;
+const DISPATCH_RECONCILE_TIMEOUT_MS = 300_000;
 const PLACEMENT_LOOKUP_FAILURE_LIMIT = 4;
 const EMPTY_PLACEMENT_LIMIT = 20;
 const PENDING_PLACEMENT_STATES = new Set([
@@ -78,26 +82,6 @@ const PENDING_PLACEMENT_STATES = new Set([
   "reconciling",
 ]);
 
-export function sessionPlacementDispatchParams(params: {
-  key: string;
-  agentId: string;
-  target: SessionPlacementTarget;
-}) {
-  return {
-    key: params.key,
-    agentId: params.agentId,
-    ...(params.target.kind === "profile"
-      ? {
-          profileId: params.target.profileId,
-          ...(params.target.os ? { os: params.target.os } : {}),
-          ...(params.target.machineClass ? { machineClass: params.target.machineClass } : {}),
-        }
-      : params.target.kind === "device"
-        ? { deviceId: params.target.deviceId }
-        : { autoDevice: true }),
-  };
-}
-
 function isAmbiguousDispatchError(error: unknown): boolean {
   if (error instanceof GatewayRequestError) {
     return error.retryable || error.gatewayCode === "UNAVAILABLE";
@@ -108,9 +92,13 @@ function isAmbiguousDispatchError(error: unknown): boolean {
 async function readPlacement(
   requests: SessionPlacementRequests & { client: Pick<GatewayBrowserClient, "request"> },
   key: string,
+  budget?: { timeoutMs: number; defaultTimeout?: true },
 ): Promise<PlacementReadResult> {
   try {
-    const described = await requests.describe({ key }, { refresh: true, client: requests.client });
+    const described = await requests.describe(
+      { key },
+      { refresh: true, client: requests.client, ...budget },
+    );
     if (described?.session === null) {
       return { status: "missing" };
     }
@@ -266,8 +254,23 @@ export async function startSessionPlacementInitialTurn(
     let lookupFailures = 0;
     let emptyPlacements = 0;
     let placementPending = false;
-    for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
-      const observed = next ?? dispatchReply ?? (await readPlacement(requests, target.key));
+    const budget = resolveUiRequestTimeoutMs(
+      "ui.sessions.placement-reconcile",
+      DISPATCH_RECONCILE_TIMEOUT_MS,
+    );
+    const deadline = performance.now() + budget.timeoutMs;
+    const pause = () =>
+      sleepWithAbort(
+        Math.max(0, Math.min(DISPATCH_RECONCILE_INTERVAL_MS, deadline - performance.now())),
+      );
+    while (performance.now() < deadline) {
+      const observed =
+        next ??
+        dispatchReply ??
+        (await readPlacement(requests, target.key, {
+          ...budget,
+          timeoutMs: Math.ceil(deadline - performance.now()),
+        }));
       const result = dispatchReply ?? observed;
       dispatchReply = undefined;
       if (dispatchFailure) {
@@ -283,7 +286,11 @@ export async function startSessionPlacementInitialTurn(
       next = undefined;
       if (result.status === "missing") {
         if (dispatchCompletion) {
-          await dispatchCompletion;
+          await raceWithTimeout(
+            dispatchCompletion,
+            Math.max(0, Math.ceil(deadline - performance.now())),
+            () => undefined,
+          );
           dispatchCompletion = undefined;
           next = result;
           continue;
@@ -309,7 +316,7 @@ export async function startSessionPlacementInitialTurn(
               : placementError,
           };
         }
-        await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
+        await pause();
         continue;
       }
       lookupFailures = 0;
@@ -359,7 +366,7 @@ export async function startSessionPlacementInitialTurn(
           return { status: "rejected", placement };
         }
       }
-      await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
+      await pause();
     }
     if (!isCurrent()) {
       return cancelSessionPlacement(placementClient, target, cleanupOnCancellation);
@@ -499,7 +506,7 @@ export async function startSessionPlacementInitialTurn(
         idempotencyKey: messageId,
       },
       {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ...startupAdmissionTimeouts(),
         signal: params.signal,
         retainSentResultOnAbort: true,
       },

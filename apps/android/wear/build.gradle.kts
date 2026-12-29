@@ -7,6 +7,35 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+abstract class GenerateWearI18n : Exec() {
+  @get:OutputDirectory
+  abstract val resourceDirectory: DirectoryProperty
+}
+
+val generateWearI18n =
+  tasks.register<GenerateWearI18n>("generateWearI18n") {
+    val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
+    inputs
+      .files(
+        fileTree(repositoryRoot) {
+          include(
+            "scripts/android-app-i18n.ts",
+            "scripts/native-i18n-inventory.ts",
+            "scripts/native-i18n-locales.ts",
+            "scripts/lib/canonical-json.mjs",
+            "scripts/lib/direct-run.mjs",
+            "packages/normalization-core/src/expect.ts",
+            "apps/.i18n/native-source.json",
+            "apps/.i18n/native/*.json",
+            "apps/android/wear/src/main/res/values*/strings.xml",
+          )
+        },
+      ).withPathSensitivity(PathSensitivity.RELATIVE)
+    resourceDirectory.set(layout.projectDirectory.dir("build/generated/native-i18n/res"))
+    workingDir(repositoryRoot)
+    commandLine("node", "scripts/android-app-i18n.ts", "generate-wear")
+  }
+
 val openClawAndroidVersionDefaults = rootProject.extra["openClawAndroidVersionDefaults"] as Provider<Properties>
 
 fun requireOpenClawAndroidVersionProperty(name: String): String =
@@ -110,11 +139,15 @@ android {
 
   lint {
     lintConfig = rootProject.file("app/lint.xml")
+    checkGeneratedSources = true
     warningsAsErrors = true
   }
 }
 
 androidComponents {
+  onVariants { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(generateWearI18n, GenerateWearI18n::resourceDirectory)
+  }
   onVariants(selector().withBuildType("release")) { variant ->
     variant.lifecycleTasks.registerPreBuild(":app:validateOpenClawReleaseSigning")
   }

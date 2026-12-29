@@ -127,6 +127,7 @@ export function isConfigurableTimeoutSource(file) {
       /^(?:openclaw|node-host-launcher|node-runtime-[a-z-]+|gateway-shutdown-budget|cli-parent-lifetime)\.mjs$/u.test(
         file,
       ) ||
+      file === "ui/public/sw.js" ||
       file === "Dockerfile") &&
     !isTimeoutTestHarness(file) &&
     !/\.(?:generated|d)\./u.test(file)

@@ -77,7 +77,7 @@ describe("device pairing setup state", () => {
     expect(request).toHaveBeenCalledWith(
       "device.pair.setupCode",
       { includeQr: false, joinUrl: true },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
     );
   });
 

@@ -297,6 +297,18 @@ final class WatchReplyCoordinator {
         return false
     }
 
+    static func observationWait(
+        budgetMs: Int?,
+        graceMs: Int = NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000))
+        -> (waitMs: Int, graceMs: Int?)?
+    {
+        guard let budgetMs else { return (60000, nil) }
+        guard budgetMs >= 3 else { return nil }
+        let wait = min(budgetMs - 2, budgetMs * 60 / 75)
+        let grace = min(graceMs, max(1, budgetMs * 5 / 75))
+        return (wait, grace)
+    }
+
     private func observe(_ entry: OpenClawWatchMessageEntry, transport: IOSGatewayChatTransport) async {
         guard let command = entry.command, let runID = entry.acceptedRunID else { return }
         // Persisted acceptance completes quick replies, including recovery without assistant history.
@@ -312,12 +324,17 @@ final class WatchReplyCoordinator {
         }
         var inputRunIDs: [String]? = [runID]
         while await canObserve() {
-            let deadline = Date().addingTimeInterval(75)
-            let result = await transport.waitForRunResult(
-                runId: runID,
-                timeoutMs: 60000,
-                ifCurrentRoute: route)
-            guard await canObserve() else { return }
+            let budgetMs = NativeTimeouts.overrideMilliseconds("ios.watch.replyObservation")
+            let deadline = Date().addingTimeInterval(Double(budgetMs ?? 75000) / 1000)
+            let result: OpenClawChatGatewayPayloadCodec.AgentWaitResponse? = if let wait = Self
+                .observationWait(budgetMs: budgetMs)
+            {
+                await transport.waitForRunResult(
+                    runId: runID, timeoutMs: wait.waitMs, requestGraceMs: wait.graceMs, ifCurrentRoute: route)
+            } else {
+                nil
+            }
+            guard await canObserve(), budgetMs == nil || Date() < deadline else { return }
             if let side = result?.sideReply(for: runID) {
                 let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
                 await self.finish(
@@ -336,12 +353,25 @@ final class WatchReplyCoordinator {
                 return
             }
             repeat {
+                let remainingMs = Int(ceil(deadline.timeIntervalSinceNow * 1000))
+                if budgetMs != nil, remainingMs <= 0 {
+                    if observation == .checkAgain { break }
+                    return
+                }
+                let historyMs = budgetMs.map { _ in
+                    min(remainingMs, NativeTimeouts.overrideMilliseconds("chat.rpc.chat.history") ?? remainingMs)
+                }
                 do {
                     let history = try await transport.requestHistory(
                         sessionKey: command.context.deliverySessionKey,
                         agentID: command.context.agentId,
                         inputRunIDs: inputRunIDs,
+                        timeoutMs: historyMs,
                         ifCurrentRoute: route)
+                    if budgetMs != nil, Date() >= deadline {
+                        if observation == .checkAgain { break }
+                        return
+                    }
                     if let text = OpenClawChatHistoryPresentation.replyText(
                         from: history.messages ?? [],
                         runID: runID,
@@ -362,7 +392,8 @@ final class WatchReplyCoordinator {
                     }
                 }
                 if observation != .checkAgain, Date() >= deadline { return }
-                try? await Task.sleep(for: .seconds(1))
+                let delay = budgetMs == nil ? 1 : min(1, max(0, deadline.timeIntervalSinceNow))
+                try? await Task.sleep(for: .seconds(delay))
                 if observation == .checkAgain { break }
             } while await canObserve()
         }

@@ -278,7 +278,7 @@ it("aborts a detached transcript drain before releasing its client owner", async
   expect(request).toHaveBeenCalledWith(
     "talk.client.close",
     { sessionKey: "agent:main:main", voiceSessionId: "voice-drain-timeout" },
-    { signal: closeSignals[0], timeoutMs: 30_000 },
+    { signal: closeSignals[0], timeoutMs: 30_000, defaultTimeout: true },
   );
   expect(closeSignals[0]).not.toBe(transcriptSignals[0]);
   expect(closeSignals[0]?.aborted).toBe(false);

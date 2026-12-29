@@ -91,7 +91,7 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                     }
                     let root = try Self.verifyHandoff(handoff, claw: claw, keys: keys)
                     return try await self.awaitAdmission(
-                        session: session, claw: claw, rootFingerprint: root, keys: keys, until: self.now() + 120)
+                        session: session, claw: claw, rootFingerprint: root, keys: keys)
                 }
             } else if let current = accepted, await confirmed() == false {
                 try? await self.abort(attempt, to: current.approver, session: session, claw: claw, keys: keys)
@@ -191,13 +191,13 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         var cursor: String?
         var seen = Set<String>()
         while self.now() < deadline {
-            if let enrolled = try await self.admitted(
+            if let admission = try await self.admitted(
                 session: session,
                 claw: claw,
                 rootFingerprint: rootFingerprint,
                 keys: keys)
             {
-                return enrolled
+                return try await self.commit(admission)
             }
             let (messages, next) = try await self.discovery.receive(
                 session, device: keys.device, clawID: claw.id, after: cursor, wait: pendingRef == nil ? 5 : 1)
@@ -355,34 +355,68 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             now: self.now())
     }
 
-    private func awaitAdmission(
+    func awaitAdmission(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
         keys: OpenClawIDOwnerDeviceKeys,
-        until deadline: Int64) async throws -> OpenClawIDOwnerEnrolled
+        timeout: TimeInterval? = NativeTimeouts.overrideMilliseconds("id.ownerAdmissionWait").map { Double($0) / 1000 },
+        pollNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws
+        -> OpenClawIDOwnerEnrolled
     {
-        while self.now() < deadline {
-            if let enrolled = try await self.admitted(
-                session: session,
-                claw: claw,
-                rootFingerprint: rootFingerprint,
-                keys: keys)
-            {
-                return enrolled
-            }
-            try await self.sleep(3_000_000_000)
+        let deadline = pollNow().advanced(by: .seconds(timeout ?? 120))
+        @Sendable func checkWait() throws {
+            if timeout != nil, pollNow() >= deadline { throw OpenClawIDOwnerEnrollmentError.expired }
+            try Task.checkCancellation()
         }
-        throw OpenClawIDOwnerEnrollmentError.expired
+        let admission = try await AsyncTimeout.withTimeout(
+            seconds: timeout ?? 0,
+            onTimeout: { OpenClawIDOwnerEnrollmentError.expired },
+            operation: {
+                while pollNow() < deadline {
+                    if let admission = try await self.admitted(
+                        session: session,
+                        claw: claw,
+                        rootFingerprint: rootFingerprint,
+                        keys: keys,
+                        checkWait: checkWait)
+                    {
+                        return admission
+                    }
+                    let delay = min(.seconds(3), pollNow().duration(to: deadline))
+                    guard delay > .zero else { break }
+                    try await self.sleep(UInt64(delay / .nanoseconds(1)))
+                }
+                throw OpenClawIDOwnerEnrollmentError.expired
+            })
+        try checkWait()
+        return try await self.commit(admission)
+    }
+
+    private struct Admission: Sendable {
+        let device: OpenClawIDNodeTrustTarget
+        let node: OpenClawIDNodeTrustTarget?
+        let enrolled: OpenClawIDOwnerEnrolled
+    }
+
+    private func commit(_ admission: Admission) async throws -> OpenClawIDOwnerEnrolled {
+        if let nodeStore, let node = admission.node {
+            try await nodeStore.commit(node)
+        }
+        try await self.deviceStore.commit(admission.device)
+        return admission.enrolled
     }
 
     private func admitted(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
-        keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled?
+        keys: OpenClawIDOwnerDeviceKeys,
+        checkWait: @Sendable () throws -> Void = {}) async throws -> Admission?
     {
+        try checkWait()
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try checkWait()
         try await self.deviceStore.prepareEnrollment(.init(
             hostname: claw.hostname,
             clawID: claw.id,
@@ -398,6 +432,7 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             listed: (keys.peer.peerKey, Self.member(claw) ? .member : .owner),
             previous: self.deviceStore.load(hostname: claw.hostname),
             now: self.now())
+        try checkWait()
         if let observation = device.observation {
             try await self.deviceStore.observe(hostname: claw.hostname, state: observation)
         }
@@ -405,7 +440,8 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         case .failure(.notAdmitted), .failure(.staleSnapshot): return nil
         case let .failure(error): throw error
         case let .success(target):
-            if let nodeStore, let node = keys.node {
+            var listedNode: OpenClawIDNodeTrustTarget?
+            if self.nodeStore != nil, let node = keys.node {
                 let nodeTarget = try OpenClawIDNodeTrust.assessDevice(
                     response: response,
                     hostname: claw.hostname,
@@ -415,13 +451,15 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                     previous: target.state,
                     now: self.now())
                 guard case let .success(listed) = nodeTarget.verdict else { return nil }
-                try await nodeStore.commit(listed)
+                listedNode = listed
             }
             let role = try Self.member(claw)
                 ? OpenClawIDMemberJoinClient.role(of: keys.peer.peerKey, in: response) : nil
-            try await self.deviceStore.commit(target)
-            return .init(
-                hostname: claw.hostname, clawID: claw.id, rootFingerprint: rootFingerprint, memberRole: role)
+            return Admission(
+                device: target,
+                node: listedNode,
+                enrolled: .init(
+                    hostname: claw.hostname, clawID: claw.id, rootFingerprint: rootFingerprint, memberRole: role))
         }
     }
 

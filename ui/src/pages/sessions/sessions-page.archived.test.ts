@@ -150,7 +150,7 @@ describe("sessions page archived deletion", () => {
       expect(request).toHaveBeenCalledWith(
         "sessions.delete",
         expect.objectContaining({ key: target.key }),
-        { timeoutMs: 10 * 60_000 },
+        { timeoutMs: 10 * 60_000, defaultTimeout: true },
       ),
     );
     expect(page.result?.sessions).toEqual([]);

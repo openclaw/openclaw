@@ -3,6 +3,24 @@ import Network
 import Observation
 import OpenClawKit
 
+struct DiscoveryTimeouts: Sendable {
+    var milliseconds: @Sendable (String) -> Int? = { NativeTimeouts.overrideMilliseconds($0) }
+
+    func seconds(_ key: String, default fallback: TimeInterval) -> TimeInterval {
+        self.milliseconds(key).map { Double($0) / 1000 } ?? fallback
+    }
+
+    struct ProbeWindow: Sendable {
+        let seconds: TimeInterval
+        let includesStatus: Bool
+    }
+
+    func probeWindow(_ key: String, default fallback: TimeInterval) -> ProbeWindow {
+        guard let ms = self.milliseconds(key) else { return ProbeWindow(seconds: fallback, includesStatus: false) }
+        return ProbeWindow(seconds: Double(ms) / 1000, includesStatus: true)
+    }
+}
+
 @MainActor
 @Observable
 public final class GatewayDiscoveryModel {
@@ -82,6 +100,7 @@ public final class GatewayDiscoveryModel {
     private var localIdentity: LocalIdentity
     private let localDisplayName: @Sendable () -> String?
     @ObservationIgnored private var localIdentityTask: Task<Void, Never>?
+    private let timeouts: DiscoveryTimeouts
     let filterLocalGateways: Bool
     private var resolvedServiceByID: [String: ResolvedGatewayService] = [:]
     private var pendingServiceResolvers: [String: BonjourServiceResolver<ResolvedGatewayService>] = [:]
@@ -90,10 +109,22 @@ public final class GatewayDiscoveryModel {
     private var tailscaleServeFallbackTask: Task<Void, Never>?
     private var tailscaleServeFallbackBeacons: [TailscaleServeGatewayBeacon] = []
 
-    public init(
+    public convenience init(
         localDisplayName: @autoclosure @escaping @Sendable () -> String? = nil,
         filterLocalGateways: Bool = true)
     {
+        self.init(
+            localDisplayName: localDisplayName(),
+            filterLocalGateways: filterLocalGateways,
+            timeoutOverride: { NativeTimeouts.overrideMilliseconds($0) })
+    }
+
+    public init(
+        localDisplayName: @autoclosure @escaping @Sendable () -> String? = nil,
+        filterLocalGateways: Bool = true,
+        timeoutOverride: @escaping @Sendable (String) -> Int?)
+    {
+        self.timeouts = DiscoveryTimeouts(milliseconds: timeoutOverride)
         self.filterLocalGateways = filterLocalGateways
         self.localDisplayName = localDisplayName
         // ProcessInfo.hostName can perform DNS and prompt for Local Network access.
@@ -127,14 +158,21 @@ public final class GatewayDiscoveryModel {
         self.scheduleTailscaleServeFallback()
     }
 
-    public func refreshWideAreaFallbackNow(timeoutSeconds: TimeInterval = 5.0) {
+    @_disfavoredOverload
+    public func refreshWideAreaFallbackNow() {
+        self.refreshWideAreaFallbackNow(timeoutSeconds: self.timeouts.seconds("macos.discovery.refresh", default: 5))
+    }
+
+    public func refreshWideAreaFallbackNow(timeoutSeconds: TimeInterval) {
         guard let domain = OpenClawBonjour.wideAreaGatewayServiceDomain else { return }
         self.refreshLocalIdentity()
         self.wideAreaFallbackTask?.cancel()
         let generation = self.generation
-        self.wideAreaFallbackTask = Task.detached(priority: .utility) { [weak self] in
+        self.wideAreaFallbackTask = Task.detached(priority: .utility) { [weak self, timeouts] in
             guard !Task.isCancelled else { return }
-            let beacons = await WideAreaGatewayDiscovery.discover(timeoutSeconds: timeoutSeconds)
+            let beacons = await WideAreaGatewayDiscovery.discover(
+                timeoutSeconds: timeoutSeconds,
+                timeouts: timeouts)
             await MainActor.run { [weak self] in
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.wideAreaFallback = (domain, beacons)
@@ -143,13 +181,26 @@ public final class GatewayDiscoveryModel {
         }
     }
 
-    public func refreshTailscaleServeFallbackNow(timeoutSeconds: TimeInterval = 5.0) {
+    @_disfavoredOverload
+    public func refreshTailscaleServeFallbackNow() {
+        self.refreshTailscaleServeFallbackNow(probeWindow: self.timeouts.probeWindow(
+            "macos.discovery.refresh",
+            default: 5))
+    }
+
+    public func refreshTailscaleServeFallbackNow(timeoutSeconds: TimeInterval) {
+        self.refreshTailscaleServeFallbackNow(probeWindow: .init(seconds: timeoutSeconds, includesStatus: false))
+    }
+
+    private func refreshTailscaleServeFallbackNow(probeWindow: DiscoveryTimeouts.ProbeWindow) {
         self.refreshLocalIdentity()
         self.tailscaleServeFallbackTask?.cancel()
         let generation = self.generation
-        self.tailscaleServeFallbackTask = Task.detached(priority: .utility) { [weak self] in
+        self.tailscaleServeFallbackTask = Task.detached(priority: .utility) { [weak self, timeouts] in
             guard !Task.isCancelled else { return }
-            let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: timeoutSeconds)
+            let beacons = await TailscaleServeGatewayDiscovery.discover(
+                probeWindow: probeWindow,
+                timeouts: timeouts)
             await MainActor.run { [weak self] in
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.tailscaleServeFallbackBeacons = beacons
@@ -158,7 +209,13 @@ public final class GatewayDiscoveryModel {
         }
     }
 
-    public func refreshRemoteFallbackNow(timeoutSeconds: TimeInterval = 5.0) {
+    @_disfavoredOverload
+    public func refreshRemoteFallbackNow() {
+        self.refreshWideAreaFallbackNow()
+        self.refreshTailscaleServeFallbackNow()
+    }
+
+    public func refreshRemoteFallbackNow(timeoutSeconds: TimeInterval) {
         self.refreshWideAreaFallbackNow(timeoutSeconds: timeoutSeconds)
         self.refreshTailscaleServeFallbackNow(timeoutSeconds: timeoutSeconds)
     }
@@ -311,7 +368,11 @@ public final class GatewayDiscoveryModel {
         if OpenClawProcessInfo.isRunningTests { return }
         guard self.wideAreaFallbackTask == nil else { return }
         self.wideAreaFallbackTask = self.scheduleFallback(
-            discover: { await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0) },
+            discover: { [timeouts] in
+                await WideAreaGatewayDiscovery.discover(
+                    timeoutSeconds: timeouts.seconds("macos.discovery.wideArea", default: 2.0),
+                    timeouts: timeouts)
+            },
             shouldContinue: { !$0.hasUsableWideAreaResults },
             backoff: { min(8.0, 0.6 + (Double($0) * 0.7)) },
             publish: { $0.wideAreaFallback = (domain, $1) })
@@ -321,7 +382,11 @@ public final class GatewayDiscoveryModel {
         if OpenClawProcessInfo.isRunningTests { return }
         guard self.tailscaleServeFallbackTask == nil else { return }
         self.tailscaleServeFallbackTask = self.scheduleFallback(
-            discover: { await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.4) },
+            discover: { [timeouts] in
+                await TailscaleServeGatewayDiscovery.discover(
+                    probeWindow: timeouts.probeWindow("macos.discovery.serve", default: 2.4),
+                    timeouts: timeouts)
+            },
             shouldContinue: {
                 Self.shouldContinueTailscaleServeDiscovery(
                     currentGateways: $0.gateways,

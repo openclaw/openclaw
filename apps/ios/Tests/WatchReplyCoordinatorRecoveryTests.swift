@@ -5,6 +5,19 @@ import Testing
 
 struct WatchReplyCoordinatorRecoveryTests {
     @MainActor
+    @Test func `agent wait leaves transport and history time inside each observation`() throws {
+        let legacy = try #require(WatchReplyCoordinator.observationWait(budgetMs: nil, graceMs: 5000))
+        #expect(legacy.waitMs == 60000 && legacy.graceMs == nil)
+        for (total, server, grace) in [(3, 1, 1), (750, 600, 50), (75000, 60000, 5000), (150_000, 120_000, 5000)] {
+            let wait = try #require(WatchReplyCoordinator.observationWait(budgetMs: total, graceMs: 5000))
+            #expect(wait.waitMs == server && wait.graceMs == grace)
+            #expect(server + grace < total)
+        }
+        #expect(WatchReplyCoordinator.observationWait(budgetMs: 750, graceMs: 10)?.graceMs == 10)
+        #expect(WatchReplyCoordinator.observationWait(budgetMs: 2, graceMs: 5000) == nil)
+    }
+
+    @MainActor
     @Test func `recovery snapshot preserves phone work and excludes acknowledged Watch receipts`() async throws {
         let fixture = try await WatchDeliveryFixture()
         do {

@@ -187,7 +187,7 @@ export function expectRead(widgetClient: WidgetClient, docId: string) {
   expect(widgetClient.request).toHaveBeenLastCalledWith(
     "canvas.document.view",
     { docId },
-    { timeoutMs: 30_000 },
+    { timeoutMs: 30_000, defaultTimeout: true },
   );
 }
 

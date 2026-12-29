@@ -40,7 +40,6 @@ class BridgeContract(unittest.TestCase):
                     'XDG_CONFIG_HOME': str(self.folder / 'config'),
                     'OPENCLAW_DESKTOP_CLI': str(cli), 'FIXTURE_DIR': str(self.folder),
                     'PYTHONUNBUFFERED': '1'}
-        self.messages = queue.Queue()
         self.serial = 0
 
     def configure_desktop(self, route='remote-fixture/1', ready=True, fail=False,
@@ -52,12 +51,14 @@ class BridgeContract(unittest.TestCase):
         temporary.replace(self.config)
 
     def start(self, mode='cli'):
+        self.messages = queue.Queue()
         self.worker = subprocess.Popen(
             ['dbus-run-session', '--', sys.executable, str(FIXTURE), 'launch', mode, self.executable],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=self.env, start_new_session=True)
         self.addCleanup(self.stop)
-        threading.Thread(target=self.read_output, daemon=True).start()
+        self.reader = threading.Thread(target=self.read_output, daemon=True)
+        self.reader.start()
         self.state = self.receive(lambda item: item.get('op') == 'state')
         return self.state
 
@@ -70,6 +71,8 @@ class BridgeContract(unittest.TestCase):
         self.messages.put({'eof': True})
 
     def stop(self):
+        if self.worker.stdout.closed:
+            return
         self.worker.stdin.close()
         try:
             self.worker.wait(timeout=5)
@@ -82,6 +85,7 @@ class BridgeContract(unittest.TestCase):
             os.killpg(self.worker.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        self.reader.join(timeout=2)
         self.worker.stdout.close()
         self.worker.stderr.close()
 
@@ -136,6 +140,38 @@ class BridgeContract(unittest.TestCase):
         self.assertEqual(rows['agent:research:report']['status'], 'running')
         self.assertNotIn('private state path', json.dumps(result))
         self.assertEqual({row['method'] for row in self.calls()}, {'agents.list', 'sessions.list'})
+
+    def test_cli_timeout_settings_reach_the_child(self):
+        for setting, want in [
+            (None, 15000), ('bad JSON', 15000), ('[]', 15000),
+            ('{"omarchy.gateway.request":1,"other":NaN}', 15000),
+            *[(json.dumps({'omarchy.gateway.request': value, 'omarchy.gateway.status': 250}), want)
+              for value, want in [(1, 1), (1001, 1001), (60000, 60000),
+                                  (2147000000, 2147000000), (2147000001, 15000),
+                                  (False, 15000), (0, 15000), (-1, 15000),
+                                  (1.5, 15000), ('60', 15000)]],
+        ]:
+            with self.subTest(setting=setting):
+                if setting is not None:
+                    self.env['OPENCLAW_TIMEOUTS'] = setting
+                self.start()
+                try:
+                    self.assertTrue(self.prompt()['ok'])
+                    self.assertEqual(self.calls('timeout')[-1]['params'], str(want))
+                    args = self.calls('status')[-1]['params']
+                    self.assertEqual(args[args.index('--timeout') + 1],
+                                     '250' if 'omarchy.gateway.status' in (setting or '') else '1000')
+                finally:
+                    self.stop()
+
+    def test_process_budget_terminates_the_stalled_child(self):
+        self.env.update(FIXTURE_SLOW='1', OPENCLAW_TIMEOUTS='{"omarchy.cli.process":1000}')
+        self.assertTrue(self.start()['ready'])
+        result = self.request('snapshot')
+        self.assertFalse(result['ok'])
+        self.assertIn('Gateway did not respond', result['error'])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.calls('slow-cli')[0]['params'], 0)
 
     def test_cli_session_ids_preserve_explicit_inferred_and_ownerless_keys(self):
         self.env['FIXTURE_SESSION_OWNERS'] = '1'

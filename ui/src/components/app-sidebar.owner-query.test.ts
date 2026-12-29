@@ -86,6 +86,26 @@ it("does not include an agent's sessions when its ID equals the signed-in human'
   );
 });
 
+it("applies the saved owner to the first roster that reports multiple owners", async () => {
+  const own = mine();
+  const peer = ownedSession("agent:main:peer", other.id);
+  await withOwnerSidebar(
+    [own],
+    [viewer],
+    "query",
+    async ({ sidebar, settle }) => {
+      await settle();
+      sidebar.sessionData.sessionsResult = {
+        ...sessionsResult([own, peer], 2),
+        owners: [viewer, other],
+      };
+      const rows = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+      expect(rows.map((row) => row.key)).toEqual([own.key]);
+    },
+    { savedOwnerId: viewer.id },
+  );
+});
+
 it.each(["owner", "involving-me", "refresh"])(
   "keeps cached rows until the selected %s query completes",
   async (selection) => {

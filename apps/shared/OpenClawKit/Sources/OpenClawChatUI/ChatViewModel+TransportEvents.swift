@@ -1852,7 +1852,7 @@ extension OpenClawChatViewModel {
                   sessionSnapshot: sessionSnapshot,
                   armID: armID)
         else { return nil }
-        return Int(model.pendingRunWaitTimeoutMs)
+        return model.pendingRunWaitTimeoutMs
     }
 
     private static func processPendingRunObservation(

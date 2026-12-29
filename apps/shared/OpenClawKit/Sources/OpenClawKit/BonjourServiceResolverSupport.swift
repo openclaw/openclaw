@@ -28,7 +28,7 @@ public final class BonjourServiceResolver<Result>: NSObject, NetServiceDelegate 
         self.service.delegate = self
     }
 
-    public func start(timeout: TimeInterval = 2.0) {
+    public func start(timeout: TimeInterval = NativeTimeouts.seconds("discovery.bonjourResolve", default: 2)) {
         self.service.schedule(in: .main, forMode: .common)
         self.service.resolve(withTimeout: timeout)
     }

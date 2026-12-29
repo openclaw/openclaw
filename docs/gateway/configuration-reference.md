@@ -141,6 +141,8 @@ Use the exact operation name as one quoted key, including any dots. Values run f
 
 For a CLI or service that starts before it can read the config, set `OPENCLAW_TIMEOUTS` in its launch environment. Use a JSON object such as `{"session-title":45000}`. When both sources set the same key, the config value wins. For Gateway and CLI operations that take whole seconds, OpenClaw rounds the millisecond override up.
 
+The Control UI reads `ui.*` keys and `session-title` from the Gateway serving the page. A matching [browser preference](/web/control-ui/timeouts) takes precedence. For native operations on Android, Wear OS, iOS, or watchOS, use **Operation timeouts** on the device. The Linux desktop app reads `OPENCLAW_TIMEOUTS` from its own launch environment. Changing Gateway config alone doesn't change those device settings.
+
 Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched.
 
 ## Related

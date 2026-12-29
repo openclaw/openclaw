@@ -10,6 +10,7 @@ import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
+import { PageRetryWindow } from "../page-retry-window.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
@@ -71,11 +72,15 @@ export class DraftGatewayState {
   #gatewayConnectedValue = false;
   #gatewayConnectionEpochValue = 0;
   #catalogRetryScope = "";
-  #catalogRetryAttempt = 0;
-  #catalogRetryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  #cloudProfileRetryAttempt = 0;
+  #catalogRetryWindow = new PageRetryWindow(
+    "ui.new-session.catalog-retry",
+    CATALOG_RETRY_DELAYS_MS,
+  );
+  #cloudProfileRetryWindow = new PageRetryWindow(
+    "ui.new-session.cloud-profile-retry",
+    CLOUD_PROFILE_RETRY_DELAYS_MS,
+  );
   #cloudProfileRefresh: Promise<void> | null = null;
-  #cloudProfileRetryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   readonly #preferences: DraftPreferenceState;
   #identityPreferences: PaletteIdentityPreferences | undefined;
   #stopPreferences: (() => void) | undefined;
@@ -384,8 +389,7 @@ export class DraftGatewayState {
       this.#cloudProfileRefresh = queued;
       return queued;
     }
-    globalThis.clearTimeout(this.#cloudProfileRetryTimer);
-    this.#cloudProfileRetryTimer = undefined;
+    this.#cloudProfileRetryWindow.cancel();
     return this.#readCloudProfiles();
   }
 
@@ -503,31 +507,20 @@ export class DraftGatewayState {
       return;
     }
     if (data?.group && context?.sessions.groupsStatus() === "loading") {
-      globalThis.clearTimeout(this.#catalogRetryTimer);
-      this.#catalogRetryTimer = undefined;
+      this.#catalogRetryWindow.cancel();
       return;
     }
     if (!this.#gatewayConnectedValue || !catalog.isRoutePending(data, context?.sessions)) {
-      globalThis.clearTimeout(this.#catalogRetryTimer);
-      this.#catalogRetryTimer = undefined;
       this.#catalogRetryScope = "";
-      this.#catalogRetryAttempt = 0;
+      this.#catalogRetryWindow.reset();
       return;
     }
     const retryScope = `${this.#gatewayConnectionEpochValue}:${catalog.routeKey(data)}`;
     if (this.#catalogRetryScope !== retryScope) {
-      globalThis.clearTimeout(this.#catalogRetryTimer);
-      this.#catalogRetryTimer = undefined;
       this.#catalogRetryScope = retryScope;
-      this.#catalogRetryAttempt = 0;
+      this.#catalogRetryWindow.reset();
     }
-    if (this.#catalogRetryTimer || this.#catalogRetryAttempt >= CATALOG_RETRY_DELAYS_MS.length) {
-      return;
-    }
-    const delayMs = CATALOG_RETRY_DELAYS_MS[this.#catalogRetryAttempt];
-    this.#catalogRetryAttempt += 1;
-    this.#catalogRetryTimer = globalThis.setTimeout(() => {
-      this.#catalogRetryTimer = undefined;
+    this.#catalogRetryWindow.schedule(() => {
       const current = this.read();
       if (
         this.#catalogRetryScope !== retryScope ||
@@ -548,7 +541,7 @@ export class DraftGatewayState {
         .catch(() => undefined)
         .then(() => this.callbacks.updateComplete())
         .then(() => this.retryPendingCatalogTarget());
-    }, delayMs);
+    });
   }
 
   readonly handleCatalogRetry = () => {
@@ -571,8 +564,7 @@ export class DraftGatewayState {
     if (!revalidation) {
       return;
     }
-    globalThis.clearTimeout(this.#catalogRetryTimer);
-    this.#catalogRetryTimer = undefined;
+    this.#catalogRetryWindow.cancel();
     this.#catalogRetryingValue = true;
     this.#catalogRevalidation = revalidation;
     this.callbacks.changed();
@@ -658,9 +650,7 @@ export class DraftGatewayState {
     this.#gatewayConnectedValue = false;
     this.#gatewayConnectionEpochValue = 0;
     this.#catalogRetryScope = "";
-    this.#catalogRetryAttempt = 0;
-    globalThis.clearTimeout(this.#catalogRetryTimer);
-    this.#catalogRetryTimer = undefined;
+    this.#catalogRetryWindow.reset();
     this.#gatewayNameRequest?.abort();
     this.#gatewayNameRequest = undefined;
     this.#gatewayNameArgs = [];
@@ -692,26 +682,18 @@ export class DraftGatewayState {
   }
 
   #resetCloudProfileRetry() {
-    globalThis.clearTimeout(this.#cloudProfileRetryTimer);
-    this.#cloudProfileRetryTimer = undefined;
-    this.#cloudProfileRetryAttempt = 0;
+    this.#cloudProfileRetryWindow.reset();
   }
 
   #scheduleCloudProfileRetry() {
-    if (this.#cloudProfileRetryTimer || !this.#gatewayConnectedValue || !this.#gatewayClientValue) {
+    if (!this.#gatewayConnectedValue || !this.#gatewayClientValue) {
       return;
     }
-    if (this.#cloudProfileRetryAttempt >= CLOUD_PROFILE_RETRY_DELAYS_MS.length) {
-      return;
-    }
-    const delayMs = CLOUD_PROFILE_RETRY_DELAYS_MS[this.#cloudProfileRetryAttempt];
-    this.#cloudProfileRetryAttempt += 1;
-    this.#cloudProfileRetryTimer = globalThis.setTimeout(() => {
-      this.#cloudProfileRetryTimer = undefined;
+    this.#cloudProfileRetryWindow.schedule(() => {
       if (this.#gatewayConnectedValue) {
         void this.#readCloudProfiles();
       }
-    }, delayMs);
+    });
   }
 
   #synchronizeIdentityPreferences(profileId: string | undefined) {

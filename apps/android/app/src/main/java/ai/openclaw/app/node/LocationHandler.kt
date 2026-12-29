@@ -3,6 +3,7 @@ package ai.openclaw.app.node
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.hasPermission
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.content.Context
 import android.location.Location
@@ -93,7 +94,7 @@ class LocationHandler internal constructor(
     val maxAgeMs = (root?.get("maxAgeMs") as? JsonPrimitive)?.content?.toLongOrNull()
     val timeoutMs =
       (root?.get("timeoutMs") as? JsonPrimitive)?.content?.toLongOrNull()?.coerceIn(1_000L, 60_000L)
-        ?: 10_000L
+        ?: OperationTimeout.LocationFix.millis
     // desiredAccuracy is advisory; invalid values fall through to the default policy.
     val desiredAccuracy =
       (root?.get("desiredAccuracy") as? JsonPrimitive)?.content?.trim()?.lowercase()

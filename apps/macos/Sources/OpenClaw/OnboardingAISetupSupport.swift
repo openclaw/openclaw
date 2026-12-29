@@ -8,7 +8,9 @@ extension OnboardingAISetupModel {
 
     /// Device-code providers advertise windows up to 15 minutes. Keep transport
     /// alive long enough for approval plus the post-login inference probe.
-    static let providerAuthRequestTimeoutMs: Double = 1_200_000
+    static var providerAuthRequestTimeoutMs: Double {
+        AppTimeouts.rpc("macos.wizard.next", default: 1_200_000)
+    }
 
     enum SetupIntent {
         case inspectOnly
@@ -121,6 +123,13 @@ extension OnboardingAISetupModel {
 
         var hasTimeRemaining: Bool {
             self.clock.now < self.deadline
+        }
+
+        func verificationMilliseconds(defaults: UserDefaults) -> Int {
+            self.remainingMilliseconds(cappedAt: NativeTimeouts.milliseconds(
+                "macos.onboarding.verify",
+                default: OnboardingAISetupModel.setupDetectionRequestTimeoutMs,
+                defaults: defaults))
         }
 
         func remainingMilliseconds(cappedAt capMs: Int) -> Int {

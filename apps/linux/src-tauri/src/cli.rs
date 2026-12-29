@@ -3,9 +3,9 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -192,12 +192,17 @@ impl OpenClawCli {
     {
         let mut command = self.command(args)?;
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = command.spawn().map_err(|error| {
+        self.spawn(&mut command)?
+            .wait_with_output()
+            .map_err(|error| {
+                CliError::Spawn(format!("Failed to read OpenClaw CLI output: {error}"))
+            })
+    }
+
+    fn spawn(&self, command: &mut Command) -> Result<Child, CliError> {
+        command.spawn().map_err(|error| {
             self.available.store(false, Ordering::Release);
             CliError::Spawn(format!("Failed to run OpenClaw CLI: {error}"))
-        })?;
-        child.wait_with_output().map_err(|error| {
-            CliError::Spawn(format!("Failed to read OpenClaw CLI output: {error}"))
         })
     }
 
@@ -207,17 +212,43 @@ impl OpenClawCli {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let output = self.output(args)?;
-        // Failed commands own their stderr; parsing first would mislabel real
-        // failures as missing CLI dashboard support.
-        if !output.status.success() {
-            let message = output_tail(&output.stderr)
-                .or_else(|| output_tail(&output.stdout))
-                .unwrap_or_else(|| format!("OpenClaw CLI exited with {}", output.status));
-            return Err(CliError::CommandFailed(message));
+        parse_json_output(self.output(args)?)
+    }
+
+    pub(crate) fn json_before<T: DeserializeOwned>(
+        &self,
+        args: &[&str],
+        deadline: Instant,
+        label: &str,
+    ) -> Result<T, CliError> {
+        let capture_error = |error| CliError::Spawn(format!("Could not capture {label}: {error}"));
+        let mut command = self.command(args)?;
+        let mut stdout = CliCapture::new().map_err(capture_error)?;
+        let mut stderr = CliCapture::new().map_err(capture_error)?;
+        command
+            .env("OPENCLAW_NO_RESPAWN", "1")
+            .stdout(stdout.writer().map_err(capture_error)?)
+            .stderr(stderr.writer().map_err(capture_error)?);
+        if Instant::now() >= deadline {
+            return Err(CliError::CommandFailed(format!("{label} timed out.")));
         }
-        serde_json::from_slice(&output.stdout).map_err(|error| {
-            CliError::InvalidJson(format!("OpenClaw CLI returned invalid JSON: {error}"))
+        let child = self.spawn(&mut command)?;
+        let status = wait_before(child, deadline, || Ok(()))?;
+        let stdout = stdout.bytes().map_err(capture_error)?;
+        let stderr = stderr.bytes().map_err(capture_error)?;
+        let Some(status) = status else {
+            let detail = output_tail(&stderr).or_else(|| output_tail(&stdout));
+            let mut message = format!("{label} timed out.");
+            if let Some(detail) = detail {
+                message.push('\n');
+                message.push_str(&detail);
+            }
+            return Err(CliError::CommandFailed(message));
+        };
+        parse_json_output(Output {
+            status,
+            stdout,
+            stderr,
         })
     }
 
@@ -225,52 +256,39 @@ impl OpenClawCli {
         &self,
         args: &[&str],
         spawn: &SpawnCommand<'_>,
+        timeout: Duration,
     ) -> Result<T, CliError> {
         let mut command = self.command(args)?;
-        let mut output = ChromeSetupOutput::new().map_err(|error| {
+        let mut output = CliCapture::new().map_err(|error| {
             CliError::Spawn(format!("Could not prepare Chrome setup output: {error}"))
         })?;
         let stdout = output
-            .file
-            .try_clone()
+            .writer()
             .map_err(|error| CliError::Spawn(format!("Could not capture Chrome setup: {error}")))?;
         command
             .env("OPENCLAW_NO_RESPAWN", "1")
-            .stdout(Stdio::from(stdout))
+            .stdout(stdout)
             .stderr(Stdio::null());
-        let mut child = spawn(&mut command).map_err(CliError::Spawn)?;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let result = loop {
+        let child = spawn(&mut command).map_err(CliError::Spawn)?;
+        let status = wait_before(child, Instant::now() + timeout, || {
             if output
                 .file
                 .metadata()
                 .map(|metadata| metadata.len() > 1024 * 1024)
                 .unwrap_or(true)
             {
-                break Err(CliError::InvalidJson(
+                Err(CliError::InvalidJson(
                     "Chrome setup output exceeded its limit.".into(),
-                ));
+                ))
+            } else {
+                Ok(())
             }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Err(error) => {
-                    break Err(CliError::Spawn(format!(
-                        "Could not wait for Chrome setup: {error}"
-                    )))
-                }
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-                Ok(None) => {
-                    break Err(CliError::CommandFailed(
-                        "Chrome setup timed out; retry with openclaw browser extension install."
-                            .into(),
-                    ))
-                }
-            }
-        };
-        // Seekable output avoids an orphaned reader when a descendant retains stdout.
-        let _ = child.kill();
-        let _ = child.wait();
-        let status = result?;
+        })?
+        .ok_or_else(|| {
+            CliError::CommandFailed(
+                "Chrome setup timed out; retry with openclaw browser extension install.".into(),
+            )
+        })?;
         if !status.success() {
             return Err(CliError::CommandFailed(
                 "Chrome setup process failed.".into(),
@@ -322,14 +340,14 @@ pub(crate) fn managed_launcher(prefix: &Path) -> PathBuf {
     })
 }
 
-struct ChromeSetupOutput {
+struct CliCapture {
     file: File,
     path: PathBuf,
 }
 
-impl ChromeSetupOutput {
-    fn new() -> std::io::Result<Self> {
-        let path = env::temp_dir().join(format!("openclaw-chrome-{}.log", uuid::Uuid::new_v4()));
+impl CliCapture {
+    fn new() -> io::Result<Self> {
+        let path = env::temp_dir().join(format!("openclaw-cli-{}.log", uuid::Uuid::new_v4()));
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -340,12 +358,68 @@ impl ChromeSetupOutput {
         let file = options.open(&path)?;
         Ok(Self { file, path })
     }
+
+    fn writer(&self) -> io::Result<Stdio> {
+        OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .map(Stdio::from)
+    }
+
+    fn bytes(&mut self) -> io::Result<Vec<u8>> {
+        let len = self.file.metadata()?.len();
+        let mut bytes = Vec::new();
+        (&mut self.file).take(len).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
-impl Drop for ChromeSetupOutput {
+impl Drop for CliCapture {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+fn wait_before(
+    mut child: Child,
+    deadline: Instant,
+    check_output: impl Fn() -> Result<(), CliError>,
+) -> Result<Option<ExitStatus>, CliError> {
+    let result = loop {
+        if let Err(error) = check_output() {
+            break Err(error);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Ok(None);
+                }
+                thread::sleep(Duration::from_millis(50).min(remaining));
+            }
+            Err(error) => break Err(CliError::Spawn(format!("Could not wait for CLI: {error}"))),
+        }
+    };
+    let _ = child.kill();
+    child
+        .wait()
+        .map_err(|error| CliError::Spawn(format!("Could not reap CLI: {error}")))?;
+    result
+}
+
+fn parse_json_output<T: DeserializeOwned>(output: Output) -> Result<T, CliError> {
+    // Failed commands own their stderr; parsing first would mislabel real
+    // failures as missing CLI dashboard support.
+    if !output.status.success() {
+        let message = output_tail(&output.stderr)
+            .or_else(|| output_tail(&output.stdout))
+            .unwrap_or_else(|| format!("OpenClaw CLI exited with {}", output.status));
+        return Err(CliError::CommandFailed(message));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        CliError::InvalidJson(format!("OpenClaw CLI returned invalid JSON: {error}"))
+    })
 }
 
 pub(crate) fn output_tail(output: &[u8]) -> Option<String> {

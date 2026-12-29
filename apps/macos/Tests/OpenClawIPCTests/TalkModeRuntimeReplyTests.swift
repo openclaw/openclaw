@@ -1008,6 +1008,25 @@ struct TalkModeRuntimeReplyTests {
         }
     }
 
+    @Test func `completed and full reply reads share the configured history deadline`() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let end = now.addingTimeInterval(20)
+        func timeout(_ method: String, _ elapsed: Double, _ deadline: Date?) -> Int? {
+            TalkModeRuntime.historyTimeoutMs(
+                method: method, deadline: deadline, now: now.addingTimeInterval(elapsed), defaults: defaults)
+        }
+        #expect(timeout("chat.history", 0, nil) == nil)
+        #expect(timeout("chat.message.get", 0, nil) == nil)
+        #expect(timeout("chat.history", 0, end) == 20000)
+        #expect(timeout("chat.message.get", 19, end) == 1000)
+        #expect(timeout("chat.message.get", 20, end) == 0)
+        defaults.set(["chat.rpc.chat.message.get": 500], forKey: "timeouts")
+        #expect(timeout("chat.message.get", 19, end) == 500)
+    }
+
     @Test func `truncated history is fetched in full before speaking`() async throws {
         try await withTalkReplyFixture(.truncatedHistory) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")

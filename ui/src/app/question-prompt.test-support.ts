@@ -21,7 +21,10 @@ export type QuestionState = ReturnType<typeof createQuestionPromptState>;
 export type QuestionClient = { request: RequestFn };
 export const detailedAnswer = { answers: { format: ["Detailed"] } };
 export const compactAnswer = { answers: { format: ["Compact"] } };
-export const defaultRequestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+export const defaultRequestDeadline = {
+  timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  defaultTimeout: true,
+};
 
 export function requestedPayload(overrides: Record<string, unknown> = {}, displayMetadata = true) {
   return {

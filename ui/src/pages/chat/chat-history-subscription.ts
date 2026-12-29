@@ -19,6 +19,7 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -197,7 +198,9 @@ async function synchronizeSelectedSessionMessageSubscription(
     return false;
   }
   const sessions = state.sessions;
-  const retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  const retryDeadline = monotonicDeadlineAfter(
+    resolveUiTimeoutMs("ui.chat.subscription-retry", CHAT_HISTORY_RETRY_WINDOW_MS),
+  );
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );

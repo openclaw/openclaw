@@ -7,6 +7,20 @@ public struct OpenClawChatGatewayRequest: Sendable, Equatable {
     public let params: [String: AnyCodable]
     public let timeoutMs: Double
 
+    init(
+        method: String,
+        params: [String: AnyCodable] = [:],
+        defaultTimeoutMs: Int = 15000,
+        overrideTimeoutMs: Double? = nil,
+        defaults: UserDefaults = .standard)
+    {
+        self.init(
+            method: method,
+            params: params,
+            timeoutMs: overrideTimeoutMs ?? Double(NativeTimeouts.milliseconds(
+                "chat.rpc.\(method)", default: defaultTimeoutMs, defaults: defaults)))
+    }
+
     public init(method: String, params: [String: AnyCodable] = [:], timeoutMs: Double) {
         self.method = method
         self.params = params
@@ -91,13 +105,13 @@ public struct OpenClawChatSessionTarget: Sendable, Hashable {
 }
 
 public enum OpenClawChatGatewayRequests {
-    private static let defaultTimeoutMs: Double = 15000
-    private static let mutationTimeoutMs: Double = 15000
-    private static let archiveMutationTimeoutMs: Double = 10 * 60 * 1000
-    private static let shortTimeoutMs: Double = 10000
+    static let archiveMutationTimeoutMs: Int = 10 * 60 * 1000
     private static let compactionTimeoutMs: Double = 0
 
-    public static func agentsList(timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest {
+    public static func agentsList(
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds("chat.rpc.agents.list", default: 15000)))
+        -> OpenClawChatGatewayRequest
+    {
         OpenClawChatGatewayRequest(method: "agents.list", timeoutMs: timeoutMs)
     }
 
@@ -105,7 +119,7 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(
             method: "agent.identity.get",
             params: ["agentId": AnyCodable(agentID.trimmingCharacters(in: .whitespacesAndNewlines))],
-            timeoutMs: self.shortTimeoutMs)
+            defaultTimeoutMs: 10000)
     }
 
     public static func modelsList(agentID: String?, sessionKey: String? = nil) -> OpenClawChatGatewayRequest {
@@ -118,8 +132,7 @@ public enum OpenClawChatGatewayRequests {
         }
         return OpenClawChatGatewayRequest(
             method: "models.list",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func composerSkillsStatus(agentID: String?) -> OpenClawChatGatewayRequest {
@@ -127,16 +140,15 @@ public enum OpenClawChatGatewayRequests {
         self.add(agentID, to: &params, key: "agentId")
         return OpenClawChatGatewayRequest(
             method: "skills.status",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func composerConfigGet() -> OpenClawChatGatewayRequest {
-        OpenClawChatGatewayRequest(method: "config.get", timeoutMs: self.defaultTimeoutMs)
+        OpenClawChatGatewayRequest(method: "config.get")
     }
 
     public static func composerMcpAuthStatus() -> OpenClawChatGatewayRequest {
-        OpenClawChatGatewayRequest(method: "mcp.authStatus", timeoutMs: self.defaultTimeoutMs)
+        OpenClawChatGatewayRequest(method: "mcp.authStatus")
     }
 
     public static func composerToolsEffective(
@@ -145,8 +157,7 @@ public enum OpenClawChatGatewayRequests {
     {
         OpenClawChatGatewayRequest(
             method: "tools.effective",
-            params: self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey"),
-            timeoutMs: self.defaultTimeoutMs)
+            params: self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey"))
     }
 
     public static func artifactDownload(
@@ -160,8 +171,7 @@ public enum OpenClawChatGatewayRequests {
         if let previewWidth { params["previewWidth"] = AnyCodable(previewWidth) }
         return OpenClawChatGatewayRequest(
             method: "artifacts.download",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func chatMetadata(
@@ -183,19 +193,17 @@ public enum OpenClawChatGatewayRequests {
         }
         return OpenClawChatGatewayRequest(
             method: "chat.metadata",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func questionList() -> OpenClawChatGatewayRequest {
-        OpenClawChatGatewayRequest(method: "question.list", timeoutMs: self.defaultTimeoutMs)
+        OpenClawChatGatewayRequest(method: "question.list")
     }
 
     public static func questionGet(id: String) -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
             method: "question.get",
-            params: ["id": AnyCodable(id)],
-            timeoutMs: self.defaultTimeoutMs)
+            params: ["id": AnyCodable(id)])
     }
 
     public static func resolveQuestion(
@@ -210,8 +218,7 @@ public enum OpenClawChatGatewayRequests {
         params["secretStoreAllowedHosts"] = secretStoreAllowedHosts.map(AnyCodable.init)
         return OpenClawChatGatewayRequest(
             method: "question.resolve",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     public static func cancelQuestion(id: String) -> OpenClawChatGatewayRequest {
@@ -220,8 +227,7 @@ public enum OpenClawChatGatewayRequests {
             params: [
                 "id": AnyCodable(id),
                 "cancel": AnyCodable(true),
-            ],
-            timeoutMs: self.mutationTimeoutMs)
+            ])
     }
 
     public static func sessionsList(
@@ -236,7 +242,8 @@ public enum OpenClawChatGatewayRequests {
         includeDerivedTitles: Bool = false,
         offset: Int? = nil,
         configuredAgentsOnly: Bool? = nil,
-        timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds("chat.rpc.sessions.list", default: 15000)))
+        -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
             "includeGlobal": AnyCodable(includeGlobal),
@@ -261,15 +268,13 @@ public enum OpenClawChatGatewayRequests {
 
     public static func sessionGroupsList() -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
-            method: "sessions.groups.list",
-            timeoutMs: self.defaultTimeoutMs)
+            method: "sessions.groups.list")
     }
 
     public static func sessionGroupsPut(names: [String]) -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
             method: "sessions.groups.put",
-            params: ["names": AnyCodable(names)],
-            timeoutMs: self.mutationTimeoutMs)
+            params: ["names": AnyCodable(names)])
     }
 
     public static func sessionGroupsRename(
@@ -281,15 +286,13 @@ public enum OpenClawChatGatewayRequests {
             params: [
                 "name": AnyCodable(name),
                 "to": AnyCodable(to),
-            ],
-            timeoutMs: self.mutationTimeoutMs)
+            ])
     }
 
     public static func sessionGroupsDelete(name: String) -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
             method: "sessions.groups.delete",
-            params: ["name": AnyCodable(name)],
-            timeoutMs: self.mutationTimeoutMs)
+            params: ["name": AnyCodable(name)])
     }
 
     public static func createSession(
@@ -312,8 +315,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(worktreeBaseRef, to: &params, key: "worktreeBaseRef")
         return OpenClawChatGatewayRequest(
             method: "sessions.create",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     /// True when a `chat.abort` with `discardPendingInput` dropped the input.
@@ -330,7 +332,8 @@ public enum OpenClawChatGatewayRequests {
         agentID: String?,
         runID: String,
         discardPendingInput: Bool = false,
-        requestTimeoutMs: Int = 10000) -> OpenClawChatGatewayRequest
+        requestTimeoutMs: Int = NativeTimeouts.milliseconds("chat.rpc.chat.abort", default: 10000))
+        -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["runId"] = AnyCodable(runID)
@@ -398,8 +401,7 @@ public enum OpenClawChatGatewayRequests {
         }
         return OpenClawChatGatewayRequest(
             method: "sessions.patch",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     private static func fastModeValue(_ mode: OpenClawChatFastMode) -> AnyCodable {
@@ -469,7 +471,7 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "sessions.patch",
             params: params,
-            timeoutMs: archived == true ? self.archiveMutationTimeoutMs : self.mutationTimeoutMs)
+            defaultTimeoutMs: archived == true ? self.archiveMutationTimeoutMs : 15000)
     }
 
     public static func deleteSession(
@@ -481,7 +483,7 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "sessions.delete",
             params: params,
-            timeoutMs: self.archiveMutationTimeoutMs)
+            defaultTimeoutMs: self.archiveMutationTimeoutMs)
     }
 
     public static func forkSession(
@@ -499,8 +501,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(agentID, to: &params, key: "agentId")
         return OpenClawChatGatewayRequest(
             method: "sessions.create",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     public static func rewindSession(
@@ -515,8 +516,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(entryId, to: &params, key: "entryId")
         return OpenClawChatGatewayRequest(
             method: "sessions.rewind",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     public static func forkAtMessage(
@@ -531,8 +531,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(entryId, to: &params, key: "entryId")
         return OpenClawChatGatewayRequest(
             method: "sessions.fork",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
     public static func listSessionBranches(
@@ -545,8 +544,7 @@ public enum OpenClawChatGatewayRequests {
             key: "sessionKey")
         return OpenClawChatGatewayRequest(
             method: "sessions.branches.list",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func switchSessionBranch(
@@ -561,11 +559,13 @@ public enum OpenClawChatGatewayRequests {
         self.add(leafEntryId, to: &params, key: "leafEntryId")
         return OpenClawChatGatewayRequest(
             method: "sessions.branches.switch",
-            params: params,
-            timeoutMs: self.mutationTimeoutMs)
+            params: params)
     }
 
-    public static func subscribeSessions(timeoutMs: Double = 10000) -> OpenClawChatGatewayRequest {
+    public static func subscribeSessions(
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds("chat.rpc.sessions.subscribe", default: 10000)))
+        -> OpenClawChatGatewayRequest
+    {
         OpenClawChatGatewayRequest(
             method: "sessions.subscribe",
             timeoutMs: timeoutMs)
@@ -573,7 +573,10 @@ public enum OpenClawChatGatewayRequests {
 
     public static func setSessionObserverVisibility(
         _ visible: Bool,
-        timeoutMs: Double = 10000) -> OpenClawChatGatewayRequest
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds(
+            "chat.rpc.sessions.observer.visibility",
+            default: 10000)))
+        -> OpenClawChatGatewayRequest
     {
         OpenClawChatGatewayRequest(
             method: "sessions.observer.visibility",
@@ -588,7 +591,7 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(
             method: "sessions.messages.subscribe",
             params: self.sessionParams(sessionKey: sessionKey, agentID: agentID),
-            timeoutMs: self.shortTimeoutMs)
+            defaultTimeoutMs: 10000)
     }
 
     public static func resetSession(
@@ -598,7 +601,7 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(
             method: "sessions.reset",
             params: self.sessionParams(sessionKey: sessionKey, agentID: agentID),
-            timeoutMs: self.shortTimeoutMs)
+            defaultTimeoutMs: 10000)
     }
 
     public static func compactSession(
@@ -618,7 +621,7 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(
             method: "sessions.preview",
             params: ["keys": AnyCodable([sessionKey]), "limit": AnyCodable(6), "maxChars": AnyCodable(1200)],
-            timeoutMs: 4000)
+            defaultTimeoutMs: 4000)
     }
 
     public static func fullMessage(
@@ -631,8 +634,7 @@ public enum OpenClawChatGatewayRequests {
         params["maxChars"] = AnyCodable(500_000)
         return OpenClawChatGatewayRequest(
             method: "chat.message.get",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func history(
@@ -656,14 +658,13 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "chat.history",
             params: params,
-            timeoutMs: timeoutMs.map(Double.init) ?? self.defaultTimeoutMs)
+            overrideTimeoutMs: timeoutMs.map(Double.init))
     }
 
     public static func reactionsList(sessionKey: String, agentID: String?) -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
             method: "session.reactions.list",
-            params: self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey"),
-            timeoutMs: self.defaultTimeoutMs)
+            params: self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey"))
     }
 
     public static func reactionsSet(
@@ -679,16 +680,14 @@ public enum OpenClawChatGatewayRequests {
         params["remove"] = AnyCodable(remove)
         return OpenClawChatGatewayRequest(
             method: "session.reactions.set",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     /// Replaces the set of sessions whose PRs this connection watches (src/gateway/server-methods/control-ui.ts).
     public static func sessionPullRequestsSubscribe(sessionKeys: [String]) -> OpenClawChatGatewayRequest {
         OpenClawChatGatewayRequest(
             method: "controlUi.sessionPullRequests.subscribe",
-            params: ["sessionKeys": AnyCodable(sessionKeys)],
-            timeoutMs: self.defaultTimeoutMs)
+            params: ["sessionKeys": AnyCodable(sessionKeys)])
     }
 
     public static func progressCardGet(sessionKey: String, agentID: String?) -> OpenClawChatGatewayRequest {
@@ -739,8 +738,7 @@ public enum OpenClawChatGatewayRequests {
         }
         return OpenClawChatGatewayRequest(
             method: method,
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func commandsList(
@@ -757,8 +755,7 @@ public enum OpenClawChatGatewayRequests {
             key: "agentId")
         return OpenClawChatGatewayRequest(
             method: "commands.list",
-            params: params,
-            timeoutMs: self.defaultTimeoutMs)
+            params: params)
     }
 
     public static func sendMessage(
@@ -828,13 +825,15 @@ public enum OpenClawChatGatewayRequests {
         if attachments.contains(where: { $0.mimeType.lowercased().hasPrefix("audio/") }) { return 0 }
         // URLSession completes a WebSocket send once the frame is buffered, so the
         // deadline also covers the upload: allow 32 bytes/ms (256 kbit/s) for it.
-        return 30000 + attachments.reduce(0) { $0 + $1.content.utf8.count } / 32
+        return NativeTimeouts.overrideMilliseconds("chat.rpc.chat.send") ??
+            (30000 + attachments.reduce(0) { $0 + $1.content.utf8.count } / 32)
     }
 
     public static func agentWait(
         runID: String,
         timeoutMs: Int,
-        requestGraceMs: Int = 5000) -> OpenClawChatGatewayRequest
+        requestGraceMs: Int = NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000))
+        -> OpenClawChatGatewayRequest
     {
         OpenClawChatGatewayRequest(
             method: "agent.wait",
@@ -842,7 +841,7 @@ public enum OpenClawChatGatewayRequests {
                 "runId": AnyCodable(runID),
                 "timeoutMs": AnyCodable(timeoutMs),
             ],
-            timeoutMs: Double(timeoutMs + requestGraceMs))
+            timeoutMs: Double(timeoutMs) + Double(requestGraceMs))
     }
 
     public static func health(timeoutMs: Int) -> OpenClawChatGatewayRequest {

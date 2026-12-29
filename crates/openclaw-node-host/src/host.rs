@@ -74,8 +74,8 @@ pub struct HostConfig {
     max_input_bytes: usize,
     #[serde(default = "default_max_output_bytes")]
     max_output_bytes: usize,
-    #[serde(default = "default_timeout_ms")]
-    default_timeout_ms: u64,
+    #[serde(default, deserialize_with = "explicit_timeout_ms")]
+    default_timeout_ms: Option<u64>,
     #[serde(default = "default_max_timeout_ms")]
     max_timeout_ms: u64,
 }
@@ -99,6 +99,13 @@ impl HostConfig {
             .map_err(|error| HostError::ConfigParse(error.to_string()))?;
         config.validate()?;
         Ok(config)
+    }
+
+    fn handler_timeout_ms(&self) -> u64 {
+        self.default_timeout_ms.unwrap_or_else(|| {
+            openclaw_gateway_client::configured_timeout_ms("native.node.handler")
+                .map_or(30_000, |ms| ms.min(self.max_timeout_ms))
+        })
     }
 
     fn validate(&self) -> Result<(), HostError> {
@@ -146,9 +153,9 @@ impl HostConfig {
             || self.max_concurrency > Semaphore::MAX_PERMITS
             || self.max_input_bytes == 0
             || self.max_output_bytes == 0
-            || self.default_timeout_ms == 0
+            || self.handler_timeout_ms() == 0
             || self.max_timeout_ms == 0
-            || self.default_timeout_ms > self.max_timeout_ms
+            || self.handler_timeout_ms() > self.max_timeout_ms
         {
             return Err(HostError::Config(
                 "runtime bounds must be positive and defaultTimeoutMs must not exceed maxTimeoutMs"
@@ -538,7 +545,7 @@ fn build_runtime(
         .max_concurrency(config.max_concurrency)
         .max_input_bytes(config.max_input_bytes)
         .max_output_bytes(config.max_output_bytes)
-        .default_timeout(Duration::from_millis(config.default_timeout_ms))
+        .default_timeout(Duration::from_millis(config.handler_timeout_ms()))
         .max_timeout(Duration::from_millis(config.max_timeout_ms))
         .command(config.status_command.clone(), move |_context| {
             let status_state = Arc::clone(&status_state);
@@ -620,7 +627,7 @@ async fn serve_health_request(
 ) -> Result<(), std::io::Error> {
     let mut request = [0_u8; 4096];
     let count = tokio::time::timeout(
-        Duration::from_secs(2),
+        openclaw_gateway_client::operation_timeout("native.node.health-read", 2_000),
         read_request_line(&mut stream, &mut request),
     )
     .await
@@ -772,8 +779,10 @@ const fn default_max_input_bytes() -> usize {
 const fn default_max_output_bytes() -> usize {
     64 * 1024
 }
-const fn default_timeout_ms() -> u64 {
-    30_000
+fn explicit_timeout_ms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 const fn default_max_timeout_ms() -> u64 {
     120_000

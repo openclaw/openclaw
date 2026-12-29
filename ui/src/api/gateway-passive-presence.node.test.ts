@@ -1,5 +1,6 @@
 /** @vitest-environment node */
 import { expect, it, vi } from "vitest";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
@@ -70,12 +71,37 @@ it.each(["chat.send", "chat.abort", "sessions.messages.subscribe", "session.visi
   },
 );
 
-it.each([null, 300_000])("bounds passive requests with timeout %s", async (timeoutMs) => {
+it("keeps the viewer sync default shorter than the first-reply watchdog", async () => {
+  const { client, ws, advance } = await open();
+  const expired = vi.fn();
+  void client
+    .request(
+      "sessions.viewers.set",
+      { sessionKeys: ["main"] },
+      resolveUiRequestTimeoutMs("ui.gateway.sync-set", 30_000),
+    )
+    .catch(expired);
+  await advance(29_999);
+  expect(expired).not.toHaveBeenCalled();
+  await advance(1);
+  expect(expired).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true }),
+  );
+  expect(ws.lastClose).toBeNull();
+});
+
+it.each([null, 70_000])("respects an explicit passive request timeout %s", async (timeoutMs) => {
   const { client, ws, advance } = await open();
   const settled = vi.fn();
   void client.request("presence.activity", {}, { timeoutMs }).catch(settled);
-  await advance(59_999);
+  await advance(69_999);
   expect(settled).not.toHaveBeenCalled();
+  if (timeoutMs === null) {
+    ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, {}));
+    await advance(1);
+    expect(settled).not.toHaveBeenCalled();
+    return;
+  }
   await advance(1);
   expect(ws.lastClose).toBeNull();
   expect(settled).toHaveBeenCalledExactlyOnceWith(

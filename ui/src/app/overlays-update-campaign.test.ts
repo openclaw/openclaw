@@ -157,7 +157,11 @@ describe("application update campaign overlays", () => {
       { refreshCheckout: true },
       { timeoutMs: null },
     );
-    expect(request).toHaveBeenCalledWith("update.status", {}, { timeoutMs: 5_000 });
+    expect(request).toHaveBeenCalledWith(
+      "update.status",
+      {},
+      { timeoutMs: 5_000, defaultTimeout: true },
+    );
     expect(overlays.snapshot.updateSchedule?.install?.git).toEqual({
       status: "behind",
       commitsBehind: 12,

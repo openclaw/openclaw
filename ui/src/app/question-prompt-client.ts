@@ -13,6 +13,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 
@@ -120,16 +121,23 @@ export function requestQuestionGateway(
   params: unknown,
   expiresAtMs?: number,
 ): Promise<unknown> {
-  const timeoutMs =
+  const budget = resolveUiRequestTimeoutMs(
+    "ui.question.request",
+    DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  );
+  const options =
     expiresAtMs === undefined
-      ? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
-      : Math.min(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, Math.max(0, expiresAtMs - Date.now()));
+      ? budget
+      : {
+          ...budget,
+          timeoutMs: Math.min(budget.timeoutMs, Math.max(0, expiresAtMs - Date.now())),
+        };
   if (method !== "question.list") {
-    return client.request(method, params, { timeoutMs });
+    return client.request(method, params, options);
   }
   let pending = questionLists.get(client);
   if (!pending) {
-    pending = client.request(method, params, { timeoutMs });
+    pending = client.request(method, params, options);
     questionLists.set(client, pending);
     void pending.catch(() => {
       if (questionLists.get(client) === pending) {

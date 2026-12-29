@@ -1,5 +1,6 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { assert, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
 import type { ChannelsPairingListResult, ChannelsStatusSnapshot } from "../../api/types.ts";
@@ -8,6 +9,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { bindUiTimeouts } from "../ui-timeouts.ts";
 import { createChannelCapability } from "./index.ts";
 
 type GatewaySnapshot = Parameters<typeof createChannelCapability>[0]["snapshot"];
@@ -209,6 +211,115 @@ describe("channels controller WhatsApp linking", () => {
     },
   );
 
+  it("uses the remaining configured QR startup budget beyond six busy admissions", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.whatsapp.login-start" ? 30_001 : undefined)),
+    );
+    const budgets: unknown[] = [];
+    const channels = createStaticChannelCapability(async (method, params, options) => {
+      if (method !== "web.login.start") {
+        return createChannelsSnapshot("ready");
+      }
+      budgets.push([params, options?.timeoutMs]);
+      if (budgets.length < 7) {
+        throw Object.assign(new Error("busy"), {
+          gatewayCode: "UNAVAILABLE",
+          details: { code: "SETUP_ADMISSION_BUSY" },
+        });
+      }
+      return { connected: true };
+    });
+    const pending = channels.startWhatsApp(false);
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(budgets).toEqual(
+      [30_001, 29_701, 29_101, 27_901, 25_901, 23_901, 21_901].map((remaining) => [
+        expect.objectContaining({ timeoutMs: remaining }),
+        remaining + 5_000,
+      ]),
+    );
+    expect(channels.state.whatsappLoginConnected).toBe(true);
+  });
+
+  it.each([
+    { configured: undefined, server: 30_000, transport: 45_000 },
+    { configured: 750, server: 750, transport: 10_000 },
+    { configured: 30_000, server: 30_000, transport: 35_000 },
+    { configured: 60_000, server: 60_000, transport: 65_000 },
+  ])(
+    "delivers or retires a QR start reply (configured=$configured)",
+    async ({ configured, server, transport }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.whatsapp.login-start" ? configured : undefined)),
+      );
+      const wire = new GatewayPendingRequests({
+        createRequestId: () => "start",
+        requestTimeoutMs: 45_000,
+      });
+      const send = vi.fn();
+      const channels = createStaticChannelCapability((method, params, options) =>
+        method === "web.login.start"
+          ? wire.request({ send }, method, params, options)
+          : createChannelsSnapshot("ready"),
+      );
+      const starting = channels.startWhatsApp(true, "work");
+      const frame = JSON.parse(send.mock.calls[0]![0]);
+      expect(frame).toMatchObject({
+        method: "web.login.start",
+        params: { channel: "whatsapp", force: true, accountId: "work", timeoutMs: server },
+      });
+      await vi.advanceTimersByTimeAsync(Math.max(server, 5_000) + 25);
+      wire.handleResponse({ type: "res", id: frame.id, ok: true, payload: { connected: true } });
+      await starting;
+      expect(channels.state.whatsappLoginConnected).toBe(true);
+      expect(wire.hasPending).toBe(false);
+
+      const stalled = channels.startWhatsApp(false);
+      await vi.advanceTimersByTimeAsync(transport - 1);
+      expect(wire.hasPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await stalled;
+      expect(channels.state.whatsappLoginMessage).toMatch(/timed out/);
+      expect(wire.hasPending).toBe(false);
+    },
+  );
+
+  it("does not spend the QR start reply grace on another busy admission", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.whatsapp.login-start" ? 750 : undefined)));
+    const wire = new GatewayPendingRequests({ createRequestId: () => "busy" });
+    const send = vi.fn();
+    const channels = createStaticChannelCapability((method, params, options) =>
+      wire.request({ send }, method, params, options),
+    );
+    const starting = channels.startWhatsApp(false);
+    const { id } = JSON.parse(send.mock.calls[0]![0]);
+    await vi.advanceTimersByTimeAsync(751);
+    expect(wire.hasPending).toBe(true);
+    wire.handleResponse({
+      type: "res",
+      id,
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "busy", details: { code: "SETUP_ADMISSION_BUSY" } },
+    });
+    await vi.runAllTimersAsync();
+    await starting;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(channels.state.whatsappLoginMessage).toMatch(/WhatsApp login timed out/);
+    expect(wire.hasPending).toBe(false);
+  });
+
   it("watches the shown code, follows a new code and stops once linked", async () => {
     const waits = [
       { connected: false, message: "QR refreshed.", qrDataUrl: "data:image/png;base64,second" },
@@ -299,6 +410,50 @@ describe("channels controller WhatsApp linking", () => {
     });
   });
 
+  it.each([750, 200_000])(
+    "receives the final WhatsApp wait-timeout reply after a %i ms server wait",
+    async (budget) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.whatsapp.login-wait" ? budget : undefined)),
+      );
+      const queue = new GatewayPendingRequests({ createRequestId: () => "wait" });
+      const send = vi.fn();
+      const channels = createStaticChannelCapability((method, params, options) =>
+        method === "web.login.wait"
+          ? queue.request({ send }, method, params, { ...options, expectFinal: true })
+          : createChannelsSnapshot("ready"),
+      );
+      const waiting = channels.waitWhatsApp("work");
+      await vi.advanceTimersByTimeAsync(0);
+      const frame = send.mock.calls[0]?.[0];
+      assert(typeof frame === "string");
+      const { id, params } = JSON.parse(frame);
+      expect(params).toMatchObject({ channel: "whatsapp", accountId: "work", timeoutMs: budget });
+      queue.handleResponse({ type: "res", id, ok: true, payload: { status: "accepted" } });
+      await vi.advanceTimersByTimeAsync(Math.max(budget, 1000) + 25);
+      queue.handleResponse({
+        type: "res",
+        id,
+        ok: true,
+        payload: {
+          connected: false,
+          code: "wait-timeout",
+          message: "Could not confirm the connection.",
+        },
+      });
+      await waiting;
+      expect(channels.state).toMatchObject({
+        whatsappLoginExpired: true,
+        whatsappLoginConnected: false,
+      });
+      expect(queue.hasPending).toBe(false);
+    },
+  );
+
   it("forgets a watched code when setup closes", async () => {
     const pending = createDeferred<LoginResult>();
     const request = vi.fn((method: string) =>
@@ -342,7 +497,7 @@ describe("channels controller WhatsApp provider selection", () => {
     expect(request).toHaveBeenCalledWith(
       "web.login.start",
       expect.objectContaining({ channel: "whatsapp" }),
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), defaultTimeout: true },
     );
     expect(request).toHaveBeenCalledWith(
       "web.login.wait",
@@ -661,6 +816,55 @@ describe("channels controller DM pairing", () => {
 });
 
 describe("channel refresh sequencing", () => {
+  it.each([
+    { probe: true, configured: undefined, server: 8_000, transport: 30_000 },
+    { probe: true, configured: 750, server: 750, transport: 5_750 },
+    { probe: true, configured: 20_000, server: 20_000, transport: 25_000 },
+    { probe: false, configured: undefined, server: 8_000, transport: 30_000 },
+    { probe: false, configured: 750, server: 8_000, transport: 30_000 },
+    { probe: false, configured: 60_000, server: 8_000, transport: 30_000 },
+  ])(
+    "publishes status within its own request budget (probe=$probe, configured=$configured)",
+    async ({ probe, configured, server, transport }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.channels.probe" ? configured : undefined)),
+      );
+      const wire = new GatewayPendingRequests({
+        createRequestId: () => "probe",
+        requestTimeoutMs: 30_000,
+      });
+      const send = vi.fn();
+      const channels = createStaticChannelCapability((method, params, options) =>
+        wire.request({ send }, method, params, options),
+      );
+      const first = channels.refresh(probe);
+      const { id, method, params } = JSON.parse(send.mock.calls[0]![0]);
+      await vi.advanceTimersByTimeAsync(Math.max(server, 1000) + 25);
+      const snapshot = createChannelsSnapshot("unhealthy");
+      wire.handleResponse({ type: "res", id, ok: true, payload: snapshot });
+      await first;
+      expect(channels.state.channelsError).toBeNull();
+      expect(channels.state.channelsSnapshot).toEqual(snapshot);
+
+      expect({ method, params }).toEqual({
+        method: "channels.status",
+        params: { probe, timeoutMs: server },
+      });
+
+      const stalled = channels.refresh(probe);
+      await vi.advanceTimersByTimeAsync(transport - 1);
+      expect(wire.hasPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await stalled;
+      expect(wire.hasPending).toBe(false);
+      expect(channels.state.channelsError).toMatch(/timed out/);
+    },
+  );
+
   it.each(["pending", "settling"] as const)(
     "coalesces config changes ahead of a probe while the status read is %s",
     async (probeTiming) => {

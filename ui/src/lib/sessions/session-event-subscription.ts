@@ -5,6 +5,7 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { formatUiError } from "../format-error.ts";
 import { isAgentDatabaseInspectionPendingError } from "../gateway-availability.ts";
+import { resolveUiRequestTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
 export function createSessionEventSubscriptionOwner(params: {
@@ -36,7 +37,14 @@ export function createSessionEventSubscriptionOwner(params: {
       try {
         const response = await scope.client.request<{
           subscribed?: boolean;
-        }>("sessions.subscribe", {}, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
+        }>(
+          "sessions.subscribe",
+          {},
+          resolveUiRequestTimeoutMs(
+            "ui.sessions.event-subscribe",
+            DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+          ),
+        );
         if (!params.isCurrent(scope)) {
           return;
         }

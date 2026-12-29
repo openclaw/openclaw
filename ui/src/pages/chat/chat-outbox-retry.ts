@@ -25,12 +25,6 @@ export const CHAT_OUTBOX_RETRY_DEFAULT_MS = 500;
 const RETRY_MAX_MS = 30_000;
 const retryStates = new WeakMap<GatewayBrowserClient, RetryState>();
 
-function retryState(client: GatewayBrowserClient): RetryState {
-  const state = retryStates.get(client) ?? { attempts: new Map(), timers: new Map() };
-  retryStates.set(client, state);
-  return state;
-}
-
 function retryOwnerStale(client: GatewayBrowserClient, retry: RetryTimer): boolean {
   return (
     !retry.host.connected ||
@@ -57,7 +51,11 @@ export function scheduleChatOutboxRetry(
   if (!host.connected || !client) {
     return;
   }
-  const state = retryState(client);
+  let state = retryStates.get(client);
+  if (!state) {
+    state = { attempts: new Map(), timers: new Map() };
+    retryStates.set(client, state);
+  }
   if (state.timers.has(key)) {
     return;
   }
@@ -98,9 +96,9 @@ export function consumeChatOutboxRetry(
   if (!client) {
     return false;
   }
-  const state = retryState(client);
-  const retry = state.timers.get(key);
-  if (!retry) {
+  const state = retryStates.get(client);
+  const retry = state?.timers.get(key);
+  if (!state || !retry) {
     return false;
   }
   if (retry.guard?.resolveOwner && !itemId) {
@@ -125,9 +123,9 @@ export function releaseIdleChatOutboxRetry(
   key: string,
   sessionKey: string,
 ): ChatHost | undefined {
-  const state = retryState(client);
-  const retry = state.timers.get(key);
-  if (!retry?.guard?.awaitingIdle || !retry.guard.matchesSession?.(sessionKey)) {
+  const state = retryStates.get(client);
+  const retry = state?.timers.get(key);
+  if (!state || !retry?.guard?.awaitingIdle || !retry.guard.matchesSession?.(sessionKey)) {
     return undefined;
   }
   const owner = retry.guard.resolveOwner
@@ -143,8 +141,8 @@ export function releaseIdleChatOutboxRetry(
 }
 
 export function settleChatOutboxRetry(client: GatewayBrowserClient, key: string): void {
-  const state = retryState(client);
-  if (!state.timers.has(key)) {
+  const state = retryStates.get(client);
+  if (state && !state.timers.has(key)) {
     state.attempts.delete(key);
   }
 }

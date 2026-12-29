@@ -512,7 +512,11 @@ describe("model selection policy", () => {
     modelSelectionPolicy: { restricted: true, defaultModel: "fixture/permitted" },
   };
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
-  const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+  const scope = {
+    agentId: "main",
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+    defaultTimeout: true as const,
+  };
 
   it.each([
     { model: "fixture/previous", partial: { pendingProviders: ["fixture"] } },

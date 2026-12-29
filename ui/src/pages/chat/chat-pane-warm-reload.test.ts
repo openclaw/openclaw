@@ -198,13 +198,13 @@ describe("chat pane warm reload", () => {
           priorProjection
             ? expect.not.objectContaining({ cursor: expect.anything() })
             : expect.objectContaining({ sessionKey, cursor: "warm-reload-cursor" }),
-          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+          { signal: expect.any(AbortSignal), timeoutMs: 30_000, defaultTimeout: true },
         );
         await loadChatHistory(pane.state, { startup: true, deferBranches: true });
         expect(request).toHaveBeenLastCalledWith(
           "chat.startup",
           expect.objectContaining({ sessionKey, cursor: "warm-reload-next-cursor" }),
-          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+          { signal: expect.any(AbortSignal), timeoutMs: 30_000, defaultTimeout: true },
         );
         expect(pane.state.chatMessages).toEqual(priorProjection ? currentMessages : messages);
       } finally {

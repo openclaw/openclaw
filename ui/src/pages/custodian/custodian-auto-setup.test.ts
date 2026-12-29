@@ -223,7 +223,17 @@ it.each(["needs-sign-in", "configured"] as const)("refreshes sign-in from %s", a
     text(page).toContain("Using your existing Codex login · sessions shared with Codex");
   }
   await click(page, shared ? "Sign in separately" : "Sign in with ChatGPT");
-  expectRpc(request, "auth.start", expect.objectContaining({ authChoice }));
+  expect(request).toHaveBeenCalledWith(
+    "openclaw.setup.auth.start",
+    expect.objectContaining({ authChoice }),
+    {
+      timeoutMs: 60_000,
+      background: true,
+      signal: expect.any(AbortSignal),
+      retainSentResultOnAbort: true,
+      onLateResponse: expect.any(Function),
+    },
+  );
   text(page).toContain("Finish signing in?");
   await click(page, "Yes", () => autoCalls === 2 && setup.ready && !setup.result?.selected?.shared);
   expect(autoCalls).toBe(2);

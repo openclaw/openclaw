@@ -349,6 +349,7 @@ it("keeps one ping in flight, excludes failures and hidden responses, and cancel
   expect(pingRequest).toHaveBeenCalledTimes(2);
   expect(pingRequest.mock.calls[1]?.[2]).toEqual({
     timeoutMs: 10_000,
+    defaultTimeout: true,
     signal: expect.any(AbortSignal),
   });
   responses[1]!.reject(new Error("Gateway request timed out"));

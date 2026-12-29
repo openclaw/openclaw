@@ -45,7 +45,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
         return try await self.gateway.request(
-            .init(method: method, params: params, timeoutMs: 12000),
+            .init(
+                method: method,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
             ifCurrentRoute: route)
     }
 
@@ -60,7 +63,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
         return try await self.gateway.request(
-            .init(method: method, params: params, timeoutMs: 12000),
+            .init(
+                method: method,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
             ifCurrentRoute: route)
     }
 
@@ -74,7 +80,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
         return try await self.gateway.request(
-            .init(method: method, params: params, timeoutMs: 8000),
+            .init(
+                method: method,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestPreview", default: 8000))),
             ifCurrentRoute: route)
     }
 
@@ -105,7 +114,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
-    static let transcriptTimeoutMs = 60000
+    static var transcriptTimeoutMs: Int {
+        NativeTimeouts.milliseconds("ios.chat.transcript", default: 60000)
+    }
+
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -520,7 +532,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             canCheckConnection: scopes.contains("operator.admin") && probe == true,
             request: { method, params in
                 try await gateway.request(
-                    OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 26 * 60 * 1000),
+                    OpenClawChatGatewayRequest(
+                        method: method,
+                        params: params,
+                        timeoutMs: Double(NativeTimeouts.milliseconds("ios.model.signIn", default: 1_560_000))),
                     ifCurrentRoute: route)
             },
             isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true })
@@ -1098,6 +1113,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     func waitForRunResult(
         runId rawRunId: String,
         timeoutMs: Int,
+        requestGraceMs: Int? = nil,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async
         -> OpenClawChatGatewayPayloadCodec.AgentWaitResponse?
     {
@@ -1105,7 +1121,14 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         guard !runId.isEmpty, let expectedRoute else { return nil }
 
         do {
-            let request = OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
+            let request = if let requestGraceMs {
+                OpenClawChatGatewayRequests.agentWait(
+                    runID: runId,
+                    timeoutMs: timeoutMs,
+                    requestGraceMs: requestGraceMs)
+            } else {
+                OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
+            }
             return try await self.gateway.request(
                 method: request.method,
                 params: request.params,

@@ -28,6 +28,18 @@ case "$*" in
     else
       cat "$root/status.json"
     fi ;;
+  'gateway status --json --timeout '*)
+    if test -f "$root/stall"; then
+      printf '%s\n' "$$" > "$root/probe.pid"
+      printf 'fixture service inspection pending\n' >&2
+      sleep 4
+    fi
+    if test -f "$root/fail"; then
+      printf 'fixture stdout\n'
+      printf 'fixture service inspection failed\n' >&2
+      exit 1
+    fi
+    cat "$root/healthy.json" ;;
   'gateway install --json')
     touch "$root/installed"
     printf '{"ok":true}\n' ;;
@@ -40,6 +52,32 @@ esac
 "#;
 
 struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn with_cli() -> Self {
+        let root =
+            std::env::temp_dir().join(format!("openclaw-status-contract-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = Self(root);
+        let executable = directory.0.join("openclaw");
+        fs::write(&executable, CLI).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    fn child(&self, test: &str) -> Command {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", test, "--nocapture"])
+            .env_clear()
+            .env(CHILD, &self.0)
+            .env("HOME", &self.0)
+            .env("PATH", "/usr/bin:/bin")
+            .env("OPENCLAW_DESKTOP_CLI", self.0.join("openclaw"));
+        child
+    }
+}
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
@@ -234,15 +272,8 @@ fn cli_service_status_lifecycle_contract() {
     ];
     let mut failures = Vec::new();
     for (name, initial_status, expected) in cases {
-        let directory = TestDirectory(
-            std::env::temp_dir().join(format!("openclaw-status-contract-{}", uuid::Uuid::new_v4())),
-        );
+        let directory = TestDirectory::with_cli();
         let root = &directory.0;
-        fs::create_dir(root).unwrap();
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
-        let executable = root.join("openclaw");
-        fs::write(&executable, CLI).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("status.json"), initial_status).unwrap();
         if matches!(&expected, Expected::Ready { recover: true, .. }) {
             fs::write(root.join("recovering"), "").unwrap();
@@ -268,13 +299,8 @@ fn cli_service_status_lifecycle_contract() {
             .to_string(),
         )
         .unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--nocapture"])
-            .env_clear()
-            .env(CHILD, root)
-            .env("HOME", root)
-            .env("PATH", "/usr/bin:/bin")
-            .env("OPENCLAW_DESKTOP_CLI", &executable)
+        let output = directory
+            .child(TEST)
             .output()
             .expect("run isolated Gateway connection contract");
         assert!(
@@ -348,5 +374,67 @@ fn cli_service_status_lifecycle_contract() {
     assert!(
         failures.is_empty(),
         "CLI status contract failures: {failures:?}"
+    );
+}
+
+#[test]
+fn configured_start_ready_bounds_the_status_process() {
+    const TEST: &str = "gateway::status_tests::configured_start_ready_bounds_the_status_process";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let cli = OpenClawCli::discover().unwrap();
+        let start = || super::act(&cli, super::GatewayAction::Start);
+        fs::write(root.join("stall"), "").unwrap();
+        let before = std::time::Instant::now();
+        let error = start().expect_err("stalled CLI must not report ready");
+        assert!(before.elapsed() < std::time::Duration::from_secs(3));
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            error.contains("fixture service inspection pending"),
+            "{error}"
+        );
+        let pid = fs::read_to_string(root.join("probe.pid")).unwrap();
+        assert!(!Command::new("sh")
+            .args(["-c", r#"kill -0 "$1""#, "sh", pid.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        fs::remove_file(root.join("stall")).unwrap();
+
+        fs::write(root.join("fail"), "").unwrap();
+        assert_eq!(start().unwrap_err(), "fixture service inspection failed");
+        fs::remove_file(root.join("fail")).unwrap();
+        assert!(start().unwrap().reachable);
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        let probe_budgets: Vec<u64> = calls
+            .lines()
+            .filter_map(|call| call.strip_prefix("gateway status --json --timeout "))
+            .map(|ms| ms.parse().unwrap())
+            .collect();
+        assert_eq!(probe_budgets.len(), 3);
+        assert!(probe_budgets.iter().all(|ms| (1..=500).contains(ms)));
+        return;
+    }
+
+    let directory = TestDirectory::with_cli();
+    fs::write(
+        directory.0.join("healthy.json"),
+        status(json!(true), true, true).to_string(),
+    )
+    .unwrap();
+    let output = directory
+        .child(TEST)
+        .env(
+            "OPENCLAW_TIMEOUTS",
+            r#"{"desktop.gateway.start-ready":500}"#,
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }

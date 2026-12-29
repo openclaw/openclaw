@@ -5,8 +5,8 @@ import type {
   ChatSendIntent,
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
@@ -210,7 +210,7 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ...(hasAudio && !params.detachedCommand ? { timeoutMs: null } : startupAdmissionTimeouts()),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand

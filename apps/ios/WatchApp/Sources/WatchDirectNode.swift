@@ -88,8 +88,7 @@ final class WatchDirectNode {
         OpenClawSystemCommand.notify.rawValue,
     ]
 
-    private let networkMetrics: WatchURLSessionMetrics
-    private let urlSession: URLSession
+    private let http = WatchDirectHTTPTransport()
     private let notificationCenter = LiveNotificationCenter()
     private var configuration: WatchGatewayConfiguration?
     private var connectTask: Task<Void, Never>?
@@ -111,16 +110,6 @@ final class WatchDirectNode {
     }
 
     init() {
-        let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.waitsForConnectivity = true
-        sessionConfiguration.timeoutIntervalForRequest = 30
-        sessionConfiguration.timeoutIntervalForResource = 35
-        let networkMetrics = WatchURLSessionMetrics()
-        self.networkMetrics = networkMetrics
-        self.urlSession = URLSession(
-            configuration: sessionConfiguration,
-            delegate: networkMetrics,
-            delegateQueue: nil)
         self.isEnabled = UserDefaults.standard.bool(forKey: Self.enabledDefaultsKey)
         self.configuration = Self.loadConfiguration()
         if let setupSentAtMs = configuration?.setupSentAtMs,
@@ -514,7 +503,7 @@ final class WatchDirectNode {
             .appendingPathComponent(path)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = path == "poll" ? 25 : 8
+        let urlSession = self.http.prepare(&request, path: path)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -647,7 +636,7 @@ final class WatchDirectNode {
         let attributes = (try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())) ?? [:]
         let total = (attributes[.systemSize] as? NSNumber)?.int64Value ?? 0
         let free = (attributes[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
-        let networkMetrics = self.networkMetrics.snapshot()
+        let networkMetrics = self.http.metrics.snapshot()
         return OpenClawDeviceStatusPayload(
             battery: battery,
             thermal: OpenClawThermalStatusPayload(state: thermalState),
@@ -772,6 +761,28 @@ private struct WatchNetworkMetricsSnapshot {
     let isCellular: Bool
     let isExpensive: Bool
     let isConstrained: Bool
+}
+
+@MainActor
+final class WatchDirectHTTPTransport {
+    let metrics = WatchURLSessionMetrics()
+    private var cached: (timeout: TimeInterval?, session: URLSession)?
+
+    func prepare(_ request: inout URLRequest, path: String, defaults: UserDefaults = .standard) -> URLSession {
+        let timeout = NativeTimeouts.overrideMilliseconds("ios.watch.directHTTP", defaults: defaults)
+            .map { Double($0) / 1000 }
+        request.timeoutInterval = timeout ?? (path == "poll" ? 25 : 8)
+        if let cached, cached.timeout == timeout { return cached.session }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = timeout ?? 30
+        configuration.timeoutIntervalForResource = timeout ?? 35
+        let session = URLSession(configuration: configuration, delegate: self.metrics, delegateQueue: nil)
+        self.cached?.session.finishTasksAndInvalidate()
+        self.cached = (timeout, session)
+        return session
+    }
 }
 
 final class WatchURLSessionMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

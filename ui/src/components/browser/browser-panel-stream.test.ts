@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createBrowserClient,
@@ -456,6 +457,31 @@ describe("Browser panel streaming", () => {
       expect(calls("/tabs")).toHaveLength(running ? 3 : 4);
       expect(controller.activeTargetId).toBe("tab-b");
       expect(controller.view?.targetId).toBe("tab-b");
+    },
+  );
+
+  it.each([
+    [400, 2, false],
+    [4_000, 5, "verified"],
+  ] as const)(
+    "applies the %s post-close recheck window without repeating the close",
+    async (windowMs, reads, outcome) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.browser.close-recheck-window" ? windowMs : undefined)),
+      );
+      const { controller, calls } = setupUnconfirmedClose(
+        both,
+        stopped,
+        stopped,
+        stopped,
+        remaining,
+      );
+      await start(controller);
+      const closing = controller.closeTab("tab-b");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(await closing).toBe(outcome);
+      expect(calls("/tabs")).toHaveLength(reads);
+      expect(calls("/tabs/tab-b")).toHaveLength(1);
     },
   );
 
@@ -1270,23 +1296,35 @@ describe("Browser panel stream startup", () => {
     expect(calls("/screencast")).toHaveLength(1);
   });
 
-  it("retires a first frame whose decode stalls without publishing it over fallback", async () => {
-    const { controller, calls, pending } = await setup();
-    const images = deferImages();
-    sockets[0]!.receive(screencastFrame());
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(calls("/screenshot")).toHaveLength(0);
-    stubScreenshotMedia();
-    await vi.advanceTimersByTimeAsync(1);
-    await pending;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sockets[0]!.close).toHaveBeenCalledOnce();
-    expect(calls("/screenshot")).toHaveLength(1);
-    const fallback = controller.view;
-    expect(fallback?.dataUrl).toMatch(/^data:/);
-    await decoded(images[0]!);
-    expect(controller.view).toBe(fallback);
-  });
+  it.each([undefined, 1_500, 65_000])(
+    "retires a stalled first frame at its %s budget and ignores late decode",
+    async (configured) => {
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.browser.screencast-first-frame" ? configured : undefined,
+        ),
+      );
+      const { controller, calls, pending } = await setup();
+      if (configured !== undefined) {
+        expect(calls("/screencast")[0]?.[1]).toMatchObject({ timeoutMs: configured });
+        expect(calls("/screencast")[0]?.[2]).toMatchObject({ timeoutMs: configured });
+      }
+      const images = deferImages();
+      sockets[0]!.receive(screencastFrame());
+      await vi.advanceTimersByTimeAsync((configured ?? 30_000) - 1);
+      expect(calls("/screenshot")).toHaveLength(0);
+      stubScreenshotMedia();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets[0]!.close).toHaveBeenCalledOnce();
+      expect(calls("/screenshot")).toHaveLength(1);
+      const fallback = controller.view;
+      expect(fallback?.dataUrl).toMatch(/^data:/);
+      await decoded(images[0]!);
+      expect(controller.view).toBe(fallback);
+    },
+  );
 
   it("keeps a usable static frame without a recurring frame watchdog", async () => {
     const { controller, calls, pending } = await setup();

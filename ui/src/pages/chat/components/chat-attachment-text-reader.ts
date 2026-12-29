@@ -1,4 +1,5 @@
 import { CANVAS_DOCUMENT_PREVIEW_MAX_BYTES } from "../../../../../packages/gateway-protocol/src/canvas-limits.js";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 
 export const TEXT_ATTACHMENT_PREVIEW_MAX_BYTES = 256 * 1024;
@@ -16,7 +17,10 @@ export async function readAttachmentText(
     throw new Error("Text attachment exceeds preview limit");
   }
   const timeoutController = new AbortController();
-  const timeout = setTimeout(() => timeoutController.abort(), 10_000);
+  const timeout = setTimeout(
+    () => timeoutController.abort(),
+    resolveUiTimeoutMs("ui.chat.attachment-text", 10_000),
+  );
   const combinedSignal = AbortSignal.any([signal, timeoutController.signal]);
   const isDataUrl = src.startsWith("data:");
   try {

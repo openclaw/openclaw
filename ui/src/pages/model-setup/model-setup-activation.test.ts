@@ -47,7 +47,13 @@ async function startAndCancelSignIn(
     expect(request).toHaveBeenCalledWith(
       "openclaw.setup.auth.start",
       { sessionId: expect.any(String), agentId: "main", authChoice: "provider-login" },
-      { timeoutMs: null },
+      {
+        timeoutMs: 60_000,
+        background: true,
+        signal: expect.any(AbortSignal),
+        retainSentResultOnAbort: true,
+        onLateResponse: expect.any(Function),
+      },
     ),
   );
   modalButton(page, "Cancel")!.click();
@@ -55,7 +61,7 @@ async function startAndCancelSignIn(
     expect(request).toHaveBeenCalledWith(
       "wizard.cancel",
       { sessionId: expect.any(String) },
-      { timeoutMs: MODEL_SETUP_AUTH_START_TIMEOUT_MS },
+      { timeoutMs: MODEL_SETUP_AUTH_START_TIMEOUT_MS, defaultTimeout: true },
     ),
   );
 }

@@ -276,6 +276,8 @@ blank:
 - Try a private window, a clean browser profile, or another browser.
 - Check that the Gateway is running.
 
+Set longer or shorter browser waits in [Control UI timeouts](/web/control-ui/timeouts).
+
 ## Related
 
 - [Control UI](/web/control-ui)

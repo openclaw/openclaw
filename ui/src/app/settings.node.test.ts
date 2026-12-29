@@ -221,13 +221,16 @@ describe("gateway settings and layout persistence", () => {
     const remote = makeUiSettings("wss://remote.example:8443", {
       sessionKey: "agent:remote:main",
       lastActiveSessionKey: "agent:remote:main",
+      timeouts: { "ui.gateway.handshake": 100 },
     });
+    writeStored({ timeouts: { "ui.gateway.handshake": 75_000 } }, expectedGatewayUrl("/openclaw"));
     const sessionCredential = ["page", "session", "credential"].join("-");
     persistSessionToken(expectedGatewayUrl("/openclaw"), sessionCredential);
     const before = [...Array(localStorage.length)].map((_, index) => localStorage.key(index));
     expect(resolvePageGatewaySettings(remote)).toMatchObject({
       gatewayUrl: expectedGatewayUrl("/openclaw"),
       token: sessionCredential,
+      timeouts: { "ui.gateway.handshake": 75_000 },
       sessionKey: "main",
       lastActiveSessionKey: "main",
     });

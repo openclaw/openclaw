@@ -1,7 +1,4 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  GatewayProtocolRequestTimeoutError,
-} from "@openclaw/gateway-client/browser";
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -19,6 +16,7 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
+import { gatewayRequestTimeouts } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
@@ -393,7 +391,7 @@ export async function reconcileStoredChatOutboxHead(
               : {}),
             limit: 1,
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          gatewayRequestTimeouts(),
         );
     if (!ownerIsCurrent()) {
       return "stop";

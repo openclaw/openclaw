@@ -12,6 +12,7 @@ import {
 } from "./identity-avatar-context.ts";
 import { resolveTrustedAvatarUrl } from "./identity-avatar.ts";
 import { listen } from "./reactive/listener.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 const IDENTITY_AVATAR_CACHE_MAX_ENTRIES = 128;
 const IDENTITY_AVATAR_FETCH_TIMEOUT_MS = 30_000;
@@ -150,7 +151,10 @@ function loadIdentityAvatar(
       if (identityAvatarCache.get(url) !== entry) {
         return null;
       }
-      const response = await fetchGatewayContextResource(url, IDENTITY_AVATAR_FETCH_TIMEOUT_MS);
+      const response = await fetchGatewayContextResource(
+        url,
+        resolveUiTimeoutMs("ui.avatar.identity-fetch", IDENTITY_AVATAR_FETCH_TIMEOUT_MS),
+      );
       if (!response.ok) {
         return null;
       }

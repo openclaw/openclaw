@@ -2,12 +2,12 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeUsageDisplay,
   normalizeVerboseLevel,
 } from "../../../../src/auto-reply/thinking.shared.js";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -745,7 +745,7 @@ async function executeRunCommand(
         idempotencyKey: runId,
       },
       {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ...startupAdmissionTimeouts(),
         signal: context.runRequest?.signal,
         retainSentResultOnAbort: true,
       },

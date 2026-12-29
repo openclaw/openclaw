@@ -26,6 +26,11 @@ using namespace panel;
 
 namespace {
 struct Error { QString message; };
+int timeoutMs(const QString &key, int fallback) {
+    static const auto settings = QJsonDocument::fromJson(qgetenv("OPENCLAW_TIMEOUTS")).object();
+    const auto value = settings.value(key).toInt();
+    return value > 0 && value <= 2147000000 ? value : fallback;
+}
 QString sha256(const QByteArray &bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
@@ -109,7 +114,7 @@ private:
         auto message = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
                                                       "org.freedesktop.DBus", "GetNameOwner");
         message << name;
-        const auto reply = call(message, 2000);
+        const auto reply = call(message, timeoutMs("omarchy.dbus.owner", 2000));
         if (reply.errorName() == "org.freedesktop.DBus.Error.NameHasNoOwner") return {};
         if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 1)
             throw Error{"Session bus unavailable. Check the desktop app."};
@@ -119,14 +124,14 @@ private:
     Object desktop(const QString &destination, const QString &method, const QStringList &args = {}) {
         auto message = QDBusMessage::createMethodCall(destination, "/ai/openclaw/Desktop", "ai.openclaw.Desktop1", method);
         for (const auto &arg : args) message << arg;
-        const auto reply = call(message, 65000);
+        const auto reply = call(message, timeoutMs("omarchy.dbus.call", 65000));
         if (reply.type() != QDBusMessage::ReplyMessage)
             throw Error{"Desktop request failed. Open the app to check its connection."};
         if (reply.arguments().isEmpty()) return {};
         return parseObject(reply.arguments().first().toString().toUtf8(), "Desktop response was not recognized.");
     }
 
-    Object cliJson(const QString &cli, const QStringList &args) {
+    Object cliJson(const QString &cli, const QStringList &args, int requestMs) {
         QProcess process;
         process.setStandardInputFile(QProcess::nullDevice());
         process.setStandardErrorFile(QProcess::nullDevice());
@@ -136,7 +141,7 @@ private:
         QObject::connect(&process, &QProcess::finished, &wait, &QEventLoop::quit);
         QObject::connect(&process, &QProcess::errorOccurred, &wait, &QEventLoop::quit);
         QObject::connect(&deadline, &QTimer::timeout, &wait, &QEventLoop::quit);
-        deadline.start(25000);
+        deadline.start(timeoutMs("omarchy.cli.process", std::max(25000, requestMs + 10000)));
         process.start(cli, args, QIODevice::ReadOnly);
         if (!stopping && process.state() != QProcess::NotRunning) wait.exec();
         if (process.state() != QProcess::NotRunning) {
@@ -181,7 +186,8 @@ private:
         r.error = "Install OpenClaw from Omarchy Menu → Install → AI → OpenClaw.";
         if (!r.cli.isEmpty()) {
             try {
-                const auto status = cliJson(r.cli, {"status", "--json", "--timeout", "1000"});
+                const int timeout = timeoutMs("omarchy.gateway.status", 1000);
+                const auto status = cliJson(r.cli, {"status", "--json", "--timeout", QString::number(timeout)}, timeout);
                 r.url = status["gateway"].toObject()["url"].toString();
                 if (!r.url.startsWith("ws://") && !r.url.startsWith("wss://"))
                     throw Error{"Could not identify the CLI Gateway. Update OpenClaw and open diagnostics."};
@@ -221,8 +227,10 @@ private:
     }
 
     Object rpc(const Route &route, const QString &method, const Object &params) {
-        return cliJson(route.cli, {"gateway", "call", method, "--json", "--timeout", "15000", "--expect-url", route.url,
-                                   "--params", QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact))});
+        const int timeout = timeoutMs("omarchy.gateway.request", 15000);
+        return cliJson(route.cli, {"gateway", "call", method, "--json", "--timeout", QString::number(timeout),
+                                   "--expect-url", route.url, "--params",
+                                   QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact))}, timeout);
     }
 
     Object snapshot(const Route &route) {

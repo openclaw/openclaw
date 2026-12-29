@@ -69,6 +69,7 @@ def cli():
         print(json.dumps({'gateway': {'url': url}}))
         return
     method = args[2]
+    record('timeout', method, args[args.index('--timeout') + 1])
     expected = args[args.index('--expect-url') + 1] if '--expect-url' in args else None
     if expected != url:
         record('guard', method, {'expected': expected, 'actual': url})
@@ -78,6 +79,7 @@ def cli():
     record('cli', method, params)
     if os.environ.get('FIXTURE_SLOW') and method == 'agents.list':
         (Path(os.environ['FIXTURE_DIR']) / 'snapshot-entered').touch()
+        record('slow-cli', method, os.getpid())
         time.sleep(5)
     if os.environ.get('FIXTURE_FAIL') and method in ('chat.send', 'sessions.create'):
         print('private connection detail must not reach UI', file=sys.stderr)

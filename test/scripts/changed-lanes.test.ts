@@ -368,6 +368,7 @@ describe("scripts/changed-lanes", () => {
   it.each(
     Object.entries({
       "apps/ios/Client.swift": true,
+      "ui/public/sw.js": true,
       "apps/android/Client.kt": true,
       "crates/client/src/request.rs": true,
       "scripts/download.sh": true,

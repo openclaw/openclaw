@@ -1,5 +1,4 @@
 import "./boot-capabilities.ts";
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -25,6 +24,7 @@ import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
 import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
+import { bindUiTimeouts, readUiTimeout } from "../lib/ui-timeouts.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -65,6 +65,7 @@ import {
 import type { CanonicalHistoryWrite, MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
+import { documentGatewayMatcher } from "./document-bootstrap-config.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
@@ -87,6 +88,7 @@ import { applyServerUiPrefs } from "./server-prefs-reconcile.ts";
 import { extractProfileUiPrefs, PROFILE_UI_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { createApplicationPlacementStartup } from "./session-placement-startup.ts";
 import {
+  readLocalUiTimeouts,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -150,11 +152,8 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
-  const documentGatewayScope = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
-  );
-  const isDocumentGateway = () =>
-    gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
+  const matchesDocumentGateway = documentGatewayMatcher(resourceBasePath);
+  const isDocumentGateway = () => matchesDocumentGateway(gateway.connection.gatewayUrl);
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
@@ -221,6 +220,7 @@ export function bootstrapApplication(
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;
     rememberProfileAppearanceIdentity(scope, profileId ?? null);
+    settings.timeouts = readLocalUiTimeouts(scope, profileId);
     if (profileId && entries) {
       seedProfileAppearancePrefs(scope, profileId, extractProfileUiPrefs(entries));
     }
@@ -246,6 +246,15 @@ export function bootstrapApplication(
     }
   });
   const theme = createApplicationTheme(settings, gateway);
+  const stopTimeouts = bindUiTimeouts((key) =>
+    readUiTimeout(
+      key,
+      theme.settings.gatewayUrl === gateway.connection.gatewayUrl
+        ? theme.settings.timeouts
+        : undefined,
+      isDocumentGateway() ? config.current.timeouts : undefined,
+    ),
+  );
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,
@@ -772,6 +781,7 @@ export function bootstrapApplication(
       return startupLifecycle.run(steps);
     },
     stop: () => {
+      stopTimeouts();
       stopBrowserAuthRecovery();
       startupLifecycle.stop();
       stopWarmBootConnection?.();

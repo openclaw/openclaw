@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import {
   TerminalConnection,
   type TerminalGatewayClient,
@@ -207,15 +208,20 @@ it.each([false, true])(
   },
 );
 
-it("reconnects when the browser watchdog cannot receive the Gateway deadline", async () => {
-  client.replies.set("terminal.open", (options) => {
-    return Promise.reject(
-      new Error(`gateway request timed out after ${options?.timeoutMs}ms: terminal.open`),
-    );
-  });
-  await expect(openSession()).rejects.toBeInstanceOf(TerminalOpenTimeoutError);
-  expect(client.forceReconnects).toEqual(["terminal open watchdog timeout"]);
-});
+it.each([undefined, 1_000, 120_000])(
+  "reconnects after the %s terminal-open watchdog expires",
+  async (configured) => {
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.terminal.open" ? configured : undefined)));
+    client.replies.set("terminal.open", (options) => {
+      return Promise.reject(
+        new Error(`gateway request timed out after ${options?.timeoutMs}ms: terminal.open`),
+      );
+    });
+    await expect(openSession()).rejects.toBeInstanceOf(TerminalOpenTimeoutError);
+    expect(client.requests.at(-1)?.options?.timeoutMs).toBe(configured ?? 35_000);
+    expect(client.forceReconnects).toEqual(["terminal open watchdog timeout"]);
+  },
+);
 
 it("marks the session unavailable when resize rejects its live owner", async () => {
   await openSession();

@@ -8,6 +8,7 @@ import ai.openclaw.app.gateway.buildGatewayTlsConfig
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDropdownMenu
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.wear.shared.OperationTimeout
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
@@ -70,7 +71,6 @@ import java.util.concurrent.TimeUnit
 
 private const val INLINE_WIDGET_PROFILE_PREFIX = "openclaw-inline-widget-"
 private const val INLINE_WIDGET_DOCUMENT_MAX_BYTES = 10L * 1024 * 1024
-private const val INLINE_WIDGET_FETCH_TIMEOUT_SECONDS = 8L
 private const val HTTP_HEADER_ACCEPT = "Accept"
 private const val HTTP_HEADER_CACHE_CONTROL = "Cache-Control"
 
@@ -459,7 +459,10 @@ internal fun buildWidgetClient(params: GatewayTlsParams?): OkHttpClient {
     .followSslRedirects(false)
     .retryOnConnectionFailure(false)
     .cache(null)
-    .callTimeout(INLINE_WIDGET_FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    .connectTimeout(OperationTimeout.HttpConnect.inheriting(OperationTimeout.InlineWidget), TimeUnit.MILLISECONDS)
+    .readTimeout(OperationTimeout.HttpRead.inheriting(OperationTimeout.InlineWidget), TimeUnit.MILLISECONDS)
+    .writeTimeout(OperationTimeout.HttpWrite.inheriting(OperationTimeout.InlineWidget), TimeUnit.MILLISECONDS)
+    .callTimeout(OperationTimeout.InlineWidget.millis, TimeUnit.MILLISECONDS)
     .build()
 }
 

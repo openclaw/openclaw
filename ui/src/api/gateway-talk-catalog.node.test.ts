@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { GatewayRequestError } from "./gateway.ts";
 
@@ -24,22 +25,58 @@ async function connect() {
 }
 
 it.each([
-  { timeoutMs: undefined, expectedTimeoutMs: 10_000 },
-  { timeoutMs: 30_000, expectedTimeoutMs: 10_000 },
-  { timeoutMs: 1_500, expectedTimeoutMs: 1_500 },
-])("bounds the first Talk catalog response wait: %j", async ({ timeoutMs, expectedTimeoutMs }) => {
-  const { client, requestMethods } = await connect();
-  const settled = vi.fn();
-  const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
-    settled();
-    return error;
-  });
-  await vi.advanceTimersByTimeAsync(expectedTimeoutMs - 1);
-  expect(settled).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
-  expect(settled).toHaveBeenCalledOnce();
-  expect(requestMethods()).toEqual(["connect", "talk.catalog"]);
+  { timeoutMs: undefined, configured: undefined, expectedTimeoutMs: 10_000 },
+  { timeoutMs: undefined, configured: 12_000, expectedTimeoutMs: 12_000 },
+  { timeoutMs: undefined, configured: 30_000, expectedTimeoutMs: 30_000 },
+  { timeoutMs: undefined, configured: 375, expectedTimeoutMs: 375 },
+  { timeoutMs: 14_000, configured: 500, expectedTimeoutMs: 14_000 },
+  { timeoutMs: 1_500, configured: 5_000, expectedTimeoutMs: 1_500 },
+])(
+  "bounds the first Talk catalog response wait: %j",
+  async ({ timeoutMs, configured, expectedTimeoutMs }) => {
+    const { client, ws, requestMethods } = await connect();
+    onTestFinished(
+      bindUiTimeouts((key) =>
+        key === "ui.talk.catalog"
+          ? configured
+          : key === "ui.gateway.request" && configured
+            ? 1_000
+            : undefined,
+      ),
+    );
+    const settled = vi.fn();
+    const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
+      settled();
+      return error;
+    });
+    let remaining = expectedTimeoutMs;
+    while (remaining > 5_000) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      ws.emitMessage({ type: "event", event: "tick" });
+      remaining -= 5_000;
+    }
+    await vi.advanceTimersByTimeAsync(remaining - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    expect(settled).toHaveBeenCalledOnce();
+    expect(requestMethods()).toEqual(["connect", "talk.catalog"]);
+  },
+);
+
+it("accepts a catalog reply after the generic request budget expires", async () => {
+  const { client, ws } = await connect();
+  onTestFinished(
+    bindUiTimeouts((key) =>
+      key === "ui.talk.catalog" ? 30_000 : key === "ui.gateway.request" ? 1_000 : undefined,
+    ),
+  );
+  const result = client.request("talk.catalog", {});
+  const request = JSON.parse(ws.sent.at(-1)!);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const payload = { realtime: { providers: [{ id: "example" }] } };
+  ws.emitMessage({ type: "res", id: request.id, ok: true, payload });
+  await expect(result).resolves.toEqual(payload);
 });
 
 it.each(["ready", "clock", "abort", "disconnect", "stop", "timeout"] as const)(

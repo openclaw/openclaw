@@ -81,6 +81,7 @@ import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -2078,6 +2079,7 @@ private fun GatewaySettingsScreen(
         modifier = Modifier.fillMaxWidth(),
       )
     }
+    OperationTimeoutEditor()
     SettingsDisclosureButton(text = nativeString("Manual Gateway"), expanded = showManual, onClick = { showManual = !showManual })
     if (showManual) {
       // Adding an already saved gateway intentionally retains its credentials.
@@ -2178,6 +2180,33 @@ private fun GatewaySettingsScreen(
           text = nativeString("Save & Connect"),
           onClick = { connectGateway(useSetupCode = false) },
           modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+internal fun OperationTimeoutEditor() {
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  SettingsDisclosureButton(text = nativeString("Operation timeouts"), expanded = expanded, onClick = { expanded = !expanded })
+  if (expanded) {
+    var draft by rememberSaveable { mutableStateOf(OperationTimeoutSettings.text) }
+    var defaults by rememberSaveable { mutableStateOf(false) }
+    val valid = remember(draft) { OperationTimeoutSettings.parse(draft) != null }
+    ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+      Text(nativeString("Enter a JSON object with whole milliseconds. Remove a key to restore its default."), style = ClawTheme.type.caption)
+      ClawTextField(value = draft, onValueChange = { draft = it }, placeholder = "", label = nativeString("Timeout overrides"), minLines = 2, maxLines = 8)
+      if (!valid) Text(nativeString("Use a listed key and a value in its range."), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
+      ClawPrimaryButton(text = nativeString("Save"), onClick = { if (OperationTimeoutSettings.save(draft)) expanded = false }, enabled = valid)
+      SettingsDisclosureButton(text = nativeString("Keys and defaults"), expanded = defaults, onClick = { defaults = !defaults })
+      if (defaults) {
+        Text(
+          OperationTimeoutSettings.keys.joinToString("\n") {
+            val value = it.fallbackMs?.toString() ?: nativeString("Automatic")
+            "${it.key}: $value (${it.rangeMs.first}–${it.rangeMs.last})"
+          },
+          style = ClawTheme.type.caption,
         )
       }
     }
