@@ -731,7 +731,7 @@ export function applyToolCatalogCompaction(
         : undefined;
       const direct = new Set<string>();
       const eligible = marked.filter((tool) => {
-        if (catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name))) {
+        if (catalogRef.directClientToolNames?.has(tool.name)) {
           return false;
         }
         if (!catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name)) {
@@ -744,7 +744,9 @@ export function applyToolCatalogCompaction(
           (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });
-      pluginDefaults = new Set(params.selectPluginTools(eligible, direct));
+      pluginDefaults = new Set(
+        params.selectPluginTools(eligible, direct, catalogRef.pluginPublishedNames),
+      );
     }
   }
   for (const tool of tools) {

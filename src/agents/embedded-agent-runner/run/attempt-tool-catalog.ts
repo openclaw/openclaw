@@ -81,9 +81,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
   const search = input.preparedToolBase.toolSearchConfig;
+  const additive =
+    !input.preparedToolBase.codeModeControlsEnabledForRun && !search.include && search.exclude;
   const deferredBySelector =
     !input.preparedToolBase.codeModeControlsEnabledForRun &&
-    search.mode === "tools" &&
+    (search.mode === "tools" || additive) &&
     (search.include || search.exclude)
       ? createToolSearchSelectionMatcher(search)
       : undefined;
@@ -95,6 +97,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     }
     const snapshot =
       catalogRef?.current && (definitions || deferredBySelector) ? readBindings?.() : undefined;
+    const pin =
+      snapshot?.pin ?? input.attempt.memoryFlushPin ?? input.attempt.sessionForkRequest?.pin;
+    let publishedNames: Map<string, string[]> | undefined;
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -108,9 +113,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       if (!match) {
         return;
       }
+      if (additive && !definitions && getPluginToolMeta(match)?.alwaysLoadedRank !== undefined) {
+        publishedNames ??= new Map();
+        const saved = publishedNames.get(match.name) ?? [];
+        saved.push(name);
+        publishedNames.set(match.name, saved);
+      }
       if (
         deferredBySelector &&
-        (!definitions || search.include || snapshot?.pin?.unresolvedToolNames?.includes(name)) &&
+        (!definitions || search.include || pin?.unresolvedToolNames?.includes(name)) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
@@ -153,7 +164,16 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
     }
-    return { names, aliasesRequireRefresh: setToolSearchPinnedMcpAliases(catalogRef, aliases) };
+    if (catalogRef) {
+      catalogRef.pluginPublishedNames = publishedNames;
+    }
+    const renamed =
+      publishedNames &&
+      [...publishedNames].some(([key, list]) => list.length > 1 || list[0] !== key);
+    return {
+      names,
+      aliasesRequireRefresh: setToolSearchPinnedMcpAliases(catalogRef, aliases) || Boolean(renamed),
+    };
   };
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -170,18 +190,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
-    if (
-      catalogRef &&
-      search.exclude &&
-      !search.include &&
-      !input.preparedToolBase.codeModeControlsEnabledForRun
-    ) {
+    if (catalogRef && additive) {
       catalogRef.directClientToolNames = clientTools?.length
         ? new Set(
             clientTools
-              .map((tool) => tool.function.name)
-              .filter((name) => !deferredBySelector?.({ source: "client", name }))
-              .map(normalizeToolPolicyName),
+              .map((t) => t.function.name)
+              .filter(
+                (name) =>
+                  search.mode === "directory" || !deferredBySelector?.({ source: "client", name }),
+              ),
           )
         : undefined;
     }

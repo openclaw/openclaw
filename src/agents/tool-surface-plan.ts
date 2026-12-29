@@ -66,6 +66,7 @@ let lastOverBudgetWarning: string | undefined;
 export function selectAlwaysLoadedPluginToolNames(
   tools: readonly CatalogTool[],
   alreadyDirect?: ReadonlySet<string>,
+  publishedNames?: ReadonlyMap<string, readonly string[]>,
 ): string[] {
   const requests = new Map<
     string,
@@ -77,7 +78,11 @@ export function selectAlwaysLoadedPluginToolNames(
       continue;
     }
     const { name, description, parameters } = tool;
-    const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+    const bytes = (publishedNames?.get(name) ?? [name]).reduce(
+      (total, published) =>
+        total + Buffer.byteLength(JSON.stringify({ name: published, description, parameters })),
+      0,
+    );
     const pluginId = meta.alwaysLoadedPluginId ?? meta.pluginId;
     let owner = requests.get(pluginId);
     if (!owner) {

@@ -99,6 +99,7 @@ export type ToolSearchCatalogRef = {
   loadsOnDemandTools?: true;
   promotedToolNames?: ReadonlySet<string>;
   sessionPinnedToolNames?: ReadonlySet<string>;
+  pluginPublishedNames?: ReadonlyMap<string, readonly string[]>;
   directClientToolNames?: ReadonlySet<string>;
   hasSessionToolListing?: boolean;
   loadOnDemandTool?: (name: string) => void;
@@ -121,6 +122,7 @@ export type ToolSearchCatalogCompactionParams = {
   selectPluginTools?: (
     tools: readonly CatalogTool[],
     alreadyDirect: ReadonlySet<string>,
+    publishedNames?: ReadonlyMap<string, readonly string[]>,
   ) => string[];
   config?: OpenClawConfig;
   tools: AnyAgentTool[];
