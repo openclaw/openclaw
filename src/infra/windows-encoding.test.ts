@@ -67,6 +67,7 @@ afterAll(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   spawnSyncMock.mockReset();
   queryWindowsRegistryValueMock.mockReset();
@@ -99,26 +100,55 @@ it("decodes CP866 console output reported by localized chcp", async () => {
   expect(fresh.decodeWindowsOutputBuffer({ buffer: bytes(0x82, 0xe5, 0xae, 0xa4) })).toBe("Вход");
 });
 
-it("bounds and caches failed encoding probes", async () => {
-  spawnSyncMock.mockReturnValue({
-    error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }),
-    stderr: "",
-    stdout: "",
-  });
-  const fresh = await freshEncoding("win32");
-  const undecodableByte = Buffer.from([0x80]);
-  for (const decode of [fresh.decodeWindowsOutputBuffer, fresh.decodeWindowsTextFileBuffer]) {
-    for (let call = 0; call < 2; call++) {
-      expect(decode({ buffer: undecodableByte, platform: "win32" })).toBe(
-        undecodableByte.toString("utf8"),
-      );
+it.each([
+  [437, "Active code page: 437", [0x82, 0xa4], "éñ"],
+  [850, "Aktive Codepage: 850.", [0x81, 0xe1], "üß"],
+  [852, "Aktywna strona kodowa: 852", [0xa5, 0x88], "ął"],
+  [857, "Etkin kod sayfası: 857", [0x9f, 0xa7, 0x8d], "şğı"],
+] as const)(
+  "decodes CP%s console output in full and one byte at a time",
+  async (codePage, stdout, raw, expected) => {
+    spawnSyncMock.mockReturnValue({ stdout, stderr: "" });
+    const fresh = await freshEncoding("win32");
+    expect(fresh.resolveWindowsConsoleEncoding()).toBe(`cp${codePage}`);
+    expect(fresh.decodeWindowsOutputBuffer({ buffer: bytes(...raw) })).toBe(expected);
+    const chunks = [Buffer.from("dir "), ...raw.map((value) => bytes(value))];
+    expect(decodeChunks(fresh.createWindowsOutputDecoder(), chunks).join("")).toBe(
+      `dir ${expected}`,
+    );
+    expect(fresh.decodeWindowsOutputBuffer({ buffer: Buffer.from("çıktı ✓") })).toBe("çıktı ✓");
+  },
+);
+
+it.each([
+  [undefined, 5_000],
+  [0, 5_000],
+  [250, 250],
+  [12_000, 12_000],
+] as const)(
+  "bounds and caches failed encoding probes (setting %s, expected %i ms)",
+  async (setting, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.windows-encoding-probe": setting }));
+    spawnSyncMock.mockReturnValue({
+      error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }),
+      stderr: "",
+      stdout: "",
+    });
+    const fresh = await freshEncoding("win32");
+    const undecodableByte = Buffer.from([0x80]);
+    for (const decode of [fresh.decodeWindowsOutputBuffer, fresh.decodeWindowsTextFileBuffer]) {
+      for (let call = 0; call < 2; call++) {
+        expect(decode({ buffer: undecodableByte, platform: "win32" })).toBe(
+          undecodableByte.toString("utf8"),
+        );
+      }
     }
-  }
-  expect(spawnSyncMock).toHaveBeenCalledTimes(2);
-  for (const call of spawnSyncMock.mock.calls) {
-    expect(call[2]).toMatchObject({ timeout: 5_000, killSignal: "SIGKILL" });
-  }
-});
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    for (const call of spawnSyncMock.mock.calls) {
+      expect(call[2]).toMatchObject({ timeout: expected, killSignal: "SIGKILL" });
+    }
+  },
+);
 
 it.each([
   ["UTF-8 output", decodeWindowsOutputBuffer, Buffer.from("测试"), "测试"],

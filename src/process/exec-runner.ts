@@ -28,6 +28,7 @@ import {
   appendPreservedOutputLines,
   createCapturedOutputBuffers,
   finalizeCapturedOutput,
+  trackUtf8Output,
   flushPreservedOutputLine,
   MAX_PRESERVED_PENDING_LINE_BYTES,
   resolveMaxOutputBytes,
@@ -460,6 +461,7 @@ async function runCommandWithOutputEncoding(
     stream: CommandOutputStream,
     captureMode: CommandOutputCaptureMode,
   ) => {
+    trackUtf8Output(capture, buffer);
     const combinedBytesBeforeChunk = receivedBytes(stdoutCapture) + receivedBytes(stderrCapture);
     if (usesCombinedTailCapture) {
       combinedTailChunks.push({ capture, buffer });
