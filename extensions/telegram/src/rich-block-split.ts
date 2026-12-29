@@ -1,4 +1,4 @@
-import { avoidTrailingHighSurrogateBreak } from "openclaw/plugin-sdk/text-chunking";
+import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   countRichTextChars,
   measureInputRichBlocks,
@@ -84,12 +84,12 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
         if (chars >= limit) {
           flush();
         }
-        const budget = limit - chars;
-        const end = avoidTrailingHighSurrogateBreak(
-          node,
-          offset,
-          Math.min(node.length, offset + budget),
-        );
+        const maxEnd = Math.min(node.length, offset + limit - chars);
+        const end = findGraphemeChunkEnd(node, offset, maxEnd, maxEnd, chars === 0);
+        if (end === offset) {
+          flush();
+          continue;
+        }
         const fragment = node.slice(offset, end);
         current.push(wrapRichTextFragment(fragment, wrappers));
         chars += fragment.length;

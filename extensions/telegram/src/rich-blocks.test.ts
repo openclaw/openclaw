@@ -207,6 +207,21 @@ describe("markdownToTelegramRichBlocks", () => {
 });
 
 describe("splitTelegramRichBlocks", () => {
+  it.each(["👍🏾", "👩🏾‍🚀", "🇬🇱", "e\u0301", "🍎"])(
+    "moves the whole %s to the next rich paragraph when it fits there",
+    (character) => {
+      const prefix = "a".repeat(12 - Math.floor(character.length / 2));
+      const chunks = splitTelegramRichBlocks(
+        [{ type: "paragraph", text: prefix + character + "end" }],
+        { textLimit: 12 },
+      );
+      expect(chunks).toEqual([
+        [{ type: "paragraph", text: prefix }],
+        [{ type: "paragraph", text: character + "end" }],
+      ]);
+    },
+  );
+
   it("does not split surrogate pairs at oversized-block boundaries", () => {
     const text = `${"a".repeat(63)}😀tail`;
     const chunks = splitTelegramRichBlocks([{ type: "pre", text }], { textLimit: 64 });
