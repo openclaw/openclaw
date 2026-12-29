@@ -142,11 +142,13 @@ struct ChatReplyAttributionLine: View {
 
 extension ChatScrollFollowState {
     /// Stops following the end. True when the reading position already brought the original into view.
-    func revealReplyOriginal(_ messageID: UUID) -> Bool {
+    func revealReplyOriginal(_ messageID: UUID, in session: OpenClawChatSessionTarget) -> Bool {
         self.followTarget = nil
         self.hasNewerContentBelow = true
         #if os(iOS)
-        return self.readingPosition.reveal(messageID)
+        guard !self.readingPosition.reveal(messageID) else { return true }
+        self.fullyListedSession = session
+        return false
         #else
         return false
         #endif

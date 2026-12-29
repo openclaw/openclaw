@@ -22,6 +22,7 @@ import {
   type HistoryMatch,
   type HistoryRow,
   type HistoryTextMatch,
+  type HistoryTextMatchTime,
 } from "./cli-session-history-index-policy.js";
 import {
   decodeIndexedHistoryText,
@@ -81,7 +82,7 @@ export class CliSessionHistoryIndex {
     this.database = openNodeSqliteDatabase("");
     this.db = getNodeSqliteKysely<HistoryDatabase>(this.database);
     const columns = `id INTEGER PRIMARY KEY, local_seq INTEGER, import_ref INTEGER, message_id TEXT, payload TEXT, bytes INTEGER NOT NULL, role TEXT,
-      text TEXT, drift_text TEXT, timestamp REAL, external_key TEXT, media_key TEXT,
+      text TEXT, drift_text TEXT, timestamp REAL, record_timestamp REAL, external_key TEXT, media_key TEXT,
       media_prompt INTEGER NOT NULL, metadata TEXT, consumed INTEGER NOT NULL,
       ordinal INTEGER`;
     // sqlite-allow-raw -- Reconstructible temporary schema; no canonical writes or durability.
@@ -188,6 +189,7 @@ export class CliSessionHistoryIndex {
         text: parameter((row) => row.text),
         drift_text: parameter((row) => row.drift_text),
         timestamp: parameter((row) => row.timestamp),
+        record_timestamp: parameter((row) => row.record_timestamp),
         external_key: parameter((row) => row.external_key),
         media_key: parameter((row) => row.media_key),
         media_prompt: parameter((row) => row.media_prompt),
@@ -270,6 +272,7 @@ export class CliSessionHistoryIndex {
     imported: Pick<HistoryRow, "id" | "role" | "text" | "timestamp" | "metadata" | "external_key">,
     match?: HistoryMatch,
     byIdentity = false,
+    byRecordTime = false,
   ): void {
     const matchedUser = match?.role === "user" ? match : undefined;
     const noted = this.coverage.noteImported({
@@ -280,6 +283,7 @@ export class CliSessionHistoryIndex {
       matchedLocalTurn: matchedUser?.id,
       matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
       matchedByIdentity: byIdentity && matchedUser !== undefined,
+      matchedByRecordTime: byRecordTime,
       excludeExternalIdentity: imported.external_key !== null,
       toolResult: this.nativeToolResultImports[imported.id] === true,
       hasText: imported.text !== null,
@@ -371,7 +375,7 @@ export class CliSessionHistoryIndex {
           .limit(1),
     );
     const textMatchers = (external: boolean) => {
-      const create = (time: "any" | "window" | "missing") =>
+      const create = (time: HistoryTextMatchTime) =>
         prepareSqliteQueryTakeFirstSync<HistoryTextMatch, HistoryMatch>(
           this.database,
           (parameter) => {
@@ -397,15 +401,16 @@ export class CliSessionHistoryIndex {
             if (external) {
               query = query.where("external_key", "is", null);
             }
-            if (time === "window") {
+            if (time === "window" || time === "recorded") {
+              const column = time === "window" ? "timestamp" : "record_timestamp";
               query = query
                 .where(
-                  "timestamp",
+                  column,
                   ">=",
                   parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
                 )
                 .where(
-                  "timestamp",
+                  column,
                   "<=",
                   parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
                 );
@@ -415,7 +420,12 @@ export class CliSessionHistoryIndex {
             return query;
           },
         );
-      return { any: create("any"), window: create("window"), missing: create("missing") };
+      return {
+        any: create("any"),
+        window: create("window"),
+        recorded: create("recorded"),
+        missing: create("missing"),
+      };
     };
     const matchers = { withIdentity: textMatchers(true), withoutIdentity: textMatchers(false) };
     const consume = prepareSqliteQuerySync<Pick<HistoryRow, "id" | "metadata" | "external_key">>(
@@ -442,8 +452,8 @@ export class CliSessionHistoryIndex {
       matchers,
       consume,
       onMatch: this.hasAggregates
-        ? (imported, matched, byIdentity) =>
-            this.noteImportedCoverage(imported, matched, byIdentity)
+        ? (imported, matched, byIdentity, byRecordTime) =>
+            this.noteImportedCoverage(imported, matched, byIdentity, byRecordTime)
         : undefined,
       minimumOrder: (role, text) =>
         this.readOrderFloor({ role: role ?? "", text })?.minimum_order ?? 0,
@@ -466,6 +476,7 @@ export class CliSessionHistoryIndex {
             "text",
             "drift_text",
             "timestamp",
+            "record_timestamp",
             "external_key",
             "media_key",
             "media_prompt",

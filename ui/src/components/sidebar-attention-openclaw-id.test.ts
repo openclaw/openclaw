@@ -15,8 +15,10 @@ import type {
   OpenClawIdStatusResult,
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
+import "./modal-dialog.tsx";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
 import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
+import "./sidebar-attention-health.ts";
 import {
   createStore,
   cronPage,
