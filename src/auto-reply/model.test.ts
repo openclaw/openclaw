@@ -184,6 +184,44 @@ describe("extractModelDirective", () => {
     });
   });
 
+  it.each([
+    ["数学!，继续", "数学!", "，继续"],
+    ["mock-openai/数学!，继续", "mock-openai/数学!", "，继续"],
+    ["数学!!, next", "数学!!", ", next"],
+    ["数学!🚀，继续", "数学!🚀", "，继续"],
+    ["数学🚀，继续", "数学🚀", "，继续"],
+    ["数学! --runtime default, next", "数学!", ", next"],
+  ])(
+    "keeps the longest configured alias before task punctuation: %s",
+    (args, rawModel, cleaned) => {
+      const aliases = ["数学", "数学!", "数学!!", "数学!🚀"];
+      for (const order of [aliases, aliases.toReversed()]) {
+        expect(extractModelDirective(`/model ${args}`, { aliases: order })).toMatchObject({
+          rawModel,
+          cleaned,
+        });
+      }
+    },
+  );
+
+  it.each(["--runtime default", "runtime=default", "harness=default"])(
+    "keeps the task separator after %s without accepting part of an invalid ID",
+    (option) => {
+      const prefix = `/model openai/gpt-5.5 ${option}`;
+      for (const task of [", summarize this", "，继续"]) {
+        expect(extractModelDirective(prefix + task)).toMatchObject({
+          rawRuntime: "default",
+          cleaned: task,
+        });
+      }
+      for (const bad of ["/sub", "@work", "K", "=extra"]) {
+        const parsed = extractModelDirective(prefix + bad);
+        expect(parsed.rawRuntime).toBeUndefined();
+        expect(parsed.unexpectedOption).toBeTruthy();
+      }
+    },
+  );
+
   it("keeps ASCII options case-insensitive after a Unicode name", () => {
     expect(extractModelDirective("/MODEL 数学 --SeSSion --RUNTIME codex")).toMatchObject({
       rawModel: "数学",

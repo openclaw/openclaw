@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { maskQuotedModelCommands } from "../model.js";
 import { removeDirectiveSpan, type DirectiveRemoval } from "./directive-parsing.js";
 
 const INLINE_SIMPLE_COMMAND_RE = /(?<!\S)\/(?:help|commands|whoami|id)(?=$|\s|:)/i;
@@ -19,7 +20,7 @@ export function extractInlineSimpleCommand(
   if (!body) {
     return null;
   }
-  const match = INLINE_SIMPLE_COMMAND_RE.exec(body);
+  const match = INLINE_SIMPLE_COMMAND_RE.exec(maskQuotedModelCommands(body));
   if (!match) {
     return null;
   }
@@ -39,7 +40,7 @@ export function extractStatusDirective(
   cleaned: string;
   hasDirective: boolean;
 } {
-  const match = INLINE_STATUS_RE.exec(body);
+  const match = INLINE_STATUS_RE.exec(maskQuotedModelCommands(body));
   return {
     cleaned: match
       ? removeDirectiveSpan(body, match.index, match.index + match[0].length, onRemove)

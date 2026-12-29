@@ -142,6 +142,21 @@ it.each([
   },
 );
 
+it.each(["--runtime", "runtime=", "harness="])(
+  "does not lose %s errors when qualifying an unknown model",
+  async (flag) => {
+    const { result, read, storedBefore } = await resolveTextSlashDirective(
+      `/model zz-no-such-model-99 ${flag}`,
+      { asMessage: true },
+    );
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { text: `Unexpected argument "${flag}" for /model.` },
+    });
+    expect(read()).toEqual(storedBefore);
+  },
+);
+
 it.each([
   String.raw`/model "openai/gpt-5.5"@"openai:work\U0041" -g`,
   String.raw`/model fable@"demo\U0041"`,

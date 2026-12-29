@@ -18,12 +18,31 @@ const UNQUOTED_TOKEN_PATTERN = String.raw`(?:${MODEL_CHAR}*@${PROFILE_CHARS}|${M
 const UNQUOTED_MODEL_REF_PATTERN = String.raw`${UNQUOTED_TOKEN_PATTERN}(?:\/${UNQUOTED_TOKEN_PATTERN})*`;
 const ACCOUNT_REF_PATTERN = String.raw`@(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_TOKEN_PATTERN})(?=$|\s)`;
 const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
+const TASK_PUNCTUATION = String.raw`[,，、;；!?！？。…]`;
+const TASK_SEPARATOR = new RegExp(`^${TASK_PUNCTUATION}`);
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
 const INCOMPLETE_RUNTIME_OPTION = /^\s+(?:--runtime(?=$|\s|=)|(?:runtime|harness)=)/i;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
-const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime(?=\s)|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})(?=$|\s)`;
+const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime(?=\s)|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})(?=$|\s|${TASK_PUNCTUATION})`;
 const MODEL_DIRECTIVE_PATTERN = /(?<!\S)\/model(?=$|\s|:)(?:\s*:)?/gi;
+// Scan quoted examples even when a bad escape makes them invalid JSON.
+// Keep source offsets intact for the later status and shortcut passes.
+const EXAMPLE_ATOM = String.raw`"(?:[^"\\\r\n]|\\.)*"?`;
+const QUOTED_MODEL_EXAMPLE = new RegExp(
+  String.raw`(${MODEL_DIRECTIVE_PATTERN.source}\s*(?:[^\s"\\@]*@)?)(${EXAMPLE_ATOM}(?:@${EXAMPLE_ATOM})?)`,
+  "gi",
+);
+export function maskQuotedModelCommands(body: string) {
+  if (!body.includes('"')) {
+    return body;
+  }
+  return body.replace(
+    QUOTED_MODEL_EXAMPLE,
+    (_match, prefix: string, quoted: string) => prefix + quoted.replaceAll("/", " "),
+  );
+}
+
 const MODEL_REFERENCE = new RegExp(String.raw`^\s*(${MODEL_REF_PATTERN})`, "u");
 const ALIAS_REFERENCE = new RegExp(
   String.raw`^\s*(([^\s"\\@\u0000-\u001f]+)(?:@(?:${QUOTED_ATOM_PATTERN}|${PROFILE_CHARS}))?)`,
@@ -94,21 +113,42 @@ function findDirective(
   return undefined;
 }
 
+// An alias can itself contain punctuation. Only split at a task separator
+// after the longest configured name, never inside a provider, word or symbol.
+function aliasEnd(token: string, aliases: string[]) {
+  let end = 0;
+  const nameStart = token.indexOf("/") + 1;
+  for (const alias of aliases) {
+    for (const start of nameStart ? [0, nameStart] : [0]) {
+      const next = start + alias.length;
+      if (next <= end || next > token.length) {
+        continue;
+      }
+      if (next !== token.length && !TASK_SEPARATOR.test(token.charAt(next))) {
+        continue;
+      }
+      if (token.slice(start, next).toLowerCase() === alias.toLowerCase()) {
+        end = next;
+      }
+    }
+  }
+  return end;
+}
+
 function matchModelReference(rest: string, aliases: string[]) {
   if (MODEL_OPTION_START.test(rest) || INCOMPLETE_RUNTIME_OPTION.test(rest)) {
     return null;
   }
   const configured = aliases.length ? ALIAS_REFERENCE.exec(rest) : null;
   if (configured?.[2]) {
-    const token = configured[2].toLowerCase();
-    const name = token.slice(token.indexOf("/") + 1);
-    if (
-      aliases.some((alias) => {
-        const key = alias.toLowerCase();
-        return key === token || key === name;
-      })
-    ) {
+    const token = configured[2];
+    const end = aliasEnd(token, aliases);
+    if (end === token.length) {
       return configured;
+    }
+    if (end) {
+      const raw = token.slice(0, end);
+      return [rest.slice(0, rest.length - rest.trimStart().length + end), raw] as const;
     }
   }
   return MODEL_REFERENCE.exec(rest);
@@ -297,6 +337,7 @@ export function extractModelDirective(
     !rawRuntime &&
     !scope &&
     !scopeConflict &&
+    !INCOMPLETE_RUNTIME_OPTION.test(remaining) &&
     !/[/@]/.test(rawModel) &&
     !/^\d+$/.test(rawModel) &&
     options?.isKnownInlineModel &&

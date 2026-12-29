@@ -1,4 +1,4 @@
-import { extractModelDirective, scanModelDirective } from "../model.js";
+import { extractModelDirective, maskQuotedModelCommands, scanModelDirective } from "../model.js";
 import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
 import type { DirectiveRemoval } from "./directive-parsing.js";
 import {
@@ -58,7 +58,11 @@ type SessionDirectiveOptions = {
   command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
 };
 
-type DirectiveMatch = { cleaned: string; hasDirective: boolean; deferred?: boolean };
+type DirectiveMatch = {
+  cleaned: string;
+  hasDirective: boolean;
+  deferred?: boolean;
+};
 
 function scanSessionDirectives<TModel extends DirectiveMatch>(
   body: string,
@@ -77,6 +81,7 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
         ? "exec"
         : undefined;
   let cleaned = body;
+  let onRemove = options?.onRemove;
   let hasAnyDirective = false;
   const parseScopedDirective = <T extends DirectiveMatch>(
     commandName: ReplyDirectiveCommand,
@@ -84,7 +89,7 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
   ): T => {
     const parsed =
       !command || command === commandName
-        ? extract(cleaned, { strict: command === commandName, onRemove: options?.onRemove })
+        ? extract(cleaned, { strict: command === commandName, onRemove })
         : ({ cleaned, hasDirective: false } as T);
     cleaned = parsed.cleaned;
     hasAnyDirective ||= parsed.hasDirective;
@@ -92,6 +97,17 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
   };
   // A quoted model or account ID can contain the spelling of another directive.
   const initialModel = parseScopedDirective("model", parseModel);
+  // Mask only the example during sibling scans. Keep offsets unchanged
+  // and replay removals on the original so the exact quoted text survives.
+  const masked = maskQuotedModelCommands(cleaned);
+  let unmasked = cleaned;
+  if (masked !== cleaned) {
+    cleaned = masked;
+    onRemove = (from, to, syntaxStart, syntaxEnd) => {
+      unmasked = unmasked.slice(0, from) + unmasked.slice(to);
+      options?.onRemove?.(from, to, syntaxStart, syntaxEnd);
+    };
+  }
   let exposesCompactDirective = false;
   const think = parseScopedDirective("think", (value, parseOptions) =>
     extractThinkDirective(value, {
@@ -103,7 +119,10 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
     }),
   );
   let model =
-    !initialModel.hasDirective && think.thinkLevel && exposesCompactDirective
+    !initialModel.hasDirective &&
+    !initialModel.deferred &&
+    think.thinkLevel &&
+    exposesCompactDirective
       ? parseScopedDirective("model", parseModel)
       : initialModel;
   const verbose = parseScopedDirective("verbose", extractVerboseDirective);
@@ -114,11 +133,14 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
   const exec = parseScopedDirective("exec", extractExecDirective);
   const allowStatusDirective = options?.allowStatusDirective !== false && !command;
   const { cleaned: statusCleaned, hasDirective: hasStatusDirective } = allowStatusDirective
-    ? extractStatusDirective(cleaned, options?.onRemove)
+    ? extractStatusDirective(cleaned, onRemove)
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
   const queue = parseScopedDirective("queue", extractQueueDirective);
+  if (masked !== initialModel.cleaned) {
+    cleaned = unmasked;
+  }
   if (model.deferred && hasAnyDirective && cleaned.trimStart().startsWith("/")) {
     model = parseScopedDirective("model", parseModel);
   }

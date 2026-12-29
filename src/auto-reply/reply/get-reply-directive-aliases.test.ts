@@ -356,6 +356,30 @@ describe("reply directive resolution", () => {
     },
   );
 
+  it.each([
+    'Explain /model "sample /verbose on name" --runtime',
+    'Explain /model "sample /status name" runtime=',
+    'Explain /model "sample /help name" --runtime',
+    'Explain /model "sample /queue collect" --runtime',
+    'Explain /model "sample /think low /verbose on" --runtime',
+    'Explain /model fable@"sample /verbose on name" --runtime',
+    "Explain /model zz-no-such-model-99 --runtime",
+  ])("protects the quoted example while applying actual sibling directives: %s", async (task) => {
+    const { result, sessionCtx, sessionEntry } = await resolveModelDirective({
+      body: `/think high ${task} /verbose off`,
+    });
+    const turn = continued(result);
+    expect(turn.directives).toMatchObject({
+      hasModelDirective: false,
+      thinkLevel: "high",
+      verboseLevel: "off",
+      hasStatusDirective: false,
+    });
+    expect(turn.cleanedBody).toBe(task);
+    expect(sessionCtx.Body).toBe(task);
+    expect(sessionEntry).toEqual(createSessionEntry());
+  });
+
   it.each(["/defaults please", "see https://example.test/default now"])(
     "does not treat %s as the /default shortcut",
     async (body) => {
