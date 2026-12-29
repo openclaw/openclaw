@@ -248,9 +248,14 @@ describe("OpenAI dynamic model capabilities", () => {
       modelRegistry: modelRegistry([model]),
     });
     expect(alias?.baseUrl).toBe(model.baseUrl);
-    const normalize = (row: ProviderRuntimeModel) =>
-      provider.normalizeResolvedModel?.({ provider: row.provider, modelId: row.id, model: row }) ??
-      row;
+    const normalize = (row: ProviderRuntimeModel, mode: "merge" | "replace" = "merge") =>
+      provider.normalizeResolvedModel?.({
+        provider: row.provider,
+        modelId: row.id,
+        model: row,
+        config: { models: { mode } },
+      }) ?? row;
+    expect(normalize({ ...model, compat: undefined }, "replace").compat).toBeUndefined();
     expect(normalize(model).compat).toEqual({
       ...model.compat,
       cachesInstructions: false,
