@@ -106,10 +106,21 @@ describe("ClawRouter managed gateway contract", () => {
     const gatewayReadiness = await waitForGatewayReadiness(instance);
     expect(gatewayReadiness).toMatchObject({ ready: true, failing: [] });
 
+    const refreshStart = router.requests.length;
     const listedModels = JSON.parse(
       await cli(["models", "list", "--all", "--provider", "clawrouter", "--refresh", "--json"]),
     );
     expect(listedModels.models).toEqual([expect.objectContaining({ key: MODEL_REF })]);
+    expect(
+      router.requests
+        .slice(refreshStart)
+        .some(
+          ({ method, path: requestPath, authorization }) =>
+            method === "GET" &&
+            requestPath === "/v1/catalog" &&
+            authorization === `Bearer ${API_KEY}`,
+        ),
+    ).toBe(true);
 
     const probe = await cli([
       "models",
