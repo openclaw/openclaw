@@ -299,9 +299,9 @@ Choose **The beginning** for ongoing chat learning that continues in batches, th
 The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
-Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. **Disable** pauses learning. Provider limits or three
-unsuccessful batches pause it automatically. Check the reason before **Enable**.
+Each batch bills your model without a daily cap. Recent runs inform estimates.
+Confirmed per-minute limits retry automatically. Other limits or three failures
+can pause learning. Use **Disable** to pause or **Enable** to resume.
 
 <a id="example-prompt" />
 

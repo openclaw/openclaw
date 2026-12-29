@@ -10,6 +10,10 @@ export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?:
 export type LearningProgress = {
   report?: string;
   advanced?: boolean;
+  verifiedResult?: object;
+  forwarded?: Set<string>;
+  checkedEffect?: boolean;
+  unverifiedEffect?: boolean;
   remaining?: number;
   incomplete?: number;
 };

@@ -170,7 +170,7 @@ type MissingCreatorChannel = {
 };
 
 export type CronRunErrorClassification =
-  | { kind: "reason"; reason: FailoverReason }
+  | { kind: "reason"; reason: FailoverReason; learningRetryAtMs?: number }
   | MissingCreatorChannel
   | { kind: "permanent"; recovery?: "schedule" | "enable" | "occurrence" }
   | { kind: "session-conflict" }
@@ -204,6 +204,7 @@ export type CronRunOutcome = {
   error?: string;
   executionStarted?: boolean;
   hadPotentialSideEffects?: boolean;
+  learningEffectsVerified?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;

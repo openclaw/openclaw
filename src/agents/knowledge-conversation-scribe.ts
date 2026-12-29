@@ -334,6 +334,10 @@ export class ConversationScribeWork {
         this.snapshot.offset += selected.length;
         this.remaining = data.remaining;
       }
+      const progress = learningProgress.getStore();
+      if (progress) {
+        progress.verifiedResult = data;
+      }
       this.planned = true;
       for (const key of selected) {
         const visits = (this.windows.get(key)?.visits ?? 0) + 1;
@@ -523,6 +527,10 @@ export class ConversationScribeWork {
         window.state = isPartial ? "partial" : "published";
         if (!isPartial && window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
+        }
+        const progress = learningProgress.getStore();
+        if (progress) {
+          progress.verifiedResult = data;
         }
         this.published++;
         if (!data.alreadyPublished) {

@@ -222,6 +222,20 @@ export function applyJobResult(
     !opts.replaySchedule &&
     !result.parentUnavailable &&
     !result.admissionDeferred;
+  const learningProviderLimit =
+    learning &&
+    (job.state.lastErrorReason === "rate_limit" ||
+      job.state.lastErrorReason === "billing" ||
+      result.rateLimitResetAt !== undefined);
+  const learningRetryAtMs =
+    learning &&
+    runFailed &&
+    (result.hadPotentialSideEffects === false || result.learningEffectsVerified === true) &&
+    result.executionStarted !== false &&
+    result.errorClassification?.kind === "reason" &&
+    result.errorClassification.reason === "rate_limit"
+      ? result.errorClassification.learningRetryAtMs
+      : undefined;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const computeNaturalNext = (
     restartInterval: boolean,
@@ -449,26 +463,32 @@ export function applyJobResult(
       }
     } else if (
       learning &&
+      learningRetryAtMs === undefined &&
       runFailed &&
       !occurrenceStopped &&
-      (job.state.lastErrorReason === "rate_limit" ||
-        result.rateLimitResetAt !== undefined ||
-        previousConsecutiveErrors >= 2)
+      (learningProviderLimit || previousConsecutiveErrors >= 2)
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
-      job.state.lastError =
-        job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
-          ? "Paused: provider limit reached. Resume when capacity is available."
-          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+      job.state.lastError = learningProviderLimit
+        ? "Paused: provider limit reached. Resume when capacity is available."
+        : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
     } else if (
       learning &&
       isJobEnabled(job) &&
-      ((result.nextCheck && result.status === "ok") ||
+      (learningRetryAtMs !== undefined ||
+        (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
-      const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+      const due =
+        learningRetryAtMs === undefined
+          ? result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS)
+          : Math.max(
+              learningRetryAtMs,
+              retryFloorMs,
+              result.endedAt + errorBackoffMs(job.state.consecutiveErrors ?? 1),
+            );
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(
           job.activeHours,

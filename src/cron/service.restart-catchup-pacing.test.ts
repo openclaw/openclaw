@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FailoverError } from "../agents/failover/error.js";
 import { keepsLearning, learningProgress } from "../agents/knowledge-scribe-scope.js";
+import { classifyLearningThroughput } from "./isolated-agent/learning-throughput.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -138,6 +140,96 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       });
       return { status: "ok", summary };
     });
+  const tpm =
+    "Rate limit reached for synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms.";
+  function throttle(rawError = tpm, reason: "billing" | "rate_limit" = "rate_limit") {
+    const failover = new FailoverError("Provider refused the request", { reason, rawError });
+    return {
+      status: "error" as const,
+      error: failover.message,
+      errorClassification: classifyLearningThroughput(
+        learning,
+        { kind: "reason", reason },
+        { failover },
+      ),
+      executionStarted: true,
+      hadPotentialSideEffects: false,
+    };
+  }
+  it("backs off learning across throughput refusals and restart, then resumes verified progress", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockImplementationOnce(async () => ({
+        ...throttle(tpm.replace("118ms", "600s")),
+        rateLimitResetAt: FIRST_RUN_AT + MINUTE,
+      }))
+      .mockImplementationOnce(async () => {
+        Object.assign(learningProgress.getStore()!, { checkedEffect: true });
+        return { ...throttle(), hadPotentialSideEffects: true };
+      })
+      .mockImplementationOnce(async () => throttle(tpm.split(" Please")[0]))
+      .mockImplementationOnce(async () => throttle())
+      .mockImplementationOnce(productiveRun());
+    const { original, restarted } = pacedServices(storePath, run);
+    try {
+      await original.start();
+      const job = await original.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.enabled).toBe(true);
+      original.stop();
+      vi.setSystemTime(FIRST_RUN_AT + MINUTE);
+      await restarted.start();
+      await restarted.run(job.id, "due");
+      expect(run).toHaveBeenCalledOnce();
+      for (const minutes of [10, 11, 16, 31]) {
+        const due = FIRST_RUN_AT + minutes * MINUTE;
+        expect((await restarted.readJob(job.id))?.state.nextRunAtMs).toBe(due);
+        vi.setSystemTime(due);
+        await restarted.run(job.id, "due");
+      }
+      expect(run).toHaveBeenCalledTimes(5);
+      expect((await restarted.readJob(job.id))?.state).toMatchObject({
+        lastRunStatus: "ok",
+        consecutiveErrors: 0,
+      });
+    } finally {
+      original.stop();
+      restarted.stop();
+    }
+  });
+  it.each([
+    ["possible write", () => ({ ...throttle(), hadPotentialSideEffects: true })],
+    [
+      "uncertain after checkpoint",
+      () => {
+        Object.assign(learningProgress.getStore()!, {
+          checkedEffect: true,
+          unverifiedEffect: true,
+        });
+        return { ...throttle(), hadPotentialSideEffects: true };
+      },
+    ],
+    ["quota", () => throttle(`Quota exceeded. ${tpm}`)],
+    ["billing", () => throttle("Billing disabled", "billing")],
+    ["unknown 429", () => throttle("429 Too Many Requests. Please try again in 60s.")],
+    ["oversized request", () => throttle(tpm.replace("36153", "40000001"))],
+  ] as const)("pauses learning on %s without safe replay", async (_, failure) => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, { runIsolatedAgentJob: async () => failure() });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      const saved = await cron.readJob(job.id);
+      expect(saved?.enabled).toBe(false);
+      expect(saved?.state.nextRunAtMs).toBeUndefined();
+    } finally {
+      cron.stop();
+    }
+  });
   it("keeps a caught-up job's after-hours activity pending until opening", async () => {
     const { storePath } = await makeStorePath();
     const run = productiveRun();

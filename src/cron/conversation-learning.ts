@@ -4,6 +4,10 @@ import type { CronJobExecutionResult } from "./types.js";
 
 export function settleLearningReport(result: CronJobExecutionResult, progress: LearningProgress) {
   result.nextCheck = undefined;
+  result.learningEffectsVerified = progress.checkedEffect === true && !progress.unverifiedEffect;
+  if (progress.unverifiedEffect) {
+    result.hadPotentialSideEffects = true;
+  }
   if (
     result.status !== "ok" ||
     result.executionStarted === false ||

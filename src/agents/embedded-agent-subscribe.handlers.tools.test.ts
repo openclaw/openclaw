@@ -718,6 +718,55 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
     }
   });
 
+  it("keeps an uncertain write distinct from a verified learning checkpoint", async () => {
+    const { learningProgress } = await import("./knowledge-scribe-scope.js");
+    const { ConversationScribeWork } = await import("./knowledge-conversation-scribe.js");
+    const { ctx } = createTestContext();
+    const sessionKey = "agent:main:source";
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    work.observe(
+      "sessions_list",
+      { details: { sessions: [{ key: sessionKey, updatedAt: 20 }], hasMore: false } },
+      false,
+    );
+    work.inventory();
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { pending: [sessionKey], covered: [], remaining: 0, coveredCount: 0 } },
+      false,
+    );
+    const page = { sessionKey, offset: 0, messages: [{ timestamp: 10 }], hasMore: false };
+    work.historyAfter(sessionKey, page);
+    work.observe("sessions_history", { details: page }, false);
+    ctx.params.onAgentToolResult = ({ toolName, result, isError }) =>
+      work.observe(toolName, result, Boolean(isError));
+    await learningProgress.run({}, async () => {
+      await executeTool(ctx, {
+        toolName: "knowledge_finish_conversation",
+        toolCallId: "finish",
+        args: {},
+        result: resultWithDetails({
+          sessionKey,
+          through: 10,
+          state: "published",
+          items: [{ key: "checkpoint" }],
+        }),
+      });
+      expect(learningProgress.getStore()).toEqual({ checkedEffect: true });
+      await executeTool(ctx, {
+        toolName: "knowledge_save_page",
+        toolCallId: "other",
+        args: {},
+        isError: true,
+        result: resultWithDetails({ status: "error" }),
+      });
+      expect(learningProgress.getStore()?.unverifiedEffect).toBe(true);
+    });
+  });
+
   it("records instance-trusted search calls as replay-safe", async () => {
     const { ctx } = createTestContext();
     ctx.params.replaySafeToolNames = new Set(["search"]);

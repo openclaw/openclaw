@@ -14,6 +14,7 @@ import {
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
 import { readApplyPatchSummary } from "./apply-patch-summary.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "./core-tool-facts.js";
 import {
   visibleMessageText,
   progressPostKey,
@@ -84,6 +85,7 @@ import {
 } from "./embedded-agent-tool-results.js";
 import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
+import { learningProgress } from "./knowledge-scribe-scope.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
 import type { AgentEvent } from "./runtime/index.js";
@@ -274,7 +276,28 @@ export async function prepareToolExecutionEnd(
   if (asyncStarted) {
     ctx.state.hadDeterministicSideEffect = true;
   }
+  const learning = learningProgress.getStore();
+  if (learning && startData?.parentToolCallId) {
+    (learning.forwarded ??= new Set()).add(startData.parentToolCallId);
+  }
   if (terminal.sideEffectEvidence || acceptedSessionSpawn || asyncStarted) {
+    if (learning) {
+      const forwarded =
+        toolName === TOOL_CALL_RAW_TOOL_NAME && learning.forwarded?.delete(toolCallId);
+      if (
+        !asyncStarted &&
+        !acceptedSessionSpawn &&
+        !observerIsError &&
+        (forwarded ||
+          (learning.verifiedResult &&
+            learning.verifiedResult === readToolResultDetails(sanitizedResult)))
+      ) {
+        learning.checkedEffect = true;
+      } else {
+        learning.unverifiedEffect = true;
+      }
+      delete learning.verifiedResult;
+    }
     ctx.state.replayState = mergeEmbeddedRunReplayState(ctx.state.replayState, {
       replayInvalid: true,
       hadPotentialSideEffects: true,

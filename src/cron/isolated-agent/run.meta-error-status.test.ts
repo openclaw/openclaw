@@ -450,6 +450,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
+    { kind: "learning-tpm", hadPotentialSideEffects: false },
   ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
     async ({ kind, hadPotentialSideEffects }) => {
@@ -465,8 +466,13 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
-        errorMessage: codexErr ? codexErr.message : "429 Too Many Requests",
-        ...(!codexErr && { retryAfterMs: 300_000 }),
+        errorMessage:
+          kind === "learning-tpm"
+            ? "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms."
+            : codexErr
+              ? codexErr.message
+              : "429 Too Many Requests",
+        ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
       });
       const payloads = codexErr
         ? undefined
@@ -489,14 +495,35 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         },
       });
       expectComplete(resolved);
-      expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(kind === "learning-tpm");
       mockAgentRun(resolved.result);
       const onPotentialSideEffects = vi.fn();
-      const res = await runTurn({ onPotentialSideEffects });
+      const before = Date.now();
+      const res = await runTurn({
+        onPotentialSideEffects,
+        job: {
+          declarationKey: "knowledge:scribe:conversations",
+          payload: {
+            kind: "agentTurn",
+            message:
+              "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+          },
+        },
+      });
       expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
-      expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
-      expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
+      if (kind === "learning-tpm") {
+        const classification = res.errorClassification;
+        expect(
+          classification?.kind === "reason" && classification.learningRetryAtMs,
+        ).toBeGreaterThanOrEqual(before + 118);
+        expect(res.status).toBe("error");
+        expect(res.hadPotentialSideEffects).toBe(false);
+        expect(res.executionStarted).not.toBe(false);
+      } else {
+        expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+        expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
+      }
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
         "rate_limit",
       );
