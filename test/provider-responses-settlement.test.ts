@@ -9333,6 +9333,8 @@ const displacedSnapshots: Array<{
   later?: string;
   trailing?: string;
   revised?: string;
+  reversed?: boolean;
+  delivered?: string;
   revisionIndex?: number;
   revision?: "output_text" | "content_part";
 }> = [
@@ -9769,6 +9771,39 @@ const displacedSnapshots: Array<{
       bound: remove ? 80 : 20,
     })),
   ),
+  ...[true, false].flatMap((remove) => [
+    {
+      name: "unchanged middle anchor before punctuation remove=" + String(remove),
+      prefix: "heading",
+      seed: "OK",
+      delta: "",
+      later: ".",
+      raw: ["OK v1.0 ", "OK", "!"],
+      from: remove ? "OK!" : "OK v1.0 ",
+      visible: remove ? "OK v1.0 " : "OK!",
+      bound: remove ? 100 : 20,
+    },
+    {
+      name: "suffix reserves duplicate remove=" + String(remove),
+      seed: "answer",
+      delta: " / answer",
+      raw: "(answer) / answer",
+      from: remove ? " / answer" : "unused",
+      visible: remove ? "(answer)" : "(answer) / answer",
+      delivered: remove ? "" : " / answer",
+      bound: 20,
+    },
+  ]),
+  {
+    name: "wire index before arrival position",
+    seed: "answer",
+    delta: "",
+    reversed: true,
+    raw: ["header", "answer"],
+    from: "header",
+    visible: "answer",
+    bound: 20,
+  },
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -9983,7 +10018,11 @@ it.each(
       clock.mockReturnValue(start + 20);
       yield {
         type: "response.output_item.added",
-        item: item([...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])]),
+        item: item(
+          example.reversed && !part
+            ? ["header", seed]
+            : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
+        ),
         output_index: 0,
       };
       if (part) {
@@ -9991,9 +10030,19 @@ it.each(
           type: "response.content_part.added",
           output_index: 0,
           item_id: "m",
-          content_index: prefix ? 1 : 0,
+          content_index: prefix || example.reversed ? 1 : 0,
           part: block(seed),
         };
+        if (example.reversed) {
+          clock.mockReturnValue(start + 80);
+          yield {
+            type: "response.content_part.added",
+            output_index: 0,
+            item_id: "m",
+            content_index: 0,
+            part: block("header"),
+          };
+        }
       }
       if (delta) {
         clock.mockReturnValue(start + 60);
@@ -10054,7 +10103,7 @@ it.each(
     }
     const terminalReplay =
       boundary === "response" && (!delta || (typeof raw === "string" && raw.startsWith(delta)));
-    expect(seen.join("")).toBe(terminalReplay ? visible : delta);
+    expect(seen.join("")).toBe(example.delivered ?? (terminalReplay ? visible : delta));
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: visible }]);
     expect(await exportedTiming()).toEqual({
       first: bound === undefined ? 60 : undefined,

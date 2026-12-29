@@ -110,16 +110,34 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
 type TextRange = { candidate: Snapshot; start: number; end: number };
 type TextVisibility = Map<Snapshot, "visible" | "ambiguous" | "hidden">;
 
-function sourceParts(content: readonly unknown[], cleared?: ReadonlySet<number>) {
-  return content.map((part, index) => sourcePart(cleared?.has(index) ? undefined : part, index));
+type SnapshotHistory = {
+  entries: Snapshot[];
+  cleared?: Set<number>;
+  wireIndices?: Map<number, number>;
+};
+
+function sourceParts(content: readonly unknown[], history?: SnapshotHistory, terminalCount = 0) {
+  const parts: SnapshotPart[] = [];
+  const limit = Math.max(content.length, terminalCount);
+  for (const [arrival, part] of content.entries()) {
+    const index = history?.wireIndices?.get(arrival) ?? arrival;
+    if (index >= limit) {
+      continue;
+    }
+    while (parts.length < index) {
+      parts.push(sourcePart(undefined, parts.length));
+    }
+    parts[index] = sourcePart(history?.cleared?.has(index) ? undefined : part, index);
+  }
+  return parts;
 }
 
 function latestTextParts(
   entries: Snapshot[],
   content: readonly unknown[] = [],
-  cleared?: ReadonlySet<number>,
+  history?: SnapshotHistory,
 ) {
-  const parts = new Map(sourceParts(content, cleared).entries());
+  const parts = new Map(sourceParts(content, history).entries());
   for (const { part } of entries) {
     if (part) {
       parts.set(part.index, part);
@@ -279,6 +297,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   let embedded = uniquePosition(final, raw);
   let sourceOffset = 0;
   let target = 0;
+  let reservedEnd = 0;
   const positions = before.map((part, index) => {
     const indexed = after[index];
     const sameKind = part.refusal === indexed?.refusal;
@@ -293,6 +312,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const position = {
       part,
       base: sourceOffset,
+      reservedEnd,
       exact,
       shortened:
         sameKind && indexed?.text && part.text.startsWith(indexed.text)
@@ -304,6 +324,9 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     };
     sourceOffset += part.text.length;
     target += indexed?.text.length ?? 0;
+    if (exact) {
+      reservedEnd = target;
+    }
     return position;
   });
   if (positions.every(({ part, at }) => !part.text || at !== undefined)) {
@@ -337,7 +360,12 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       } else if (at === undefined && uniquePosition(raw, part.text) === base) {
         at = uniquePosition(final, part.text);
       }
-      if (at !== undefined && part.text && at + part.text.length <= next.at) {
+      if (
+        at !== undefined &&
+        part.text &&
+        (embedded !== undefined || at >= position.reservedEnd) &&
+        at + part.text.length <= next.at
+      ) {
         const indexed = position.at === at;
         position.at = at;
         return { base, at, indexed };
@@ -387,11 +415,15 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     }
     const { source, destination, sourceStart, from, leading, trailing } = window;
     const start = base + inside - sourceStart;
-    const retained = retainedPrefix(destination, part.text.slice(inside), fragment.length);
-    if (uniquePosition(source, retained) === start) {
-      const offset = uniquePosition(destination, retained);
-      if (offset !== undefined && fits(from + offset)) {
-        return from + offset;
+    const unclaimed = start >= leading && start + fragment.length <= source.length - trailing;
+    const left = unclaimed ? leading : 0;
+    const right = unclaimed ? trailing : 0;
+    const available = destination.slice(left, destination.length - right);
+    const retained = retainedPrefix(available, part.text.slice(inside), fragment.length);
+    if (uniquePosition(source.slice(left, source.length - right), retained) === start - left) {
+      const offset = uniquePosition(available, retained);
+      if (offset !== undefined && fits(from + left + offset)) {
+        return from + left + offset;
       }
     }
     const prefix = start + fragment.length <= leading;
@@ -570,7 +602,7 @@ export function createResponsesOutputTracker(
     | undefined;
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
-  const byItem = new WeakMap<object, { entries: Snapshot[]; cleared?: Set<number> }>();
+  const byItem = new WeakMap<object, SnapshotHistory>();
   const publishSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
     if (options?.requestObservation) {
       options.requestObservation.snapshotOrdinal = ordinal;
@@ -669,7 +701,7 @@ export function createResponsesOutputTracker(
       if (!entries || !owner?.projected || owner.previewAt !== undefined) {
         return;
       }
-      const { parts, ordered } = latestTextParts(entries, content, history?.cleared);
+      const { parts, ordered } = latestTextParts(entries, content, history);
       const ranges: TextRange[] = [];
       const offsets = new Map<number, number>();
       let offset = 0;
@@ -701,6 +733,18 @@ export function createResponsesOutputTracker(
     ) {
       if (!options?.requestObservation || snapshot?.confirmed) {
         return;
+      }
+      if (
+        update &&
+        !update.revision &&
+        update.index !== content.length &&
+        Number.isSafeInteger(update.index) &&
+        update.index >= 0 &&
+        sameIdentity(item.id, update.itemId)
+      ) {
+        const history: SnapshotHistory = byItem.get(item) ?? { entries: [] };
+        (history.wireIndices ??= new Map()).set(content.length, update.index);
+        byItem.set(item, history);
       }
       if (update?.revision && update.text === "" && sameIdentity(item.id, update.itemId)) {
         const history = byItem.get(item);
@@ -788,7 +832,7 @@ export function createResponsesOutputTracker(
       if (!history) {
         return;
       }
-      const { entries, cleared } = history;
+      const { entries } = history;
       byItem.delete(item);
       const sameMessage = sameIdentity(item.id, completed.id);
       if (typeof content !== "string" && "arguments" in content) {
@@ -825,7 +869,7 @@ export function createResponsesOutputTracker(
       const project = reasoning ? undefined : options?.projectSnapshotText;
       const original: SnapshotPart[] | undefined =
         project && "content" in item && Array.isArray(item.content)
-          ? sourceParts(item.content, cleared)
+          ? sourceParts(item.content, history, parts.length)
           : undefined;
       const alignment = original
         ? alignTextSnapshots(original, entries, parts, completed.id)
