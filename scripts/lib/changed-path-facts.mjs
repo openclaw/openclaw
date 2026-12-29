@@ -93,8 +93,24 @@ const ANDROID_SCREENSHOT_HARNESS_PATHS = new Set([
 
 /** @param {string} file */
 export function isTimeoutTestHarness(file) {
+  const name = posix.basename(file);
   return (
-    isTestOnlyPath(file) ||
+    TEST_ONLY_PATH_RE.test(file) ||
+    /(?:^|\/)(?:__tests__|__fixtures__|fixtures|test-fixtures|test-helpers|test-support|test-utils|e2e|androidTest|testFixtures)\//u.test(
+      file,
+    ) ||
+    /(?:^|[._-])test-(?:helpers?|support|fixtures|mocks)(?:[._-]|$)|\.(?:e2e(?:-(?:[\w-]+-)?(?:harness|helpers|mocks))?|suite-helpers|fixtures?)\./u.test(
+      name,
+    ) ||
+    /(?:Tests?\/|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\/test_[^/]+\.py$)/u.test(file) ||
+    /^(?:apps\/android\/benchmark|apps\/shared\/OpenClawKit\/Benchmarks|extensions\/[^/]+\/bench(?:marks)?|scripts\/docker\/[^/]+-(?:smoke|e2e))\//u.test(
+      file,
+    ) ||
+    /^extensions\/[^/]+\/test-api\.ts$/u.test(file) ||
+    (/^(?:(?:apps|extensions)\/[^/]+\/|ui\/)?scripts\//u.test(file) &&
+      /^(?:test-|vitest[.-]|docker-e2e[.-])|(?:^|[-.])bench(?:mark)?[.-]|-(?:e2e|smoke|suite|fixtures?)\./u.test(
+        name,
+      )) ||
     ANDROID_SCREENSHOT_HARNESS_PATHS.has(file) ||
     file === "src/gateway/live-agent-probes.ts" ||
     /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
@@ -112,13 +128,8 @@ export function isConfigurableTimeoutSource(file) {
         file,
       ) ||
       file === "Dockerfile") &&
-    !/(?:Tests?\/|(?:Test|Tests)\.(?:swift|kt)$|\/test_[^/]+\.py$|\/(?:androidTest|testFixtures)\/)/u.test(
-      file,
-    ) &&
     !isTimeoutTestHarness(file) &&
-    !/(?:^|\/)(?:__tests__|tests?|fixtures|test-utils|e2e)\/|\.(?:generated|fixture|e2e|d)\./u.test(
-      file,
-    )
+    !/\.(?:generated|d)\./u.test(file)
   );
 }
 

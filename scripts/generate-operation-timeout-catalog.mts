@@ -49,16 +49,10 @@ function eligible(file: string) {
   if (file === CHANNEL_SCHEMAS) {
     return true;
   }
-  if (file.startsWith("extensions/qa-lab/src/") && JS.test(file)) {
-    return !/(?:^|\/)(?:tests?|__tests__|test-helpers|test-support|fixtures)\/|\.(?:test|spec|test-support|test-helpers|test-harness|e2e|fixture|generated|d)\./u.test(
-      file,
-    );
-  }
   return (
     file !== SCRIPT &&
     !isTimeoutTestHarness(file) &&
-    !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
-    !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
+    !/(?:^|\/)(?:\.|docs\/|examples\/|contributing\/|vendor\/|ThirdParty\/|generated\/)|\.(?:generated|d)\./u.test(
       file,
     ) &&
     (file === "Dockerfile" ||

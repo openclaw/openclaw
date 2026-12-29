@@ -6,6 +6,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { detectChangedScope, isCiDocumentationPath } from "../../scripts/ci-changed-scope.mjs";
+import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { decodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import { CI_MANIFEST_FIXTURE_TARGETS } from "./ci-workflow-manifest.test-support.js";
@@ -975,25 +976,52 @@ describe("ci workflow guards", () => {
       "routes hosted native baseline ratchets without changing Node selection: $file",
       ({ file, ratchets, bot, node = false }) => {
         const scope = runCiChangedScopeFixture([file], "pull_request");
-        const outputPath = path.join(tempDirs.make("ci-native-ratchets-"), "manifest.out");
-        const result = runWorkflowCommand(testNodeExecPath, ["scripts/ci-build-manifest.mjs"], {
-          env: {
+        const changedPlanner = new URL(
+          "../../scripts/lib/ci-changed-node-test-plan.mts",
+          import.meta.url,
+        );
+        const scriptOwnerTests = [
+          "test/scripts/ci-check-family-scope.test.ts",
+          "test/scripts/ci-workflow-planning.selection.test.ts",
+          "test/scripts/generate-operation-timeout-catalog.test.ts",
+        ];
+        const { outputs } = runBundledManifest({
+          eventName: "pull_request",
+          changedPaths: [file],
+          checkFamilyScope: true,
+          toolingOwnerSelection: true,
+          targetSelector: false,
+          changedPlannerSource: `export * from ${JSON.stringify(changedPlanner.href)};`,
+          changedPlannerDependencies: [
+            "scripts/lib/ci-native-generated-scope.mjs",
+            "src/config/io.load-async.test.ts",
+            "src/plugins/loader.runtime-registry.test.ts",
+            ...scriptOwnerTests,
+          ],
+          scopeEnv: {
             ...Object.fromEntries(
               Object.entries(scope).map(([key, value]) => [
                 `OPENCLAW_CI_${key.toUpperCase()}`,
                 value,
               ]),
             ),
-            GITHUB_OUTPUT: outputPath,
-            OPENCLAW_CI_EVENT_NAME: "pull_request",
-            OPENCLAW_CI_REPOSITORY: "openclaw/openclaw",
-            OPENCLAW_CI_HEAD_REPOSITORY: "openclaw/openclaw",
             OPENCLAW_CI_PR_AUTHOR_TYPE: bot ? "Bot" : "User",
             OPENCLAW_CI_DOCS_ONLY: String(isCiDocumentationPath(file)),
           },
         });
-        expect(result.status, result.stderr).toBe(0);
-        const outputs = readWorkflowOutputs(outputPath);
+        const nodeRows: { targets?: string[]; groups_gzip_base64?: string }[] = readJsonOutput(
+          outputs,
+          "checks_node_core_nondist_matrix",
+        ).include;
+        const selectedTests = nodeRows.flatMap((row) =>
+          resolveShardPlans({
+            OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify(row.targets),
+            OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: row.groups_gzip_base64,
+          }).flatMap((entry) =>
+            entry.kind === "target" ? [entry.target] : (entry.plan.includePatterns ?? []),
+          ),
+        );
+        expect(selectedTests).toEqual(node ? expect.arrayContaining(scriptOwnerTests) : []);
         expect(outputs).toMatchObject({
           run_baseline_ratchets: String(ratchets),
           run_node: String(node),

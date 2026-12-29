@@ -1281,11 +1281,12 @@ async function powerShellDownloadArguments(text: string) {
   const grammar = (await getSingletonHighlighter({ langs: ["powershell"] })).getLanguage(
     "powershell",
   );
-  const offsets = new Map<number, string>();
+  const offsets = new Map<number, TimeoutHit>();
   const blocks: boolean[] = [];
   let state: ReturnType<typeof grammar.tokenizeLine>["ruleStack"] | null = null;
   let code = "";
-  for (const physical of text.split("\n")) {
+  const lines = text.split("\n");
+  for (const [index, physical] of lines.entries()) {
     const line = physical.endsWith("\r") ? physical.slice(0, -1) : physical;
     const tokens = grammar.tokenizeLine(line, state);
     state = tokens.ruleStack;
@@ -1312,7 +1313,6 @@ async function powerShellDownloadArguments(text: string) {
         endIndex === line.length
       ) {
         continued = true;
-        code += " ";
       } else {
         code += mask ? mask.repeat(value.length) : value;
       }
@@ -1320,22 +1320,42 @@ async function powerShellDownloadArguments(text: string) {
         blocks.pop();
       }
     }
-    code += " ".repeat(physical.length - line.length) + (continued ? " " : "\n");
+    if (continued) {
+      const separator = /\S`$/u.test(line) && /^\S/u.test(lines[index + 1] ?? "") ? "~" : " ";
+      code += separator.repeat(physical.length - line.length + 2);
+    } else {
+      code += " ".repeat(physical.length - line.length) + "\n";
+    }
   }
+  let line = 0;
+  let end = lines[0]!.length + 1;
   for (const call of code.matchAll(
-    /^([ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))[-\w$:/\\.~?=%+]+)*?[ \t]+)-TimeoutSec[ \t]+\d+(?:\.\d+)?(?=$|[\s;|#])/gimu,
+    /^([ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))[-\w$:/\\.~?=%+]+)*?[ \t]+)(-TimeoutSec)[ \t]+(\d+(?:\.\d+)?)(?=$|[\s;|])/gimu,
   )) {
-    offsets.set(call.index + call[1]!.length, call[2]!.toLowerCase());
+    const duration = shellDuration(call[4]!)!;
+    if (duration.seconds === "0") {
+      continue;
+    }
+    const at = call.index + call[1]!.length;
+    while (at >= end) {
+      end += lines[++line]!.length + 1;
+    }
+    offsets.set(at, {
+      line: line + 1,
+      api: call[2]!.toLowerCase(),
+      amount: duration.seconds,
+      label: call[3] + " " + duration.literal,
+    });
   }
   return offsets;
 }
 
 async function nativeTimeouts(file: string, text: string, shellArguments?: ShellArguments) {
-  const hits: TimeoutHit[] = [];
   const powerShell =
     file.endsWith(".ps1") && /-timeoutsec\b/iu.test(text)
       ? await powerShellDownloadArguments(text)
       : undefined;
+  const hits = Array.from(powerShell?.values() ?? []);
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
   const rustCalls = new Set<string>();
@@ -1372,6 +1392,9 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
     const commentLine = /^\s*(?:#|\/\/|\*)/u.test(line);
     for (const hit of line.matchAll(candidates)) {
       const at = lineStart + hit.index;
+      if (powerShell?.has(at)) {
+        continue;
+      }
       const duration = shellArguments?.get(at);
       if (duration) {
         hits.push({
@@ -1387,7 +1410,6 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       if (!literal || !(Number.parseFloat(literal.replaceAll("_", "")) > 0)) {
         continue;
       }
-      const cmdlet = powerShell?.get(at);
       memberAssignment.lastIndex = at;
       const operand =
         code !== undefined && memberAssignment.test(code)
@@ -1399,9 +1421,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       hits.push({
         label: hit[0].replaceAll(/\s+/gu, " "),
         line: index + 1,
-        api: cmdlet,
-        amount: cmdlet ? literal : undefined,
-        advisory: !cmdlet && !operand,
+        advisory: !operand,
       });
     }
   }

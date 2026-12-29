@@ -34,6 +34,9 @@ it.each(
     "apps/android/app/src/androidTest/java/ai/openclaw/app/SettingsTest.kt": {
       baselineRatchets: false,
     },
+    "apps/android/benchmark/src/main/java/ai/openclaw/app/benchmark/StartupMacrobenchmark.kt": {
+      baselineRatchets: false,
+    },
     "apps/android/scripts/diagnose-session-snooze.sh": { baselineRatchets: false },
     "apps/android/scripts/capture-session-snooze.mjs": { baselineRatchets: true, types: true },
     "apps/macos/README.md": { baselineRatchets: false },

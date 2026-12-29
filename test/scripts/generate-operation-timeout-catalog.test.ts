@@ -12,16 +12,30 @@ describe("operation timeout catalog", () => {
       "apps/android/scripts/diagnose-session-snooze.sh": false,
       "apps/android/scripts/capture-session-snooze.mjs": false,
       "apps/android/scripts/verify-snooze-emulator-exit.mjs": false,
+      "scripts/bench-control-ui-interactions.ts": false,
+      "scripts/lib/gateway-bench-browser.ts": false,
+      "extensions/browser/scripts/bench-lightweight.ts": false,
+      "scripts/test-live-gateway-models-docker.sh": false,
+      "scripts/dev/gateway-smoke.ts": false,
+      "scripts/agent-plugin-gateway-e2e.ts": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "extensions/qa-lab/src/providers/mock-openai/server.test-harness.ts": false,
+      "src/commands/doctor.e2e-harness.ts": false,
+      "extensions/qa-lab/src/suite-http-readiness.ts": true,
+      "extensions/qa-lab/src/live-transports/discord/channel-e2e-doctor.ts": true,
+      "scripts/lib/ci-qa-smoke-scope.mts": true,
+      "src/cli/bench-session.ts": true,
+      "extensions/benchmark/src/client.ts": true,
       "scripts/lib/android-fastlane.sh": true,
       "apps/android/scripts/build-release-artifacts.ts": true,
       "extensions/browser/src/browser-tool.screenshot.ts": true,
       "src/cli/nodes-screen.ts": true,
     }),
-  )("checks and catalogs capture budgets only in production: %s", (file, production) => {
-    const key = "OPENCLAW_CAPTURE_TIMEOUT_MS";
+  )("checks and catalogs operation budgets only in production: %s", (file, production) => {
+    const key = "OPENCLAW_OPERATION_TIMEOUT_MS";
     const text = file.endsWith(".sh")
-      ? 'wait="${OPENCLAW_CAPTURE_TIMEOUT_MS:-3000}"'
-      : "const wait = process.env.OPENCLAW_CAPTURE_TIMEOUT_MS ?? 3000;";
+      ? 'wait="${OPENCLAW_OPERATION_TIMEOUT_MS:-3000}"'
+      : "const wait = process.env.OPENCLAW_OPERATION_TIMEOUT_MS ?? 3000;";
     expect({
       checked: isConfigurableTimeoutSource(file),
       rows: buildTimeoutCatalog([{ file, text }]),

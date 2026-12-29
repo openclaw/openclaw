@@ -373,6 +373,8 @@ describe("scripts/changed-lanes", () => {
       "scripts/download.sh": true,
       Dockerfile: true,
       "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "scripts/bench-control-ui-interactions.ts": true,
       "apps/android/scripts/capture-session-snooze.mjs": true,
     }),
   )("selects deadline checks when only %s changes", (file, selected) => {
