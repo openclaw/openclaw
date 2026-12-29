@@ -232,6 +232,24 @@ const writeCases: Record<string, WriteCase> = {
     next: roster({ main, worker }),
     expected: { $include: "./channels.json", ...roster({ main, worker }) },
   },
+  "allows removing a root-authored agent when absent optional keys are undefined": {
+    current: { channels: { telegram: { enabled: true } }, ...roster({ main, worker }) },
+    authored: { $include: "./channels.json", ...roster({ main, worker }) },
+    next: {
+      channels: { telegram: { enabled: true } },
+      ...roster({ main }),
+      broadcast: undefined,
+      talk: undefined,
+    },
+    allowedAgentRosterRemovals: ["worker"],
+    expected: { $include: "./channels.json", ...roster({ main }) },
+  },
+  "rejects a change to a value supplied by a root include beside undefined optional keys": {
+    current: { channels: { telegram: { enabled: true } }, ...roster({ main }) },
+    authored: { $include: "./channels.json", ...roster({ main }) },
+    next: { channels: { telegram: { enabled: false } }, ...roster({ main }), talk: undefined },
+    error: "Config write would flatten $include-owned config at <root>",
+  },
   "preserves multiple keyed entry includes while adding one root-owned agent": {
     current: explicitRoster({ tony, ops }),
     authored: explicitRoster({ tony: tonyInclude, ops: opsInclude }),

@@ -585,6 +585,20 @@ function projectRootAuthoredIncludeSibling(params: {
   return { ok: true, present: true, value };
 }
 
+function withoutUndefinedProperties(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(withoutUndefinedProperties);
+  }
+  if (!isRecord(value)) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
+      .map(([key, entry]) => [key, withoutUndefinedProperties(entry)]),
+  );
+}
+
 function includeOwnershipError(rootAuthoredConfig: unknown, includePath: string[]): Error {
   const directive = getPathValue(rootAuthoredConfig, [...includePath, "$include"]);
   const includeTargets = (Array.isArray(directive) ? directive : [directive]).filter(
@@ -620,11 +634,11 @@ function preserveUntouchedIncludes(params: {
     );
     const omitMutableSiblingValues = (value: unknown) =>
       relativeMutableSiblingPaths.reduce((current, path) => deletePathValue(current, path), value);
-    const nextValue = omitMutableSiblingValues(getPathValue(params.nextConfig, comparisonPath));
-    const sourceValue = omitMutableSiblingValues(getPathValue(params.sourceConfig, comparisonPath));
-    const runtimeValue = omitMutableSiblingValues(
-      getPathValue(params.runtimeConfig, comparisonPath),
-    );
+    const persistedValueAt = (config: unknown) =>
+      withoutUndefinedProperties(omitMutableSiblingValues(getPathValue(config, comparisonPath)));
+    const nextValue = persistedValueAt(params.nextConfig);
+    const sourceValue = persistedValueAt(params.sourceConfig);
+    const runtimeValue = persistedValueAt(params.runtimeConfig);
     if (!isDeepStrictEqual(nextValue, sourceValue) && !isDeepStrictEqual(nextValue, runtimeValue)) {
       throw includeOwnershipError(params.rootAuthoredConfig, includePath);
     }
