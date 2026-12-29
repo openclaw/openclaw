@@ -449,14 +449,14 @@ describe("guarded input file URL fetches", () => {
 });
 
 describe("input file MIME sniffing", () => {
+  const pngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2N4j8AAAAASUVORK5CYII=";
+
   it.each(['image/apng; charset="utf-8"', "not-a-mime; charset=windows-1252"])(
     "keeps sniffed URL image admission with %s metadata",
     async (fetchedContentType) => {
       const source = { type: "url" as const, url: "https://example.com/image" };
-      const bytes = Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2N4j8AAAAASUVORK5CYII=",
-        "base64",
-      );
+      const bytes = Buffer.from(pngBase64, "base64");
       const release = mockUrlFetchResponse({ source, fetchedContentType, fetchedBody: bytes });
 
       await expect(
@@ -498,13 +498,11 @@ describe("input file MIME sniffing", () => {
   });
 
   it("rejects base64 files whose bytes sniff as an unsupported image despite a text media type", async () => {
-    detectMimeMock.mockResolvedValueOnce("image/png");
-
     await expect(
       extractFileContentFromSource({
         source: {
           type: "base64",
-          data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64"),
+          data: pngBase64,
           mediaType: "text/plain",
           filename: "note.txt",
         },
@@ -517,9 +515,8 @@ describe("input file MIME sniffing", () => {
     mockUrlFetchResponse({
       source: { type: "url", url: "https://example.com/note.txt", mediaType: "text/plain" },
       fetchedContentType: "text/plain",
-      fetchedBody: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      fetchedBody: Buffer.from(pngBase64, "base64"),
     });
-    detectMimeMock.mockResolvedValueOnce("image/png");
 
     await expect(
       extractFileContentFromSource({
@@ -530,8 +527,6 @@ describe("input file MIME sniffing", () => {
   });
 
   it("rejects generic zip bytes mislabeled as text", async () => {
-    detectMimeMock.mockResolvedValueOnce("application/zip");
-
     await expect(
       extractFileContentFromSource({
         source: {
@@ -574,7 +569,6 @@ describe("input file MIME sniffing", () => {
   it("times out local PDF extraction with the input file timeout", async () => {
     vi.useFakeTimers();
     try {
-      detectMimeMock.mockResolvedValueOnce("application/pdf");
       extractPdfContentMock.mockReturnValueOnce(new Promise(() => {}));
 
       const pending = expect(
