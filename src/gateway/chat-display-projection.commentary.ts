@@ -3,6 +3,8 @@ import {
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import {
+  assistantBlockPhase,
+  inferSplitAnswerPhase,
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
@@ -14,14 +16,18 @@ import {
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
-export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
-  const hasExplicitPhasedText = content.some((block) => {
+export function sanitizeAssistantPhasedContentBlocks(
+  content: unknown[],
+  openclawSplitAnswer: unknown,
+): unknown[] {
+  const inferFinal = inferSplitAnswerPhase({ content, openclawSplitAnswer });
+  const hasPhasedText = content.some((block) => {
     const entry = readObjectRecord(block);
     return (
-      entry && isAssistantTextContentType(entry.type) && parseAssistantTextSignature(entry)?.phase
+      entry && isAssistantTextContentType(entry.type) && assistantBlockPhase(inferFinal, entry)
     );
   });
-  if (!hasExplicitPhasedText) {
+  if (!hasPhasedText) {
     return content;
   }
   const filtered = content.filter((block) => {
@@ -29,7 +35,7 @@ export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknow
     return (
       !entry ||
       !isAssistantTextContentType(entry.type) ||
-      parseAssistantTextSignature(entry)?.phase === "final_answer"
+      assistantBlockPhase(inferFinal, entry) === "final_answer"
     );
   });
   return filtered.length === content.length ? content : filtered;

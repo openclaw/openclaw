@@ -43,7 +43,10 @@ function activityMessage({ event, seq }: Row): Record<string, unknown> | undefin
   return message?.role === "assistant" &&
     Array.isArray(message.content) &&
     extractAssistantTextForPhase(message, { phase: "final_answer" })
-    ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
+    ? {
+        ...message,
+        content: sanitizeAssistantPhasedContentBlocks(message.content, message.openclawSplitAnswer),
+      }
     : message;
 }
 

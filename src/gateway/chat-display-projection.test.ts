@@ -953,6 +953,41 @@ it.each(["length", "stop"])("hides empty %s attempts", (stopReason) => {
   expect(projectStable([empty], { assistantErrorPending: true })).toEqual([]);
 });
 
+it.each(["before", "after"] as const)("restores a split answer with commentary %s it", (order) => {
+  const note = phasedText("I checked the previous result.", "commentary");
+  const unmarked = {
+    ...text("Use counter B."),
+    textSignature: JSON.stringify({ v: 1, id: "msg_answer" }),
+  };
+  const blocks = order === "before" ? [note, unmarked] : [unmarked, note];
+  const source = assistant(blocks, { stopReason: "stop", openclawSplitAnswer: true });
+  const expected = { ...source, content: [unmarked] };
+  expect(projectStable([source])).toEqual([expected]);
+  expect(projectChatDisplayMessage(source)).toEqual(expected);
+  expect(projectStable([source], { includeCommentaryFallbacks: true })).toMatchObject([
+    {
+      content: [text(note.text)],
+      openclawStreamFallback: { source: "segment", itemId: "commentary" },
+    },
+    expected,
+  ]);
+  expect(projectStable([assistant(blocks, { stopReason: "stop" })])).toEqual([]);
+});
+
+it("prefers an explicit final over a draft and keeps silent split answers hidden", () => {
+  const note = phasedText("Checking.", "commentary");
+  const final = phasedText("Use counter B.", "final_answer");
+  const fields = { stopReason: "stop", openclawSplitAnswer: true };
+  expect(projectStable([assistant([text("Draft."), note, final], fields)])).toEqual([
+    assistant([final], fields),
+  ]);
+  expect(
+    projectStable([assistant([note, text("NO_REPLY")], fields)], {
+      includeCommentaryFallbacks: true,
+    }),
+  ).toEqual([]);
+});
+
 it.each(["length", "stop"])("retains keyed commentary from a %s attempt", (stopReason) => {
   const commentary = assistant([phasedText("Running it now.", "commentary")], { stopReason });
   const options = { includeCommentaryFallbacks: true };

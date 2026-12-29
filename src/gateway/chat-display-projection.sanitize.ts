@@ -644,7 +644,10 @@ export function sanitizeChatHistoryMessage(
         }
         changed = true;
       } else {
-        const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(entry.content);
+        const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(
+          entry.content,
+          entry.openclawSplitAnswer,
+        );
         if (sanitizedPhases !== entry.content) {
           entry.content = sanitizedPhases;
           changed = true;

@@ -30,6 +30,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
+import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { installGatewayTestHooks, testState, writeSessionStore } from "./test-helpers.js";
 installGatewayTestHooks({ scope: "suite" });
@@ -405,6 +406,56 @@ describe("chat.history cursor catch-up", () => {
       );
     }
     expect(avatarUrls[1]).not.toBe(avatarUrls[0]);
+  });
+
+  test("keeps the recovered answer after a commentary reset and in the recap", async () => {
+    const { context, storePath } = await createCursorSession();
+    const cached = await callChat<History>(context, "chat.history");
+    expect(cached.payload?.deltaCursor).toEqual(expect.any(String));
+    const answer = {
+      type: "text",
+      text: "Use counter B.",
+      textSignature: JSON.stringify({ v: 1, id: "msg_answer" }),
+    };
+    await appendMessage(storePath, "recovered", "cached", {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      content: [
+        {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "msg_note", phase: "commentary" }),
+        },
+        answer,
+      ],
+      timestamp: 2,
+    });
+    const delta = await callChat<Delta>(context, "chat.history", {
+      cursor: cached.payload?.deltaCursor,
+    });
+    expect(delta).toMatchObject({ ok: true, payload: { kind: "reset" } });
+    const reloaded = await callChat<History>(context, "chat.history");
+    expect(reloaded).toMatchObject({
+      ok: true,
+      payload: {
+        deltaCursor: expect.any(String),
+        messages: [
+          { role: "user" },
+          {
+            role: "assistant",
+            content: [{ text: "Checking." }],
+            openclawStreamFallback: { source: "segment", itemId: "msg_note" },
+          },
+          { role: "assistant", content: [answer] },
+        ],
+      },
+    });
+    const recap = await readActivitySummarySource({
+      scope: currentScope(storePath),
+      assertCurrent() {},
+    });
+    expect(recap?.notes).toEqual(["user: cached", "assistant: Use counter B."]);
   });
 
   test.each([
