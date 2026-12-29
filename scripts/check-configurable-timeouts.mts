@@ -65,26 +65,37 @@ const fluentRequestMethod = (name: string) =>
   /^(?:setTimeout|setMaxListeners|setHeader|setHeaders|appendHeader|end)$/u.test(name);
 const bunSpawn = /^bun\.spawn(?:Sync)?$/u;
 type OptionMode = "request" | "spawn" | "execFile" | "firstBag" | "fetch" | "undici.fetch";
+const signalFields = ["signal", "cancelSignal"] as const;
+type SignalField = (typeof signalFields)[number];
+function isSignalField(key: string) {
+  return key === "signal" || key === "cancelSignal";
+}
 type TransportOptions = {
   slots: readonly number[] | "overload";
   consumer?: string;
-  signal?: boolean;
+  signal?: SignalField;
   mode?: OptionMode;
   fields?: readonly string[];
   optionalBag?: boolean;
 };
 const transportOptions: readonly [RegExp, TransportOptions][] = [
-  [/^src\/gateway\/call\.js\.callGateway$/u, { slots: [0], fields: ["timeoutMs"], signal: true }],
-  [/^axios\.create$/u, { slots: [0] }],
-  [bunSpawn, { slots: [0, 1], signal: true, mode: "firstBag" }],
+  [
+    /^src\/gateway\/call\.js\.callGateway$/u,
+    { slots: [0], fields: ["timeoutMs"], signal: "signal" },
+  ],
+  [/^axios\.create$/u, { slots: [0], signal: "signal" }],
+  [bunSpawn, { slots: [0, 1], signal: "signal", mode: "firstBag" }],
   [/^child_process\.execSync$/u, { slots: [1] }],
-  [/^(?:child_process\.exec|axios\.(?:get|delete|head|options))$/u, { slots: [1], signal: true }],
-  [/^child_process\.spawn$/u, { slots: [1, 2], mode: "spawn", signal: true }],
+  [
+    /^(?:child_process\.exec|axios\.(?:get|delete|head|options))$/u,
+    { slots: [1], signal: "signal" },
+  ],
+  [/^child_process\.spawn$/u, { slots: [1, 2], mode: "spawn", signal: "signal" }],
   [/^child_process\.spawnSync$/u, { slots: [1, 2], mode: "spawn" }],
-  [/^child_process\.execFile$/u, { slots: [1, 2], mode: "execFile", signal: true }],
+  [/^child_process\.execFile$/u, { slots: [1, 2], mode: "execFile", signal: "signal" }],
   [/^child_process\.execFileSync$/u, { slots: [1, 2], mode: "execFile" }],
-  [/^execa\.execa$/u, { slots: [1, 2], mode: "firstBag" }],
-  [/^axios\.(?:(?:post|put|patch)(?:Form)?|query)$/u, { slots: [2], signal: true }],
+  [/^execa\.execa$/u, { slots: [1, 2], signal: "cancelSignal", mode: "firstBag" }],
+  [/^axios\.(?:(?:post|put|patch)(?:Form)?|query)$/u, { slots: [2], signal: "signal" }],
 ];
 
 const playwrightTypesPath = join(
@@ -1217,7 +1228,7 @@ function signalValues(claim?: OptionClaim) {
   return claim?.signalValues ?? (claim?.value ? [claim.value] : []);
 }
 function mergedSignalValues(key: string, a?: OptionClaim, b?: OptionClaim) {
-  return key === "signal" ? new Set([...signalValues(a), ...signalValues(b)]) : undefined;
+  return isSignalField(key) ? new Set([...signalValues(a), ...signalValues(b)]) : undefined;
 }
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
@@ -1798,6 +1809,12 @@ function fixedTimeouts(
     if (origin && !origin.method) {
       replacedSignalImports.add(moduleId(origin.module) + "." + (key ?? "*"));
     }
+    if (hasAxios && (key === undefined || key === "signal")) {
+      const defaults = optionMember(owner);
+      if (defaults?.api === "axios.defaults") {
+        replaceMember(defaults);
+      }
+    }
     if (!ts.isIdentifier(owner)) {
       return;
     }
@@ -1851,12 +1868,14 @@ function fixedTimeouts(
     ) {
       replacedResolverGroups.add(object);
     }
-    if (!object || (key !== undefined && key !== "signal" && !(value && deadlineField.test(key)))) {
+    if (
+      !object ||
+      (key !== undefined && !isSignalField(key) && !(value && deadlineField.test(key)))
+    ) {
       return;
     }
-    const field = key ?? "signal";
     const targets = new Set([object]);
-    if (field === "signal" && optionAlternative(object)) {
+    if ((!key || isSignalField(key)) && optionAlternative(object)) {
       for (const part of spreadResults(object)) {
         if (part && typeof part === "object") {
           targets.add(boundValue(part));
@@ -1865,9 +1884,11 @@ function fixedTimeouts(
     }
     for (const writeTarget of targets) {
       const fields = writes.get(writeTarget) ?? new Map<string, FieldWrite[]>();
-      const assignments = fields.get(field) ?? [];
-      assignments.push({ node, value: key && writeTarget === object ? value : undefined });
-      fields.set(field, assignments);
+      for (const field of key === undefined ? signalFields : [key]) {
+        const assignments = fields.get(field) ?? [];
+        assignments.push({ node, value: key && writeTarget === object ? value : undefined });
+        fields.set(field, assignments);
+      }
       writes.set(writeTarget, fields);
     }
   }
@@ -2108,11 +2129,12 @@ function fixedTimeouts(
         fixed: blocking
           ? (materialized?.fixed ?? (property ? new Set([property]) : undefined))
           : undefined,
-        value: retained && !(key === "signal" && deadlineKeys.dataOnly) ? propertyValue : undefined,
+        value:
+          retained && !(isSignalField(key) && deadlineKeys.dataOnly) ? propertyValue : undefined,
         signalValues: retained && !deadlineKeys.dataOnly ? materialized?.signalValues : undefined,
         configurable: materialized?.configurable ?? literal === unknownEntry,
         noPositiveLiteral: materialized?.noPositiveLiteral ?? noPositiveLiteral(literal),
-        optional: retained === true ? Boolean(materialized?.optional) : key !== "signal",
+        optional: retained === true ? Boolean(materialized?.optional) : !isSignalField(key),
       });
       return (!later || later.noPositiveLiteral === true) && blocking;
     }
@@ -2128,7 +2150,7 @@ function fixedTimeouts(
     function uncertain(filter = include) {
       for (const key of deadlineKeys.possible) {
         if (filter?.(key) !== false) {
-          supply(key, { configurable: true, optional: key !== "signal" });
+          supply(key, { configurable: true, optional: !isSignalField(key) });
         }
       }
     }
@@ -2136,7 +2158,7 @@ function fixedTimeouts(
       return false;
     }
     seen.add(node);
-    const signalBag = isObjectForm(form) && deadlineKeys.possible.includes("signal");
+    const signalBag = isObjectForm(form) && deadlineKeys.possible.some(isSignalField);
     const results =
       ((signalBag || form === "overload" || ts.isConditionalExpression(node)) &&
         branchResults(node, (branch) => [branch])) ||
@@ -2198,7 +2220,7 @@ function fixedTimeouts(
           if (!isObjectForm(form) || include?.(key) === false) {
             continue;
           }
-          const use = key === "signal" ? readAt : node;
+          const use = isSignalField(key) ? readAt : node;
           const block = blockOf(use);
           const possible = history.filter(
             (write) => write.node.end < use.pos || write.node.parent.parent !== block,
@@ -2209,7 +2231,7 @@ function fixedTimeouts(
           }
           const later = keys.get(key);
           const direct = last.node.parent.parent === block && last.node.end < use.pos;
-          if (key === "signal") {
+          if (isSignalField(key)) {
             claim(key, direct ? last.value : undefined);
             continue;
           }
@@ -2485,6 +2507,11 @@ function fixedTimeouts(
   const hasAxios = Array.from(imports.values()).some((item) => item.module === "axios");
   type OptionMember = { api: string; owner: ts.Node };
   const replaced = new Map<string, Set<ts.Node>>();
+  function replaceMember(member: OptionMember) {
+    const owners = replaced.get(member.api) ?? new Set();
+    owners.add(member.owner);
+    replaced.set(member.api, owners);
+  }
   function optionMember(
     expression: ts.Expression,
     seen = new Set<ts.Expression>(),
@@ -3427,12 +3454,12 @@ function fixedTimeouts(
         ? URL.parse(address.text)?.protocol === (api.startsWith("https.") ? "https:" : "http:")
         : constructed;
     if (!second || callbackArgument(second)) {
-      return { slots: url ? [] : [0], mode: "request", signal: true };
+      return { slots: url ? [] : [0], mode: "request", signal: "signal" };
     }
     return {
       slots: !url && node.arguments?.length === 2 ? "overload" : [1],
       mode: "request",
-      signal: true,
+      signal: "signal",
       optionalBag: url && node.arguments?.length === 2,
     };
   }
@@ -3456,14 +3483,19 @@ function fixedTimeouts(
         : undefined;
     }
     if (nativeFetch(callee) || api === "undici.fetch") {
-      return { slots: [1], signal: true, fields: [], mode: api === "undici.fetch" ? api : "fetch" };
+      return {
+        slots: [1],
+        signal: "signal",
+        fields: [],
+        mode: api === "undici.fetch" ? api : "fetch",
+      };
     }
     if (
       api.endsWith(".fetchWithTimeout") &&
       directDeadlineArguments.has(api) &&
       (!node.arguments[3] || nativeFetch(node.arguments[3]))
     ) {
-      return { slots: [1], signal: true, fields: [] };
+      return { slots: [1], signal: "signal", fields: [] };
     }
     if (api.startsWith("axios.")) {
       const [input, second] = node.arguments;
@@ -3471,9 +3503,6 @@ function fixedTimeouts(
         return undefined;
       }
       if (api === "axios.default" || api === "axios.request") {
-        if (!second) {
-          return { slots: [0], signal: true };
-        }
         const types =
           checker.getTypeAtLocation(input).flags & TypeFlags.Any ? standardTypes() : checker;
         let url = input;
@@ -3484,7 +3513,7 @@ function fixedTimeouts(
           if (!(type.flags & TypeFlags.Any)) {
             return {
               slots: [types.isTypeAssignableTo(type, types.getStringType()) ? 1 : 0],
-              signal: true,
+              signal: "signal",
             };
           }
           const part = boundValue(url);
@@ -3496,7 +3525,7 @@ function fixedTimeouts(
                 !declaration.type &&
                 !declaration.initializer)
             ) {
-              return { slots: [1], signal: true };
+              return { slots: [second ? 1 : 0], signal: "signal" };
             }
           }
           if (
@@ -3515,7 +3544,7 @@ function fixedTimeouts(
           }
           url = part.right;
         }
-        return { slots: [0], signal: true };
+        return { slots: [0], signal: "signal" };
       }
     }
     if (api) {
@@ -3709,9 +3738,7 @@ function fixedTimeouts(
             nodeRequest.test(member.api) ||
             member.api === "http.ClientRequest")
         ) {
-          const owners = replaced.get(member.api) ?? new Set();
-          owners.add(member.owner);
-          replaced.set(member.api, owners);
+          replaceMember(member);
         }
       }
     }
@@ -3737,7 +3764,9 @@ function fixedTimeouts(
           !optionsFor(node)?.signal
         ) {
           for (const bag of bags) {
-            recordMemberWrite(bag, "signal", node);
+            for (const key of signalFields) {
+              recordMemberWrite(bag, key, node);
+            }
           }
         }
       }
@@ -3808,17 +3837,21 @@ function fixedTimeouts(
     }
   }
   const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node, string][] = [];
+  const instanceDefaults = new Map<ts.Node, { parent: ts.Node; signal?: OptionClaim }>();
+  const inheritedInstances = new Set<ts.Node>();
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const api = signalApi(node.expression, optionMember(node.expression)?.api);
+      const member = optionMember(node.expression);
+      const api = signalApi(node.expression, member?.api);
       const signature = optionsFor(node, api);
       const consumer = signature?.consumer ?? api;
       const slots = signature?.slots ?? [];
       const { mode, fields = ["timeout"] } = signature ?? {};
       const request = mode === "request";
       const fetch = mode === "fetch" || mode === "undici.fetch" ? mode : undefined;
-      let inheritsSignal = Boolean(fetch);
-      const acceptsSignal = signature?.signal && !node.arguments?.some(ts.isSpreadElement);
+      const factory = api === "axios.create";
+      const signalKey = !node.arguments?.some(ts.isSpreadElement) && signature?.signal;
+      let inheritsSignal = true;
       const options: OptionsArgument[] = [];
       for (const [index, argument] of (node.arguments ?? []).entries()) {
         const eligible = slots === "overload" || slots.includes(index);
@@ -3830,7 +3863,7 @@ function fixedTimeouts(
           claimed,
           new Set(),
           {
-            possible: eligible && acceptsSignal ? [...keys, "signal"] : keys,
+            possible: eligible && signalKey ? [...keys, signalKey] : keys,
             blocking: (key) => keys.includes(key),
             candidates,
             optionalBag: eligible && signature?.optionalBag,
@@ -3850,9 +3883,15 @@ function fixedTimeouts(
             : mode === "spawn" || mode === "execFile"
               ? childOptions(mode, options[0], options[1])
               : options;
+      if (factory && member && !node.arguments?.some(ts.isSpreadElement)) {
+        instanceDefaults.set(node, {
+          parent: member.owner,
+          signal: selected[0]?.claimed.get("signal"),
+        });
+      }
       for (const { claimed, candidates } of selected) {
-        const signal = acceptsSignal ? claimed.get("signal") : undefined;
-        if (signal) {
+        const signal = signalKey ? claimed.get(signalKey) : undefined;
+        if (signal && !factory) {
           const inherits = consumeSignalClaim(signal);
           inheritsSignal &&= inherits;
         }
@@ -3874,6 +3913,14 @@ function fixedTimeouts(
       }
       if (fetch && inheritsSignal && node.arguments?.[0]) {
         consumeRequestInput(node.arguments[0], fetch);
+      } else if (
+        !factory &&
+        signalKey &&
+        inheritsSignal &&
+        member &&
+        ts.isCallExpression(member.owner)
+      ) {
+        inheritedInstances.add(member.owner);
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -3906,6 +3953,16 @@ function fixedTimeouts(
     }
   }
   collectRequestObjects(source);
+  for (const owner of inheritedInstances) {
+    const defaults = instanceDefaults.get(owner);
+    if (
+      defaults &&
+      !replaced.get("axios.defaults")?.has(owner) &&
+      consumeSignalClaim(defaults.signal)
+    ) {
+      inheritedInstances.add(defaults.parent);
+    }
+  }
   for (const [request, field, consumer] of requestOptions) {
     acceptOption(field, consumer, enforcesDeadline(request, request));
   }

@@ -861,6 +861,86 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
       ],
     );
   }
+  const execa = "import {execa as run} from 'execa';";
+  const axios = "import axios from 'axios';";
+  const instance = axios + "const client=axios.create({signal:A});";
+  cases.push(
+    ["execa-options", execa + "run(file,{cancelSignal:A})", [1000], []],
+    ["execa-argv", execa + "run(file,args,{cancelSignal:AbortSignal.any([B])})", [5000], []],
+    ["execa-wrong-key", execa + "run(file,{signal:A})", [], [1000]],
+    ["other-cancel-key", "fetch(url,{cancelSignal:A})", [], [1000]],
+    [
+      "execa-branches",
+      execa + "const opts=flag ? {cancelSignal:A} : {cancelSignal:B};run(file,opts)",
+      [1000, 5000],
+      [],
+    ],
+    ["execa-spread", execa + "run(file,args,{cancelSignal:A,...opts})", [], [1000]],
+    ["execa-clone", execa + "run(file,structuredClone({cancelSignal:A}))", [], [1000]],
+    [
+      "execa-write",
+      execa + "const opts={cancelSignal:A}, alias=opts;alias.cancelSignal=B;run(file,opts)",
+      [5000],
+      [1000],
+    ],
+    ["execa-escape", execa + "const opts={cancelSignal:A};change(opts);run(file,opts)", [], [1000]],
+    ["execa-data", execa + "run(file,args,{env:{cancelSignal:A}})", [], [1000]],
+    ["execa-shadow", execa + "function invoke(run){run(file,{cancelSignal:A})}", [], [1000]],
+    ["axios-chain", axios + "axios.create({signal:A}).get(url)", [1000], []],
+    [
+      "axios-callable",
+      axios + "const make=axios.create, client=make({signal:A}), send=client;send('/items')",
+      [1000],
+      [],
+    ],
+    ["axios-url-only", instance + "function read(url:string){return client(url)}", [1000], []],
+    [
+      "axios-opaque-config",
+      instance + "function read(input:unknown){return client(input)}",
+      [],
+      [1000],
+    ],
+    ["axios-derived", instance + "client.create({signal:undefined}).get(url)", [1000], []],
+    [
+      "axios-request-alias",
+      instance + "const {patch:send}=client;send(url,{signal:B},{signal:undefined})",
+      [1000],
+      [5000],
+    ],
+    ["axios-override", instance + "client.get(url,{signal:B})", [5000], [1000]],
+    ["axios-null", instance + "client.get(url,{signal:null})", [], [1000]],
+    ["axios-opaque", instance + "client.request({url,...opts})", [], [1000]],
+    ["axios-optional", instance + "client.get(url,flag ? {signal:B} : {})", [1000, 5000], []],
+    ["axios-unrelated", instance + "record(client);axios.get(url)", [], [1000]],
+    ["axios-other-instance", instance + "axios.create({signal:B}).head(url)", [5000], [1000]],
+    ["axios-shadow", instance + "function report(client){client.get(url)}", [], [1000]],
+    ["axios-replaced-method", instance + "client.get=log;client.get(url)", [], [1000]],
+    [
+      "axios-default-write",
+      instance + "const other=client;other.defaults.signal=caller;client.get(url)",
+      [],
+      [1000],
+    ],
+    ["axios-factory-spread", axios + "axios.create({signal:A,...opts}).get(url)", [], [1000]],
+    [
+      "axios-factory-entries",
+      axios + "axios.create(Object.fromEntries([['signal',A]])).get(url,{cancelSignal:B})",
+      [1000],
+      [5000],
+    ],
+    [
+      "axios-factory-capture",
+      axios + "const opts={signal:A}, client=axios.create(opts);opts.signal=B;client.get(url)",
+      [1000],
+      [5000],
+    ],
+    [
+      "axios-factory-reuse",
+      axios + "const opts={signal:A};axios.create(opts);axios.create(opts).get(url)",
+      [1000],
+      [],
+    ],
+  );
   const undici = "import * as u from 'undici';";
   cases.push(
     ["undici-native-input", undici + "u.fetch(new Request(url,{signal:A}))", [], [1000]],
