@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { whatsappApprovalCapability } from "./approval-native.js";
-import { cacheInboundMessageMeta } from "./quoted-message.js";
 
 const reactionStores = await vi.hoisted(async () =>
   (await import("./approval-reactions.test-support.js")).createWhatsAppReactionStores(),
@@ -377,11 +376,6 @@ describe("whatsappChannelOutbound", () => {
 
   it("uses the live WhatsApp sender for quoted text replies", async () => {
     const legacySend = vi.fn(async () => ({ messageId: "legacy-1", toJid: "legacy-jid" }));
-    cacheInboundMessageMeta("default", "5511999999999@c.us", "reply-live-1", {
-      body: "original live body",
-      fromMe: false,
-      participant: "5511999999999@s.whatsapp.net",
-    });
 
     await whatsappChannelOutbound.sendText!({
       cfg: {},
@@ -403,8 +397,6 @@ describe("whatsappChannelOutbound", () => {
         id: "reply-live-1",
         remoteJid: "5511999999999@c.us",
         fromMe: false,
-        participant: "5511999999999@s.whatsapp.net",
-        messageText: "original live body",
       },
       preserveLeadingWhitespace: true,
     });
@@ -412,11 +404,6 @@ describe("whatsappChannelOutbound", () => {
 
   it("uses the live WhatsApp sender for quoted media replies", async () => {
     const legacySend = vi.fn(async () => ({ messageId: "legacy-1", toJid: "legacy-jid" }));
-    cacheInboundMessageMeta("default", "5511999999999@c.us", "reply-media-1", {
-      body: "original media body",
-      fromMe: false,
-      participant: "5511999999999@s.whatsapp.net",
-    });
 
     await whatsappChannelOutbound.sendMedia!({
       cfg: {},
@@ -444,8 +431,6 @@ describe("whatsappChannelOutbound", () => {
         id: "reply-media-1",
         remoteJid: "5511999999999@c.us",
         fromMe: false,
-        participant: "5511999999999@s.whatsapp.net",
-        messageText: "original media body",
       },
       preserveLeadingWhitespace: true,
     });

@@ -18,6 +18,7 @@ import { whatsappChannelOutbound as outbound, whatsappMessageAdapter } from "./c
 import { createWebSendApi } from "./inbound/send-api.js";
 import { createAcceptedWhatsAppSendResult as acceptedSend } from "./inbound/send-result.test-helper.js";
 import type { ActiveWebListener } from "./inbound/types.js";
+import { cacheInboundMessageEdit, cacheInboundMessageMeta } from "./quoted-message.js";
 
 const mocks = vi.hoisted(() => ({
   controllers: new Map<string, unknown>(),
@@ -174,6 +175,217 @@ it.each(["batch", "payload"] as const)(
     });
   },
 );
+
+it.each(
+  ["media-loading", "composing", "native-preparation"].flatMap((phase) =>
+    ["none", "revoke", "expire"].map((change) => ({ phase, change })),
+  ),
+)("resolves quotes after held $phase (cache change: $change)", async ({ phase, change }) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const hold = async (step: string) => {
+    if (step === phase) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const dateNow = vi.spyOn(Date, "now");
+  const replyToId = `held-${phase}-${change}`;
+  cacheInboundMessageMeta(accountId, "277038292303944@lid", replyToId, {
+    participant: "1555@s.whatsapp.net",
+    body: "original question",
+    media: { kind: "sticker", contentType: "image/webp" },
+    fromMe: true,
+  });
+  mocks.loadOutboundMediaFromUrl.mockImplementation(async () => {
+    await hold("media-loading");
+    return mediaFixture("document", "answer.pdf", "application/pdf", "document bytes");
+  });
+  const socketSend = vi.fn<Parameters<typeof createWebSendApi>[0]["sock"]["sendMessage"]>(
+    async () => ({ key: { id: "answer", remoteJid: "1555@s.whatsapp.net" } }) as WAMessage,
+  );
+  const sendApi = createWebSendApi({
+    sock: { sendMessage: socketSend, sendPresenceUpdate: () => hold("composing") },
+    defaultAccountId: accountId,
+    resolveOutboundMentions: async ({ text }) => {
+      await hold("native-preparation");
+      return { text, mentionedJids: [] };
+    },
+  });
+  mocks.controllers.set(accountId, { getActiveListener: () => sendApi });
+  const pending = outbound.sendMedia!({
+    cfg,
+    to: "+1555",
+    text: "answer caption",
+    mediaUrl: "fixture://answer.pdf",
+    replyToId,
+  });
+  try {
+    await entered.promise;
+    expect(socketSend).not.toHaveBeenCalled();
+    if (change === "revoke") {
+      cacheInboundMessageEdit(accountId, "1555@s.whatsapp.net", replyToId, null);
+    } else if (change === "expire") {
+      dateNow.mockReturnValue(Date.now() + 10 * 60 * 1000 + 1);
+    }
+  } finally {
+    release.resolve();
+    try {
+      await pending;
+    } finally {
+      dateNow.mockRestore();
+    }
+  }
+  const expectedPayload = {
+    document: Buffer.from("document bytes"),
+    fileName: "answer.pdf",
+    caption: "answer caption",
+    mimetype: "application/pdf",
+  };
+  expect(socketSend.mock.calls).toEqual([
+    change !== "none"
+      ? ["1555@s.whatsapp.net", expectedPayload]
+      : [
+          "1555@s.whatsapp.net",
+          expectedPayload,
+          {
+            quoted: {
+              key: {
+                id: replyToId,
+                remoteJid: "1555@s.whatsapp.net",
+                participant: "1555@s.whatsapp.net",
+                fromMe: true,
+              },
+              message: { conversation: "original question\n<media:sticker>" },
+            },
+          },
+        ],
+  ]);
+});
+
+const quoteAccountCases: Array<{
+  name: string;
+  whatsapp: NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]> & {
+    authDir?: string;
+  };
+  accountId?: string;
+  lookupAccount: string;
+}> = [
+  {
+    name: "configured mixed-case default",
+    whatsapp: { defaultAccount: "Work", accounts: { work: {}, other: {} } },
+    lookupAccount: "work",
+  },
+  {
+    name: "implicit authDir default",
+    whatsapp: { authDir: "/tmp/whatsapp-default", accounts: { work: {} } },
+    lookupAccount: "default",
+  },
+  {
+    name: "sorted fallback",
+    whatsapp: { accounts: { zeta: {}, alpha: {} } },
+    lookupAccount: "alpha",
+  },
+  {
+    name: "explicit mixed-case account",
+    whatsapp: {
+      authDir: "/tmp/whatsapp-default",
+      defaultAccount: "other",
+      accounts: { work: {}, other: {} },
+    },
+    accountId: "Work",
+    lookupAccount: "work",
+  },
+];
+
+it.each(quoteAccountCases)(
+  "quotes at the socket for the $name",
+  async ({ name, whatsapp, accountId: requestedAccount, lookupAccount }) => {
+    const replyToId = `native-account-${name}`;
+    cacheInboundMessageMeta(lookupAccount, "1555@s.whatsapp.net", replyToId, {
+      participant: "111@s.whatsapp.net",
+      body: "quoted body",
+    });
+    const socketSend = vi.fn(async () => ({ key: { id: "answer" } }) as WAMessage);
+    const sendApi = createWebSendApi({
+      sock: { sendMessage: socketSend, sendPresenceUpdate: vi.fn() },
+      defaultAccountId: lookupAccount,
+    });
+    mocks.controllers.set(requestedAccount ?? lookupAccount, {
+      getActiveListener: () => sendApi,
+    });
+
+    await outbound.sendText!({
+      cfg: { channels: { whatsapp } },
+      to: "+1555",
+      text: "reply",
+      accountId: requestedAccount,
+      replyToId,
+    });
+
+    expect(socketSend).toHaveBeenCalledExactlyOnceWith(
+      "1555@s.whatsapp.net",
+      { text: "reply" },
+      {
+        quoted: {
+          key: {
+            id: replyToId,
+            remoteJid: "1555@s.whatsapp.net",
+            fromMe: false,
+            participant: "111@s.whatsapp.net",
+          },
+          message: { conversation: "quoted body" },
+        },
+      },
+    );
+  },
+);
+
+it("keeps concurrent native quotes isolated by account and conversation", async () => {
+  const id = "native-concurrent";
+  cacheInboundMessageMeta("account-a", "11111@s.whatsapp.net", id, { body: "account a body" });
+  cacheInboundMessageMeta("account-b", "11111@s.whatsapp.net", id, { body: "account b body" });
+  cacheInboundMessageMeta("account-a", "22222@s.whatsapp.net", id, { body: "other DM body" });
+  cacheInboundMessageMeta("account-a", "120363400000000000@g.us", id, {
+    participant: "33333@s.whatsapp.net",
+    body: "group-only body",
+  });
+  const socketSend = vi.fn(async () => ({ key: { id: "answer" } }) as WAMessage);
+  for (const account of ["account-a", "account-b"]) {
+    const sendApi = createWebSendApi({
+      sock: { sendMessage: socketSend, sendPresenceUpdate: vi.fn() },
+      defaultAccountId: account,
+    });
+    mocks.controllers.set(account, { getActiveListener: () => sendApi });
+  }
+  await Promise.all(
+    [
+      { accountId: "account-a", to: "+11111", text: "reply a" },
+      { accountId: "account-b", to: "+11111", text: "reply b" },
+      { accountId: "account-a", to: "+22222", text: "reply other" },
+      { accountId: "account-a", to: "+33333", text: "reply missing" },
+    ].map((request) => outbound.sendText!({ cfg, ...request, replyToId: id })),
+  );
+
+  expect(socketSend).toHaveBeenCalledTimes(4);
+  for (const [jid, text, body] of [
+    ["11111@s.whatsapp.net", "reply a", "account a body"],
+    ["11111@s.whatsapp.net", "reply b", "account b body"],
+    ["22222@s.whatsapp.net", "reply other", "other DM body"],
+  ]) {
+    expect(socketSend).toHaveBeenCalledWith(
+      jid,
+      { text },
+      {
+        quoted: {
+          key: { id, remoteJid: jid, fromMe: false, participant: undefined },
+          message: { conversation: body },
+        },
+      },
+    );
+  }
+  expect(socketSend).toHaveBeenCalledWith("33333@s.whatsapp.net", { text: "reply missing" });
+});
 
 it("preserves accepted receipts and callback order after caption failure", async () => {
   const order: string[] = [];

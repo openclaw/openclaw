@@ -1,4 +1,3 @@
-import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
 import { resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-outbound";
 import {
   attachChannelToResult,
@@ -6,13 +5,11 @@ import {
   type ChannelOutboundAdapter,
 } from "openclaw/plugin-sdk/channel-send-result";
 import { sendTextMediaPayload } from "openclaw/plugin-sdk/reply-payload";
-import { resolveDefaultWhatsAppAccountId } from "./account-ids.js";
 import {
   normalizeWhatsAppOutboundPayload,
   normalizeWhatsAppPayloadTextPreservingIndentation as normalizeText,
 } from "./outbound-media-contract.js";
 import { WHATSAPP_LEGACY_OUTBOUND_SEND_DEP_KEYS } from "./outbound-send-deps.js";
-import { lookupInboundMessageMetaForTarget } from "./quoted-message.js";
 import { resolveWhatsAppOutboundTarget } from "./resolve-outbound-target.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { sendMessageWhatsApp, sendPollWhatsApp } from "./send.js";
@@ -35,23 +32,10 @@ const dispatchMessage = async (
     | "forceDocument"
   >,
 ) => {
-  const lookupAccountId =
-    normalizeOptionalAccountId(params.accountId) ?? resolveDefaultWhatsAppAccountId(params.cfg);
   const replyToId = params.replyToId?.trim();
-  let quotedMessageKey: WhatsAppSendOptions["quotedMessageKey"];
-  if (replyToId) {
-    const targetJid = toWhatsappJid(params.to);
-    const cachedMeta = lookupInboundMessageMetaForTarget(lookupAccountId, targetJid, replyToId);
-    quotedMessageKey = {
-      id: replyToId,
-      remoteJid: cachedMeta?.remoteJid ?? targetJid,
-      fromMe: cachedMeta?.fromMe ?? false,
-      participant: cachedMeta?.participant,
-      ...(cachedMeta && cachedMeta.remoteJid !== targetJid ? { lookupTargetJid: targetJid } : {}),
-      messageText: cachedMeta?.body,
-      media: cachedMeta?.media,
-    };
-  }
+  const quotedMessageKey = replyToId
+    ? { id: replyToId, remoteJid: toWhatsappJid(params.to), fromMe: false }
+    : undefined;
   const send = quotedMessageKey
     ? undefined
     : resolveOutboundSendDep<WhatsAppSendMessage>(params.deps, "whatsapp", {
