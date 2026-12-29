@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
@@ -130,7 +131,7 @@ it.each([
   });
 });
 
-it.each(["file", "missing", "repository"] as const)(
+it.each(["file", "missing", "repository", "oversized", "unavailable"] as const)(
   "reveals only an existing off-page file (%s)",
   async (status) => {
     const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
@@ -139,14 +140,25 @@ it.each(["file", "missing", "repository"] as const)(
     workspace.browserPath = "reports";
     workspace.pendingReveal = target;
     workspace.activeId = `file:${target}`;
+    const local = status === "file" || status === "missing";
     const page: SessionWorkspaceListResult = {
       ...listing,
-      root: status === "repository" ? undefined : "/workspace",
+      root: local ? "/workspace" : undefined,
       browser: { path: "reports", entries: [], truncated: true },
     };
     const path = `/workspace/${target}`;
     const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
     const getFile = vi.fn().mockResolvedValue({ file: textFile(target, "last") });
+    if (status === "oversized" || status === "unavailable") {
+      getFile.mockRejectedValue(
+        gatewayRequestError("INVALID_REQUEST", status, {
+          details: {
+            type: status === "oversized" ? "session_file_too_large" : "session_file_not_found",
+            path: target,
+          },
+        }),
+      );
+    }
     state.sessions = createSessionCapabilityFixture({ listFiles, statFiles, getFile });
     if (status === "file") {
       statFiles.mockImplementationOnce(async () => {
@@ -161,9 +173,9 @@ it.each(["file", "missing", "repository"] as const)(
     createSessionWorkspaceProps(state, { expanded: true });
     await settled();
     expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
-      status === "missing" ? [] : [target],
+      status === "missing" || status === "unavailable" ? [] : [target],
     );
-    if (status === "repository") {
+    if (!local) {
       expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
     } else {
       expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });

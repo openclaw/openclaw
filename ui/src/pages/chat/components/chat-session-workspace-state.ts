@@ -1,5 +1,6 @@
 import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
+import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
 import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
@@ -324,11 +325,21 @@ async function confirmWorkspaceFile(
   relativePath: string,
 ) {
   if (!root) {
-    const result = await state.sessions
-      .getFile(sessionKey, relativePath, { agentId })
-      .catch(() => null);
-    const file = result?.file;
-    return file && !file.missing && (file.workspacePath ?? file.path) === relativePath;
+    try {
+      const result = await state.sessions.getFile(sessionKey, relativePath, { agentId });
+      const file = result?.file;
+      return file && !file.missing && (file.workspacePath ?? file.path) === relativePath;
+    } catch (error) {
+      const details = error instanceof GatewayRequestError ? error.details : null;
+      return (
+        details !== null &&
+        typeof details === "object" &&
+        "type" in details &&
+        details.type === "session_file_too_large" &&
+        "path" in details &&
+        details.path === relativePath
+      );
+    }
   }
   const path = workspaceBrowserFilePath(root, relativePath);
   const result = await state.sessions
