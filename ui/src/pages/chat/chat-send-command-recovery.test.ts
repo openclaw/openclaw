@@ -650,13 +650,23 @@ describe("sending a recalled prompt over a reply draft", () => {
     return host;
   };
 
-  it("keeps the reply and paste on the restored draft after /help", async () => {
-    const host = await recallAndSend("/help", {});
-    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
-    expect(host).toMatchObject(draft);
-    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
-    expect(host.chatMessage).toBe("/help");
-  });
+  it.each(["/help", "/model"])(
+    "keeps the reply and paste on the restored draft after %s",
+    async (command) => {
+      const host = await recallAndSend(command, {
+        "sessions.describe": () => ({ session: row("main", { model: "example-model" }) }),
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+      expect(host).toMatchObject(draft);
+      if (command === "/model") {
+        expect(host.chatMessages).toContainEqual(
+          expect.objectContaining({ content: "Current model: `example-model`" }),
+        );
+      }
+      await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+      expect(host.chatMessage).toBe(command);
+    },
+  );
 
   it("applies a recalled /usage mode and keeps the paste on the restored draft", async () => {
     const host = await recallAndSend("/usage tokens", {
