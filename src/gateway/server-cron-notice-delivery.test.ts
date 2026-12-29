@@ -107,7 +107,9 @@ async function expectQuotedRenewalWithNextQuestion() {
       content: [
         expect.objectContaining({
           type: "text",
-          text: expect.stringMatching(/it grants no permission[\s\S]*save this automation's tools again/),
+          text: expect.stringMatching(
+            /it grants no permission[\s\S]*save this automation's tools again/,
+          ),
         }),
       ],
     }),
