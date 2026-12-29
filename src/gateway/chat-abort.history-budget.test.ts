@@ -195,7 +195,7 @@ it.each(["", " The tool returned amber."])(
       maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(minimum),
       onBudgetMiss(bytes, proof) {
         expect(bytes).toBe(jsonUtf8Bytes({ ...minimum, textFromMessage: 1 }));
-        source = proof;
+        source = proof === "wake" ? undefined : proof;
       },
     });
     expect(packed).toEqual(minimum);
