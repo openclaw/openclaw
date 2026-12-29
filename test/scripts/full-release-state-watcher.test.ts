@@ -192,6 +192,10 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
     "runner-group": "${{ vars.BOAT_RELEASE_RUNNER_GROUP }}",
   });
   expect(provision.steps.indexOf(recovery)).toBeLessThan(provision.steps.indexOf(setup));
+  expect(recovery.uses).toBe(setup.uses);
+  expect(recovery.if).toBeUndefined();
+  expect(recovery["continue-on-error"]).toBeUndefined();
+  expect(setup.if).toBeUndefined();
   expect(setup.with).toMatchObject({
     operation: "provision",
     "runner-token": "${{ steps.recovery.outputs.token }}",
@@ -233,7 +237,7 @@ it.each([
   "unreadable",
 ] as const)("bounds startup with %s watcher evidence", async (scenario) => {
   let now = 0;
-  let cancelled = false;
+  let cancellationRequested = false;
   let reads = 0;
   const failures: string[] = [];
   const job = {
@@ -317,14 +321,21 @@ it.each([
           listJobsForWorkflowRun: listJobs,
           cancelWorkflowRun: async (request: unknown) => {
             expect(request).toMatchObject({ run_id: 123, request: { timeout: 10_000 } });
-            cancelled = true;
+            cancellationRequested = true;
+            return { status: 202 };
           },
         },
       },
     },
   });
   const accepted = ["running", "transient", "completed"].includes(scenario);
-  expect(cancelled).toBe(["offline", "inflight", "retained-sibling"].includes(scenario));
+  expect(cancellationRequested).toBe(
+    ["offline", "inflight", "retained-sibling"].includes(scenario),
+  );
+  if (cancellationRequested) {
+    expect(failures[0]).toContain("Requested cancellation");
+    expect(failures[0]).toContain("Confirm Watch has stopped");
+  }
   expect(failures).toHaveLength(accepted ? 0 : 1);
   expect(now).toBe(
     scenario === "transient"

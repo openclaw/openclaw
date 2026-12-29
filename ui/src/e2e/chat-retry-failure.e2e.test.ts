@@ -12,6 +12,7 @@ import {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal failure" });
@@ -1225,7 +1226,7 @@ suite.define(() => {
       await composer.press("Enter");
       await steer.waitFor({ state: "attached" });
       await gateway.setMethodDelay("sessions.abort", "forever");
-      await page.waitForTimeout(750);
+      await advancePastPointerSendGuard(page);
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
       const failedAt = await page.evaluate(() => Date.now());

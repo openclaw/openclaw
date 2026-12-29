@@ -295,6 +295,9 @@ export function registerLogsCli(program: Command) {
 
   logs.action(async (rawOpts: LogsCliOptions) => {
     const signal = getAsyncWorkSignal();
+    if (rawOpts.url !== undefined && !rawOpts.url.trim()) {
+      throwExpectedCliError("--url must not be blank. Omit it to use the configured Gateway.");
+    }
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
     parseLogsTimeoutMs(rawOpts.timeout);
     let config: OpenClawConfig;

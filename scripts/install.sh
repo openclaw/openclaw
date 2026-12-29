@@ -2610,6 +2610,7 @@ install_git() {
             git_cmd=(yum install -y -q git)
         else
             ui_error "Could not detect package manager for Git"
+            echo "Install git with your system package manager, then rerun the installer."
             exit 1
         fi
         if [[ "${git_cmd[0]}" != "apt_get_install" ]] && ! is_root; then
