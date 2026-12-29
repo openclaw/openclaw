@@ -1,4 +1,7 @@
-import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import {
+  getAgentWorkspaceAccess,
+  WorkspaceAccessUnavailableError,
+} from "../../agents/workspace-access.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -194,14 +197,26 @@ function captureWorkspaceSkillPreparation(
   assertCurrent?: () => void,
 ) {
   assertCurrent?.();
+  const access = getAgentWorkspaceAccess(workspaceDir, "loadSkills");
   const needsLibrary =
     opts?.bundledSkillName === undefined &&
-    (opts?.entries === undefined ||
-      Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills));
-  return captureSkillLibraryPreparation(
+    (opts?.entries === undefined || Boolean(access?.loadSkills));
+  const preparation = captureSkillLibraryPreparation(
     needsLibrary ? (opts?.librarySelections ?? []) : [],
     assertCurrent,
   );
+  return {
+    ...preparation,
+    access,
+    assertCurrent: () => {
+      preparation.assertCurrent();
+      if (getAgentWorkspaceAccess(workspaceDir, "loadSkills") !== access) {
+        throw new WorkspaceAccessUnavailableError(
+          "Workspace access changed during skill preparation",
+        );
+      }
+    },
+  };
 }
 
 async function prepareCapturedWorkspaceSkillEntries(
@@ -213,9 +228,8 @@ async function prepareCapturedWorkspaceSkillEntries(
   runtime?: WorkspaceSkillSources["runtime"];
   status?: WorkspaceSkillSources["status"];
 }> {
-  const { assertCurrent, libraryContext, librarySelections } = preparation;
+  const { access, assertCurrent, libraryContext, librarySelections } = preparation;
   assertCurrent();
-  const access = getAgentWorkspaceAccess(workspaceDir, "loadSkills");
   const bundledOnly = opts?.bundledSkillName !== undefined;
   if (!access?.loadSkills && !bundledOnly && opts?.entries !== undefined) {
     return { entries: opts.entries };
@@ -406,38 +420,55 @@ export async function resolveWorkspaceSkillPromptEntries(
   return { eligible: entries, skillFilter };
 }
 
-async function prepareWorkspaceSkillSelection(
+export async function prepareWorkspaceSkillSelection(
   workspaceDir: string,
   opts: Parameters<typeof prepareWorkspaceSkillEntries>[1],
   mode: "prompt" | "runtime",
   assertCurrent?: () => void,
-): Promise<{ entries: SkillEntry[]; skillFilter: string[] | undefined }> {
+): Promise<{
+  entries: SkillEntry[];
+  skillFilter: string[] | undefined;
+  prepareUnfiltered: () => Promise<SkillEntry[]>;
+}> {
   const preparation = captureWorkspaceSkillPreparation(workspaceDir, opts, assertCurrent);
-  let skillFilter = mode === "prompt" ? resolveEffectiveWorkspaceSkillFilter(opts) : undefined;
+  const promptSkillFilter =
+    mode === "prompt" ? resolveEffectiveWorkspaceSkillFilter(opts) : undefined;
   const sources = await prepareCapturedWorkspaceSkillEntries(workspaceDir, opts, preparation);
-  preparation.assertCurrent();
-  const entries = sources.entries;
-  if (mode === "runtime") {
-    const selection = resolveWorkspaceSkillLoad(workspaceDir, opts, entries);
-    skillFilter = selection.effectiveSkillFilter;
-    if (!selection.shouldFilter) {
-      return { entries, skillFilter };
+  const select = async (
+    selectionOptions: typeof opts,
+    initialSkillFilter: string[] | undefined,
+  ) => {
+    preparation.assertCurrent();
+    let skillFilter = initialSkillFilter;
+    const entries = sources.entries;
+    if (mode === "runtime") {
+      const selection = resolveWorkspaceSkillLoad(workspaceDir, selectionOptions, entries);
+      skillFilter = selection.effectiveSkillFilter;
+      if (!selection.shouldFilter) {
+        return { entries, skillFilter };
+      }
     }
-  }
-  const probe = await prepareSkillBinaryProbe(
-    entries,
-    { ...opts, skillFilter },
-    assertCurrent,
-    getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills ? sources.runtime : undefined,
-  );
-  const eligible = filterSkillEntries(entries, {
-    ...opts,
-    skillFilter,
-    hasBin: probe.hasBin,
-    platform: sources.runtime?.platform,
-  });
-  preparation.assertCurrent();
-  return { entries: eligible, skillFilter };
+    const probe = await prepareSkillBinaryProbe(
+      entries,
+      { ...selectionOptions, skillFilter },
+      preparation.assertCurrent,
+      preparation.access?.loadSkills ? sources.runtime : undefined,
+    );
+    const eligible = filterSkillEntries(entries, {
+      ...selectionOptions,
+      skillFilter,
+      hasBin: probe.hasBin,
+      platform: sources.runtime?.platform,
+    });
+    preparation.assertCurrent();
+    return { entries: eligible, skillFilter };
+  };
+  return {
+    ...(await select(opts, promptSkillFilter)),
+    prepareUnfiltered: async () =>
+      (await select({ ...opts, skillFilter: undefined, agentSkillFilter: "ignore" }, undefined))
+        .entries,
+  };
 }
 
 function resolveWorkspaceSkillLoad(

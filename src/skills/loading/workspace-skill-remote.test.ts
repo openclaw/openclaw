@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import {
+  registerAgentWorkspaceAccess,
+  WorkspaceAccessUnavailableError,
+} from "../../agents/workspace-access.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { readWorkspaceSkillStatusFacts } from "../discovery/status-files.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
@@ -13,6 +16,7 @@ import type { OpenClawSkillMetadata, SkillEntry } from "../types.js";
 import { resolveSkillDiscoveryLimits } from "./skill-root-discovery.js";
 import {
   loadWorkspaceSkills,
+  prepareWorkspaceSkillSelection,
   prepareWorkspaceSkills,
   resolveWorkspaceSkillPromptEntries,
 } from "./workspace-skill-loader.js";
@@ -198,7 +202,14 @@ describe("remote skill discovery", () => {
     const loadSkills = vi.fn(async (_request: WorkspaceSkillSourceRequest) => sources);
     bind(loadSkills);
     const params = { ...options, executionWorkspaceFileHost: "gateway" as const };
-    const entries = (await resolveWorkspaceSkillPromptEntries(gateway, params)).eligible;
+    const selection = await prepareWorkspaceSkillSelection(
+      gateway,
+      { ...params, skillFilter: ["pinned"] },
+      "prompt",
+    );
+    expect(selection.entries.map((entry) => entry.skill.name)).toEqual(["pinned"]);
+    const entries = await selection.prepareUnfiltered();
+    expect(loadSkills).toHaveBeenCalledOnce();
     expect(entries.map((entry) => entry.skill.name)).toEqual(["available", "project", "pinned"]);
     const project = skillNamed(entries, "project");
     const available = skillNamed(entries, "available");
@@ -211,7 +222,7 @@ describe("remote skill discovery", () => {
     });
   });
 
-  it("rejects discovery completed after its workspace binding stops", async () => {
+  it("rejects stopped or replaced workspace owners during preparation and fallback", async () => {
     const { gateway, sources, options, bind } = await fixture();
     const deferred = createDeferredCore<WorkspaceSkillSources>();
     const release = bind(() => deferred.promise);
@@ -220,6 +231,17 @@ describe("remote skill discovery", () => {
     release();
     deferred.resolve(sources);
     await rejected;
+    for (const state of ["stopped", "replaced"]) {
+      const releaseCaptured = bind();
+      const selection = await prepareWorkspaceSkillSelection(gateway, options, "runtime");
+      releaseCaptured();
+      if (state === "replaced") {
+        bind();
+      }
+      await expect(selection.prepareUnfiltered()).rejects.toBeInstanceOf(
+        WorkspaceAccessUnavailableError,
+      );
+    }
   });
 });
 

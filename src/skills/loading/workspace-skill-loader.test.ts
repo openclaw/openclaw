@@ -31,6 +31,7 @@ import { captureWarningLogger } from "./loading.test-support.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
+  prepareWorkspaceSkillSelection,
   prepareWorkspaceSkills,
   resolveWorkspaceSkillPromptEntries,
 } from "./workspace-skill-loader.js";
@@ -100,7 +101,9 @@ describe("prompt asynchronous binary preparation", () => {
       ).eligible;
       return entries.map((entry) => entry.skill.name);
     };
-    return { binDir, config, resolve };
+    const select = (skillFilter: string[]) =>
+      prepareWorkspaceSkillSelection(workspaceDir, { ...options, skillFilter }, "prompt");
+    return { binDir, config, resolve, select };
   }
 
   function degrade(name: string) {
@@ -117,7 +120,7 @@ describe("prompt asynchronous binary preparation", () => {
   }
 
   it("skips binary IO for cheap exclusions and always skills, while detecting newly installed tools", async () => {
-    const { binDir, config, resolve } = await fixture([
+    const { binDir, config, resolve, select } = await fixture([
       {
         name: "env",
         metadata: { requires: { bins: ["env-tool"], env: ["OPENCLAW_TEST_PROBE_KEY"] } },
@@ -152,6 +155,12 @@ describe("prompt asynchronous binary preparation", () => {
     expectProbes();
     access.mockClear();
     expect(await resolve()).toEqual(["always", "ordinary"]);
+    expectProbes();
+    access.mockClear();
+    const selection = await select(["always"]);
+    expect(names(selection.entries)).toEqual(["always"]);
+    expect(access).not.toHaveBeenCalled();
+    expect(names(await selection.prepareUnfiltered())).toEqual(["always", "ordinary"]);
     expectProbes();
   });
 

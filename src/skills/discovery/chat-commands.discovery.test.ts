@@ -190,6 +190,53 @@ describe("skill command discovery through workspace loading", () => {
     ).toEqual([other]);
   });
 
+  it("prepares unresolved named commands without repeating node skill reads", async () => {
+    const root = tempDirs.make("node-named-command-read-");
+    const gateway = path.join(root, "missing-gateway-workspace");
+    const remote = path.join(root, "remote");
+    const bundle = path.join(root, "bundle");
+    await putSkill(path.join(remote, "skills"), "node-only", "Node-owned procedure");
+    for (const [file, body] of [
+      [
+        ".claude-plugin/plugin.json",
+        JSON.stringify({
+          name: "named-map-fixture",
+          commands: { triage: { source: "./actions/triage.md" } },
+        }),
+      ],
+      ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
+    ] as const) {
+      const target = path.join(bundle, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, body);
+    }
+    const cfg = configFor(
+      { main: { workspace: gateway, skills: ["retired_skill"] } },
+      { allowBundled: [], load: { watch: false } },
+    );
+    cfg.plugins = {
+      allow: ["named-map-fixture"],
+      load: { paths: [bundle] },
+      entries: { "named-map-fixture": { enabled: true } },
+    };
+    using node = registerNodeSkillWorkspace(gateway, remote);
+    await withBundledDir(root, async () => {
+      const accepted = await prepareSkillCommandsForAgents({
+        cfg: {
+          ...cfg,
+          agents: { entries: { main: { workspace: gateway, skills: ["triage"] } } },
+        },
+        agentIds: ["main"],
+      });
+      expect(accepted.map(({ name }) => name)).toEqual(["triage"]);
+      expect(accepted[0]?.promptTemplate).toBe("Bundle triage: $ARGUMENTS");
+      expect(node.executionRoots).toHaveLength(1);
+      node.executionRoots.length = 0;
+      expect(await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] })).toEqual([]);
+      expect(node.executionRoots).toHaveLength(1);
+    });
+  });
+
   it("discovers remote skills while keeping live and retired native menus Gateway-only", async () => {
     const { root, cfg, release, params } = await remoteFixture("hello", "Remote command");
     const gatewaySkills = path.join(root, "gateway-skills");
