@@ -81,6 +81,53 @@ it("keeps a failed attempt's work beside its partial reply before a later comple
   );
 });
 
+it("keeps untagged failed CLI activity beside its interrupted partial before a later continuation", () => {
+  const nonOpenAI = { provider: "openrouter", model: "qwen/qwen4-35b-a3b" };
+  const messages = [
+    message("user", "Check the notes.", 1),
+    tool("read-notes", 2),
+    message("assistant", [{ type: "text", text: "I started reading the notes." }], 3, {
+      ...nonOpenAI,
+      runId: "failed-run",
+      stopReason: "aborted",
+      openclawAbort: { aborted: true },
+    }),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Trying again." },
+        { type: "toolCall", id: "read-again", name: "read", arguments: {} },
+      ],
+      4,
+      { ...nonOpenAI, runId: "success-run", stopReason: "toolUse" },
+    ),
+    tool("read-again", 5, { runId: "success-run" }),
+    message("assistant", [{ type: "text", text: "The notes are checked." }], 6, {
+      ...nonOpenAI,
+      runId: "success-run",
+      phase: "final_answer",
+      stopReason: "stop",
+    }),
+  ];
+
+  const items = collapse(messages);
+  const workGroups = items.filter((item) => item.kind === "work-group");
+  expect(workGroups).toHaveLength(1);
+  const folded = JSON.stringify(workGroups[0]);
+  expect(folded).toContain("Trying again.");
+  expect(folded).toContain("read-again");
+  expect(folded).not.toContain("read-notes");
+  expect(folded).not.toContain("I started reading the notes.");
+
+  const visible = JSON.stringify(items.filter((item) => item.kind === "group"));
+  expect(visible).toContain("read-notes");
+  expect(visible).toContain("I started reading the notes.");
+  expect(visible).toContain("The notes are checked.");
+  expect(visible.indexOf("read-notes")).toBeLessThan(
+    visible.indexOf("I started reading the notes."),
+  );
+});
+
 it("does not open a Worked disclosure for an answer whose only thinking is blank", () => {
   const messages = [
     message("user", "Check the layout.", 1),

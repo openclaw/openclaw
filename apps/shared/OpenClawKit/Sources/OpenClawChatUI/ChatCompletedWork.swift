@@ -479,7 +479,8 @@ extension ChatTranscriptRow {
             {
                 return [(row, .work)]
             }
-            let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
+            let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
+                (!source.hasUnresolvedWork && !source.endsRunInFailure)
             // A standalone operation keeps its content position: narration around it still reads in order.
             return source.workPresentationParts.map { message in
                 let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&

@@ -719,6 +719,71 @@ struct ChatSessionsCodingTests {
         }
     }
 
+    @MainActor @Test func `ios interrupted nested tail after an earlier answer stays inline`() async throws {
+        let prefix: [[String: Any]] = [
+            [
+                "role": "user", "content": "Check the file", "timestamp": 0,
+                "__openclaw": ["id": "question", "runId": "nested-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "timestamp": 1, "stopReason": "toolUse",
+                "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                "content": [[
+                    "type": "toolCall",
+                    "id": "outer",
+                    "name": "exec",
+                    "arguments": ["command": "printf checked"],
+                ]],
+            ],
+            [
+                "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                "content": "Checked", "timestamp": 2,
+                "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+            ],
+        ]
+        var nested = Self.nestedEnvelope
+        nested["timestamp"] = 3
+        let answer: [String: Any] = [
+            "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+            "content": "The first check is complete.", "timestamp": 4, "phase": "final_answer",
+            "stopReason": "stop",
+            "__openclaw": ["id": "answer", "runId": "nested-run"],
+        ]
+        let tail: [String: Any] = [
+            "role": "assistant", "provider": "openrouter", "model": "qwen/qwen4-35b-a3b",
+            "content": [
+                ["type": "thinking", "thinking": "Checking the tail."],
+                ["type": "text", "text": "I started the next check."],
+            ],
+            "timestamp": 5, "stopReason": "stop",
+            "openclawAbort": ["aborted": true],
+            "__openclaw": ["id": "tail", "runId": "nested-run"],
+        ]
+        let decoded = try await OpenClawChatViewModel.decodeMessages(
+            (prefix + [nested, answer, tail]).map(Self.nestedRaw))
+        let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+        let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+        let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            if case let .completedWork(work) = row { return work }
+            return nil
+        }
+        #expect(works.count == 1)
+        let folded = try #require(works.first)
+        #expect(folded.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+        let foldedJSON = String(decoding: try JSONEncoder().encode(folded.messages), as: UTF8.self)
+        #expect(!foldedJSON.contains("Checking the tail."))
+        #expect(!foldedJSON.contains("I started the next check."))
+        let visible = settled.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        }
+        let visibleJSON = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
+        #expect(visibleJSON.contains("The first check is complete."))
+        #expect(visibleJSON.contains("Checking the tail."))
+        #expect(visibleJSON.contains("I started the next check."))
+    }
+
     @Test(arguments: [
         "same", "foreign", "missing-source", "missing-turn", "unowned", "input-only", "final-only", "reply-only",
         "steer-local", "steer-foreign",

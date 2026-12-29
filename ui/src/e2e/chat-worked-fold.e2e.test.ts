@@ -935,4 +935,133 @@ suite.define(() => {
       expect((await thread.textContent()) ?? "").not.toContain("Worked");
       await captureProof(page, "hidden-only-tools");
     }));
+
+  it("keeps untagged failed CLI activity beside its interrupted partial before a later continuation", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-untagged-failure";
+      const now = Date.now();
+      const started = now - 20_000;
+      const messages = [
+        {
+          role: "user",
+          content: "Compare the notes.",
+          timestamp: started + 1_000,
+          __openclaw: { id: "untagged-ask", seq: 1 },
+        },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "read-notes",
+              name: "read",
+              arguments: { path: "notes.md" },
+            },
+          ],
+          timestamp: started + 1_500,
+          stopReason: "toolUse",
+          __openclaw: { id: "untagged-call", seq: 2, importedFrom: "claude-cli" },
+        },
+        {
+          role: "toolResult",
+          toolCallId: "read-notes",
+          toolName: "read",
+          isError: false,
+          content: [{ type: "text", text: "notes.md loaded" }],
+          timestamp: started + 2_000,
+          __openclaw: { id: "untagged-read", seq: 3, importedFrom: "claude-cli" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "I started reading the notes." }],
+          timestamp: started + 3_000,
+          runId: "failed-run",
+          stopReason: "aborted",
+          openclawAbort: { aborted: true },
+          __openclaw: { id: "interrupted-partial", seq: 4, runId: "failed-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Trying again." },
+            {
+              type: "toolCall",
+              id: "read-again",
+              name: "read",
+              arguments: { path: "notes-again.md" },
+            },
+          ],
+          timestamp: started + 4_000,
+          runId: "success-run",
+          stopReason: "toolUse",
+          __openclaw: { id: "success-work", seq: 5, runId: "success-run" },
+        },
+        {
+          role: "toolResult",
+          toolCallId: "read-again",
+          toolName: "read",
+          isError: false,
+          content: [{ type: "text", text: "notes-again.md loaded" }],
+          timestamp: started + 5_000,
+          runId: "success-run",
+          __openclaw: { id: "success-result", seq: 6, runId: "success-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "The notes are checked." }],
+          timestamp: started + 6_000,
+          runId: "success-run",
+          stopReason: "stop",
+          phase: "final_answer",
+          __openclaw: { id: "success-answer", seq: 7, runId: "success-run" },
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-untagged-failure",
+            label: "Untagged failed activity",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("The notes are checked.", { exact: true }).waitFor();
+      await thread.getByText("I started reading the notes.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      const untaggedRead = thread.locator(".chat-tool-row").filter({ hasText: "notes.md" });
+      await expect.poll(() => untaggedRead.count()).toBe(1);
+      await expect.poll(() => untaggedRead.first().isVisible()).toBe(true);
+      await expect
+        .poll(() =>
+          thread.getByText("I started reading the notes.", { exact: true }).isVisible(),
+        )
+        .toBe(true);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
+      const thinkingText = (await thread.locator(".chat-thinking").allTextContents()).join(" ");
+      expect(thinkingText).toContain("Trying again.");
+      await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(2);
+      const expandedText = (await thread.textContent()) ?? "";
+      expect(expandedText).toContain("notes-again.md");
+      await captureProof(page, "untagged-failed-activity");
+    }));
 });

@@ -533,12 +533,45 @@ export function collapseCompletedTurnWork(
         }
       }
     }
+    const untaggedFailedGroups = new Set<MessageGroup>();
+    for (let index = segmentStart; index <= segmentEnd; index += 1) {
+      const item = turn[index]!;
+      if (item.kind !== "group" || item.runId !== undefined) {
+        continue;
+      }
+      // Imported CLI tool rows omit run IDs; their ownership follows the next reply
+      // that carries one. If that reply failed, keep the row beside its partial.
+      for (let next = index + 1; next <= segmentEnd; next += 1) {
+        const later = turn[next]!;
+        if (later.kind !== "group") {
+          continue;
+        }
+        if (later.runId !== undefined) {
+          if (failedRunIds.has(later.runId)) {
+            untaggedFailedGroups.add(item);
+          }
+          break;
+        }
+        if (groupEndsRunInFailure(later)) {
+          untaggedFailedGroups.add(item);
+          break;
+        }
+        // A visible untagged reply owns the activity before it; failures after it
+        // (terminal or otherwise) do not retroactively move that activity inline.
+        if (groupHasVisibleReplyContent(later, true)) {
+          break;
+        }
+      }
+    }
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
     let splitTerminalReply: MessageGroup | undefined;
     const inFailedRun = (group: MessageGroup | undefined) =>
-      group?.runId !== undefined && failedRunIds.has(group.runId);
+      group !== undefined &&
+      (group.runId !== undefined
+        ? failedRunIds.has(group.runId)
+        : untaggedFailedGroups.has(group));
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
       const group = item.kind === "group" ? item : undefined;
