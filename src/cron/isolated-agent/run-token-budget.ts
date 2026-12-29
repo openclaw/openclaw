@@ -37,6 +37,12 @@ export function createCronRunTokenBudget(params: {
   let settledPrompts = 0;
   let settledTokens = 0;
   const observedTokens = () => settledTokens + liveTokens - liveTokensAtSettle;
+  const noteStepStarted = () => {
+    const observed = observedTokens();
+    if (observed >= tokenBudget) {
+      stop(new CronTokenBudgetReachedError(tokenBudget, observed));
+    }
+  };
   return {
     noteAgentEvent(event: { stream: string; data?: Record<string, unknown> }) {
       const totalTokens = event.stream === "usage" ? event.data?.totalTokens : undefined;
@@ -47,11 +53,9 @@ export function createCronRunTokenBudget(params: {
     notePromptsCompleted(runs: readonly CronCompletedPromptRun[]) {
       const reportedTokens = runs.slice(settledPrompts).reduce((sum, { runResult }) => {
         const agentMeta = runResult.meta?.agentMeta;
-        const usage =
-          runResult.meta?.executionTrace?.runner === "cli"
-            ? (agentMeta?.diagnosticUsage ?? agentMeta?.usage)
-            : agentMeta?.usage;
-        return usage && usage.usageReport?.state !== "unavailable"
+        const cli = runResult.meta?.executionTrace?.runner === "cli";
+        const usage = cli ? (agentMeta?.diagnosticUsage ?? agentMeta?.usage) : agentMeta?.usage;
+        return usage && (cli || usage.usageReport?.state !== "unavailable")
           ? sum + resolveUsageTotalTokens(usage)
           : sum;
       }, 0);
@@ -60,15 +64,15 @@ export function createCronRunTokenBudget(params: {
       liveTokensAtSettle = liveTokens;
     },
     noteFailedCandidate(usage: NormalizedUsage | undefined) {
-      if (usage && usage.usageReport?.state !== "unavailable") {
+      if (usage) {
         settledTokens += resolveUsageTotalTokens(usage);
       }
     },
-    noteStepStarted() {
-      const observed = observedTokens();
-      if (observed >= tokenBudget) {
-        stop(new CronTokenBudgetReachedError(tokenBudget, observed));
-      }
+    noteCandidateStarted() {
+      settledTokens += liveTokens - liveTokensAtSettle;
+      liveTokensAtSettle = liveTokens;
+      noteStepStarted();
     },
+    noteStepStarted,
   };
 }

@@ -507,7 +507,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   onExecutionStarted: notifyExecutionStarted,
                   onExecutionPhase: notifyExecutionPhase,
                   onLaneWait: params.onLaneWait,
-                  beforeCandidate: () => tokenBudget?.noteStepStarted(),
+                  beforeCandidate: () => tokenBudget?.noteCandidateStarted(),
                   onFailedCandidateUsage: (failedUsage) =>
                     tokenBudget?.noteFailedCandidate(failedUsage),
                   onPromptFailure: (denial) => {

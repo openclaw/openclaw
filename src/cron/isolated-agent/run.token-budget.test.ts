@@ -245,4 +245,47 @@ describe("runCronIsolatedAgentTurn token budget", () => {
     budget?.noteStepStarted();
     expect(stops).toEqual([1_000]);
   });
+
+  it.each([
+    { name: "a failed live candidate and a CLI fallback", live: 700, measured: 500, complete: true },
+    { name: "a CLI turn with incomplete child accounting", live: 0, measured: 1_200, complete: false },
+  ])("counts every candidate's tokens for $name", ({ live, measured, complete }) => {
+    const stops: number[] = [];
+    const budget = createCronRunTokenBudget({
+      tokenBudget: 1_000,
+      stop: (error) => stops.push(error.tokenBudget),
+    });
+    budget?.noteCandidateStarted();
+    if (live) {
+      budget?.noteAgentEvent({ stream: "usage", data: { outputTokens: 1, totalTokens: live } });
+      budget?.noteCandidateStarted();
+    }
+    budget?.notePromptsCompleted([
+      {
+        runResult: {
+          meta: {
+            durationMs: 1,
+            executionTrace: { runner: "cli" },
+            agentMeta: {
+              sessionId: "s",
+              provider: "claude-cli",
+              model: "m",
+              usage: { input: 100 },
+              diagnosticUsage: {
+                input: measured,
+                usageReport: { state: complete ? "available" : "unavailable" },
+              },
+            },
+          },
+        },
+        fallbackProvider: "claude-cli",
+        fallbackModel: "m",
+        runStartedAt: 0,
+        runEndedAt: 1,
+      },
+    ]);
+    expect(stops).toEqual([]);
+    budget?.noteStepStarted();
+    expect(stops).toEqual([1_000]);
+  });
 });
