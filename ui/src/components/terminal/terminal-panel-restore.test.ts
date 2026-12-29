@@ -26,6 +26,7 @@ import {
   type CreateGhosttyTerminalMock,
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
+import { persistTerminalRestart } from "./terminal-session-storage.ts";
 vi.mock("../../app/sw-refresh.runtime.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/sw-refresh.runtime.ts")>()),
   refreshControlUiServiceWorker: vi.fn(async () => false),
@@ -187,6 +188,43 @@ describe("restore", () => {
     }
     await waitForPanelReady(panel);
     expect(gateway.calls("terminal.open")).toHaveLength(0);
+  });
+  it("restores a live sibling and closes a cancelled replacement even if attachment fails", async () => {
+    const gatewayUrl = "wss://example.com";
+    const recoveryScope = "account";
+    persistTerminalRestart("session-a", JSON.stringify([gatewayUrl, recoveryScope]), {
+      agentId: "ops",
+      cwd: "/work",
+    });
+    const pending = createDeferred<never>();
+    let busy = true;
+    const gateway = eventGateway((method, params) => {
+      if (method === "terminal.list") {
+        return { sessions: [terminalOpenResult("session-b")] };
+      }
+      if (method === "terminal.open") {
+        if (busy) {
+          throw Object.assign(new Error("No free slot"), { retryable: true });
+        }
+        return terminalOpenResult("replacement");
+      }
+      if (method === "terminal.attach" && isRecord(params)) {
+        return params.sessionId === "session-b" ? attachResult("session-b") : pending.promise;
+      }
+      return { ok: true };
+    });
+    const panel = mountPanel({ ...gateway.client, gatewayUrl, recoveryScope });
+    await waitForFast(() => expect(panelButton(panel, ".tp-error button")).not.toBeNull());
+    expect(panel.hostedTabs.map((tab) => tab.className)).toEqual(["is-live"]);
+    busy = false;
+    panelButton(panel, ".tp-error button")!.click();
+    await waitForFast(() => expect(gateway.calls("terminal.attach")).toHaveLength(2));
+    panel.querySelectorAll<HTMLButtonElement>(".tabstrip-tab__close")[1]!.click();
+    pending.reject(new Error("attachment failed"));
+    await waitForFast(() =>
+      expect(gateway.calls("terminal.close")).toEqual([{ sessionId: "replacement" }]),
+    );
+    expect(savedIds()).toEqual(["session-b"]);
   });
   it.for(["pointerdown", "keydown"])(
     "preserves newer focus and selection after %s",

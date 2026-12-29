@@ -397,6 +397,10 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
       if (prepared) {
         void prepared.connection.close(prepared.result.sessionId);
       }
+      if (createdTab?.cancelled === "close" && createdConnection?.restartFor(sessionId)) {
+        void createdConnection.close(sessionId);
+        return false;
+      }
       if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
         return false;
       }

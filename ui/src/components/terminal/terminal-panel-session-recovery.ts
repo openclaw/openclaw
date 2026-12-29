@@ -157,6 +157,7 @@ export class TerminalPanelSessionRecovery {
         return false;
       }
       const known = new Map(listed.map((session) => [session.sessionId, session]));
+      let failedRestart: string | undefined;
       for (const sessionId of restore.pending.keys()) {
         const session = known.get(sessionId);
         if (!session && !connection.restartFor(sessionId)) {
@@ -167,12 +168,21 @@ export class TerminalPanelSessionRecovery {
             this.markExited(tab, sessionId);
           }
         } else {
-          const attached = await this.host.attach(
-            sessionId,
-            operation,
-            session?.owner?.startsWith("agent:") === true,
-            restore,
-          );
+          let attached: boolean;
+          try {
+            attached = await this.host.attach(
+              sessionId,
+              operation,
+              session?.owner?.startsWith("agent:") === true,
+              restore,
+            );
+          } catch (error) {
+            if (!this.host.isCurrent(operation, restore) || !connection.restartFor(sessionId)) {
+              throw error;
+            }
+            failedRestart ??= formatUiError(error);
+            continue;
+          }
           if (!attached && restore.pending.has(sessionId)) {
             throw new Error(t("terminal.attachFailed"));
           }
@@ -183,6 +193,10 @@ export class TerminalPanelSessionRecovery {
         restore.pending.delete(sessionId);
         this.unresolvedSessionIds.delete(sessionId);
         this.persist();
+      }
+      if (failedRestart !== undefined) {
+        this.host.setError(`${t("terminal.attachFailed")}: ${failedRestart}`, { kind: "restore" });
+        return true;
       }
     } catch (error: unknown) {
       if (this.host.isCurrent(operation, restore)) {

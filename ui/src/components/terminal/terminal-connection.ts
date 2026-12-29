@@ -608,6 +608,7 @@ export class TerminalConnection {
   }
 
   async close(sessionId: string): Promise<void> {
+    const replacement = this.replacements.get(sessionId);
     this.forgetRestart(sessionId);
     const reopening = this.streams.get(sessionId)?.reopening;
     this.removeStream(sessionId);
@@ -617,7 +618,7 @@ export class TerminalConnection {
           (result) => result.sessionId,
           () => sessionId,
         )
-      : sessionId;
+      : (replacement ?? sessionId);
     await this.client.request("terminal.close", { sessionId: target }).catch(() => undefined);
     this.pending.delete(target);
     this.maybeUnsubscribe();
