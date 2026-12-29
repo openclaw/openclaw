@@ -2445,7 +2445,7 @@ async function runConfiguredTui(
     const generation = connectionGeneration;
     const revision = ++rosterRevision;
     const current = () => isCurrentConnection(generation) && revision === rosterRevision;
-    void refreshAgents(current).then(() => {
+    void refreshAgents(current, { event: "config.changed" }).then(() => {
       if (current()) {
         tui.requestRender();
       }
@@ -2527,7 +2527,9 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog();
       }
 
-      await refreshAgents(() => isCurrent() && state.agents === initialRoster, prefetchedAgents);
+      await refreshAgents(() => isCurrent() && state.agents === initialRoster, {
+        prefetched: prefetchedAgents,
+      });
       if (!isCurrent()) {
         return;
       }

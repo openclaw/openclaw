@@ -137,7 +137,7 @@ export function createSessionActions(context: SessionActionContext) {
     return true;
   };
 
-  const applyAgentsResult = async (result: TuiAgentsList) => {
+  const applyAgentsResult = (result: TuiAgentsList) => {
     state.agentDefaultId = normalizeAgentId(result.defaultId);
     state.sessionMainKey = normalizeMainKey(result.mainKey);
     state.sessionScope = result.scope ?? state.sessionScope;
@@ -171,26 +171,27 @@ export function createSessionActions(context: SessionActionContext) {
       const nextAgentId =
         state.agents[0]?.id ?? normalizeAgentId(result.defaultId ?? state.currentAgentId);
       if (nextAgentId !== state.currentAgentId) {
-        if (state.isConnected) {
-          await setSession("", nextAgentId);
-        } else {
-          applySessionSelection(resolveSessionSelection(undefined, nextAgentId));
-        }
-        return;
+        return nextAgentId;
       }
     }
     updateHeader();
     updateFooter();
+    return undefined;
   };
 
   const refreshAgents = async (
     ownsRefresh: () => boolean = () => true,
-    prefetched?: Promise<TuiAgentsList>,
+    options?: { prefetched?: Promise<TuiAgentsList>; event?: "config.changed" },
   ): Promise<boolean> => {
     try {
-      const result = await (prefetched ?? client.listAgents());
-      if (ownsRefresh()) {
-        await applyAgentsResult(result);
+      const result = await (options?.prefetched ?? client.listAgents());
+      const replacement = ownsRefresh() ? applyAgentsResult(result) : undefined;
+      if (replacement) {
+        if (options?.event === "config.changed" && state.isConnected) {
+          await setSession("", replacement);
+        } else {
+          applySessionSelection(resolveSessionSelection(undefined, replacement));
+        }
       }
       return true;
     } catch (error) {
