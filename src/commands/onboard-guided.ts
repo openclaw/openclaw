@@ -5,7 +5,10 @@ import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -449,6 +452,8 @@ async function runGuidedOnboardingFlow(
       "Another onboarding run owns a different workspace. Retry onboarding with its approved workspace.",
     );
   }
+  const chosenUi = opts.skipUi === true || opts.tui === true;
+  const hostsForegroundGatewayOnDecline = quickstart || (!alreadyConfigured && !chosenUi);
   if (alreadyConfigured) {
     if (!skippedInference) {
       await prompter.note(t("wizard.guided.alreadySetUp"), t("wizard.guided.welcomeTitle"));
@@ -478,9 +483,7 @@ async function runGuidedOnboardingFlow(
     // Every fresh guided setup asks before installing a persistent service.
     let keepGatewayRunning = false;
     if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
-      const hostsForegroundGatewayOnDecline =
-        quickstart || (opts.skipUi !== true && opts.tui !== true);
-      const installCommand = await formatUserCliCommand("gateway install");
+      const installCommand = await formatUserRecoveryCliCommand("gateway install");
       await prompter.note(
         t(
           hostsForegroundGatewayOnDecline
@@ -665,8 +668,7 @@ async function runGuidedOnboardingFlow(
       : appliedWorkspace;
   const firstRunChat = !alreadyConfigured && !setupOnly && !teamCoordinatorId;
   // Without a service, fresh setup hosts the Gateway here unless --skip-ui or --tui chose the UI.
-  const chosenUi = opts.skipUi === true || opts.tui === true;
-  if (!gatewayRunsWithoutTerminal && (quickstart || (!alreadyConfigured && !chosenUi))) {
+  if (!gatewayRunsWithoutTerminal && hostsForegroundGatewayOnDecline) {
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",

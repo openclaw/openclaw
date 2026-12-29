@@ -114,72 +114,76 @@ describe("runGuidedOnboarding", () => {
   });
 
   it.each([
-    ["skip-ui", "skipUi"],
-    ["tui", "tui"],
-  ] as const)("keeps --%s after declining the background service", async (_flag, option) => {
-    const prompter = createWizardPrompter();
-    const deps: GuidedOnboardingDeps = setupDeps({
-      prompter,
-      applySetup: vi.fn(async () => ({
-        ...setupApplyResult(),
-        gateway: { status: "skipped" as const, reason: "explicit" as const },
-      })),
-    });
-    delete deps.launchHatchTui;
+    ["skip-ui", "skipUi", undefined, "`openclaw gateway install`"],
+    ["skip-ui", "skipUi", "default", "`openclaw --profile default gateway install`"],
+    ["tui", "tui", undefined, "`openclaw gateway install`"],
+  ] as const)(
+    "keeps --%s after declining the background service (profile=%s)",
+    async (_flag, option, profile, expectedInstallCommand) => {
+      const prompter = createWizardPrompter();
+      const deps: GuidedOnboardingDeps = setupDeps({
+        prompter,
+        applySetup: vi.fn(async () => ({
+          ...setupApplyResult(),
+          gateway: { status: "skipped" as const, reason: "explicit" as const },
+        })),
+      });
+      delete deps.launchHatchTui;
 
-    await withEnvAsync(
-      {
-        OPENCLAW_PROFILE: undefined,
-        OPENCLAW_CONTAINER_HINT: undefined,
-        OPENCLAW_LOCALE: "en",
-      },
-      async () => {
-        await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), "durable");
-        await runGuidedOnboarding(
-          { acceptRisk: true, workspace: "/tmp/work", [option]: true },
-          makeRuntime(),
-          deps,
-        );
-      },
-    );
-
-    const noteCalls = vi.mocked(prompter.note).mock.calls;
-    const backgroundServiceNoteIndex = noteCalls.findIndex(
-      ([, title]) => title === "Background service",
-    );
-    expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
-    const backgroundServiceNote = noteCalls[backgroundServiceNoteIndex]?.[0] ?? "";
-    expect(backgroundServiceNote).toContain(
-      "Yes: Installs and starts the Gateway as a background service",
-    );
-    expect(backgroundServiceNote).toContain("No: Skips installing the background service.");
-    expect(backgroundServiceNote).toContain("`openclaw gateway install`");
-    expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
-    const confirmIndex = vi
-      .mocked(prompter.confirm)
-      .mock.calls.findIndex(
-        ([{ message }]) => message === "Keep OpenClaw running in the background?",
+      await withEnvAsync(
+        {
+          OPENCLAW_PROFILE: profile,
+          OPENCLAW_CONTAINER_HINT: undefined,
+          OPENCLAW_LOCALE: "en",
+        },
+        async () => {
+          await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), "durable");
+          await runGuidedOnboarding(
+            { acceptRisk: true, workspace: "/tmp/work", [option]: true },
+            makeRuntime(),
+            deps,
+          );
+        },
       );
-    expect(confirmIndex).toBeGreaterThanOrEqual(0);
-    expect(
-      vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
-    ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!);
-    expect(prompter.confirm).toHaveBeenCalledWith({
-      message: "Keep OpenClaw running in the background?",
-      initialValue: true,
-    });
-    expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ installDaemon: false }),
-      { beforePersistentApply: expect.any(Function) },
-    );
-    expect(deps.runForegroundGateway).not.toHaveBeenCalled();
-    expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
-    if (option === "tui") {
-      expect(launchTuiCli).toHaveBeenCalledWith(expect.objectContaining({ local: true }));
-    } else {
-      expect(launchTuiCli).not.toHaveBeenCalled();
-    }
-  });
+
+      const noteCalls = vi.mocked(prompter.note).mock.calls;
+      const backgroundServiceNoteIndex = noteCalls.findIndex(
+        ([, title]) => title === "Background service",
+      );
+      expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
+      const backgroundServiceNote = noteCalls[backgroundServiceNoteIndex]?.[0] ?? "";
+      expect(backgroundServiceNote).toContain(
+        "Yes: Installs and starts the Gateway as a background service",
+      );
+      expect(backgroundServiceNote).toContain("No: Skips installing the background service.");
+      expect(backgroundServiceNote).toContain(expectedInstallCommand);
+      expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
+      const confirmIndex = vi
+        .mocked(prompter.confirm)
+        .mock.calls.findIndex(
+          ([{ message }]) => message === "Keep OpenClaw running in the background?",
+        );
+      expect(confirmIndex).toBeGreaterThanOrEqual(0);
+      expect(
+        vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
+      ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!);
+      expect(prompter.confirm).toHaveBeenCalledWith({
+        message: "Keep OpenClaw running in the background?",
+        initialValue: true,
+      });
+      expect(deps.applySetup).toHaveBeenCalledWith(
+        expect.objectContaining({ installDaemon: false }),
+        { beforePersistentApply: expect.any(Function) },
+      );
+      expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+      expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+      if (option === "tui") {
+        expect(launchTuiCli).toHaveBeenCalledWith(expect.objectContaining({ local: true }));
+      } else {
+        expect(launchTuiCli).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("keeps the local terminal hatch for configured reruns", async () => {
     localOnboarding.persisted.config = { gateway: {} };
