@@ -512,6 +512,20 @@ export class CliSessionHistoryIndex {
       executeSqliteQuerySync(
         this.database,
         this.db
+          .updateTable("messages")
+          .set({ text: null, drift_text: null })
+          .where(
+            "id",
+            "in",
+            this.db
+              .selectFrom("coverage_aggregates")
+              .select("message_id")
+              .where("stopped_text", "is not", null),
+          ),
+      );
+      executeSqliteQuerySync(
+        this.database,
+        this.db
           .updateTable("coverage_aggregates")
           .set({ stopped_text: null })
           .where("stopped_text", "is not", null),

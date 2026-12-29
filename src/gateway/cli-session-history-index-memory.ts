@@ -231,6 +231,13 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         readAggregateTexts: readTexts((id) => this.messages.get(id)),
         readSegmentTexts: readTexts((id) => this.imports[id]),
       }).uncovered;
+      for (const id of this.stoppedTexts.keys()) {
+        const row = this.messages.get(id);
+        if (row) {
+          row.text = null;
+          row.drift_text = null;
+        }
+      }
       this.stoppedTexts.clear();
     }
     if (expanded) {

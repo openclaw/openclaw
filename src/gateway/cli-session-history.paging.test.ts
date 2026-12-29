@@ -26,7 +26,11 @@ import {
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
-import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
+import {
+  prepareCliSessionHistoryReader,
+  readChatHistoryMessageFromReaders,
+  type CliHistoryReaders,
+} from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "./session-history-tail.js";
@@ -395,6 +399,15 @@ it("releases stopped-reply comparison text before the history index is cached", 
       .prepare("SELECT stopped_text FROM coverage_aggregates WHERE stopped_text IS NOT NULL")
       .all();
     expect(retained).toEqual([]);
+    expect(database.prepare("SELECT text, drift_text FROM messages WHERE id = 1").get()).toEqual({
+      text: null,
+      drift_text: null,
+    });
+    expect(
+      database
+        .prepare("SELECT id FROM messages WHERE role = ? AND text = ?")
+        .all("assistant", JSON.stringify("Checking orders.\n\n    echo rea")),
+    ).toEqual([]);
   } finally {
     index.close();
   }
@@ -801,10 +814,31 @@ describe.each([
           ].join("\n"),
         );
         await fixture.owner.run(fixture.target.database, async () => {
-          const page = await readNativePage(
-            { ...historyParams({ scope, entry }, homeDir), entry: { ...entry, ...incognito } },
+          const params = {
+            ...historyParams({ scope, entry }, homeDir),
+            entry: { ...entry, ...incognito },
+          };
+          const page = await withCliReader(params, readers, async (cli) => {
+            const expanded = await cli.readers.readSessionMessageByIdAsync(scope, "stopped");
+            expect(expanded.found).toBe(true);
+            expect(
+              readAssistantDisplayContent(asOptionalRecord(expanded.message)).map(
+                (block) => block.text,
+              ),
+            ).toEqual(stoppedTexts);
+            return readPreparedPage(params, cli);
+          });
+          const direct = await readChatHistoryMessageFromReaders(
+            { ...params, messageId: "stopped" },
             readers,
           );
+          expect(direct.found).toBe(true);
+          expect(
+            readAssistantDisplayContent(asOptionalRecord(direct.message)).map(
+              (block) => block.text,
+            ),
+          ).toEqual(stoppedTexts);
+          expect(JSON.stringify(direct.message).match(/\[Response interrupted\]/g)).toHaveLength(1);
           const replies = page.messages
             .map((message) => asOptionalRecord(message))
             .filter((message) => message?.role === "assistant");

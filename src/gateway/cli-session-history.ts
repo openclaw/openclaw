@@ -34,6 +34,7 @@ import {
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
 import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
+import { readStoppedPartialText } from "./cli-session-history.merge-aggregates.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -494,8 +495,14 @@ export async function prepareCliSessionHistoryReader(
       prepared.readers,
     );
   };
+  const hasUncoveredDisplayText = (messageId: string) => {
+    const ordinal = index.ordinal(messageId);
+    const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
+    return row !== undefined && index.uncoveredText(row.id) !== undefined;
+  };
   const prepared = {
     readIndexedMessage,
+    hasUncoveredDisplayText,
     dispose: () => {
       if (!cached.database) {
         index.close();
@@ -550,7 +557,11 @@ export async function prepareCliSessionHistoryReader(
     },
   };
   prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
+    readCanonicalOrImportedMessage(readers, args, async (missing) =>
+      missing.found && !hasUncoveredDisplayText(args[1])
+        ? missing
+        : await readIndexedMessage(...args),
+    );
   return prepared;
 }
 
@@ -560,7 +571,14 @@ async function readCanonicalOrImportedMessage(
   readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
 ): Promise<ReadSessionMessageByIdResult> {
   const local = await readers.readSessionMessageByIdAsync(...args);
-  return local.found || local.historyHidden ? local : readImported(local);
+  if (
+    local.historyHidden ||
+    (local.found && (local.oversized || readStoppedPartialText(local.message) === undefined))
+  ) {
+    return local;
+  }
+  const imported = await readImported(local);
+  return imported.found ? imported : local;
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -584,7 +602,9 @@ export async function readChatHistoryMessageFromReaders(
     async (missing) => {
       const cli = await prepareCliSessionHistoryReader(params, readers);
       try {
-        return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : missing;
+        return cli && (!missing.found || cli.hasUncoveredDisplayText(params.messageId))
+          ? await cli.readIndexedMessage(scope, params.messageId, options)
+          : missing;
       } finally {
         cli?.dispose();
       }
