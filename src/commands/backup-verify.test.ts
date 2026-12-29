@@ -11,6 +11,7 @@ import { runCommandWithRuntime } from "../cli/cli-utils.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import * as diskSpace from "../infra/disk-space.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { encodeTarEntry } from "./backup-tar.test-support.js";
 import type { BackupManifest } from "./backup-verify-manifest.js";
 import * as backupVerifySpool from "./backup-verify-spool.js";
@@ -825,9 +826,22 @@ describe("backupVerifyCommand", () => {
       manifest: { ...createBackupManifest(STATE_ROOT), assets: [] },
       payloads: [],
     });
-    await expect(backupVerifyCommand(runtime, { archive, json: true })).rejects.toMatchObject({
-      message: `Backup archive verification failed: ${archive}. Backup manifest lists no assets. Choose another archive or run \`openclaw backup create\`.`,
-    });
+    for (const [selectorEnv, command] of [
+      [{}, "openclaw backup create"],
+      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work backup create"],
+      [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo backup create"],
+    ] as const) {
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined, ...selectorEnv },
+        async () => {
+          await expect(backupVerifyCommand(runtime, { archive, json: true })).rejects.toMatchObject(
+            {
+              message: `Backup archive verification failed: ${archive}. Backup manifest lists no assets. Choose another archive or run \`${command}\`.`,
+            },
+          );
+        },
+      );
+    }
     expect(runtime.writeJson).not.toHaveBeenCalled();
 
     const valid = await createArchiveFixture({
