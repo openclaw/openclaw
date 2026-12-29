@@ -451,21 +451,7 @@ it.each([
         : kind === "a supported provider replay"
           ? "openai-responses"
           : undefined;
-    let keptId = await source.appendMessageAsync(
-      Object.assign(
-        assistantText("last old answer"),
-        replayType && {
-          providerReplay: {
-            v: 1 as const,
-            type: replayType,
-            data: "synthetic",
-            provider: "openai",
-            api: "openai-responses",
-            model: "synthetic",
-          },
-        },
-      ),
-    );
+    let keptId = await source.appendMessageAsync(assistantText("last old answer"));
     assert(keptId);
     let resultId: string | undefined;
     const resultIds: (string | undefined)[] = [];
@@ -514,6 +500,26 @@ it.each([
             : 3;
     for (let index = 0; index < since; index++) {
       await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));
+    }
+    if (replayType) {
+      const database = openOpenClawAgentDatabase({
+        agentId: target.agentId,
+        path: target.storePath,
+      });
+      const row = readTranscriptEventRows(database, target.sessionId).find(
+        ({ eventJson }) => asOptionalRecord(JSON.parse(eventJson))?.id === keptId,
+      );
+      assert(row);
+      const event = asOptionalRecord(JSON.parse(row.eventJson));
+      const message = {
+        ...asOptionalRecord(event?.message),
+        providerReplay: { v: 1, type: replayType, data: "synthetic" },
+      };
+      database.db.exec("BEGIN IMMEDIATE");
+      rewriteSqliteTranscriptEventRowsInTransaction(database, target, [
+        { seq: row.seq, expectedEventJson: row.eventJson, event: { ...event, message } },
+      ]);
+      database.db.exec("COMMIT");
     }
     await withActor(target, async () => {
       const manager = await openCohort(target);
