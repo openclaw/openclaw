@@ -47,7 +47,7 @@ import {
   modelUsageTimelineAttributes,
 } from "../../../infra/diagnostics-timeline.js";
 import { withModelTransportContext } from "../../../llm/model-transport-context.js";
-import type { ModelRequestHeaders } from "../../../llm/types.js";
+import type { HistoryUsage, ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { recordReasoningSuppressedDiagnostic } from "../../../logging/diagnostic-session-state.js";
@@ -77,6 +77,8 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   onStarted?: (callId: string) => void;
   onFinished?: (callId: string) => void;
+  /** Receives what a reply reported, once its request ends, also when it broke off or was stopped. */
+  onReplyUsage?: (usage: HistoryUsage) => void;
   onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
@@ -116,6 +118,16 @@ function isModelOutputDelta(chunk: unknown): chunk is { type: ModelOutputDeltaKi
     typeof chunk.delta === "string" &&
     chunk.delta.length > 0
   );
+}
+
+function reportedReplyUsage(chunk: unknown): HistoryUsage | undefined {
+  if (!isRecord(chunk)) {
+    return undefined;
+  }
+  const reply =
+    chunk.type === "done" ? chunk.message : chunk.type === "error" ? chunk.error : chunk.partial;
+  // SAFETY: assistant stream events carry an assistant message, whose usage has this shape.
+  return isRecord(reply) && isRecord(reply.usage) ? (reply.usage as HistoryUsage) : undefined;
 }
 
 function boundedTimelineAttribute(value: string | undefined): string | undefined {
@@ -511,6 +523,7 @@ export function createModelLifecycle(params: {
   }
   let terminalNotified = false;
   let finishedNotified = false;
+  let replyUsage: HistoryUsage | undefined;
   const notifyFinished = () => {
     if (!finishedNotified) {
       finishedNotified = true;
@@ -518,6 +531,9 @@ export function createModelLifecycle(params: {
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);
+      if (replyUsage) {
+        params.ctx.onReplyUsage?.(replyUsage);
+      }
     }
   };
   try {
@@ -549,6 +565,9 @@ export function createModelLifecycle(params: {
         reportStatus({ phase: "preparing_tool" });
       }
       observer.observeResponseChunk(startedAt, chunk);
+      if (params.ctx.onReplyUsage) {
+        replyUsage = reportedReplyUsage(chunk) ?? replyUsage;
+      }
       reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
       if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
         params.ctx.onOutputDelta(chunk.type);
