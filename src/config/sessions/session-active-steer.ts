@@ -27,6 +27,13 @@ export function captureSessionSteeringTarget(input: {
     : undefined;
 }
 
+export function matchesSteeringRun(
+  target: ReturnType<typeof captureReplyMessageInjectionTarget>,
+  runId?: string,
+) {
+  return Boolean(runId && target?.runId === runId);
+}
+
 export function captureSessionActiveSteerTarget(
   input: Parameters<typeof captureSessionSteeringTarget>[0] & { runId: string },
 ) {

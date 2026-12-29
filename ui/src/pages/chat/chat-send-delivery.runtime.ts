@@ -392,7 +392,10 @@ export async function sendPreparedChatQueueItem(
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
               : expectedLeafEntryId;
-        const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
+        const steering =
+          (prepared.queueMode === "steer" || Boolean(prepared.steerIfRunId)) &&
+          isVisible() &&
+          hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
           const projectedMessage = buildSubmittedUserMessage();
@@ -444,9 +447,21 @@ export async function sendPreparedChatQueueItem(
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
-          ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
+          ...(prepared.steerIfRunId
+            ? {
+                queueMode: "steer" as const,
+                steerIfRunId: prepared.steerIfRunId,
+                steerRevision: prepared.steerRevision,
+                expectedLeafEntryId: prepared.expectedLeafEntryId,
+                expectedSessionId: prepared.sessionId,
+              }
+            : prepared.queueMode
+              ? { queueMode: prepared.queueMode }
+              : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
-          ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
+          ...(!prepared.steerIfRunId &&
+          prepared.queueMode !== "steer" &&
+          deliveryLeafEntryId !== undefined
             ? { expectedLeafEntryId: deliveryLeafEntryId }
             : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),

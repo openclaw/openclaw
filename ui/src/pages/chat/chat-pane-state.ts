@@ -19,6 +19,7 @@ import type {
 import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { isStartingChatMessage } from "./chat-queue.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
@@ -237,8 +238,9 @@ export function resolveChatPaneFollowUpMode(
   if (isInitialChatHistoryUnavailable(state) && !hasDirectSessionRun(state)) {
     return undefined;
   }
-  return state.chatQueue.some((item) => item.sendState !== "failed") ||
-    getChatPendingInputs(state)?.queuedCount
+  return state.chatQueue.some(
+    (item) => item.sendState !== "failed" && !item.steerIfRunId && !isStartingChatMessage(item),
+  ) || getChatPendingInputs(state)?.queuedCount
     ? "followup"
     : mode;
 }

@@ -132,7 +132,8 @@ export async function withCurrentChatSendRetry(
       session: params.session,
       getRuntimeConfig: params.context.getRuntimeConfig,
       includeMembership: Boolean(params.withPreparedCurrent),
-      includeActivePath: params.request.p.queueMode !== "steer",
+      includeActivePath:
+        params.request.p.queueMode !== "steer" || Boolean(params.request.p.steerIfRunId),
       consume: (latest, membership, assertSourceCurrent) => {
         const consumeCurrent = () => read(latest);
         if (params.withPreparedCurrent) {

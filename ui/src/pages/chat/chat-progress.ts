@@ -120,6 +120,7 @@ export function buildResetDividerItem(
 
 function hasInlineSubmission(item: ChatQueueItem): boolean {
   return (
+    Boolean(item.steerIfRunId) ||
     (item.sendAttempts ?? 0) > 0 ||
     (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number") ||
     (item.sendState === "failed" && item.attachments?.some((clip) => clip.recordedAudio) === true)
@@ -133,7 +134,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
     (item.sendState === "failed" ||
       item.sendState === "held" ||
       item.sendState === "waiting-reconnect" ||
-      (item.sendState === "waiting-idle" && Boolean(item.sendError)))
+      (item.sendState === "waiting-idle" && Boolean(item.steerIfRunId || item.sendError)))
   );
 }
 

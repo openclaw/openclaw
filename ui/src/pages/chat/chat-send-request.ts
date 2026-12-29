@@ -62,6 +62,8 @@ export async function requestChatSend(
     sessionKey?: string;
     agentId?: string;
     queueMode?: QueueMode;
+    steerIfRunId?: string;
+    steerRevision?: string;
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
@@ -203,7 +205,13 @@ export async function requestChatSend(
         ...(params.intent ? { intent: params.intent } : {}),
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
-        ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.queueMode
+          ? {
+              queueMode: params.queueMode,
+              steerIfRunId: params.steerIfRunId,
+              steerRevision: params.steerRevision,
+            }
+          : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,

@@ -424,6 +424,8 @@ export const ChatSendParamsSchema = closedObject({
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
   requireIdle: Type.Optional(Type.Literal(true)),
+  steerIfRunId: Type.Optional(NonEmptyString),
+  steerRevision: Type.Optional(NonEmptyString),
   retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),

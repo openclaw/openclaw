@@ -371,6 +371,17 @@ export function normalizeChatSendRequest(params: {
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
     !isBangCommandInput(rawMessage);
+  if (
+    p.steerIfRunId !== undefined &&
+    (!p.steerIfRunId.trim() ||
+      !ordinaryChat ||
+      params.activeSteer ||
+      providerReview ||
+      p.requireIdle ||
+      p.queueMode !== "steer")
+  ) {
+    return reject("A reply target requires an ordinary steering message.");
+  }
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
@@ -431,6 +442,9 @@ export function normalizeChatSendRequest(params: {
       })
     : JSON.stringify([
         p.message,
+        ...(p.steerIfRunId
+          ? [{ steerIfRunId: p.steerIfRunId, steerRevision: p.steerRevision }]
+          : []),
         ...(params.activeSteer
           ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
           : []),

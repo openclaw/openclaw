@@ -14,6 +14,7 @@ import {
   deriveSessionGoalStartId,
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
@@ -225,6 +226,13 @@ export async function admitChatSend(
   let supersedingResult: DedupeEntry | undefined;
   let assertSourceAuthority: (() => void) | undefined = params.assertCurrent;
   let assertAcceptedInputAuthority: (() => void) | undefined;
+  const originalActive = () =>
+    p.steerIfRunId &&
+    captureSessionActiveSteerTarget({
+      ...session,
+      sessionId: backingSessionId,
+      runId: p.steerIfRunId,
+    });
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
     physicalStorePath: session.physicalStorePath,
@@ -239,7 +247,8 @@ export async function admitChatSend(
       cfg,
       channel: originatingRoute.originatingChannel,
       sessionEntry: entry,
-      inlineMode: request.participating ? "followup" : p.queueMode,
+      inlineMode:
+        request.participating || (p.steerIfRunId && !originalActive()) ? "followup" : p.queueMode,
     }),
     authority: { assertCurrent: () => assertSourceAuthority?.() },
     runId: clientRunId,
@@ -351,7 +360,13 @@ export async function admitChatSend(
         }
         const latestEntry = latestSession.entry;
         const latestSessionId = latestEntry?.sessionId;
-        if (request.targetPrecondition?.matches(latestEntry) === false) {
+        if (
+          request.targetPrecondition?.matches(latestEntry) === false ||
+          (p.steerIfRunId &&
+            (p.steerRevision
+              ? p.steerRevision !== latestEntry?.lifecycleRevision
+              : !originalActive()))
+        ) {
           throw new Error(SESSION_INCARNATION_CHANGED);
         }
         admittedSessionEntry = latestEntry;
@@ -373,7 +388,7 @@ export async function admitChatSend(
         if (entry && !latestEntry) {
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
-        if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
+        if ((p.queueMode !== "steer" || p.steerIfRunId) && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {

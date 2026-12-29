@@ -237,6 +237,7 @@ export function placeChatInputs(
     } else if (target === undefined) {
       const canSteer =
         !queued.sendAttempts &&
+        (!queued.steerIfRunId || queued.steerIfRunId === activeRunId) &&
         (queued.queueMode === "steer" ||
           (!queued.queueMode && !queued.intent && !queued.offlineTarget));
       if (canSteer && props.runActive && !props.runFinishing && !activeRunId) {

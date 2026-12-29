@@ -7,6 +7,7 @@ import {
 import { isUserInitiatedAgentRunAbortReason } from "../../agents/run-termination.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { matchesSteeringRun } from "../../config/sessions/session-active-steer.js";
 import { logVerbose } from "../../globals.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -28,6 +29,7 @@ import {
   submitSessionControllerInput,
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
 import {
@@ -197,10 +199,16 @@ export async function runReplyAgent(
         attributes: traceAttributes,
       });
     const sourceTurnId = readChannelSourceTurnId(sessionCtx);
+    const activeReplyOperation = controllerInput.mailbox.owner.active;
     const effectiveShouldSteer = !resetTriggered && shouldSteer;
+    const skipTargetQuestion =
+      opts?.steerIfRunId &&
+      !matchesSteeringRun(
+        captureReplyMessageInjectionTarget(activeReplyOperation),
+        opts.steerIfRunId,
+      );
     const isActiveSteer = effectiveShouldSteer && isActive;
     const messageInjectionDisposition = opts?.messageInjectionDisposition ?? "none";
-    const activeReplyOperation = controllerInput.mailbox.owner.active;
     const steeringRequesterMismatch =
       isActiveSteer && hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation);
     const collaborationBlocked = messageInjectionDisposition === "collaborative-steering-disabled";
@@ -225,7 +233,7 @@ export async function runReplyAgent(
       mode: typingMode,
     });
     const questionInput: Awaited<ReturnType<typeof runReplyQuestionInput>> =
-      steeringRequesterMismatch && activeReplyOperation
+      skipTargetQuestion || (steeringRequesterMismatch && activeReplyOperation)
         ? { handled: false }
         : await runReplyQuestionInput(params);
     if (questionInput.handled) {

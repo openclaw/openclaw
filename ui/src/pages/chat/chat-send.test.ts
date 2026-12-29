@@ -2059,6 +2059,26 @@ describe("handleSendChat", () => {
     expect(host.chatToolMessages).toEqual([]);
   });
 
+  it("keeps an unconfirmed correction unsent after reopening a reset chat", async () => {
+    const host = makeChatHost({
+      requestHandlers: {},
+      chatQueue: [
+        queuedMessage("correction", "Keep these words", {
+          sendRunId: "correction-send",
+          steerIfRunId: "before-reset",
+          sendAttempts: 0,
+          sendState: "waiting-idle",
+          sessionKey: "agent:main",
+        }),
+      ],
+    });
+    admitHostQueueItems(host);
+    host.currentSessionId = "reopened";
+    await resumeStoredChatOutboxes(host);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expect(host.chatQueue[0]).toMatchObject({ sendState: "failed", text: "Keep these words" });
+  });
+
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {
     const host = makeChatHost({
       requestHandlers: {

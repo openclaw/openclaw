@@ -29,6 +29,17 @@ type ChatQueueSessionHost = {
 } & ChatComposerScope & { sessionKey: string };
 export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost;
 
+export function isStartingChatMessage(item: ChatQueueItem) {
+  return (
+    (item.sendState === "submitting" || item.sendState === "sending") &&
+    !item.queueMode &&
+    !item.intent &&
+    !item.localCommandName &&
+    !item.steerIfRunId &&
+    !item.offlineTarget
+  );
+}
+
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
     return (

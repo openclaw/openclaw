@@ -45,6 +45,7 @@ import {
 } from "./chat-goals.ts";
 import {
   getChatRefreshSendTarget,
+  getAcceptedChatHistorySession,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
@@ -52,7 +53,8 @@ import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, isStartingChatMessage } from "./chat-queue.ts";
+import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -671,6 +673,23 @@ async function submitChat(
       !host.settings?.chatFollowUpMode &&
       !inlineEdit;
     const activeRunQueueMode = allowActiveRunSend && !inheritedSteer ? followUpMode : undefined;
+    const targetable =
+      followUpMode === "steer" &&
+      !intent &&
+      !inlineEdit &&
+      !rawParsedCommand &&
+      !recoveryRunId &&
+      !/^\s*[!/]/u.test(message);
+    const steerIfRunId = targetable
+      ? ((!applyRunPolicy ? host.chatQueue.find(isStartingChatMessage)?.sendRunId : undefined) ??
+        (!host.connected && !connectionBound
+          ? (host.chatRunId ??
+            readRetainedReconnectReply(host)?.runId ??
+            (review?.sessionId === submittedSessionId && review?.activeRunIds?.length === 1
+              ? review.activeRunIds[0]
+              : undefined))
+          : undefined))
+      : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -698,12 +717,26 @@ async function submitChat(
       sendAttempts: 0,
       sendRunId,
       ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
+      ...(steerIfRunId
+        ? {
+            steerIfRunId,
+            steerRevision:
+              getAcceptedChatHistorySession(host)?.lifecycleRevision ??
+              (review?.sessionId === submittedSessionId ? review?.lifecycleRevision : undefined),
+            sessionId: submittedSessionId ?? undefined,
+            expectedLeafEntryId: expectedLeafEntryId ?? refreshTarget?.leaf,
+          }
+        : {}),
       ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
-      ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
+      ...(!steerIfRunId && activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
         : {}),
-      ...(offlineTarget?.sessionId && !intent && !activeRunQueueMode && !recoveryRunId
+      ...(!steerIfRunId &&
+      offlineTarget?.sessionId &&
+      !intent &&
+      !activeRunQueueMode &&
+      !recoveryRunId
         ? {
             sessionId: offlineTarget.sessionId,
             offlineTarget: "captured",

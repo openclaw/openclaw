@@ -6,6 +6,7 @@ import {
 } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
+import { matchesSteeringRun } from "../../config/sessions/session-active-steer.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
@@ -274,6 +275,12 @@ export async function runActiveReplySteer(
     const steerSessionId = activeReplyOperation.sessionId;
     if (!backendAtArrival) {
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
+    }
+    if (
+      params.opts?.steerIfRunId &&
+      !matchesSteeringRun(injectionTarget, params.opts.steerIfRunId)
+    ) {
+      return await fallback("reply-owner-ended");
     }
     if (!injectionTarget) {
       return await fallback("injection_unavailable");

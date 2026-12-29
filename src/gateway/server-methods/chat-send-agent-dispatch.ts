@@ -22,6 +22,7 @@ import {
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
+import { matchesSteeringRun } from "../../config/sessions/session-active-steer.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
@@ -36,6 +37,7 @@ import { isProgressCardRefreshInputProvenance } from "../../sessions/input-prove
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
+import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -503,6 +505,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           const dispatchInbound = () => {
             assertWorkspaceRunOwnership?.();
             const input = admission.sourceRef.input;
+            const activeTarget =
+              p.steerIfRunId && captureReplyMessageInjectionTarget(input.mailbox.owner.active);
             const orderedSend =
               !p.queueMode &&
               input.steer?.timing === "after-tool" &&
@@ -569,8 +573,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
+                  steerIfRunId: p.steerIfRunId,
                   queueModeOverride:
-                    admission.operatorAuthority?.participationCeiling || orderedSend
+                    admission.operatorAuthority?.participationCeiling ||
+                    orderedSend ||
+                    (activeTarget && !matchesSteeringRun(activeTarget, p.steerIfRunId))
                       ? "followup"
                       : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,

@@ -99,6 +99,7 @@ type InternalReplySessionOptions = {
   /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
   pinnedMainDmRouteSessionKey?: string;
   expectedActiveReplyOperation?: ReplyOperation;
+  steerIfRunId?: string;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
   onExecRequestOwnersCaptured?: (owners: readonly ExecRequestOwner[]) => void;

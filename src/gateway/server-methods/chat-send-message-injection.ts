@@ -30,6 +30,7 @@ import {
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import { matchesSteeringRun } from "../../config/sessions/session-active-steer.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
@@ -193,6 +194,9 @@ export function createChatSendMessageInjectionStarter(params: {
       params.assertCurrent?.();
       assertRetryCurrent?.();
     };
+    if (p.steerIfRunId && !matchesSteeringRun(target, p.steerIfRunId)) {
+      return rejected("target_ended");
+    }
     if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
     }

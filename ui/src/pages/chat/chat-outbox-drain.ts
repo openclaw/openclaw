@@ -432,6 +432,37 @@ async function drainStoredChatOutbox(
       saved && item.sendState === "waiting-idle"
         ? { ...saved.item, sendState: item.sendState }
         : saved && saved.item;
+    if (
+      !freshItem &&
+      item.steerIfRunId &&
+      !item.sendAttempts &&
+      !item.steerRevision &&
+      item.sendState !== "failed"
+    ) {
+      if (
+        !updateQueuedMessage(host, item.id, (entry) => ({
+          ...entry,
+          sendState: "failed",
+          sendError: t("chat.sendErrors.activeLeafChanged"),
+        }))
+      ) {
+        return stop();
+      }
+      blockRoute();
+      continue;
+    }
+    if (
+      visible &&
+      item.steerIfRunId &&
+      !item.sendAttempts &&
+      hasDirectSessionRun(host) &&
+      (host.chatRunId
+        ? host.chatRunId !== item.steerIfRunId
+        : !review?.activeRunIds?.includes(item.steerIfRunId))
+    ) {
+      blockRoute();
+      continue;
+    }
     if (item.sendState === "failed" && !freshItem) {
       blockRoute();
       continue;
@@ -606,7 +637,11 @@ async function drainStoredChatOutbox(
     if (!freshAdmission || !visible) {
       lane.reconcileActiveRun = false;
     }
-    if (!backgroundRetry && (!freshAdmission || !visible)) {
+    if (
+      !backgroundRetry &&
+      (!freshAdmission || !visible) &&
+      !(visible && item.steerIfRunId && !item.sendAttempts)
+    ) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -677,6 +712,7 @@ async function drainStoredChatOutbox(
       item.id,
       {
         ...pendingOptions,
+        ...(item.steerIfRunId ? { allowActiveRunSend: true } : {}),
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
         ...(retryPane ? { routingSessionKey: retryPane } : {}),

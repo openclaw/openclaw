@@ -82,6 +82,8 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.sendRunId === right.sendRunId &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
+    left.steerIfRunId === right.steerIfRunId &&
+    left.steerRevision === right.steerRevision &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
       (left.sessionId === right.sessionId &&
@@ -272,7 +274,7 @@ export function normalizeStoredQueueItem(
     }
   }
   if (
-    (item.intent || item.offlineTarget) &&
+    (item.intent || item.offlineTarget || entry.steerIfRunId) &&
     (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
   ) {
     item.expectedLeafEntryId = entry.expectedLeafEntryId;
@@ -330,7 +332,13 @@ export function normalizeStoredQueueItem(
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "steerIfRunId",
+    "steerRevision",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
