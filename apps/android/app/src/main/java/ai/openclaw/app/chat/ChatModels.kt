@@ -437,6 +437,7 @@ internal data class ChatRunRetry(
   val attempt: Long?,
   val maxAttempts: Long?,
   val message: String?,
+  val reason: String? = null,
 )
 
 internal data class ChatActiveRunPresentation(

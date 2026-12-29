@@ -103,6 +103,36 @@ class ChatControllerUsageStreamTest {
       assertNull(presentation.value.retry)
       controller.handleGatewayEvent("agent", event)
       assertEquals(ChatRunRetry(1L, 4L, null), presentation.value.retry)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"foreign","seq":3,"ts":13,"stream":"assistant","data":{"text":"remote"}}""")
+      assertNull(presentation.value.retry)
+      assertNull(controller.streamingAssistant.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun historyClearsOnlyRetriesOlderThanAssistantOutput() =
+    runTest {
+      val (controller, gateway, runId) = startRun()
+      fun waitAt(seq: Int) {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"$runId","seq":$seq,"ts":12,"stream":"run_status","data":{"phase":"retrying","reason":"rate_limit","message":"Retry in 12s"}}""")
+      }
+      fun reconnect() {
+        val event = """{"runId":"$runId","seq":4,"stream":"assistant","data":{"text":"ok"}}"""
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-1","messages":[],"inFlightRun":{"runId":"$runId","text":"ok","events":[$event]}}""",
+        )
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+      }
+      val presentation = controller.selectedActiveRunPresentation
+      waitAt(3)
+      assertEquals("rate_limit", presentation.value.retry?.reason)
+      reconnect()
+      assertNull(presentation.value.retry)
+      waitAt(5)
+      reconnect()
+      assertEquals("rate_limit", presentation.value.retry?.reason)
     }
 
   @Test

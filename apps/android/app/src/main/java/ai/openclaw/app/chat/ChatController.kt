@@ -3797,6 +3797,9 @@ class ChatController internal constructor(
     }
   }
 
+  private fun hasAssistantOutput(data: JsonObject): Boolean =
+    !data["text"].asStringOrNull().isNullOrEmpty() || !data["delta"].asStringOrNull().isNullOrEmpty()
+
   private fun recordLiveRunStatus(
     runId: String,
     sequence: Long,
@@ -3809,6 +3812,7 @@ class ChatController internal constructor(
           attempt = data["attempt"].asPositiveJsonLongOrNull(),
           maxAttempts = data["maxAttempts"].asPositiveJsonLongOrNull(),
           message = data.nonBlankString("message"),
+          reason = data.nonBlankString("reason"),
         )
       } else {
         null
@@ -7614,14 +7618,16 @@ class ChatController internal constructor(
       return
     }
 
+    if (stream == "assistant" && runId != null && ownsLiveRunTelemetry(runId)) {
+      val sequence = payload["seq"].asPositiveJsonLongOrNull()
+      if (sequence != null && data != null && hasAssistantOutput(data) && updateRunRetry(runId, sequence, null)) {
+        publishRunPresentation()
+      }
+    }
     if (runId != null && !isLocallyOwnedRun(runId)) return
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
-        val sequence = payload["seq"].asPositiveJsonLongOrNull()
-        if (runId != null && sequence != null && (!text.isNullOrEmpty() || !data?.get("delta").asStringOrNull().isNullOrEmpty())) {
-          if (updateRunRetry(runId, sequence, null)) publishRunPresentation()
-        }
         if (text != null) {
           updateStreamingAssistantText(runId, text)
         }
@@ -8107,7 +8113,13 @@ class ChatController internal constructor(
     for (event in run.statusEvents) {
       val sequence = event["seq"].asPositiveJsonLongOrNull() ?: continue
       val data = event["data"].asObjectOrNull() ?: continue
-      if (recordLiveRunStatus(runId, sequence, data)) publishRunPresentation()
+      val changed =
+        if (event.nonBlankString("stream") == "assistant") {
+          hasAssistantOutput(data) && updateRunRetry(runId, sequence, null)
+        } else {
+          recordLiveRunStatus(runId, sequence, data)
+        }
+      if (changed) publishRunPresentation()
     }
     if (run.text.isNotEmpty()) {
       updateStreamingAssistantText(runId, run.text)
@@ -8902,7 +8914,7 @@ class ChatController internal constructor(
       text = obj["text"].asStringOrNull().orEmpty(),
       statusEvents =
         obj["events"].asArrayOrNull().orEmpty().filterIsInstance<JsonObject>().filter {
-          it.nonBlankString("stream") == "run_status" && it.nonBlankString("runId") == runId
+          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant")
         },
     )
   }

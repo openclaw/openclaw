@@ -336,7 +336,8 @@ internal fun ChatTypingIndicatorBubble(
     when {
       retry == null -> workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
       retry.attempt != null && retry.maxAttempts != null -> "${nativeString("Retrying automatically")} ${retry.attempt}/${retry.maxAttempts}"
-      retry.message?.contains("rate limit", ignoreCase = true) == true -> nativeString("Rate Limit")
+      retry.reason == "rate_limit" || retry.message?.contains("rate limit", ignoreCase = true) == true ->
+        "${nativeString("Rate Limit")} · ${nativeString("Retrying automatically")}"
       else -> retry.message ?: nativeString("Retrying automatically")
     }
   val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
