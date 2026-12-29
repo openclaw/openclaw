@@ -99,7 +99,7 @@ export function prepareAuthProfileStoreMutation(params: {
   const credentialsChanged = !isDeepStrictEqual(existingRaw, payload);
   const existingStore =
     credentialsChanged &&
-    !stateChanged &&
+    (!stateChanged || availabilityOnly) &&
     isDeepStrictEqual(
       readAuthProfileAuthorizationLifetimes(existingRaw),
       readAuthProfileAuthorizationLifetimes(payload),
