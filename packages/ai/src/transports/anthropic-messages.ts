@@ -57,7 +57,10 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "../providers/tool-result-text.js";
-import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
+import {
+  restoreSplitResponses,
+  STREAM_ERROR_FALLBACK_TEXT,
+} from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
@@ -257,14 +260,15 @@ export async function buildAnthropicRequest(
     );
   }
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
+  const replayMessages = restoreSplitResponses(context.messages);
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        context.messages,
+        replayMessages,
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },
       )
-    : transformProviderMessages(context.messages, model, normalizeAnthropicToolCallId);
+    : transformProviderMessages(replayMessages, model, normalizeAnthropicToolCallId);
   const allowReasoningContentReplay =
     managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
   const allowEmptySignature = model.compat?.allowEmptySignature;

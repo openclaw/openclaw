@@ -535,8 +535,21 @@ export async function streamAgentResponse(
                 }
                 const completedToolCall = event.type === "toolcall_end";
                 const fragmentEvent = projectEvent(event, fragment, completedToolCall);
+                const textUpdate =
+                  recoveryEnabled &&
+                  (event.type === "text_start" ||
+                    event.type === "text_delta" ||
+                    event.type === "text_end");
+                if (textUpdate && repeatDecision) {
+                  await repeatDecision;
+                }
+                const holdForToolSettlement =
+                  textUpdate &&
+                  (responseHasDenial ||
+                    fragment.content.some((block) => block.type === "toolCall"));
                 await emit({
                   type: "message_update",
+                  ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
                   assistantMessageEvent: fragmentEvent,
                   message:
                     event.type === "text_delta" && !event.partial

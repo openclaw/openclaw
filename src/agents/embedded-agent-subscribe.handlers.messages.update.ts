@@ -63,7 +63,11 @@ export function handleMessageUpdate(
   evt: Extract<AgentEvent, { type: "message_update" }>,
 ): Promise<void> | undefined {
   const msg = evt.message;
-  if (msg?.role !== "assistant" || isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)) {
+  if (
+    evt.holdForToolSettlement ||
+    msg?.role !== "assistant" ||
+    isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)
+  ) {
     return undefined;
   }
 

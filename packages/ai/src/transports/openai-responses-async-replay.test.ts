@@ -385,6 +385,28 @@ it.each([
       expectTypes(switched, ["message", "function_call", "message", "function_call_output"]);
       expect(switched[1]).not.toHaveProperty("async");
     }
+    const earlier = asyncPrefix("resp_block");
+    const firstResult = makeTextToolResult("call_async|fc_async", "lookup", "Blocked", true, 1);
+    const multiple: Context = {
+      messages: [user("question"), earlier, firstResult, prefix, result, tail],
+    };
+    const saved = structuredClone(multiple);
+    for (const target of [model, { ...model, id: "different" }]) {
+      const input = convert(target, multiple, new Set(["openai"]));
+      expectTypes(input, [
+        "message",
+        "function_call",
+        "function_call",
+        "message",
+        "function_call_output",
+        "function_call_output",
+      ]);
+      expect(input.slice(-2)).toMatchObject([
+        { call_id: "call_async", output: "Blocked" },
+        { call_id: "call_read", output: "Not executed" },
+      ]);
+    }
+    expect(multiple).toEqual(saved);
     const separate = convert(
       model,
       { messages: [user("question"), prefix, result, answer("Next", "resp_next")] },

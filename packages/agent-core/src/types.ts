@@ -279,6 +279,7 @@ export type AgentEvent =
       type: "message_update";
       message: AssistantMessage;
       assistantMessageEvent: AssistantMessageEvent;
+      holdForToolSettlement?: true;
     }
   | { type: "message_end"; message: AgentMessage; responseContinues?: true }
   | {

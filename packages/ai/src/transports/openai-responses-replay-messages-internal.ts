@@ -38,6 +38,7 @@ import {
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { restoreSplitResponses } from "../replay-turn-classification.js";
 import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -178,17 +179,8 @@ function orderResponsesTurnResults(source: Context["messages"]): Context["messag
     if (message.role === "assistant") {
       const key = responsesAssistantTurnKey(message);
       if (key) {
-        const end = lastAssistant.get(key) ?? index;
-        const tail = source[end];
-        const splitAnswer =
-          end > index &&
-          message.stopReason === "toolUse" &&
-          tail?.role === "assistant" &&
-          tail.stopReason === "stop" &&
-          tail.openclawSplitAnswer === true &&
-          source.slice(index + 1, end).every((item) => item.role === "toolResult");
         for (const block of message.content) {
-          if (block.type === "toolCall" && (block.async || splitAnswer)) {
+          if (block.type === "toolCall" && block.async) {
             owners.set(block.id, key);
           }
         }
@@ -391,10 +383,14 @@ function convertResponsesMessagesWithStyle(
     }
     return `${normalizedCallId}|${normalizedItemId}`;
   };
-  const replayPlan = resolveOpenAIResponsesItemRecovery(context.messages, model, {
-    sessionId: options?.sessionId,
-    mode: options?.replayMode,
-  });
+  const replayPlan = resolveOpenAIResponsesItemRecovery(
+    restoreSplitResponses(context.messages),
+    model,
+    {
+      sessionId: options?.sessionId,
+      mode: options?.replayMode,
+    },
+  );
   if (replayPlan.anchor) {
     options?.onItemRecovery?.();
   }

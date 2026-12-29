@@ -1,4 +1,8 @@
-import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "@openclaw/llm-core/types";
+import {
+  REPETITIVE_OUTPUT_ERROR_CODE,
+  type AssistantMessage,
+  type Context,
+} from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
@@ -8,6 +12,67 @@ type AssistantTurnLike = {
   errorCode?: unknown;
   content?: unknown;
 };
+
+export function restoreSplitResponses(messages: Context["messages"]): Context["messages"] {
+  if (!messages.some((row) => row.role === "assistant" && row.openclawSplitAnswer === true)) {
+    return messages;
+  }
+  const restored: Context["messages"] = [];
+  for (const tail of messages) {
+    if (
+      tail.role !== "assistant" ||
+      tail.stopReason !== "stop" ||
+      tail.openclawSplitAnswer !== true
+    ) {
+      restored.push(tail);
+      continue;
+    }
+    const id = tail.turnId || tail.responseId;
+    if (!id) {
+      restored.push(tail);
+      continue;
+    }
+    let start = restored.length;
+    for (let i = start - 1; i >= 0; i--) {
+      const row = restored[i];
+      if (row?.role === "toolResult") {
+        continue;
+      }
+      if (
+        row?.role !== "assistant" ||
+        row.stopReason !== "toolUse" ||
+        row.provider !== tail.provider ||
+        row.api !== tail.api ||
+        row.model !== tail.model ||
+        (row.turnId || row.responseId) !== id
+      ) {
+        break;
+      }
+      start = i;
+    }
+    if (start === restored.length) {
+      restored.push(tail);
+      continue;
+    }
+    const parts = restored.slice(start);
+    const content = parts.flatMap((row) => (row.role === "assistant" ? row.content : []));
+    const calls = new Set(
+      content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])),
+    );
+    const results = parts.filter((row) => row.role === "toolResult");
+    if (!calls.size || results.some((row) => !calls.has(row.toolCallId))) {
+      restored.push(tail);
+      continue;
+    }
+    restored.length = start;
+    const { openclawSplitAnswer: _, ...original } = tail;
+    restored.push({ ...original, stopReason: "toolUse", content: content.concat(tail.content) });
+    for (const result of results) {
+      restored.push(result);
+    }
+  }
+  return restored;
+}
 
 export function hasFinalAnswerAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,

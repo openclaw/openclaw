@@ -10,6 +10,7 @@ import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/inter
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { buildReplyPayloads } from "../auto-reply/reply/agent-runner-payloads.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
@@ -268,6 +269,84 @@ it.each(
       "function_call_output",
       "function_call_output",
     ]);
+  },
+);
+
+it.each([true, false])(
+  "holds text_end block delivery until the repeat denial settles (stop=%s)",
+  async (stop) => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const textEnded = createDeferred();
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "pending-denial",
+      blockReplyBreak: "text_end",
+      onBlockReply: async (payload) => {
+        if (payload.text) {
+          sent.push(payload.text);
+        }
+      },
+    });
+    const executed: string[] = [];
+    let count = 0;
+    const { agent } = captureAgent(
+      [{ ...makeTool("read", executed), parameters: Type.Object({ path: Type.String() }) }],
+      {
+        initialState: { model },
+        afterToolOutcome: async ({ executionStarted }) => {
+          if (!executionStarted) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+        streamFn: () => {
+          if (++count === 1) {
+            return responsesStream(
+              "resp_start",
+              Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+            );
+          }
+          if (count !== 2) {
+            throw new Error("Unexpected recovery request");
+          }
+          return responsesStream("resp_blocked", [
+            { ...syncLookup(19), async: true },
+            finalAnswer("msg_final", answer),
+          ]);
+        },
+      },
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
+        textEnded.resolve();
+      }
+    });
+    const run = agent.prompt("Find the counter.");
+    onTestFinished(async () => {
+      release.resolve();
+      await run;
+      subscription.unsubscribe();
+    });
+    await withTestTimeout(
+      Promise.all([entered.promise, textEnded.promise]),
+      3000,
+      "Missing denial or text_end",
+    );
+    const early = [...sent];
+    if (stop) {
+      agent.abort();
+    }
+    release.resolve();
+    await run;
+    await subscription.waitForPendingEvents();
+    expect(executed).toHaveLength(19);
+    expect(count).toBe(2);
+    expect(early).toEqual([]);
+    expect(sent).toEqual(stop ? [] : [answer]);
   },
 );
 

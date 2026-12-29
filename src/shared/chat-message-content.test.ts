@@ -3,6 +3,7 @@ import {
   extractAssistantTextForPhase as extract,
   extractAssistantPhaseText as phaseText,
   extractFirstTextBlock as firstText,
+  isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature as signature,
   resolveAssistantMessagePhase as messagePhase,
 } from "./chat-message-content.js";
@@ -25,6 +26,21 @@ it("lets explicit blocks override top-level final_answer without reviving unphas
   expect(extract(message, { phase })).toBeUndefined();
   expect(extract(message, { phase: opposite })).toBe("Selected");
 });
+
+it.each(["The final answer.", "NO_REPLY"])(
+  "does not revive a draft before a split explicit answer: %s",
+  (text) => {
+    const message = {
+      ...assistant([
+        { type: "text", text: "Unsent draft." },
+        phasedText(text, "final_answer", "msg_final"),
+      ]),
+      openclawSplitAnswer: true,
+    };
+    expect(phaseText(message)).toBe(text);
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(text === "NO_REPLY");
+  },
+);
 
 it("returns plain string content", () => {
   expect(firstText({ content: "hello" })).toBe("hello");

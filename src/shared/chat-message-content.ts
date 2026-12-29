@@ -73,15 +73,28 @@ export function parseAssistantTextSignature(
   return result;
 }
 
+function inferSplitAnswerPhase(message: Record<string, unknown>): boolean {
+  return (
+    message.openclawSplitAnswer === true &&
+    Array.isArray(message.content) &&
+    !message.content.some((value) => {
+      const block = asOptionalRecord(value);
+      return (
+        block &&
+        isAssistantTextContentBlockType(block.type) &&
+        parseAssistantTextSignature(block)?.phase === "final_answer"
+      );
+    })
+  );
+}
+
 function assistantBlockPhase(
-  message: Record<string, unknown>,
+  inferFinal: boolean,
   block: Record<string, unknown>,
 ): AssistantPhase | undefined {
   return (
     parseAssistantTextSignature(block)?.phase ??
-    (message.openclawSplitAnswer === true && typeof block.text === "string" && block.text.trim()
-      ? "final_answer"
-      : undefined)
+    (inferFinal && typeof block.text === "string" && block.text.trim() ? "final_answer" : undefined)
   );
 }
 
@@ -97,13 +110,14 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   if (!Array.isArray(entry.content)) {
     return undefined;
   }
+  const inferFinal = inferSplitAnswerPhase(entry);
   let explicitPhase: AssistantPhase | undefined;
   for (const block of entry.content) {
     const record = asOptionalObjectRecord(block);
     if (!record || !isAssistantTextContentBlockType(record.type)) {
       continue;
     }
-    const phase = assistantBlockPhase(entry, record);
+    const phase = assistantBlockPhase(inferFinal, record);
     if (phase) {
       if (explicitPhase && explicitPhase !== phase) {
         return undefined;
@@ -136,10 +150,13 @@ export function readAssistantTextBlocksForPhase(
   if (!Array.isArray(entry?.content)) {
     return [];
   }
+  const inferFinal = inferSplitAnswerPhase(entry);
   const hasExplicitPhases = entry.content.some((value) => {
     const block = asOptionalRecord(value);
     return Boolean(
-      block && isAssistantTextContentBlockType(block.type) && assistantBlockPhase(entry, block),
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      assistantBlockPhase(inferFinal, block),
     );
   });
   if (!phase && hasExplicitPhases) {
@@ -152,7 +169,7 @@ export function readAssistantTextBlocksForPhase(
       block &&
       isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
-      (assistantBlockPhase(entry, block) ?? messagePhase) === phase,
+      (assistantBlockPhase(inferFinal, block) ?? messagePhase) === phase,
     );
   });
 }
@@ -221,12 +238,12 @@ type AssistantSilenceBlockFact = {
 };
 
 function collectAssistantSilenceBlockFact(
-  message: Record<string, unknown>,
+  inferFinal: boolean,
   value: unknown,
 ): AssistantSilenceBlockFact {
   const block = asOptionalRecord(value);
   const textType = isAssistantTextContentBlockType(block?.type);
-  const phase = textType && block ? assistantBlockPhase(message, block) : undefined;
+  const phase = textType && block ? assistantBlockPhase(inferFinal, block) : undefined;
   const raw = textType && typeof block?.text === "string" ? block.text : undefined;
   const tagged = raw === undefined ? undefined : readTaggedReplyControl(raw);
   const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
@@ -300,10 +317,11 @@ function isSilentAssistantFromFacts(
 
 export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
   const record = asOptionalObjectRecord(message);
+  const inferFinal = record ? inferSplitAnswerPhase(record) : false;
   return isSilentAssistantFromFacts(
     assistantSilenceOverride(message),
     Array.isArray(record?.content)
-      ? record.content.map((block) => collectAssistantSilenceBlockFact(record, block))
+      ? record.content.map((block) => collectAssistantSilenceBlockFact(inferFinal, block))
       : undefined,
     normalizeAssistantPhase(record?.phase),
   );
