@@ -1,5 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveToolUseId } from "../chat/tool-content.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
+import {
+  isSubagentCoordinationInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -8,11 +13,14 @@ import {
 import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
+  parseAssistantTextSignature,
+  readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
 import { type ContextHandoffFact, readContextHandoffFact } from "../shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   extractAssistantTextForSilentCheck,
@@ -21,6 +29,7 @@ import {
   isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
+  isLegacySessionsSendFailureNoticeMessage,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -160,6 +169,11 @@ export class ChatTurnVisibility {
     }
   }
 
+  /** Forgets what a run showed before a new input joined it. */
+  restart(key: string): void {
+    this.outcomes.delete(key);
+  }
+
   outcome(key: unknown): "silent" | "visible" | undefined {
     return typeof key === "string" ? this.outcomes.get(key) : undefined;
   }
@@ -179,9 +193,152 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
+/**
+ * Returns the run that answers a visible message another session sent with `sessions_send`.
+ * Chats hide messages from a chat's own subagents and old delivery failure notices.
+ */
+export function readSessionSendInputRunId(
+  value: unknown,
+  isSubagentSession?: (sessionKey: string) => boolean,
+): string | undefined {
+  const message = asOptionalRecord(value);
+  const provenance = normalizeInputProvenance(message?.provenance);
+  // Chat display projects these inputs as assistant rows, so the role does not identify them.
+  if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
+    return undefined;
+  }
+  const source = provenance.sourceSessionKey;
+  if (
+    !message ||
+    message.display === false ||
+    isLegacySessionsSendFailureNoticeMessage(message) ||
+    isSubagentCoordinationInputProvenance(provenance) ||
+    (source && isSubagentSession?.(source))
+  ) {
+    return undefined;
+  }
+  const metadata = asOptionalRecord(message["__openclaw"]);
+  return resolveAnsweringRunId(metadata, message.idempotencyKey ?? metadata?.idempotencyKey);
+}
+
+type SilentTurnResponse = { text?: true; commentary?: true; tools?: true; reasoning?: true };
+
+/** Returns the tools a row starts, or the tools whose results it carries. */
+export function readToolUseIds(value: unknown): { calls: string[]; results: string[] } {
+  const message = asOptionalRecord(value);
+  const isResult = message?.role === "toolResult" || message?.role === "tool";
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const blocks = isResult ? [message] : content.filter(isChatHistoryToolActivityBlock);
+  const ids = blocks.flatMap((block) => {
+    const record = asOptionalRecord(block);
+    return (record && resolveToolUseId(record)) ?? [];
+  });
+  return message?.role === "assistant" ? { calls: ids, results: [] } : { calls: [], results: ids };
+}
+
+function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): void {
+  const message = asOptionalRecord(value);
+  if (message?.role !== "assistant") {
+    // A result belongs to its call, which may precede the session message.
+    if (!readToolUseIds(message).results.length) {
+      response.tools = true;
+    }
+    return;
+  }
+  const content = Array.isArray(message.content) ? message.content : [];
+  const blocks = content.map(asOptionalRecord);
+  const hasTools = blocks.some(isChatHistoryToolActivityBlock);
+  // Chats show commentary with a provider ID if set to. They show other commentary only in a tool
+  // row whose text blocks carry no label of their own.
+  const hidden = new Set<unknown>();
+  const moved = new Set<unknown>();
+  for (const block of readAssistantTextBlocksForPhase(message, "commentary")) {
+    const signature = parseAssistantTextSignature(block);
+    const hasId = Boolean(signature?.id?.trim());
+    if (hasId && block.text.trim()) {
+      response.commentary = true;
+    }
+    if (hasId && !signature?.phase) {
+      moved.add(block);
+    }
+    if (hasId || signature?.phase || !hasTools) {
+      hidden.add(block);
+    }
+  }
+  const isCommentaryText =
+    typeof message.content === "string" && resolveAssistantMessagePhase(message) === "commentary";
+  const answer = hidden.size
+    ? { ...message, content: content.filter((block) => !hidden.has(block)) }
+    : message;
+  if (!isCommentaryText && extractAssistantTranscriptSourceText(answer)?.trim()) {
+    response.text = true;
+  }
+  // Chats hide the reasoning in a tool row together with its tools, never show empty reasoning, and
+  // drop a row that is still commentary. Only commentary with an unlabelled ID leaves its row.
+  const rest = { ...message, content: content.filter((block) => !moved.has(block)) };
+  if (hasTools) {
+    response.tools = true;
+  } else if (
+    resolveAssistantMessagePhase(rest) !== "commentary" &&
+    blocks.some(
+      (block) =>
+        block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim(),
+    )
+  ) {
+    response.reasoning = true;
+  }
+}
+
+/**
+ * Finds session messages whose run then ended silently without text or a delivery, with the
+ * hideable work that followed. What the run delivered before the message does not answer it.
+ */
+function findUnansweredSessionSends(
+  messages: unknown[],
+  isSubagentSession?: (sessionKey: string) => boolean,
+): ReadonlyMap<unknown, SilentTurnResponse> {
+  const responses = new Map<string, SilentTurnResponse>();
+  const unanswered = new Map<unknown, SilentTurnResponse>();
+  for (const message of messages.toReversed()) {
+    const sentRunId = readSessionSendInputRunId(message, isSubagentSession);
+    if (sentRunId) {
+      const response = responses.get(sentRunId);
+      if (response && !response.text) {
+        unanswered.set(message, { ...response });
+      }
+      continue;
+    }
+    const runId = chatTurnRunId(message);
+    const kind = turnRowKind(message);
+    if (!runId || !kind) {
+      continue;
+    }
+    const response = responses.get(runId);
+    if (kind === "visible") {
+      responses.set(runId, { text: true });
+    } else if (kind === "silent") {
+      const ended = response ?? {};
+      // An end without text can still carry reasoning. Chats drop a NO_REPLY row entirely.
+      if (!isSilentAssistantTranscriptMessage(message)) {
+        addSilentTurnResponse(ended, message);
+      }
+      responses.set(runId, ended);
+    } else if (response) {
+      addSilentTurnResponse(response, message);
+    }
+  }
+  return unanswered;
+}
+
+/**
+ * Marks the activity of silent runs so chats can hide it. Work that starts after another session's
+ * message in its run stays unmarked; `sessionSendRuns` holds runs whose message is on an older page, with the tools started since.
+ */
 export function markSilentTurnActivity(
   messages: unknown[],
   keepActivityFor?: ReadonlySet<string>,
+  sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>,
+  isSubagentSession?: (sessionKey: string) => boolean,
 ): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
@@ -198,7 +355,20 @@ export function markSilentTurnActivity(
       }
     }
   }
+  const isSilent = (runId: string) =>
+    turns.outcome(runId) === "silent" && !keepActivityFor?.has(runId);
+  const unanswered = findUnansweredSessionSends(messages, isSubagentSession);
+  const callsAfterSend = new Map<string, Set<string>>();
+  sessionSendRuns?.forEach((calls, runId) => callsAfterSend.set(runId, new Set(calls)));
   return mapChatDisplayMessages(messages, (message) => {
+    const sentRunId = readSessionSendInputRunId(message, isSubagentSession);
+    if (sentRunId) {
+      if (!callsAfterSend.has(sentRunId)) {
+        callsAfterSend.set(sentRunId, new Set());
+      }
+      const silentTurnInput = unanswered.get(message);
+      return silentTurnInput ? attachOpenClawTranscriptMeta(message, { silentTurnInput }) : message;
+    }
     const runId = chatTurnRunId(message);
     const handoff = runId && handoffs.get(runId);
     if (handoff) {
@@ -212,11 +382,16 @@ export function markSilentTurnActivity(
         });
       }
     }
-    return runId &&
-      turns.outcome(runId) === "silent" &&
-      !keepActivityFor?.has(runId) &&
-      isChatTurnActivity(message)
-      ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
-      : message;
+    if (!runId || !isSilent(runId) || !isChatTurnActivity(message)) {
+      return message;
+    }
+    const started = callsAfterSend.get(runId);
+    const { calls, results } = readToolUseIds(message);
+    calls.forEach((id) => started?.add(id));
+    // Imported rows can arrive already marked, before their session message is known.
+    return attachOpenClawTranscriptMeta(message, {
+      silentTurnActivity:
+        !started || (results.length > 0 && !results.some((id) => started.has(id))),
+    });
   });
 }
