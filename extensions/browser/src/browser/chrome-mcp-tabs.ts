@@ -163,6 +163,7 @@ export async function openChromeMcpTab(
       ? `about:blank#openclaw-${randomUUID()}`
       : undefined;
     const initialUrl = markerUrl ?? "about:blank";
+    options.signal?.throwIfAborted();
     const result = await operation.callTool(
       "new_page",
       {
@@ -170,7 +171,6 @@ export async function openChromeMcpTab(
         timeout: newPageTimeoutMs,
       },
       {
-        signal: options.signal,
         timeoutMs: withinTabBudget(
           Math.max(
             resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),

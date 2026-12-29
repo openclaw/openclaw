@@ -142,6 +142,17 @@ describe("Chrome MCP open-tab budgets", () => {
     vi.useFakeTimers();
     vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
     const { open, callTool, pages } = setup(() => vi.advanceTimersByTime(1_001));
+    const transport = callTool.getMockImplementation();
+    if (!transport) {
+      throw new Error("Missing MCP transport");
+    }
+    callTool.mockImplementation(async (request, options) => {
+      const result = await transport(request, options);
+      if (request.name === "new_page") {
+        options?.signal?.throwIfAborted();
+      }
+      return result;
+    });
     await expect(open()).rejects.toThrow(/timed out/i);
     expect(callTool.mock.calls.map(([call]) => call.name)).not.toContain("navigate_page");
     expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
