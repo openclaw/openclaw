@@ -12,6 +12,7 @@ import {
 import { registerPreparedModelRuntimeClose } from "../agents/prepared-model-runtime.lifecycle.js";
 import { getPreparedModelRuntimeStartupStatus } from "../agents/prepared-model-runtime.startup-status.js";
 import { readConfigFileSnapshot } from "../config/io.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { getPluginValueInstance } from "../plugins/plugin-instance-scope.js";
@@ -155,9 +156,14 @@ it("joins managed reload acquisition during Gateway close", async () => {
   }
 });
 
-it.each(["settles", "keeps the independent failure of"] as const)(
-  "%s a deferred startup model publication cancelled by Gateway close",
-  async (expectation) => {
+it.each([
+  ["settles", "returns"],
+  ["settles", "wrapped-cancellation"],
+  ["keeps the independent failure of", "independent-failure"],
+  ["keeps the independent failure of", "wrapped-cancellation-with-failure"],
+] as const)(
+  "%s a deferred startup model publication cancelled by Gateway close (acquisition: %s)",
+  async (expectation, acquisition) => {
     const fixture = await createGatewayMetadataCloseFixture("startup-model-close");
     process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
     fixture.config.agents = {
@@ -174,10 +180,17 @@ it.each(["settles", "keeps the independent failure of"] as const)(
       value: async (signal: AbortSignal) => {
         signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
         entered.resolve();
-        await cancelled.promise;
-        if (expectation !== "settles") {
-          throw startupFailure;
+        if (acquisition === "returns" || acquisition === "independent-failure") {
+          await cancelled.promise;
+          if (acquisition === "independent-failure") {
+            throw startupFailure;
+          }
+          return;
         }
+        const wrapped = await sleepWithAbort(600_000, signal).catch((error: unknown) => error);
+        throw acquisition === "wrapped-cancellation"
+          ? wrapped
+          : new AggregateError([wrapped, startupFailure], startupFailure.message);
       },
     });
     await fs.writeFile(

@@ -87,19 +87,16 @@ export function isPreparedModelRuntimePublicationSupersededError(
   return false;
 }
 
-export function isPreparedModelRuntimePublicationOnlySupersededError(
+function isOnlyPreparedModelRuntimeRetirement(
   error: unknown,
-  visiting: WeakSet<object> = new WeakSet(),
+  isRetirement: (error: unknown) => boolean,
+  visiting: WeakSet<object>,
 ): boolean {
-  if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+  if (isRetirement(error)) {
     return true;
   }
   if (!error || typeof error !== "object" || visiting.has(error)) {
     return false;
-  }
-  const code = Reflect.get(error, "code");
-  if (code === PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE) {
-    return true;
   }
   visiting.add(error);
   try {
@@ -107,19 +104,51 @@ export function isPreparedModelRuntimePublicationOnlySupersededError(
     if (Array.isArray(errors)) {
       return (
         errors.length > 0 &&
-        errors.every((entry) =>
-          isPreparedModelRuntimePublicationOnlySupersededError(entry, visiting),
-        )
+        errors.every((entry) => isOnlyPreparedModelRuntimeRetirement(entry, isRetirement, visiting))
       );
     }
     const cause = Reflect.get(error, "cause");
     return (
       Boolean(cause && typeof cause === "object") &&
-      isPreparedModelRuntimePublicationOnlySupersededError(cause, visiting)
+      isOnlyPreparedModelRuntimeRetirement(cause, isRetirement, visiting)
     );
   } finally {
     visiting.delete(error);
   }
+}
+
+function isPreparedModelRuntimePublicationSupersession(error: unknown): boolean {
+  if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+    return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    Reflect.get(error, "code") === PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE
+  );
+}
+
+export function isPreparedModelRuntimePublicationOnlySupersededError(
+  error: unknown,
+  visiting: WeakSet<object> = new WeakSet(),
+): boolean {
+  return isOnlyPreparedModelRuntimeRetirement(
+    error,
+    isPreparedModelRuntimePublicationSupersession,
+    visiting,
+  );
+}
+
+export function isPreparedModelRuntimePublicationOnlyRetiredByShutdownError(
+  error: unknown,
+): boolean {
+  return isOnlyPreparedModelRuntimeRetirement(
+    error,
+    (entry) =>
+      entry instanceof PreparedModelRuntimeRefreshCancelledError ||
+      isPreparedModelRuntimePublicationSupersession(entry),
+    new WeakSet(),
+  );
 }
 
 export function isPreparedModelRuntimePublicationSupersededAssistantError(

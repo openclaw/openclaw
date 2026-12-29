@@ -1,8 +1,5 @@
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import {
-  PreparedModelRuntimePublicationSupersededError,
-  PreparedModelRuntimeRefreshCancelledError,
-} from "../agents/prepared-model-runtime-admission-errors.js";
+import { isPreparedModelRuntimePublicationOnlyRetiredByShutdownError } from "../agents/prepared-model-runtime-admission-errors.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type InternalHookSelection, resolveInternalHookSelection } from "../hooks/configured.js";
@@ -179,11 +176,7 @@ export async function startGatewaySidecars(params: {
   const rejected = prepared.filter((outcome) => outcome.status === "rejected");
   const failed = rejected.find(
     ({ reason }) =>
-      !closing ||
-      !(
-        reason instanceof PreparedModelRuntimeRefreshCancelledError ||
-        reason instanceof PreparedModelRuntimePublicationSupersededError
-      ),
+      !closing || !isPreparedModelRuntimePublicationOnlyRetiredByShutdownError(reason),
   );
   if (failed) {
     throw failed.reason;
