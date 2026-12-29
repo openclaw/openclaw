@@ -20,7 +20,10 @@ import { log } from "../logger.js";
 import { canContinueFromMessage, trimToContinuableTail } from "./compaction-timeout.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { isMidTurnPrecheckAssistantError } from "./midturn-precheck.js";
-import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
+import {
+  failedReplyTrimOptions,
+  preserveTrailingTranscriptMetadata,
+} from "./transcript-tail-metadata.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptSessionManager = ReturnType<typeof guardSessionManager>;
@@ -100,7 +103,7 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
   // back to a continuation. AgentCore rejects assistant tails before providers run.
   const removedEntries = await params.sessionManager.removeTrailingEntriesAsync(
     (entry) => entry.type === "message" && !canContinueFromMessage(entry.message),
-    { preserveTrailing: preserveTrailingTranscriptMetadata },
+    failedReplyTrimOptions,
   );
   params.activeSession.agent.state.messages =
     removedEntries > 0
