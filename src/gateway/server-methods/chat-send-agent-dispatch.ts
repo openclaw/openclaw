@@ -263,11 +263,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ),
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
-  admission.sourceRef.input.chatAwaitsResult = () =>
-    isChatSendSessionAwaitingResult(
-      session,
-      getSessionRowProjection(context)?.sharingTarget({ agentId, key: sessionKey })?.entry,
-    );
+  let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
+  admission.sourceRef.input.chatAwaitsResult = () => {
+    waitingEntry =
+      getSessionRowProjection(context)?.readCapabilityEntry({ agentId, storePath, key: sessionKey })
+        ?.entry ?? waitingEntry;
+    return isChatSendSessionAwaitingResult(session, waitingEntry);
+  };
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,

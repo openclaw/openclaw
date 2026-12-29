@@ -702,7 +702,7 @@
     {"surface":"operation","key":"gateway-client.stop-wait","unit":"ms","fallback":1000,"locations":["packages/gateway-client/src/client.ts:771"]},
     {"surface":"operation","key":"gateway-client.tick-watch","unit":"ms","fallback":"symbol: minimumSilenceMs","locations":["packages/gateway-client/src/client.ts:1163"]},
     {"surface":"operation","key":"gateway-client.upgrade-error-body","unit":"ms","fallback":1000,"locations":["packages/gateway-client/src/client-upgrade-error.ts:42"]},
-    {"surface":"operation","key":"gateway.cron-add-naming","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:245"]},
+    {"surface":"operation","key":"gateway.cron-add-naming","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:250"]},
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
     {"surface":"operation","key":"mermaid.frame-load","unit":"ms","fallback":15000,"locations":["packages/mermaid-renderer/src/renderer.ts:333"]},
