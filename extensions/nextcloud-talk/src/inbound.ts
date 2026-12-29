@@ -317,7 +317,7 @@ export async function handleNextcloudTalkInbound(params: {
     const { resolveNextcloudTalkApprovalReaction } = await import("./approval-reactions.js");
     ingressAbortSignal?.throwIfAborted();
     await resolveNextcloudTalkApprovalReaction({
-      cfg: config as OpenClawConfig,
+      cfg: core.config.current() as OpenClawConfig,
       accountId: account.accountId,
       roomToken,
       messageId: message.messageId,

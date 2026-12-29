@@ -10,21 +10,24 @@ import {
   buildApprovalReactionPendingContent,
   type ApprovalReactionPendingContent,
 } from "openclaw/plugin-sdk/approval-reaction-runtime";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { resolveDefaultNextcloudTalkAccountId, resolveNextcloudTalkAccount } from "./accounts.js";
 import { normalizeNextcloudTalkApprovalRoom } from "./approval-native.js";
 import {
   registerNextcloudTalkApprovalReaction,
-  trackNextcloudTalkApprovalBinding,
   unregisterNextcloudTalkApprovalReaction,
 } from "./approval-reactions.js";
+import { isNextcloudTalkReactionFeatureMissing } from "./bot-preflight.js";
 import { findNextcloudTalkBotMessageId } from "./outbound-media.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
 import { sendMessageNextcloudTalk, sendReactionNextcloudTalk } from "./send.js";
 import type { CoreConfig, NextcloudTalkApprovalDecision } from "./types.js";
 
 const log = createSubsystemLogger("nextcloud-talk/approvals");
-const MESSAGE_LOOKUP_TIMEOUT_MS = 10_000;
+const PROMPT_LOOKUP_TIMEOUT_KEY = "nextcloud-talk.approval-prompt-lookup";
+const DEFAULT_PROMPT_LOOKUP_TIMEOUT_MS = 10_000;
 const MESSAGE_LOOKUP_DELAYS_MS = [0, 500, 1_500];
 const MESSAGE_CHUNK_LIMIT = 30_000;
 const DECISION_EMOJI: Record<NextcloudTalkApprovalDecision, string> = {
@@ -50,20 +53,28 @@ function buildPendingContent(content: ApprovalReactionPendingContent): PendingCo
   const reactionDecisions = (["allow-once", "allow-always", "deny"] as const).filter((decision) =>
     allowed.includes(decision),
   );
-  const hints = reactionDecisions.map(
+  return { text: content.manualFallbackPayload.text ?? "", reactionDecisions };
+}
+
+function buildReactionHint(decisions: readonly NextcloudTalkApprovalDecision[]): string {
+  const hints = decisions.map(
     (decision) => `${DECISION_EMOJI[decision]} ${DECISION_HINT[decision]}`,
   );
-  const text = content.manualFallbackPayload.text ?? "";
-  return {
-    text: hints.length > 0 ? `${text}\n\nOr react with ${hints.join(", ")}.` : text,
-    reactionDecisions,
-  };
+  return `\n\nOr react with ${hints.join(", ")}.`;
+}
+
+function resolvePromptLookupTimeoutMs(cfg: OpenClawConfig): number {
+  return resolvePositiveTimerTimeoutMs(
+    cfg.timeouts?.[PROMPT_LOOKUP_TIMEOUT_KEY],
+    DEFAULT_PROMPT_LOOKUP_TIMEOUT_MS,
+  );
 }
 
 async function findPromptMessageId(
-  params: ApprovalRoom & { cfg: CoreConfig; referenceId: string },
+  params: ApprovalRoom & { cfg: CoreConfig; referenceId: string; timeoutMs: number },
 ) {
-  const signal = AbortSignal.timeout(MESSAGE_LOOKUP_TIMEOUT_MS);
+  const { timeoutMs } = params;
+  const signal = AbortSignal.timeout(timeoutMs);
   let lastError: unknown;
   for (const delayMs of MESSAGE_LOOKUP_DELAYS_MS) {
     try {
@@ -75,6 +86,7 @@ async function findPromptMessageId(
         roomToken: params.roomToken,
         referenceId: params.referenceId,
         signal,
+        timeoutMs,
       });
       if (messageId) {
         return messageId;
@@ -92,8 +104,6 @@ async function findPromptMessageId(
   return undefined;
 }
 
-// Talk has no buttons: the bot reacts first so approvers only tap an existing reaction.
-// Inbound parsing drops reactions from bots, so these never settle an approval.
 async function offerReactions(
   params: ApprovalRoom & {
     cfg: CoreConfig;
@@ -127,7 +137,7 @@ export const nextcloudTalkApprovalNativeRuntime = createChannelApprovalNativeRun
   true,
   { text: string }
 >({
-  eventKinds: ["exec", "plugin", "system-agent"],
+  eventKinds: ["exec", "plugin"],
   availability: {
     isConfigured: ({ context }) => Boolean(context),
     shouldHandle: ({ context }) => Boolean(context),
@@ -165,54 +175,60 @@ export const nextcloudTalkApprovalNativeRuntime = createChannelApprovalNativeRun
       const coreConfig = cfg as CoreConfig;
       const send = (text: string, referenceId?: string) =>
         sendMessageNextcloudTalk(roomToken, text, { cfg: coreConfig, accountId, referenceId });
+      const timeoutMs = resolvePromptLookupTimeoutMs(cfg);
+      const decisions = pendingPayload.reactionDecisions;
+      const offersReactions =
+        decisions.length > 0 &&
+        !(await isNextcloudTalkReactionFeatureMissing({
+          account: resolveNextcloudTalkAccount({ cfg: coreConfig, accountId }),
+          timeoutMs,
+        }));
+      const text = offersReactions
+        ? pendingPayload.text + buildReactionHint(decisions)
+        : pendingPayload.text;
       const chunks = getNextcloudTalkRuntime().channel.text.chunkMarkdownText(
-        pendingPayload.text,
+        text,
         MESSAGE_CHUNK_LIMIT,
       );
-      const prompt = chunks.pop() ?? pendingPayload.text;
+      const prompt = chunks.pop() ?? text;
       for (const chunk of chunks) {
         await send(chunk);
       }
-      if (pendingPayload.reactionDecisions.length === 0) {
+      if (!offersReactions) {
         await send(prompt);
         return { accountId, roomToken };
       }
       const referenceId = randomBytes(32).toString("hex");
-      const messageId = await trackNextcloudTalkApprovalBinding(preparedTarget, async () => {
-        await send(prompt, referenceId);
-        const promptId = await findPromptMessageId({
-          cfg: coreConfig,
-          accountId,
-          roomToken,
-          referenceId,
-        });
-        if (promptId) {
-          await registerNextcloudTalkApprovalReaction(
-            { accountId, roomToken, messageId: promptId },
-            {
-              approvalId: request.id,
-              approvalKind: view.approvalKind,
-              allowedDecisions: pendingPayload.reactionDecisions,
-              expiresAtMs: view.expiresAtMs,
-            },
-          );
-        }
-        return promptId;
+      await send(prompt, referenceId);
+      const messageId = await findPromptMessageId({
+        cfg: coreConfig,
+        accountId,
+        roomToken,
+        referenceId,
+        timeoutMs,
       });
       if (!messageId) {
-        await send("Reactions are unavailable for this approval. Use the /approve command.").catch(
-          (error: unknown) => log.warn(`approval fallback notice failed: ${String(error)}`),
-        );
-      } else {
-        await offerReactions({
-          cfg: coreConfig,
-          accountId,
-          roomToken,
-          messageId,
-          decisions: pendingPayload.reactionDecisions,
-        });
+        if (Date.now() < view.expiresAtMs) {
+          await send("Reactions are unavailable for this approval. Use the /approve command.").catch(
+            (error: unknown) => log.warn(`approval fallback notice failed: ${String(error)}`),
+          );
+        }
+        return { accountId, roomToken };
       }
-      return { accountId, roomToken, ...(messageId ? { messageId } : {}) };
+      const registered = await registerNextcloudTalkApprovalReaction(
+        { accountId, roomToken, messageId },
+        {
+          approvalId: request.id,
+          approvalKind: view.approvalKind,
+          allowedDecisions: decisions,
+          expiresAtMs: view.expiresAtMs,
+        },
+      );
+      if (!registered) {
+        return { accountId, roomToken };
+      }
+      await offerReactions({ cfg: coreConfig, accountId, roomToken, messageId, decisions });
+      return { accountId, roomToken, messageId };
     },
     updateEntry: async ({ cfg, entry, payload }) => {
       await sendMessageNextcloudTalk(entry.roomToken, payload.text, {
@@ -222,7 +238,6 @@ export const nextcloudTalkApprovalNativeRuntime = createChannelApprovalNativeRun
     },
   },
   interactions: {
-    // deliverPending already registered the target; a binding makes the runtime unregister it.
     bindPending: async ({ entry }) => (entry.messageId ? true : null),
     unbindPending: ({ entry }) => unbindEntry(entry),
     cancelDelivered: ({ entry }) => unbindEntry(entry),

@@ -135,10 +135,10 @@ Reactions need all of the following. Otherwise prompts stay text-only:
 
 - `approvals.exec.enabled` or `approvals.plugin.enabled` is true, with `mode` set to `session` (default) or `both`. See [exec approvals](/tools/exec-approvals).
 - `channels.nextcloud-talk.allowFrom` lists the approvers by user ID. `"*"` does not make everyone an approver.
-- The bot has the `reaction` feature (Talk 21 or later).
+- The bot has the `reaction` feature (Talk 21 or later). Talk shows bot features only to administrators, so OpenClaw can keep prompts text-only for a bot without it only when `apiUser` is an administrator. Otherwise the prompt offers reactions that never arrive; use `/approve`.
 - `apiUser` and its app password are set, and that user is in the room. Talk does not return an ID for bot messages, so OpenClaw reads the room history to find its prompt.
 
-Only a listed approver who is also allowed to message the bot in that room can decide. If OpenClaw cannot find its prompt, it asks you to use `/approve`. Removing a reaction does not undo a decision.
+Only a listed approver who is also allowed to message the bot in that room can decide. If OpenClaw cannot find its prompt within 10 seconds, it asks you to use `/approve`. For a slow server, set `timeouts["nextcloud-talk.approval-prompt-lookup"]` to a longer wait in milliseconds. Turning off `approvals.exec` or `approvals.plugin` also stops reactions on prompts that are already waiting. Removing a reaction does not undo a decision.
 
 ## Quoted replies
 

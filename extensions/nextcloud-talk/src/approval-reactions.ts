@@ -48,39 +48,9 @@ const targets = createApprovalReactionTargetStore<ApprovalTarget>({
 const bindingKey = ({ accountId, roomToken, messageId }: MessageBinding) =>
   JSON.stringify([accountId, roomToken, messageId]);
 
-// Talk returns no message ID on send, so a reaction can arrive before its prompt is bound.
-const pendingBindings = new Map<string, Set<Promise<unknown>>>();
-
-export async function trackNextcloudTalkApprovalBinding<T>(
-  { accountId, roomToken }: Omit<MessageBinding, "messageId">,
-  bind: () => Promise<T>,
-): Promise<T> {
-  const key = JSON.stringify([accountId, roomToken]);
-  const pending = pendingBindings.get(key) ?? new Set();
-  pendingBindings.set(key, pending);
-  const task = bind();
-  pending.add(task);
-  try {
-    return await task;
-  } finally {
-    pending.delete(task);
-    if (pending.size === 0) {
-      pendingBindings.delete(key);
-    }
-  }
-}
-
 export async function hasNextcloudTalkApprovalReactionTarget(
   binding: MessageBinding,
 ): Promise<boolean> {
-  if (await targets.lookup(bindingKey(binding))) {
-    return true;
-  }
-  const pending = pendingBindings.get(JSON.stringify([binding.accountId, binding.roomToken]));
-  if (!pending) {
-    return false;
-  }
-  await Promise.allSettled(pending);
   return Boolean(await targets.lookup(bindingKey(binding)));
 }
 

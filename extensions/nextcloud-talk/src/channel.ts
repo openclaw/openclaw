@@ -46,7 +46,6 @@ import {
   resolveNextcloudTalkAccount,
 } from "./accounts.js";
 import {
-  isNextcloudTalkNativeApprovalConfigured,
   nextcloudTalkApprovalCapability,
   shouldSuppressLocalNextcloudTalkApprovalPrompt,
 } from "./approval-native.js";
@@ -466,12 +465,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
                 channelId: "nextcloud-talk",
                 accountId: monitoredAccount.accountId,
                 capability: CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
-                context: isNextcloudTalkNativeApprovalConfigured({
-                  cfg,
-                  accountId: monitoredAccount.accountId,
-                })
-                  ? { accountId: monitoredAccount.accountId }
-                  : null,
+                context: { accountId: monitoredAccount.accountId },
                 abortSignal: ctx.abortSignal,
               });
               statusSink(channelReadyPatch());

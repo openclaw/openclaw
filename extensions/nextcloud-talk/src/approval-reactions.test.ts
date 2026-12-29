@@ -1,10 +1,10 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveNextcloudTalkAccount } from "./accounts.js";
 import { nextcloudTalkApprovalNativeRuntime } from "./approval-handler.runtime.js";
+import { nextcloudTalkApprovalCapability } from "./approval-native.js";
 import { createRuntimeEnv } from "./inbound-media.test-fixtures.js";
 import { handleNextcloudTalkInbound } from "./inbound.js";
 import { withIngressFixture } from "./ingress.test-support.js";
@@ -15,7 +15,10 @@ import { setNextcloudTalkRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
 
-const resolveApproval = vi.hoisted(() => vi.fn());
+const { resolveApproval, requestTimeouts } = vi.hoisted(() => ({
+  resolveApproval: vi.fn(),
+  requestTimeouts: new Map<string, number | undefined>(),
+}));
 
 // mock-isolation: Observe approval settlement without a Gateway connection.
 vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", () => ({
@@ -25,11 +28,13 @@ vi.mock("../runtime-api.js", async (original) => {
   const actual = await original<typeof import("../runtime-api.js")>();
   return {
     ...actual,
-    fetchWithSsrFGuard: (params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) =>
-      actual.fetchWithSsrFGuard({
+    fetchWithSsrFGuard: (params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) => {
+      requestTimeouts.set(new URL(params.url).pathname, params.timeoutMs);
+      return actual.fetchWithSsrFGuard({
         ...params,
         lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
-      }),
+      });
+    },
   };
 });
 
@@ -64,6 +69,7 @@ type ApprovalFixture = {
   sent: string[];
   offered: string[];
   roomLookups: () => number;
+  setRuntimeConfig: (approvals: OpenClawConfig["approvals"]) => void;
   react: (body: object, secret?: string) => Promise<number>;
 };
 
@@ -72,7 +78,9 @@ async function withApprovalPrompt(
   historyEntry: Record<string, unknown> = {},
   options: {
     emptyHistoryReads?: number;
-    reactBeforeBinding?: object;
+    botFeatures?: number;
+    expiresInMs?: number;
+    timeouts?: Record<string, number>;
     rejectOffers?: boolean;
     decisions?: readonly ("allow-once" | "allow-always" | "deny")[];
   } = {},
@@ -82,12 +90,14 @@ async function withApprovalPrompt(
       const base = (talk.ctx.cfg as CoreConfig).channels!["nextcloud-talk"]!.accounts!.work!;
       const config: CoreConfig = {
         approvals: { exec: { enabled: true, mode: "session" } },
+        timeouts: options.timeouts,
         channels: {
           "nextcloud-talk": {
             accounts: {
               work: {
                 ...base,
-                allowFrom: ["alice", "bots/bot-synthetic"],
+                allowFrom: ["alice", "carol", "bots/bot-synthetic"],
+                webhookPublicUrl: "https://bot.example.test/hook",
                 groupPolicy: "allowlist",
                 groupAllowFrom: ["alice", "bob", "bots/bot-synthetic"],
                 rooms: { allowed: {}, other: {} },
@@ -97,6 +107,10 @@ async function withApprovalPrompt(
         },
       };
       const cfg = config as OpenClawConfig;
+      const pluginRuntime = createPluginRuntimeMock();
+      let runtimeConfig = cfg;
+      pluginRuntime.config.current = () => runtimeConfig;
+      setNextcloudTalkRuntime(pluginRuntime);
       const sent: string[] = [];
       const offered: string[] = [];
       let referenceId: string | undefined;
@@ -119,6 +133,17 @@ async function withApprovalPrompt(
           response.end(JSON.stringify({ ocs: { data: null } }));
           return true;
         }
+        if (url.pathname.endsWith("/bot/admin")) {
+          if (options.botFeatures === undefined) {
+            response.writeHead(403);
+            response.end();
+          } else {
+            respondOcs(response, [
+              { id: 1, url: "https://bot.example.test/hook", features: options.botFeatures },
+            ]);
+          }
+          return true;
+        }
         if (url.pathname.endsWith("/chat/allowed")) {
           historyReads += 1;
           const entries =
@@ -134,15 +159,7 @@ async function withApprovalPrompt(
                     ...historyEntry,
                   },
                 ];
-          const early = options.reactBeforeBinding;
-          if (early && historyReads === 1) {
-            // Hold the lookup until the ingress drain has claimed the early reaction.
-            void post(early)
-              .then(() => sleep(1_000))
-              .then(() => respondOcs(response, entries));
-          } else {
-            respondOcs(response, entries);
-          }
+          respondOcs(response, entries);
           return true;
         }
         if (url.pathname.includes("/room/")) {
@@ -155,7 +172,7 @@ async function withApprovalPrompt(
         id: "exec-1",
         request: { command: "echo hi" },
         createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + HOUR_MS,
+        expiresAtMs: Date.now() + (options.expiresInMs ?? HOUR_MS),
       };
       const view = {
         approvalKind: "exec",
@@ -235,6 +252,9 @@ async function withApprovalPrompt(
           sent,
           offered,
           roomLookups: () => roomLookups,
+          setRuntimeConfig: (approvals) => {
+            runtimeConfig = { ...cfg, approvals };
+          },
           react: async (body, secret) => {
             const response = await post(body, secret);
             await spool.waitForIdle();
@@ -249,7 +269,7 @@ async function withApprovalPrompt(
 }
 
 beforeEach(() => {
-  setNextcloudTalkRuntime(createPluginRuntimeMock());
+  requestTimeouts.clear();
   resolveApproval.mockReset().mockResolvedValue({
     applied: true,
     approval: { status: "allowed", decision: "allow-once" },
@@ -289,7 +309,7 @@ it.each([
 
 it.each([
   ["a room member who is not an approver", reactionBody({ actor: "bob" })],
-  ["a sender outside the room policy", reactionBody({ actor: "mallory" })],
+  ["an approver outside the room policy", reactionBody({ actor: "carol" })],
   ["another room", reactionBody({ room: "other" })],
   ["another message", reactionBody({ messageId: "1568" })],
   ["an unrelated emoji", reactionBody({ emoji: "👍" })],
@@ -339,14 +359,98 @@ it.each([
   }, historyEntry);
 });
 
-it("settles a reaction that arrives before the prompt is bound", async () => {
+it.each([
+  ["the route is disabled", { exec: { enabled: false } }],
+  ["the route is removed", undefined],
+  ["the route only serves explicit targets", { exec: { enabled: true, mode: "targets" } }],
+] as const)("does not settle a pending prompt after %s", async (_name, approvals) => {
+  await withApprovalPrompt(async ({ bound, react, setRuntimeConfig }) => {
+    expect(bound).toBe(true);
+    setRuntimeConfig(approvals);
+    expect(await react(reactionBody())).toBe(200);
+    expect(resolveApproval).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps the handler available when approvals are enabled after startup", async () => {
+  await withApprovalPrompt(async () => {
+    const { availability } = nextcloudTalkApprovalCapability.nativeRuntime!;
+    const cfg = {
+      channels: {
+        "nextcloud-talk": {
+          baseUrl: "https://cloud.example.test",
+          botSecret: "secret",
+          apiUser: "bot",
+          apiPassword: "password",
+          allowFrom: ["alice"],
+        },
+      },
+    } as OpenClawConfig;
+    const input = { cfg, accountId: "default", context: { accountId: "default" } };
+    expect(await availability.isConfigured(input)).toBe(true);
+    expect(await availability.isConfigured({ ...input, context: undefined })).toBe(false);
+  });
+});
+
+it("leaves system-agent approvals on the text path", () => {
+  expect(nextcloudTalkApprovalCapability.nativeRuntime?.eventKinds).toEqual(["exec", "plugin"]);
+});
+
+it.each([
+  ["without the reaction feature", 3, []],
+  ["with the reaction feature", 11, ["✅", "♾️", "❌"]],
+])("matches the prompt to a bot %s", async (_name, botFeatures, expected) => {
+  await withApprovalPrompt(
+    async ({ sent, offered }) => {
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("/approve exec-1");
+      expect(sent[0]?.includes("Or react with")).toBe(expected.length > 0);
+      expect(offered).toEqual(expected);
+    },
+    {},
+    { botFeatures },
+  );
+});
+
+it.each([
+  ["the default", undefined, 10_000],
+  ["a longer", 45_000, 45_000],
+  ["an invalid", -1, 10_000],
+])("passes %s lookup budget to the history request", async (_name, configured, expected) => {
   await withApprovalPrompt(
     async ({ bound }) => {
       expect(bound).toBe(true);
-      expect(resolveApproval).toHaveBeenCalledOnce();
+      const history = [...requestTimeouts].find(([path]) => path.endsWith("/chat/allowed"));
+      expect(history?.[1]).toBe(expected);
     },
     {},
-    { reactBeforeBinding: reactionBody() },
+    configured === undefined
+      ? {}
+      : { timeouts: { "nextcloud-talk.approval-prompt-lookup": configured } },
+  );
+});
+
+it("stops looking for the prompt when a shorter budget ends", async () => {
+  await withApprovalPrompt(
+    async ({ bound, sent, offered }) => {
+      expect(bound).toBeNull();
+      expect(sent.at(-1)).toContain("Use the /approve command");
+      expect(offered).toEqual([]);
+    },
+    {},
+    { emptyHistoryReads: 1, timeouts: { "nextcloud-talk.approval-prompt-lookup": 400 } },
+  );
+});
+
+it("does not offer reactions on a prompt that expires during the lookup", async () => {
+  await withApprovalPrompt(
+    async ({ bound, sent, offered }) => {
+      expect(bound).toBeNull();
+      expect(sent).toHaveLength(1);
+      expect(offered).toEqual([]);
+    },
+    {},
+    { emptyHistoryReads: 1, expiresInMs: 300 },
   );
 });
 

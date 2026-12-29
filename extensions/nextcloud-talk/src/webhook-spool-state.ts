@@ -191,7 +191,6 @@ function parseNextcloudTalkFileSharedActivity(
 
 const APPROVAL_REACTIONS = new Map<string, NextcloudTalkApprovalDecision>([
   ["✅", "allow-once"],
-  // Keys omit U+FE0F: the parser strips variation selectors.
   ["♾", "allow-always"],
   ["❌", "deny"],
 ]);

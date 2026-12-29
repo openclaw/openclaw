@@ -7,6 +7,7 @@ import { resolveNextcloudTalkApiCredentials } from "./api-credentials.js";
 import { buildNextcloudTalkOcsOptions, readNextcloudTalkErrorBody } from "./guarded-response.js";
 
 const BOT_FEATURE_RESPONSE = 2;
+const BOT_FEATURE_REACTION = 8;
 
 type NextcloudTalkBotAdminEntry = {
   id?: number | string;
@@ -139,4 +140,12 @@ export async function probeNextcloudTalkBotResponseFeature(params: {
       message: `Nextcloud Talk bot response feature check failed: ${detail}`,
     };
   }
+}
+
+export async function isNextcloudTalkReactionFeatureMissing(params: {
+  account: ResolvedNextcloudTalkAccount;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  const { features } = await probeNextcloudTalkBotResponseFeature(params);
+  return features != null && (features & BOT_FEATURE_REACTION) === 0;
 }

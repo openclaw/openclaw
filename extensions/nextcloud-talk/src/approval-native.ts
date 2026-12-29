@@ -66,9 +66,9 @@ const nativeApproval = createApproverRestrictedNativeApprovalCapabilityFromForwa
   createNativeRuntime: (routing) =>
     createLazyChannelApprovalNativeRuntimeAdapterAsync({
       capabilityBoundary: true,
-      eventKinds: ["exec", "plugin", "system-agent"],
+      eventKinds: ["exec", "plugin"],
       isConfigured: ({ cfg, accountId, context }) =>
-        Boolean(context) && routing.isNativeApprovalHandlerConfigured({ cfg, accountId }),
+        Boolean(context) && isNextcloudTalkReactionTransportEnabled({ cfg, accountId }),
       shouldHandle: async ({ cfg, accountId, context, approvalKind, request }) =>
         Boolean(context) &&
         routing.shouldHandleApprovalRequest({ cfg, accountId, approvalKind, request }),
@@ -77,8 +77,6 @@ const nativeApproval = createApproverRestrictedNativeApprovalCapabilityFromForwa
     }),
 });
 
-export const isNextcloudTalkNativeApprovalConfigured =
-  nativeApproval.routing.isNativeApprovalHandlerConfigured;
 export const canNextcloudTalkApprovalUseReactions =
   nativeApproval.routing.canApprovalPotentiallyRouteToChannel;
 
