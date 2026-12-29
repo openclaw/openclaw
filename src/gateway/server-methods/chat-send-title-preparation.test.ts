@@ -22,6 +22,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as skills from "../../skills/discovery/chat-commands.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -288,6 +289,60 @@ it.each([
         expect(loadSessionEntry(scope)?.displayName).toBe("Original release plan");
       },
     );
+  },
+);
+
+it.each([
+  { closes: "while it reads skills", stage: "skills", warnings: 0 },
+  { closes: "before the model is asked", stage: "transcript", warnings: 0 },
+  { closes: "while reading skills fails", stage: "failure", warnings: 1 },
+])(
+  "logs $warnings naming failures when the Gateway closes $closes",
+  async ({ stage, warnings }) => {
+    await withTitle({}, async ({ cfg, scope, context, append }) => {
+      const inputAnchor = await append("Original release plan");
+      const owner = new AsyncWorkScope();
+      using discovery = vi.spyOn(skills, "prepareSkillCommandsForWorkspace");
+      discovery.mockImplementation(async (_params, assertCurrent) => {
+        if (stage !== "transcript") {
+          await owner.drain();
+        }
+        if (stage === "failure") {
+          throw new Error("skills unreadable");
+        }
+        assertCurrent?.();
+        return [];
+      });
+      const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
+      using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+      reader.mockImplementation(async (...args) => {
+        const fields = await read(...args);
+        await owner.drain();
+        return fields;
+      });
+      const warn = vi.fn();
+      context.logGateway.warn = warn;
+      const settled = createDeferredCore<unknown>();
+      owner.run(() =>
+        scheduleChatDashboardSessionTitle(
+          {
+            ...scope,
+            admittedSessionId: scope.sessionId,
+            cfg,
+            context,
+            request: { rawMessage: "Original release plan", normalizedAttachments: [] },
+            trackTitle: settled.resolve,
+          },
+          undefined,
+          inputAnchor,
+        ),
+      );
+      await settled.promise;
+      expect(discovery).toHaveBeenCalledOnce();
+      expect(reader).toHaveBeenCalledTimes(stage === "transcript" ? 1 : 0);
+      expect(generate).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(warnings);
+    });
   },
 );
 

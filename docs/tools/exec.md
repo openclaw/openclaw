@@ -80,7 +80,7 @@ On Linux, processes of the same user can read the service's environment with `sy
 </ParamField>
 
 <ParamField path="replyOnExit" type="boolean" default="false">
-After a private worker handoff, deliver the final answer about this command to the original messaging channel. Other commands and WebChat-only sessions stay private. A changed or removed route leaves the answer unsent. Ordinary chats, commands awaiting approval and node commands ignore this setting.
+After a private worker handoff, send this command's final answer to the original messaging channel, unless its route changed. WebChat-only sessions stay private. In chats, queued messages wait for this result; leave unset for long-running services. Commands awaiting approval and node commands ignore this.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">

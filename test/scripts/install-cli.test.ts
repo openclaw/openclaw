@@ -1785,7 +1785,7 @@ esac
     f.node("prefix/tools/node-v22.23.2/bin/node", "v22.23.2");
     symlinkSync(oldRuntime, active);
     f.shell("new-node", "exit 126");
-    const install = () =>
+    const install = (env: NodeJS.ProcessEnv = {}) =>
       f.run(
         `
       is_musl_linux() { return 1; }
@@ -1793,11 +1793,11 @@ esac
       require_bin() { :; }
       download_file() {
         case "$1" in
-          */SHASUMS256.txt) printf 'fixture-sha  node-v24.24.0-linux-x64.tar.gz\\n' > "$2" ;;
+          */SHASUMS256.txt) printf '%s\\n' "$SHASUMS_LINE" > "$2" ;;
           *) printf 'node tarball fixture\\n' > "$2" ;;
         esac
       }
-      sha256_file() { printf 'fixture-sha\\n'; }
+      sha256_file() { printf '%s\\n' "$ACTUAL_SHA"; }
       tar() {
         local dest=''
         while [[ $# -gt 0 ]]; do
@@ -1812,6 +1812,11 @@ esac
       NODE_VERSION=24.24.0
       install_node linux x64
     `,
+        {
+          SHASUMS_LINE: "fixture-sha  node-v24.24.0-linux-x64.tar.gz",
+          ACTUAL_SHA: "fixture-sha",
+          ...env,
+        },
       );
     const expectActive = (target: string, version: string) => {
       expect(readlinkSync(active)).toBe(target);
@@ -1827,6 +1832,16 @@ esac
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");
+    const missingLine = install({ SHASUMS_LINE: "fixture-sha  other-file.tar.gz" });
+    expect(missingLine.status).toBe(1);
+    expect(missingLine.stdout).toContain("Failed to resolve Node shasum");
+    expect(missingLine.stdout).toContain("network or proxy settings, then rerun the installer");
+    expect(missingLine.stdout).toContain("/dist/v24.24.0/SHASUMS256.txt");
+    const mismatch = install({ ACTUAL_SHA: "other-sha" });
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.stdout).toContain("(expected fixture-sha, got other-sha)");
+    expect(mismatch.stdout).toContain("network or proxy settings, then rerun the installer");
+    expect(mismatch.stdout).toContain("/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz");
     f.node("new-node", "v24.24.0");
     const retried = install();
     expect(retried.status, retried.stdout + retried.stderr).toBe(0);
