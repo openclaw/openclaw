@@ -1,3 +1,4 @@
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import type { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { matchesImageSender, recordMixedImageInput } from "../image-completion-steering.js";
 import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
@@ -22,7 +23,9 @@ export function recordCliSubmittedInput(
     !completionReport &&
     (!sameRequester ||
       !matchesImageSender(origin, incoming) ||
-      (input.inputProvenance && input.inputProvenance.kind !== "external_user"))
+      (input.inputProvenance &&
+        input.inputProvenance.kind !== "external_user" &&
+        !isProgressCardRefreshInputProvenance(input.inputProvenance)))
   ) {
     retire = recordMixedImageInput(run, operation);
   }

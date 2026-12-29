@@ -10,7 +10,10 @@ import type {
   CliBackendMessageInjection,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
-import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isCompletionReportInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type {
   ReplyBackendMessageInjectionV2,
   ReplyBackendQueueMessageResult,
@@ -130,7 +133,9 @@ export function createSteeredCliMessageInjection(params: {
               }
               retire = params.onInputSubmitted?.(
                 fromUser ? recorder : undefined,
-                !fromUser && options?.completionReport === true,
+                !fromUser &&
+                  (options?.completionReport === true ||
+                    isCompletionReportInputProvenance(message?.provenance)),
               );
             });
           } catch (cause) {

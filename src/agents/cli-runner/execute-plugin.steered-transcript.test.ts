@@ -86,8 +86,12 @@ it.each([true, false])("keeps private steering context on admission (hook=%s)", 
 });
 
 it("records messages read together in the order they were sent, even when one between them is dropped", async () => {
+  const reports: boolean[] = [];
   const acknowledgements: ((externalId: string | Error) => void)[] = [];
   const injection = createSteeredCliMessageInjection({
+    onInputSubmitted: (_recorder, report) => {
+      reports.push(report);
+    },
     getInjection: () => ({
       isAvailable: () => true,
       queueMessage: async (_text, withCurrent, options) => {
@@ -118,7 +122,14 @@ it("records messages read together in the order they were sent, even when one be
         isInboundUserMessage: text === "second",
         onInputSubmitted: () => submitted.push(text),
         userTurnTranscriptRecorder: {
-          resolveMessage: async () => ({ role: "user", content: text }),
+          resolveMessage: async () => ({
+            role: "user",
+            content: text,
+            provenance:
+              text === "first"
+                ? { kind: "inter_session", sourceTool: "subagent_announce" }
+                : undefined,
+          }),
           hasPersisted: () => persisted,
           isBlocked: () => false,
           persistApproved: async () => {
@@ -140,6 +151,7 @@ it("records messages read together in the order they were sent, even when one be
   const third = steer("third");
   await expect.poll(() => acknowledgements.length).toBe(3);
   expect(submitted).toEqual(["first", "second", "third"]);
+  expect(reports).toEqual([true, false, false]);
 
   acknowledgements[1]?.(new Error("discarded"));
   await expect(second).rejects.toThrow("discarded");
