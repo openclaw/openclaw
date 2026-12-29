@@ -36,9 +36,22 @@ struct QueuedGatewayOperation {
     selection: u64,
 }
 
+#[derive(Default)]
+struct Selection {
+    generation: u64,
+    remote_edit_pending: bool,
+}
+
+impl Selection {
+    fn advance(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.remote_edit_pending = false;
+    }
+}
+
 pub(crate) struct GatewayOperationQueue {
     sender: mpsc::Sender<QueuedGatewayOperation>,
-    selection: Arc<Mutex<u64>>,
+    selection: Arc<Mutex<Selection>>,
 }
 
 impl GatewayOperationQueue {
@@ -48,14 +61,14 @@ impl GatewayOperationQueue {
         E: Fn(GatewayOperationError) + Send + Sync + 'static,
     {
         let (sender, receiver) = mpsc::channel::<QueuedGatewayOperation>();
-        let selection = Arc::new(Mutex::new(0));
+        let selection = Arc::new(Mutex::new(Selection::default()));
         let current = Arc::clone(&selection);
         thread::Builder::new()
             .name("openclaw-gateway-operations".to_string())
             .spawn(move || {
                 for request in receiver {
                     if matches!(request.operation, GatewayOperation::RecoverRemote { .. })
-                        && *current.lock().expect("selection") != request.selection
+                        && current.lock().expect("selection").generation != request.selection
                     {
                         continue;
                     }
@@ -63,6 +76,13 @@ impl GatewayOperationQueue {
                     let runtime_action = matches!(&request.operation, GatewayOperation::Runtime(_));
                     let result = sink(request.operation, request.selection);
                     if let Some(reply) = request.reply {
+                        // Only the current edit can release its editor. An older
+                        // completion must not release a newer queued Save or Retry.
+                        let mut selection = current.lock().expect("selection");
+                        if selection.generation == request.selection {
+                            selection.remote_edit_pending = false;
+                        }
+                        drop(selection);
                         let _ = reply.send(result);
                     } else if let Err(error) = result {
                         #[cfg(any(
@@ -83,21 +103,27 @@ impl GatewayOperationQueue {
     }
 
     pub(crate) fn selection_is_current(&self, expected: u64) -> bool {
-        *self.selection.lock().expect("selection") == expected
+        self.current_selection() == expected
     }
 
     pub(crate) fn current_selection(&self) -> u64 {
-        *self.selection.lock().expect("selection")
+        self.selection.lock().expect("selection").generation
     }
 
     pub(crate) fn while_current<T>(&self, expected: u64, publish: impl FnOnce() -> T) -> Option<T> {
         let selection = self.selection.lock().expect("selection");
-        (*selection == expected).then(publish)
+        (selection.generation == expected).then(publish)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn with_remote_edit_state<T>(&self, present: impl FnOnce(bool) -> T) -> T {
+        // Serialize Open with admission just as we serialize Settings and publication.
+        let selection = self.selection.lock().expect("selection");
+        present(selection.remote_edit_pending)
     }
 
     pub(crate) fn invalidate_recovery(&self) {
-        let mut selection = self.selection.lock().expect("selection");
-        *selection = selection.wrapping_add(1);
+        self.selection.lock().expect("selection").advance();
     }
 
     pub(crate) fn submit_recovery(&self, child_id: u64) {
@@ -145,15 +171,24 @@ impl GatewayOperationQueue {
         // replacing it; explicit submissions invalidate older automatic work.
         let mut selection = self.selection.lock().expect("selection");
         if !matches!(operation, GatewayOperation::RecoverRemote { .. }) {
-            *selection = selection.wrapping_add(1);
+            selection.advance();
         }
+        let remote_edit = reply.is_some()
+            && matches!(
+                operation,
+                GatewayOperation::ConnectRemote(_) | GatewayOperation::RetryRemote
+            );
         self.sender
             .send(QueuedGatewayOperation {
                 operation,
                 reply,
-                selection: *selection,
+                selection: selection.generation,
             })
-            .map_err(|_| "Gateway operation queue is unavailable.".to_string())
+            .map_err(|_| "Gateway operation queue is unavailable.".to_string())?;
+        if remote_edit {
+            selection.remote_edit_pending = true;
+        }
+        Ok(())
     }
 }
 

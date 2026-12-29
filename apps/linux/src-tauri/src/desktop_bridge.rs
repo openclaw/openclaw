@@ -1,7 +1,7 @@
 //! Same-user session-bus integration for a desktop panel. Gateway credentials stay
 //! with GatewayClient; every operation is fenced by its selected route generation.
 use crate::gateway_ws::{DesktopMethod, GatewayClient};
-use crate::{quickchat, tray, DesktopState};
+use crate::{quickchat, tray, DesktopState, GatewayOperationQueue};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -222,6 +222,7 @@ impl Bridge {
 
 pub(crate) fn present_dashboard(
     gateway: &GatewayClient,
+    operations: &GatewayOperationQueue,
     panel_generation: Option<u64>,
     restore: impl FnOnce() -> Result<bool, String>,
     focus: impl FnOnce(),
@@ -229,15 +230,18 @@ pub(crate) fn present_dashboard(
     let generation = panel_generation.unwrap_or_else(|| gateway.desktop_state().0);
     // A panel action can wait in the UI queue while the selected Gateway changes.
     // Keep both restoration and focus on the route that admitted it.
-    gateway.with_desktop_route(generation, |_| {
-        // A reconnect changes readiness without replacing the route.
-        let restored = gateway.desktop_state().1 && restore()?;
-        if panel_generation.is_some() {
-            // Only the tray uses Back, reload and Connect as fallbacks.
-            focus();
-            return Ok(true);
-        }
-        Ok(restored)
+    operations.with_remote_edit_state(|editing| {
+        gateway.with_desktop_route(generation, |_| {
+            // The submitting page owns Save and Retry failures. Keep it visible
+            // until the attempt settles, even if the original Gateway is ready.
+            let handled = editing || (gateway.desktop_state().1 && restore()?);
+            if panel_generation.is_some() {
+                // Only the tray uses Back, reload and Connect as fallbacks.
+                focus();
+                return Ok(true);
+            }
+            Ok(handled)
+        })
     })
 }
 
@@ -347,13 +351,73 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn open_preserves_the_editor_until_its_latest_connection_attempt_settles() {
+        use crate::GatewayOperation::{ConnectRemote, RetryRemote};
+        let fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let (generation, ready) = fixture.client.desktop_state();
+        assert!(ready);
+        let (finish, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let operations = GatewayOperationQueue::new(
+            move |_, _| {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                Err("fixture connection failed".into())
+            },
+            |_| unreachable!(),
+        );
+        let preserve = || {
+            for panel in [None, Some(generation)] {
+                let mut focused = false;
+                assert!(present_dashboard(
+                    &fixture.client,
+                    &operations,
+                    panel,
+                    || panic!("the submitting editor must stay open"),
+                    || focused = true,
+                )
+                .unwrap());
+                assert_eq!(focused, panel.is_some());
+            }
+        };
+        let request =
+            serde_json::from_value(json!({"transport":"ssh","sshTarget":"fixture"})).unwrap();
+        let save = operations.execute(ConnectRemote(request));
+        preserve();
+        let retry = operations.execute(RetryRemote);
+        finish.send(()).unwrap();
+        assert_eq!(
+            save.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
+        preserve();
+        finish.send(()).unwrap();
+        assert_eq!(
+            retry.await.err().as_deref(),
+            Some("fixture connection failed")
+        );
+        assert!(!present_dashboard(
+            &fixture.client,
+            &operations,
+            None,
+            || Ok(false),
+            || unreachable!()
+        )
+        .unwrap());
+    }
+
+    #[tokio::test]
     async fn panel_open_never_restores_or_focuses_a_replacement_gateway() {
         let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let operations = GatewayOperationQueue::new(|_, _| unreachable!(), |_| {});
         let (old, _) = fixture.client.desktop_state();
         fixture.restart().await;
         let (current, _) = fixture.client.desktop_state();
         assert!(present_dashboard(
             &fixture.client,
+            &operations,
             Some(old),
             || unreachable!(),
             || unreachable!()
@@ -363,16 +427,29 @@ mod tests {
         let mut focused = false;
         assert!(present_dashboard(
             &fixture.client,
+            &operations,
             Some(current),
             || Ok(false),
             || focused = true
         )
         .unwrap());
         assert!(focused);
-        assert!(
-            !present_dashboard(&fixture.client, None, || Ok(false), || unreachable!()).unwrap()
-        );
-        assert!(present_dashboard(&fixture.client, None, || Ok(true), || unreachable!()).unwrap());
+        assert!(!present_dashboard(
+            &fixture.client,
+            &operations,
+            None,
+            || Ok(false),
+            || unreachable!()
+        )
+        .unwrap());
+        assert!(present_dashboard(
+            &fixture.client,
+            &operations,
+            None,
+            || Ok(true),
+            || unreachable!()
+        )
+        .unwrap());
     }
 
     #[test]

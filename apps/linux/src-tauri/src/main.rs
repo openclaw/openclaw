@@ -440,14 +440,6 @@ struct SettingsReturn {
     failure: Option<GatewaySnapshot>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum RemoteFailureTarget {
-    Settings,
-    #[cfg(target_os = "linux")]
-    Dashboard,
-    Tray,
-}
-
 #[derive(Default)]
 struct NavigationState {
     // Navigation commits run on the main thread; workers only prepare connections.
@@ -700,29 +692,25 @@ impl NavigationState {
         Ok(())
     }
 
-    fn record_remote_failure(
-        &mut self,
-        snapshot: GatewaySnapshot,
-        child: Option<u64>,
-    ) -> RemoteFailureTarget {
+    fn record_remote_failure(&mut self, snapshot: GatewaySnapshot, child: Option<u64>) -> bool {
         // The caller holds the request guard. Feedback belongs to the editor;
         // request intent does not replace its presentation return authority.
         if child.is_none() {
             if let Some(previous) = self.settings_return.as_mut() {
                 if previous.generation == self.watch_generation {
                     previous.failure = Some(snapshot);
-                    return RemoteFailureTarget::Settings;
+                    return false;
                 }
             }
             // A failed replacement is not health evidence for the committed page.
             // Once publication changes its generation, the old handle cannot mask errors.
             #[cfg(target_os = "linux")]
             if self.remote_presentation_is_current() {
-                return RemoteFailureTarget::Dashboard;
+                return false;
             }
         }
         self.remote_snapshot = Some(snapshot);
-        RemoteFailureTarget::Tray
+        true
     }
 
     fn settings_detail(&self) -> Option<String> {
@@ -874,11 +862,12 @@ impl DesktopState {
             return Ok(true);
         }
         let handled = {
-            // Match show_desktop_session's navigation -> route publication lock order.
+            // As in connection publication, lock navigation before selection and route.
             let mut navigation = self.inner.navigation.lock().expect("navigation");
             let client = app.state::<gateway_ws::GatewayClient>();
             desktop_bridge::present_dashboard(
                 &client,
+                &app.state::<GatewayOperationQueue>(),
                 panel_generation,
                 || {
                     let Some(url) = app.get_webview("main").and_then(|view| view.url().ok()) else {
@@ -1581,22 +1570,8 @@ impl DesktopState {
                     navigation.record_remote_failure(snapshot.clone(), child)
                 });
             drop(navigation);
-            match published {
-                Some(RemoteFailureTarget::Tray) => state.update_tray(&snapshot),
-                // Open can replace the editor while its Save is still preparing.
-                // The old IPC reply has no reader. Do not send connection details
-                // to the restored dashboard or change the committed route's health.
-                #[cfg(target_os = "linux")]
-                Some(RemoteFailureTarget::Dashboard)
-                    if app.state::<gateway_windows::GatewayWindows>().main_is_primary() =>
-                {
-                    gateway_windows::show_error(
-                        &app,
-                        "main",
-                        "Could not apply the remote connection. Open Connection Settings to try again.",
-                    );
-                }
-                _ => {}
+            if published == Some(true) {
+                state.update_tray(&snapshot);
             }
             Ok(snapshot)
         })
@@ -2350,7 +2325,7 @@ mod navigation_tests {
     use super::{
         is_active_onboarding_url, is_release_version, local_mode, local_recovery_owns_gateway,
         GatewayAction, GatewayOperationQueue, GatewaySnapshot, NavigationState,
-        RemoteFailureTarget, SettingsReturnTarget, Url,
+        SettingsReturnTarget, Url,
     };
 
     fn remote_target() -> SettingsReturnTarget {
@@ -2549,9 +2524,8 @@ mod navigation_tests {
             .unwrap();
         navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("load failed"));
         queue.invalidate_recovery();
-        assert_eq!(
-            navigation.record_remote_failure(GatewaySnapshot::remote_error("invalid edit"), None),
-            RemoteFailureTarget::Settings
+        assert!(
+            !navigation.record_remote_failure(GatewaySnapshot::remote_error("invalid edit"), None)
         );
         assert_eq!(
             navigation.settings_detail().as_deref(),
@@ -2590,42 +2564,6 @@ mod navigation_tests {
         assert!(!navigation.preparation_is_current(generation, 0));
         queue.invalidate_recovery();
         assert!(queue.while_current(save, || unreachable!()).is_none());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn failed_save_after_open_reports_to_the_dashboard_without_changing_health() {
-        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
-        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
-        let mut navigation = NavigationState::default();
-        navigation.select_remote();
-        navigation
-            .recover_primary_document(
-                1,
-                recovery.clone(),
-                GatewaySnapshot::remote_error("load failed"),
-            )
-            .unwrap();
-        assert!(navigation
-            .reopen_failed_remote(&settings, &recovery, &settings, || Ok(true))
-            .unwrap());
-
-        // Failure can arrive before or after the restored page finishes loading.
-        for phase in ["remoteOpening", "remoteDashboard"] {
-            assert_eq!(
-                navigation
-                    .record_remote_failure(GatewaySnapshot::remote_error("failed save"), None),
-                RemoteFailureTarget::Dashboard
-            );
-            assert_eq!(navigation.remote_snapshot.as_ref().unwrap().phase, phase);
-            assert!(navigation.settings_detail().is_none());
-            navigation.record_remote_page_load(navigation.watch_generation, true);
-        }
-        assert_eq!(
-            navigation
-                .record_remote_failure(GatewaySnapshot::remote_error("tunnel closed"), Some(1)),
-            RemoteFailureTarget::Tray
-        );
     }
 
     #[cfg(target_os = "linux")]
@@ -3334,13 +3272,10 @@ mod navigation_tests {
             if remote {
                 navigation.select_remote();
             }
-            assert_eq!(
-                navigation.record_remote_failure(
-                    GatewaySnapshot::remote_error("no committed dashboard".to_string()),
-                    None,
-                ),
-                RemoteFailureTarget::Tray
-            );
+            assert!(navigation.record_remote_failure(
+                GatewaySnapshot::remote_error("no committed dashboard".to_string()),
+                None,
+            ));
             assert_eq!(
                 navigation.remote_snapshot.as_ref().unwrap().phase,
                 "remoteError"
