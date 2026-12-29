@@ -136,10 +136,12 @@ function summarizeCompletionFailure(result: AssistantMessage) {
     ...(typeof eventsEmitted === "boolean" ? { eventsEmitted } : {}),
   };
   const failureKind =
-    diagnosticErrorFailureKind({ code: errorCode }) ??
-    (details !== undefined || stopReason === "aborted" || (!errorCode && !errorType)
-      ? diagnosticErrorFailureKind({ message: errorMessage })
-      : undefined);
+    errorCode === "openclaw.provider_headers_timeout"
+      ? "timeout"
+      : (diagnosticErrorFailureKind({ code: errorCode }) ??
+        (details !== undefined || stopReason === "aborted" || (!errorCode && !errorType)
+          ? diagnosticErrorFailureKind({ message: errorMessage })
+          : undefined));
   return {
     ...(failureKind ? { failureKind } : {}),
     ...(transportFailure.phase || transportFailure.eventsEmitted !== undefined

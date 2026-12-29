@@ -226,9 +226,9 @@ async function executePreparedModel(
       suppressRunStatusEvents: true,
       suppressSessionActivity: true,
       priority,
-      ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
+      ...(transportContext && maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
+      ...(transportContext && timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(transportContext && headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>

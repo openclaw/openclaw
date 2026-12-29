@@ -264,15 +264,15 @@ it.each([false, true])(
     let observed: ReturnType<typeof getModelTransportContext>;
     mocks.complete.mockImplementationOnce(async () => {
       observed = getModelTransportContext();
-      expect(observed?.headersTimeoutMs).toBe(2_000);
       if (timeline) {
         expect(observed).toMatchObject({
           runId: expect.any(String),
           requestId: observed?.runId,
           priority: outer.priority,
-          maxRetryDelayMs: 1_000,
-          timeoutMs: 2_500,
         });
+        expect(observed?.headersTimeoutMs).toBeUndefined();
+        expect(observed?.timeoutMs).toBeUndefined();
+        expect(observed?.maxRetryDelayMs).toBeUndefined();
         expect(observed?.sessionKey).toBeUndefined();
         expect(observed?.runId).not.toBe(transportContext.runId);
         expect(observed?.requestId).not.toBe(transportContext.requestId);

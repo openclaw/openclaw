@@ -847,6 +847,29 @@ describe("runtime.llm.complete", () => {
     expect(payload).not.toHaveProperty("transportFailure");
   });
 
+  it("classifies openclaw.provider_headers_timeout as failureKind timeout without transport details", async () => {
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [],
+        errorCode: "openclaw.provider_headers_timeout",
+        errorType: "timeout",
+        errorMessage: "Provider did not send response headers before deadline",
+        usage: createUsageFixture(0, 0, 0),
+        diagnostics: [],
+      }),
+    );
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+    expect(result.stopReason).toBe("error");
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+      failureKind: "timeout",
+    });
+    expect(payload).not.toHaveProperty("transportFailure");
+  });
+
   it.each([
     ["invalid prompt ECHOED_CODE_TEXT", "bad request ECHOED_TYPE_TEXT"],
     ["tenant-secret-123", "  tenant-secret-456  "],
