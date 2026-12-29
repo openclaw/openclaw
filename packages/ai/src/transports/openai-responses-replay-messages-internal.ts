@@ -73,7 +73,18 @@ import { setResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
 import { buildResponsesInputImage } from "./responses-image-payload-sanitizer.js";
 import { sanitizeTransportPayloadText } from "./transport-stream-shared.js";
 
-export function resolveResponsesInstructionRole(model: Model): "developer" | "system" {
+export function resolveCodexInstructionsField(
+  model: Model,
+  native: boolean,
+  defaultValue = true,
+): boolean {
+  if (native && resolveResponsesInstructionRole(model) === "system") {
+    return true;
+  }
+  return isRecord(model.compat) && model.compat.cachesInstructions === false ? false : defaultValue;
+}
+
+function resolveResponsesInstructionRole(model: Model): "developer" | "system" {
   const supportsDeveloperRole =
     !isRecord(model.compat) || model.compat.supportsDeveloperRole !== false;
   return model.reasoning && supportsDeveloperRole ? "developer" : "system";

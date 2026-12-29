@@ -1007,11 +1007,13 @@ describe("streamOpenAICodexResponses transport", () => {
         systemPrompt: "Use the project guide.",
         messages: [{ role: "user", content: "hello", timestamp: 1 }],
       };
-      const native = await capturePayload(requestContext, {}, requestModel);
-      expect(native).toMatchObject({
-        instructions: requestContext.systemPrompt,
-        input: [{ role: "user" }],
-      });
+      for (const baseUrl of [requestModel.baseUrl, ""]) {
+        const native = await capturePayload(requestContext, {}, { ...requestModel, baseUrl });
+        expect(native).toMatchObject({
+          instructions: requestContext.systemPrompt,
+          input: [{ role: "user" }],
+        });
+      }
       const relay = await capturePayload(
         requestContext,
         {},

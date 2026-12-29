@@ -583,7 +583,6 @@ export function applyConfiguredProviderOverrides(params: {
     configuredModel &&
     params.preferDiscoveredModelMetadata &&
     discoveredModel?.maxTokensSource === "configured" &&
-    discoveredModel.api === "openai-chatgpt-responses" &&
     discoveredModel.compat &&
     (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport)) &&
     modelTransportRoutesPhysicallyMatch(discoveredModel, resolvedTransport)
@@ -591,7 +590,11 @@ export function applyConfiguredProviderOverrides(params: {
     const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
     if (
       routes?.kind === "routes" &&
-      routes.routes.some((route) => modelTransportRoutesPhysicallyMatch(route, discoveredModel))
+      routes.routes.some(
+        (route) =>
+          route.authRequirement === "subscription" &&
+          modelTransportRoutesPhysicallyMatch(route, discoveredModel),
+      )
     ) {
       catalogModel = {
         ...discoveredModel,
