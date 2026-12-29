@@ -291,7 +291,10 @@ it.each([
       });
       const agentDir = state.agentDir("own-login");
       const own = oauth("own-account", "own");
-      seedInherited(oauth("shared-account", "shared"), own, agentDir);
+      save(oauth("shared-account", "shared"));
+      save(own, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
       const events: Array<{ agentDir?: string; oauthRenewal?: string }> = [];
       const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
         events.push({ agentDir: event.agentDir, oauthRenewal: event.oauthRenewal });
