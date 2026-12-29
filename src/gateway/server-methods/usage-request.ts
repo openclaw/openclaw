@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -14,7 +15,11 @@ import {
   type DateInterpretation,
   type DateRange,
 } from "./usage-date-range.js";
-import { loadCostUsageSummaryCached } from "./usage-result-cache.js";
+import {
+  isCostUsageSummaryComplete,
+  loadCostUsageSummaryCached,
+  readRetainedCostUsageSummary,
+} from "./usage-result-cache.js";
 import { withUsageRequestBudget } from "./usage-session-loading.js";
 import { resolveSessionUsageTarget } from "./usage-session-selection.js";
 
@@ -70,6 +75,11 @@ export function resolveUsageDateRangeOrRespond(
   return { interpretation: interpretation.value, range: range.value };
 }
 
+const COST_BUDGET_HINT =
+  "Usage cost request exceeded its 15-second budget; retry later or request a shorter date range.";
+const PARTIAL_COST_HINT =
+  "Usage cost request exceeded its 15-second budget; these totals may be incomplete. Retry later.";
+
 export const usageCostHandler = withUsageRequestBudget(
   async ({ respond, params, context, client }, budget) => {
     const dateRange = resolveUsageDateRangeOrRespond(params ?? {}, respond);
@@ -119,20 +129,34 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
-    const summary = await budget.read(
+    const summaryParams: Parameters<typeof loadCostUsageSummaryCached>[0] = {
+      startMs,
+      endMs,
+      dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
+      config,
+      agentId: effectiveAgentId,
+      agentScope,
+    };
+    let readInterim: (() => CostUsageSummary | undefined) | undefined;
+    const summary: CostUsageSummary | undefined = await budget.read(
       () =>
-        loadCostUsageSummaryCached({
-          startMs,
-          endMs,
-          dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
-          config,
-          agentId: effectiveAgentId,
-          agentScope,
+        loadCostUsageSummaryCached(summaryParams, (read) => {
+          readInterim = read;
         }),
-      () => undefined,
+      () => {
+        const available = readRetainedCostUsageSummary(summaryParams) ?? readInterim?.();
+        return available && !isCostUsageSummaryComplete(available)
+          ? { ...available, partial: { reason: "time-budget", message: PARTIAL_COST_HINT } }
+          : available;
+      },
     );
-    if (!summary) {
-      respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
+    if (!summary || summary.partial) {
+      respondError(
+        respond,
+        ErrorCodes.UNAVAILABLE,
+        COST_BUDGET_HINT,
+        summary && { details: { partialSummary: summary } },
+      );
       return;
     }
     respond(true, summary, undefined);

@@ -113,11 +113,15 @@ export function isSessionStoreTopologyChange(change: SessionRowChange): boolean 
   );
 }
 
-export async function readWithSessionStoreTopology<T>(read: () => Promise<T>): Promise<T> {
+export async function readWithSessionStoreTopology<T>(
+  read: () => Promise<T>,
+  onDiscard?: () => void,
+): Promise<T> {
   let changed: boolean;
   const stop = sessionChanges.subscribeFacts((change) => {
     if (isSessionStoreTopologyChange(change)) {
       changed = true;
+      onDiscard?.();
     }
   });
   try {
