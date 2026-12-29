@@ -156,6 +156,43 @@ it("keeps the newest idle worker warm without renewing expired surplus workers",
   }
 });
 
+it("reports a failed prewarm once instead of a normal close", async () => {
+  const onWorkerRetiring = vi.fn();
+  const pool = createPool({ sharedCompute: true, onWorkerRetiring });
+  pool.prewarm("first");
+  workers[0]!.emit("error", new Error("prewarm failed"));
+  await pool.close();
+  expect(onWorkerRetiring.mock.calls.map(([, reason]) => reason)).toEqual(["failure"]);
+});
+
+it("drops expired affinity and reports idle and pressure retirement once", async () => {
+  vi.useFakeTimers();
+  const onWorkerRetiring = vi.fn();
+  const pool = createPool(
+    { maxWorkers: 2, sharedCompute: true, idleTimeoutMs: 120_000, onWorkerRetiring },
+    { retainOneIdleWorker: true },
+  );
+  pool.prewarm("first");
+  pool.prewarm("second");
+  const [old, current] = workers;
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(onWorkerRetiring).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(old!.terminate).toHaveBeenCalledOnce();
+  const task = pool.run("after-idle", { affinityKey: "first" });
+  expect(workerFor("after-idle")).toBe(current);
+  reply(current!, "after-idle");
+  await task;
+  await vi.advanceTimersByTimeAsync(1_000);
+  diagnosticsChannel("openclaw.memory.critical").publish(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current!.terminate).toHaveBeenCalledOnce();
+  expect(onWorkerRetiring.mock.calls.map(([, reason]) => reason)).toEqual([
+    "idle_timeout",
+    "memory_pressure",
+  ]);
+});
+
 it("retires burst workers without extending the first worker's idle lifetime", async () => {
   vi.useFakeTimers();
   const pool = createPool({ maxWorkers: 2, idleTimeoutMs: 60_000, burstIdleTimeoutMs: 5_000 });

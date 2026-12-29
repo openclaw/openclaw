@@ -57,6 +57,7 @@ const CHAT_ABORT_DIAGNOSTIC_REASONS = [
   "talk",
   "interrupt",
   "watchdog",
+  "workspace-preparation",
   "external_signal",
 ] as const;
 export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];
@@ -90,6 +91,17 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
     return cause;
   }
   return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
+}
+
+const QUEUE_CLEARS_WITHOUT_STOP: ReadonlySet<ChatAbortDiagnosticReason> = new Set([
+  "reset",
+  "provider-review",
+  "placement-move",
+  "interrupt",
+]);
+
+export function isQueueClearedWithoutStop(reason: unknown): boolean {
+  return QUEUE_CLEARS_WITHOUT_STOP.has(readAgentRunAbortCause(reason));
 }
 
 export function createAgentRunToolAbortError(reason: unknown): Error {

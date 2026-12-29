@@ -148,6 +148,49 @@ describe("findCutPoint", () => {
     ).toBe(complete ? 4 : entries.length);
   });
 
+  it("retains the last complete tool exchange across a retry when it fits", () => {
+    const entries = [
+      userText("Find the booking reference.", 1),
+      callingAssistant("read", "call-1"),
+      toolResult("booking record ".repeat(80), { timestamp: 3 }),
+      assistant("", { stopReason: "error", timestamp: 4 }),
+      userText("Continue the interrupted task.", 5),
+    ].map(messageEntry);
+    const cut = (maxTokens: number) =>
+      findCutPoint(entries, 0, entries.length, 100, {
+        budget: { maxTokens, reserveTokens: 0, estimateTokens },
+      }).firstKeptEntryIndex;
+    expect(cut(500)).toBe(1);
+    expect(cut(100)).toBe(3);
+    expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(3);
+  });
+
+  it("does not promote an interrupted batch with a missing result", () => {
+    const entries = [
+      userText("Read both reports.", 1),
+      assistant([toolCall("read", {}, "call-1"), toolCall("read", {}, "call-2")], {
+        stopReason: "toolUse",
+      }),
+      toolResult("first report ".repeat(80), { timestamp: 3 }),
+      assistant("", { stopReason: "error", timestamp: 4 }),
+      userText("Continue.", 5),
+    ].map(messageEntry);
+    const budget = { maxTokens: 500, reserveTokens: 0, estimateTokens };
+    expect(findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex).toBe(3);
+  });
+
+  it("does not retain an exchange just because an unmatched result landed inside it", () => {
+    const entries = [
+      userText("Read the report.", 1),
+      callingAssistant("read", "call-1"),
+      toolResult("unmatched ".repeat(80), { toolCallId: "other", timestamp: 3 }),
+      toolResult("done", { timestamp: 4 }),
+      assistantText("Done.", 5),
+    ].map(messageEntry);
+    const budget = { maxTokens: 500, reserveTokens: 0, estimateTokens };
+    expect(findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex).toBe(4);
+  });
+
   it("keeps an older call when a pending user message arrives before its result", () => {
     const messages = asynchronousMessages();
     messages.splice(3, 0, userText("Please preserve this pending request.", 3));
@@ -196,6 +239,24 @@ describe("findCutPoint", () => {
     const entries = messages.map(messageEntry);
 
     expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(1);
+  });
+
+  it("moves the cutoff only for a complete group of overlapping calls", () => {
+    const cut = (...results: AgentMessage[]) => {
+      const entries = [
+        userText("Read both reports.", 1),
+        callingAssistant("bash", "call-1"),
+        callingAssistant("read", "call-2"),
+        ...results,
+        assistantText("Done.", 6),
+      ].map(messageEntry);
+      const budget = { maxTokens: 1_000, reserveTokens: 0, estimateTokens };
+      return findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex;
+    };
+    const first = toolResultText("report ".repeat(100), 4);
+    const second = toolResult("details ".repeat(100), { toolCallId: "call-2", timestamp: 5 });
+    expect.soft(cut(first, second)).toBe(1);
+    expect.soft(cut(first)).toBe(4);
   });
 
   it("preserves the pending suffix before a foreground budget exists", () => {

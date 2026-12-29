@@ -663,6 +663,7 @@ export function createBot(): Bot {
       editMessageText: vi.fn(async () => ({ message_id: 1001 })),
       deleteMessage: vi.fn().mockResolvedValue(true),
       editForumTopic: vi.fn().mockResolvedValue(true),
+      setMessageReaction: vi.fn().mockResolvedValue(true),
     },
   } as unknown as Bot;
 }

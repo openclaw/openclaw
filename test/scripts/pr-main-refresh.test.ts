@@ -1646,7 +1646,9 @@ read -r release < "$OPENCLAW_TEST_FETCH_HOLD"
       const result = f.run("merge-verify");
       expect(result.status, result.stdout + result.stderr).toBe(strict ? 1 : 0);
       expect(result.stdout).toContain(
-        strict ? "Merge verify failed: mainline drift" : "WARNING — mainline drift",
+        strict
+          ? "Merge verify failed: mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #42."
+          : "WARNING — mainline drift",
       );
       const events = f.events().slice(before);
       expect(events.filter((e) => e.kind === "fetched").map((e) => e.sha)).toEqual([
@@ -1808,6 +1810,33 @@ printf 'caller-locale=%s\\n' "$LC_ALL"
         : "Mainline files overlapping prepared files (1):",
     );
     expect(result.stdout).toContain(`  - ${source}\n`);
+  });
+
+  it("counts each drift list once and limits each preview to twelve paths", () => {
+    const f = fixture();
+    f.git(f.canonical, "checkout", "--detach", f.movedMain);
+    const paths = Array.from({ length: 13 }, (_, i) => `scripts/drift-${10 + i}.sh`);
+    for (const path of paths) {
+      writeFileSync(join(f.canonical, path), "");
+    }
+    f.git(f.canonical, "add", "--", ...paths);
+    f.git(f.canonical, "commit", "-qm", "test: drift across scripts");
+
+    const result = f.shell(`
+wc() { printf x >>drift-counts; command wc "$@"; }
+mainline_drift_requires_sync ${f.main} ${f.head} HEAD
+`);
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.trimEnd().split("\n")).toEqual([
+      "Mainline files overlapping prepared files (1):",
+      "  - src/subject.ts",
+      "Mainline files touching merge-critical infrastructure (13):",
+      ...paths.slice(0, 12).map((path) => `  - ${path}`),
+      "  ... +1 more",
+      "Mainline drift relevance: relevant input changes found.",
+    ]);
+    expect(readFileSync(join(f.canonical, "drift-counts"))).toHaveLength(3);
   });
 
   it.each([

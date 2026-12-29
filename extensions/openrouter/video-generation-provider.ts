@@ -284,6 +284,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
       if (!jobId || !pollingUrl) {
         throw new Error("OpenRouter video generation response missing job details");
       }
+      deadline.label = `OpenRouter video generation job ${jobId}`;
       let completed = submitted;
       if (!submitted.status || !isOpenRouterVideoJobComplete(submitted)) {
         const pollDeadline = createProviderOperationDeadline({
@@ -291,12 +292,12 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
             deadline,
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           }),
-          label: "OpenRouter video generation",
+          label: deadline.label,
         });
         completed = await pollProviderOperation({
           deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
-          timeoutMessage: "OpenRouter video generation did not finish in time",
+          timeoutMessage: `${deadline.label} did not finish in time`,
           wait: () =>
             waitProviderOperationPollInterval({
               deadline: pollDeadline,

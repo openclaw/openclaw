@@ -1,4 +1,5 @@
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { oneTimeRenewalStep } from "../failure-notification-text.js";
 import { cronRunLogEntryFromEvent } from "../run-event-codec.js";
 import {
   cronQuietTriggerDetail,
@@ -16,6 +17,17 @@ export function cronRunResultEvent(
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
 ): CronEvent & { action: "finished" } {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
+  const detail = result.failureNotificationDetail;
+  let summary = result.summary;
+  if (
+    detail?.kind === "missing-creator-channel" &&
+    job.schedule.kind === "at" &&
+    job.state.oneShotEnded
+  ) {
+    summary = [summary, oneTimeRenewalStep(detail.requiresGatewayAuthorization)]
+      .filter(Boolean)
+      .join("\n");
+  }
   return {
     jobId: job.id,
     action: "finished",
@@ -26,8 +38,8 @@ export function cronRunResultEvent(
     summary: quiet
       ? undefined
       : result.job.state.restartResume
-        ? ["Resumed after restart.", result.summary].filter(Boolean).join("\n")
-        : result.summary,
+        ? ["Resumed after restart.", summary].filter(Boolean).join("\n")
+        : summary,
     result: quiet ? undefined : result.result,
     diagnostics: result.diagnostics,
     ...(result.status === "error" && result.agentTerminal

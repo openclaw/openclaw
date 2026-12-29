@@ -14,7 +14,6 @@ import {
 } from "../session-message-cache.ts";
 import { createSnapshotRecord, parseSnapshotRecord } from "../session-snapshot-record.ts";
 import { renderChatThread, TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
-import type { MessageActionDetails } from "./chat-message-markdown.types.ts";
 import type { SidebarFullMessageLoader } from "./chat-sidebar-content-types.ts";
 import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
@@ -274,6 +273,62 @@ describe("chat transcript full-message recovery", () => {
     expect(pane.textContent).not.toContain("Couldn’t load the full message. Try again.");
   });
 
+  it("only withholds Copy while the full answer is loading", async () => {
+    const pending = createDeferred<FullMessageResult>();
+    const load = vi.fn<SidebarFullMessageLoader>().mockImplementation(() => pending.promise);
+    const pane = mountTranscript("copy-recovery", load);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    await shows(pane, "Preview");
+    const button = () =>
+      pane.querySelector<HTMLButtonElement>(".chat-group-footer-actions .chat-copy-btn");
+    expect(button()).toBeNull();
+    pending.resolve(fullMessage("Restored text."));
+    await shows(pane, "Restored text.");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      expectDefined(button(), "restored Copy").click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("Restored text."));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a still-shortened successful read marked as a copyable preview", async () => {
+    const load = vi.fn<SidebarFullMessageLoader>().mockResolvedValue({
+      ok: true,
+      message: {
+        role: "assistant",
+        content: "Larger preview",
+        __openclaw: { id: "assistant-full-1", truncated: true, reason: "display-cap" },
+      },
+    });
+    const pane = mountTranscript("still-shortened", load);
+    await shows(pane, "Couldn’t load the full message. Try again.");
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(pane.textContent).toContain("...(truncated)...");
+    const copy = expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-group-footer-actions .chat-copy-btn"),
+      "preview Copy",
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      copy.click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(previewMessage.content));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    load.mockResolvedValue(fullMessage("Complete answer."));
+    expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-message-load-error__retry"),
+      "full-message retry",
+    ).click();
+    await shows(pane, "Complete answer.");
+    expect(pane.textContent).not.toContain("...(truncated)...");
+    expect(pane.textContent).not.toContain("Couldn’t load the full message. Try again.");
+  });
+
   it("keeps the preview through bounded retries and recovers on manual retry", async () => {
     const load = vi.fn<SidebarFullMessageLoader>().mockRejectedValue(new Error("offline"));
     const pane = mountTranscript("recovery-unavailable", load);
@@ -283,12 +338,14 @@ describe("chat transcript full-message recovery", () => {
     expect(pane.textContent).toContain("...(truncated)...");
     expect(pane.querySelector(".chat-message-disclosure__toggle")).toBeNull();
 
+    expect(pane.querySelector(".chat-group-footer-actions .chat-copy-btn")).not.toBeNull();
     load.mockResolvedValue(fullMessage("Available after retry."));
     expectDefined(
       pane.querySelector<HTMLButtonElement>(".chat-message-load-error__retry"),
       "full-message retry",
     ).click();
     await shows(pane, "Available after retry.");
+    expect(pane.querySelector(".chat-group-footer-actions .chat-copy-btn")).not.toBeNull();
     expect(load).toHaveBeenCalledTimes(4);
   });
 
@@ -485,25 +542,11 @@ describe("chat transcript full-message recovery", () => {
     expect(load).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ["while the full text loads", () => new Promise<never>(() => {})],
-    ["after the read fails", () => Promise.resolve({ ok: false } as FullMessageResult)],
-    [
-      "when the read is still truncated",
-      () =>
-        Promise.resolve({
-          ok: true,
-          message: {
-            role: "user",
-            content: `${"Long pasted log line.\n".repeat(600)}...(truncated)...`,
-            __openclaw: { truncated: true },
-          },
-        } as FullMessageResult),
-    ],
-  ])("offers no message copy for a capped user message %s", async (_state, read) => {
+  it("withholds Copy while a capped user message loads and retries a still-shortened read", async () => {
+    const prompt = `${"Long pasted log line.\n".repeat(400)}USER_PROMPT_END`;
     const source = {
       role: "user",
-      content: `${"Long pasted log line.\n".repeat(400)}\n...(truncated)...`,
+      content: `${prompt.slice(0, 8000)}\n...(truncated)...`,
       __openclaw: { id: "user-partial-1", truncated: true },
       timestamp: 1_000,
     };
@@ -515,7 +558,8 @@ describe("chat transcript full-message recovery", () => {
     };
     const target = { sessionKey: "agent:work:main", agentId: "work" };
     const displayFacts = createChatDisplayFacts(cache, host, target);
-    const load = vi.fn<SidebarFullMessageLoader>().mockImplementation(read);
+    const pending = createDeferred<FullMessageResult>();
+    const load = vi.fn<SidebarFullMessageLoader>().mockImplementation(() => pending.promise);
     const pane = document.createElement("test-recovery-transcript") as RecoveryTranscriptElement;
     pane.props = threadProps("recovery-user-partial", target.sessionKey, [source], {
       fullMessageAgentId: target.agentId,
@@ -523,14 +567,29 @@ describe("chat transcript full-message recovery", () => {
       loadFullAssistantMessage: load,
     });
     document.body.append(pane);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
     await shows(pane, "Long pasted log line.");
-    await vi.waitFor(() => expect(load).toHaveBeenCalled());
-    await Promise.resolve();
-    expect(pane.querySelector(".chat-group.user .chat-copy-btn")).toBeNull();
-    const actions = (bubble(pane) as { messageActions?: MessageActionDetails | null } | null)
-      ?.messageActions;
-    expect(actions?.copyMarkdown).toBe("");
+    const copy = () => pane.querySelector<HTMLButtonElement>(".chat-group.user .chat-copy-btn");
+    expect(copy()).toBeNull();
+    const shortened: FullMessageResult = {
+      ok: true,
+      message: {
+        role: "user",
+        content: `${prompt.slice(0, 9000)}\n...(truncated)...`,
+        __openclaw: { id: "user-partial-1", truncated: true, reason: "display-cap" },
+      },
+    };
+    load.mockResolvedValue(shortened);
+    pending.resolve(shortened);
+    await shows(pane, "Couldn’t load the full message. Try again.");
     expect(displayFacts?.forRow("user-partial-1")?.read()?.facts?.recoveredMessage).toBeUndefined();
+    load.mockResolvedValue({ ok: true, message: { role: "user", content: prompt } });
+    expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-message-load-error__retry"),
+      "full-message retry",
+    ).click();
+    await shows(pane, "USER_PROMPT_END");
+    expect(copy()).not.toBeNull();
   });
 
   it("renders a recovered user message beyond the inline Markdown limit", async () => {

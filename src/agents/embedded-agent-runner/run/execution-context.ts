@@ -8,7 +8,7 @@ import type { SessionSuspensionParams } from "../../session-suspension.js";
 import type { ToolOutcomeObserver } from "../../tool-outcome-observation.js";
 import type { resolveRunWorkspaceDir } from "../../workspace-run.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
-import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
+import type { RunEmbeddedAgentParamsWithSessionFile, SummaryFallback } from "./internal-params.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { createEmbeddedRunProgressController } from "./progress-controller.js";
@@ -64,4 +64,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   isTurnTainted: () => boolean;
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
+  summaryFallback?: SummaryFallback | undefined;
 };

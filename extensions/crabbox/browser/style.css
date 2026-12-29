@@ -227,7 +227,6 @@
   background: #ff9076;
   border-color: #de7b67;
 }
-.cbx .cb-soft,
 .cbx .cb-icon[aria-pressed="true"],
 .cbx .cb-small[aria-pressed="true"] {
   color: var(--cb-link);
@@ -755,26 +754,6 @@
 .cbx .cb-pcard .cb-spread {
   width: 100%;
 }
-.cbx .cb-dialog {
-  margin: auto;
-  max-width: min(640px, 94vw);
-  width: 100%;
-  max-height: 85dvh;
-  overflow: auto;
-  padding: 22px;
-  background: var(--cb-card);
-  color: var(--cb-ink);
-  border: 1px solid var(--cb-line);
-  border-radius: 17px;
-  box-shadow: 0 18px 70px #08152146;
-}
-.cbx .cb-dialog::backdrop {
-  background: #07132288;
-  backdrop-filter: blur(3px);
-}
-.cbx .cb-dialog > .cb-spread {
-  margin-bottom: 16px;
-}
 .cbx .cb-check {
   display: grid;
   grid-template-columns: 80px minmax(75px, 1fr) 2fr;
@@ -950,9 +929,6 @@
   }
   .cbx .cb-ttl {
     font-size: 11px;
-  }
-  .cbx .cb-dialog {
-    padding: 16px;
   }
 }
 @container crabbox (max-width:370px) {

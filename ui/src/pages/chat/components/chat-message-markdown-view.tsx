@@ -16,7 +16,6 @@ import { stripThinkingTags } from "../../../lib/strip-thinking-tags.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import {
   type AssistantMessageExpansionState,
-  isTruncatedChatMessage,
   resolveFullMessageRecovery,
   resolveSourceMessageId,
 } from "../chat-message-recovery.ts";
@@ -102,21 +101,18 @@ export function resolveMessageActionDetails(
       : expandedMarkdown;
   const isConversationMessage = role === "assistant" || role === "user";
   const markdown = isConversationMessage || pendingInput ? visibleMarkdown : undefined;
-  const textIncomplete =
-    role === "user" &&
-    fullMessage !== undefined &&
-    (expansion?.status !== "loaded" || isTruncatedChatMessage(expansion.message));
-  const replyMarkdown = resolveMessageReplyText(message, normalizedMessage, visibleMarkdown);
-  const copyMarkdown = textIncomplete ? "" : replyMarkdown;
-  const replyText = onReply && !pendingInput ? truncateUtf16Safe(replyMarkdown, 500) : "";
+  const copyMarkdown = resolveMessageReplyText(message, normalizedMessage, visibleMarkdown);
+  const replyText = onReply && !pendingInput ? truncateUtf16Safe(copyMarkdown, 500) : "";
   const sourceMessageId = persistedMessageEntryId(message);
   const reactionMessageId = isConversationMessage && !pendingInput ? sourceMessageId : null;
   if (!copyMarkdown && !markdown && !replyText && !fullMessage && !reactionMessageId) {
     return null;
   }
+  const meta = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
+  const clipped =
+    expansion?.status === "loading" && !meta?.truncatedField && meta?.reason !== "oversized";
   return {
-    copyMarkdown,
-    ...(textIncomplete ? { textIncomplete } : {}),
+    copyMarkdown: clipped ? undefined : copyMarkdown,
     ...(role === "assistant" && visibleMarkdown ? { readAloudText: visibleMarkdown } : {}),
     ...(reactionMessageId ? { reactionMessageId } : {}),
     ...(markdown === undefined ? {} : { markdown }),
@@ -146,7 +142,8 @@ export function hasMessageActionButtons(
 ): details is MessageActionDetails {
   return Boolean(
     details &&
-    (details.markdown ||
+    (details.readAloudText ||
+      (details.markdown && details.copyMarkdown) ||
       (details.replyTarget && opts.onReply) ||
       hasActionRowReactionPicker(details.reactionMessageId, opts)),
   );
@@ -170,7 +167,7 @@ export function MessageActions(props: {
       <Show when={props.details?.replyTarget && props.options.onReply}>
         <ReplyButton target={props.details!.replyTarget!} onReply={props.options.onReply!} />
       </Show>
-      <Show when={!props.details?.textIncomplete && props.details?.markdown}>
+      <Show when={props.details?.markdown && props.details.copyMarkdown}>
         <CopyButton
           text={props.details!.markdown!}
           class={MESSAGE_ACTION_BUTTON_CLASS}

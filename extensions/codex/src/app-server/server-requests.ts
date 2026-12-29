@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -30,7 +31,11 @@ export class CodexServerRequests {
   private closing: Promise<void> | undefined;
   private readonly active = new Map<
     string | number,
-    { threadId: JsonValue | undefined; controller: AbortController }
+    {
+      threadId: JsonValue | undefined;
+      controller: AbortController;
+      readRequest?: ServerRequest;
+    }
   >();
 
   constructor(private readonly respond: (response: RpcResponse) => void) {}
@@ -65,19 +70,27 @@ export class CodexServerRequests {
     if (this.closed) {
       return;
     }
+    const dynamicTool = request.method === "item/tool/call";
+    const previous = this.active.get(request.id);
+    const call = dynamicTool ? readCodexDynamicToolCallParams(request.params) : undefined;
+    if (previous?.readRequest && isDeepStrictEqual(previous.readRequest, request)) {
+      return;
+    }
     const controller = new AbortController();
     const entry = {
       threadId: isJsonObject(request.params) ? request.params.threadId : undefined,
       controller,
+      readRequest: call?.tool === "read" ? request : undefined,
     };
     this.active.set(request.id, entry);
+    if (previous?.readRequest) {
+      previous.controller.abort(new CodexServerRequestResolvedError());
+    }
     const deadline = createDeferred<JsonValue | undefined>();
     const onAbort = () => deadline.resolve(undefined);
     controller.signal.addEventListener("abort", onAbort, { once: true });
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(
-      readCodexDynamicToolCallParams(request.params),
-    );
+    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(call);
     let settled = false;
     let executionTimeoutResolved = false;
     const armTimeout = () => {
@@ -115,7 +128,6 @@ export class CodexServerRequests {
       timeoutMs = addSafeTimeoutDelayGraceMs(executionTimeoutMs, 30_000);
       armTimeout();
     };
-    const dynamicTool = request.method === "item/tool/call";
     if (dynamicTool) {
       armTimeout();
     }

@@ -675,6 +675,7 @@ async function runGuidedOnboardingFlow(
     const handoff = await runBrowserHatchHandoff({
       config: persistedConfig,
       prompter,
+      continuesInTerminal: true,
       ...(sessionKey ? { sessionKey } : {}),
       ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),

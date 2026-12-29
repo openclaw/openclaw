@@ -106,7 +106,7 @@ describe("cloud transcript write admission", () => {
           stagedResultRef: resultStaging.workerWorkspaceResultRef("prior-claim"),
           totalCount: 1,
         });
-        vi.spyOn(resultStaging, "deleteStagedWorkerWorkspaceResult").mockResolvedValue();
+        vi.spyOn(resultStaging, "markWorkerWorkspaceResultReplaced").mockResolvedValue();
       }
       await patchEntry({ activeWriterRunId: turnClaim.runId });
       const entry = sessionAccess.loadSessionEntry(sessionTarget);
@@ -142,6 +142,7 @@ describe("cloud transcript write admission", () => {
         },
         (transcriptTarget) =>
           reconcileWorkspaceAfterTurn({
+            environments: { get: launcher.attachedEnvironment },
             placement,
             placements,
             turnClaim,

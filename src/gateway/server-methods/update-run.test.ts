@@ -576,6 +576,59 @@ it("prepares package installs through the release path on the stable channel", a
   );
 });
 
+it.each([
+  {
+    from: "chat",
+    params: { requester: { channel: INTERNAL_MESSAGE_CHANNEL } },
+    client: null,
+    refused: true,
+  },
+  {
+    from: "the Control UI",
+    params: {},
+    client: {
+      connect: {
+        client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+      },
+    },
+    refused: true,
+  },
+  {
+    from: "a scheduled agent",
+    params: {},
+    client: {
+      connect: {
+        client: { id: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT, mode: GATEWAY_CLIENT_MODES.BACKEND },
+      },
+      internal: { syntheticClient: true },
+    },
+    refused: true,
+  },
+  { from: "the API", params: {}, client: null, refused: false },
+])("refuses an older release from $from: $refused", async ({ params, client, refused }) => {
+  install.kind = "package";
+  const { payload } = await invoke(params, client);
+  expect(payload).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  const [{ admitTarget }] = prepareUpdate.mock.calls[0] as unknown as [
+    { admitTarget: (current: boolean, version?: string) => Promise<void> },
+  ];
+  for (const version of [undefined, "2026.12.1", "2026.12.2"]) {
+    await expect(admitTarget(false, version)).resolves.toBeUndefined();
+  }
+  const older = admitTarget(false, "2026.11.30");
+  if (!refused) {
+    await expect(older).resolves.toBeUndefined();
+    return;
+  }
+  await expect(older).rejects.toMatchObject({
+    reason: "downgrade-confirmation-required",
+    message: expect.stringMatching(
+      /^2026\.11\.30 is older than the running 2026\.12\.1, .*`openclaw update --tag 2026\.11\.30`/u,
+    ),
+  });
+});
+
 it("aborts preparation when the Gateway stops", async () => {
   await invoke({});
   await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
@@ -602,6 +655,10 @@ it("prepares the channel saved by update --channel before the runtime config rel
 
 it("refuses an unrecognized installation before recording or preparing an update", async () => {
   install.kind = "unknown";
+  vi.spyOn(
+    await import("../../infra/container-environment.js"),
+    "isContainerEnvironment",
+  ).mockReturnValue(false);
   const { payload } = await invoke({});
   expect(payload).toMatchObject({
     ok: false,
