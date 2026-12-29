@@ -178,7 +178,7 @@ export type SessionEventOptions = {
   suppressErrorDelivery?: true;
   replyExpectation?: "optional";
   assertCurrent?: () => void;
-  recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverScriptWake?: { row: SessionPendingInputRow; origin?: ScriptWakeOrigin };
   recoverQueuedInput?: SessionPendingInputRow;
 };
 

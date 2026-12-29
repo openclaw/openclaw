@@ -205,6 +205,17 @@ export function readJobWithSavedLogin(
   );
 }
 
+export function hashSavedLoginJob(jobId: string, stored: unknown): string | undefined {
+  const saved = readJobWithSavedLogin({
+    job_id: jobId,
+    job_json: JSON.stringify(stored),
+    state_json: "{}",
+    runtime_updated_at_ms: null,
+    updated_at: 0,
+  });
+  return saved ? hashCronJobConfig(saved) : undefined;
+}
+
 export function hashCronJobConfig(projected: CronStoredJob): string {
   const {
     pendingOwnerProfileId: _offer,

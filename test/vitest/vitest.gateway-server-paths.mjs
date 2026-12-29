@@ -212,6 +212,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/provider-auth-account-relogin.persistence.integration.test.ts",
   "src/gateway/provider-browser-auth/persistence.integration.test.ts",
   "src/gateway/queued-chat-inputs.metadata.test.ts",
+  "src/gateway/queued-script-followup-upgrade.test.ts",
   "src/gateway/remote-control-ui-ingress.integration.test.ts",
   "src/gateway/remote-control-ui-ingress.test.ts",
   "src/gateway/server-instance-runtime.approvals.test.ts",

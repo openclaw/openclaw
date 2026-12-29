@@ -755,7 +755,7 @@ export function enqueueSessionEventForHost(
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
       scheduledRun: options.scheduledAutomation !== undefined,
-      recoveryGrant: recovery?.origin.gatewayAccessGrant,
+      recoveryGrant: recovery?.origin?.gatewayAccessGrant,
     });
     leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
@@ -801,7 +801,10 @@ export function enqueueSessionEventForHost(
         }),
       ),
     };
-    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+    if (
+      recovery &&
+      (!scriptOrigin || (recovery.origin && scriptOrigin.policy !== recovery.origin.policy))
+    ) {
       throw new Error("The automation follow-up's original conversation or permissions changed.");
     }
     if (
