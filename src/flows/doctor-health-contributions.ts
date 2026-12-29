@@ -92,12 +92,6 @@ async function reportDeferredLegacyState(ctx: DoctorHealthFlowContext): Promise<
 
 async function runGatewayConfigHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   await runCoreHealthFindingNote(ctx, "core/doctor/gateway-config");
-  if (ctx.cfg.gateway?.mode !== "remote" && ctx.cfg.cron?.enabled === false) {
-    note(
-      "Scheduled automations are disabled in this Gateway's config (cron.enabled: false).",
-      "Automation scheduler",
-    );
-  }
 }
 
 async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void> {

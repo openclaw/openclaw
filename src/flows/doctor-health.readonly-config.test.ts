@@ -2,8 +2,10 @@ import "./doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import * as configFlow from "../commands/doctor-config-flow.js";
+import { setDoctorStdinTty } from "../commands/doctor.e2e-harness.test-helpers.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -13,13 +15,63 @@ import {
 import { useDoctorHealthFixture } from "./doctor-health.fixture.test-support.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 
-const { mocks } = await import("./doctor-health.test-support.js");
+const { createDoctorRuntime, mocks, withDoctorState } =
+  await import("./doctor-health.test-support.js");
+const { note } = await import("@clack/prompts");
 
 const actualConfigFlow = await vi.importActual<typeof configFlow>(
   "../commands/doctor-config-flow.js",
 );
 
 useDoctorHealthFixture();
+
+it.each([
+  { mode: "local", enabled: false, noteCount: 1 },
+  { mode: "local", enabled: true, noteCount: 0 },
+  { mode: "local", enabled: undefined, noteCount: 0 },
+  { mode: "remote", enabled: false, noteCount: 0 },
+] as const)(
+  "reports scheduler config in read-only diagnosis ($mode, cron.enabled=$enabled)",
+  async ({ mode, enabled, noteCount }) => {
+    const wasTty = process.stdin.isTTY;
+    setDoctorStdinTty(true);
+    try {
+      await withDoctorState(async (state) => {
+        await state.writeConfig({
+          gateway: { mode },
+          ...(enabled === undefined ? {} : { cron: { enabled } }),
+        });
+        const runtime = createDoctorRuntime();
+        vi.mocked(note).mockClear();
+        mocks.confirm.mockResolvedValueOnce(false);
+        mocks.lint.mockResolvedValueOnce(1);
+
+        await runDoctorHealthFlow(runtime, {});
+
+        expect(mocks.confirm).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("Pause the managed Gateway"),
+          }),
+        );
+        expect(runtime.log).toHaveBeenCalledWith(
+          "Doctor repairs skipped. Continuing read-only diagnosis.",
+        );
+        expect(mocks.lint).toHaveBeenCalledOnce();
+        expect(mocks.runContributions).not.toHaveBeenCalled();
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        const schedulerNotes = vi
+          .mocked(note)
+          .mock.calls.filter(([, title]) => stripAnsi(title ?? "") === "Automation scheduler");
+        expect(schedulerNotes).toHaveLength(noteCount);
+        if (noteCount > 0) {
+          expect(schedulerNotes[0]?.[0]).toContain("cron.enabled: false");
+        }
+      });
+    } finally {
+      setDoctorStdinTty(wasTty);
+    }
+  },
+);
 
 it.each([false, true])(
   "repairs state while leaving config edits external (invalid=%s)",
