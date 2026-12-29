@@ -1,0 +1,144 @@
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
+import {
+  controlUiBundledSettingsStorageKey,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
+import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  createControlUiE2eSuite,
+} from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Chat reading layout" });
+const sessionKey = "agent:main:main";
+const prose = "Readers keep their place while they compare each rollout checkpoint. ".repeat(12);
+const history = Array.from({ length: 12 }, (_, index) => ({
+  role: index % 2 ? "assistant" : "user",
+  content: `${prose}\n\n${prose}`,
+  timestamp: index + 1,
+}));
+
+async function openScrolledUp(page: Page, kind: "direct" | "group") {
+  await installMockGateway(page, {
+    sessionKey,
+    sessions: [{ key: sessionKey, label: "Main", kind, updatedAt: 1 }],
+    historyMessages: history,
+  });
+  await page.goto(`${suite.server.baseUrl}chat`);
+  await page.locator(".chat-group.assistant .chat-text").first().waitFor();
+  await waitForChatScrollIdle(page);
+  await page.locator(".chat-thread").evaluate((thread) => {
+    thread.scrollTop = (thread.scrollHeight - thread.clientHeight) / 2;
+  });
+  await page.locator('.chat-scroll-to-bottom[data-visible="true"]').waitFor();
+  await waitForChatScrollIdle(page);
+  await waitForLayoutSettled(page, ".chat-scroll-to-bottom, .agent-chat__input");
+}
+
+suite.define(() => {
+  it.each([
+    [320, true],
+    [390, true],
+    [1440, false],
+  ])("keeps the latest button off the prose at %i px", async (width, touch) => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width, height: 844 },
+        isMobile: touch,
+        hasTouch: touch,
+      },
+      async ({ page }) => {
+        await openScrolledUp(page, "direct");
+        const latest = page.locator(".chat-scroll-to-bottom");
+        const box = (await latest.boundingBox())!;
+        const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (touch) {
+          const hits = await page.evaluate(
+            ({ x, y }) =>
+              [
+                [x - 21, y],
+                [x + 21, y],
+                [x, y - 21],
+                [x, y + 21],
+              ].every(([left, top]) =>
+                document.elementFromPoint(left!, top!)?.closest(".chat-scroll-to-bottom"),
+              ),
+            center,
+          );
+          expect(hits, "44px touch target").toBe(true);
+        }
+        // Whatever paints behind the button is what it covers.
+        await latest.evaluate((button) => {
+          button.style.opacity = "0";
+        });
+        const column = (await page
+          .locator(".chat-group.assistant .chat-text")
+          .last()
+          .boundingBox())!;
+        const behind = await page.screenshot({
+          animations: "disabled",
+          clip: { x: column.x, y: box.y, width: column.width, height: box.height },
+        });
+        const colors = await page.evaluate(
+          async (source) => {
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const context = canvas.getContext("2d")!;
+            context.drawImage(image, 0, 0);
+            return new Set(
+              new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer),
+            ).size;
+          },
+          `data:image/png;base64,${behind.toString("base64")}`,
+        );
+        expect(colors, "only page background behind the button").toBeLessThanOrEqual(2);
+      },
+    );
+  });
+
+  it.each([
+    ["direct", 1024],
+    ["direct", 1440],
+    ["group", 1024],
+    ["group", 1440],
+  ] as const)("aligns the composer with the %s reading column at %i px", async (kind, width) => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width, height: 900 } },
+      async ({ page }) => {
+        await openScrolledUp(page, kind);
+        const column = (await page
+          .locator(".chat-group.assistant .chat-group-messages")
+          .last()
+          .boundingBox())!;
+        const composer = (await page.locator(".agent-chat__input").boundingBox())!;
+        expect(Math.abs(composer.x - column.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(composer.width - column.width)).toBeLessThanOrEqual(2);
+      },
+    );
+  });
+
+  it("leaves a chosen message width in charge of the prose measure", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        await page.addInitScript(
+          (key) => localStorage.setItem(key, JSON.stringify({ chatMessageMaxWidth: "60rem" })),
+          controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+        );
+        await openScrolledUp(page, "direct");
+        const paragraph = (await page
+          .locator(".chat-group.assistant .chat-text p")
+          .last()
+          .boundingBox())!;
+        expect(paragraph.width).toBeGreaterThan(800);
+      },
+    );
+  });
+});

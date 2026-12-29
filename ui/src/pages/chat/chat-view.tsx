@@ -539,6 +539,7 @@ function ChatContent(input: {
           ? {
               "--chat-thread-max-width": input.props.chatMessageMaxWidth,
               "--chat-message-max-width": "100%",
+              "--chat-prose-measure": "none",
             }
           : {}
       }
@@ -641,7 +642,16 @@ function ChatContent(input: {
                     }
                   }}
                 >
-                  <div class="chat-main__conversation" ref={skillFileHovercard}>
+                  <div
+                    class={[
+                      "chat-main__conversation",
+                      {
+                        "chat-main__conversation--latest":
+                          Boolean(input.props.onScrollToBottom) && input.props.showNewMessages,
+                      },
+                    ]}
+                    ref={skillFileHovercard}
+                  >
                     <Show when={!input.props.suggestionComposer}>
                       <a
                         class="shell-skip-link chat-composer-skip-link"

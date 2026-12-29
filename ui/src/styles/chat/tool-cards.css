@@ -367,7 +367,7 @@
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--secondary) 55%, transparent);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.55;
   overflow: auto;
   max-height: min(480px, 55vh);
@@ -459,7 +459,7 @@
   gap: 8px;
   padding: 8px 12px 0;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.55;
   color: var(--text);
 
@@ -480,7 +480,7 @@
 .chat-tool-term__out {
   margin: 0;
   padding: 6px 12px 10px 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.5;
   color: color-mix(in srgb, var(--text) 82%, var(--muted) 18%);
   overflow: auto;
@@ -495,7 +495,7 @@
   padding: 7px 14px 9px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   text-align: end;
 }
 
@@ -590,7 +590,7 @@
   max-height: min(46vh, 540px);
   padding: 12px 14px 14px;
   overflow: auto;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.55;
 }
 
@@ -647,7 +647,7 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
 
   &[aria-selected="true"] {
     background: color-mix(in srgb, var(--text) 9%, transparent);
@@ -727,7 +727,7 @@
 }
 
 .chat-tool-card__block-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -742,7 +742,7 @@
   border-radius: 0;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -899,7 +899,7 @@
 }
 
 .chat-tool-card__raw-toggle {
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
 }
 
 .chat-tool-card__raw-body {
@@ -1150,7 +1150,7 @@
 
 .chat-tool-review__label {
   color: var(--text);
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   font-weight: 700;
 }
 
@@ -1168,7 +1168,7 @@
 .chat-tool-review__rationale {
   margin: 4px 0 0 20px;
   color: var(--text);
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   line-height: 1.45;
   overflow-wrap: anywhere;
 }

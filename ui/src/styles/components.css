@@ -1763,7 +1763,7 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .code-block {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: calc(13px * var(--control-ui-text-scale));
   line-height: 1.5;
   background: var(--secondary);
   padding: 12px;
@@ -1901,7 +1901,7 @@ openclaw-tooltip:last-child > .refresh-button,
   width: max-content;
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   font-variant-ligatures: none;
   letter-spacing: 0;
   line-height: 0.86;
@@ -1918,7 +1918,7 @@ openclaw-tooltip:last-child > .refresh-button,
   min-height: 36px;
   padding: 8px 8px 4px 14px;
   background: transparent;
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   line-height: 1;
 }
 
@@ -2010,7 +2010,7 @@ openclaw-tooltip:last-child > .refresh-button,
 .code-block-lang {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   text-transform: lowercase;
   user-select: none;
 }
@@ -2051,7 +2051,7 @@ openclaw-tooltip:last-child > .refresh-button,
   overscroll-behavior: contain;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.7;
   white-space: nowrap;
 }

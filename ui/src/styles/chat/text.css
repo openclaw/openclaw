@@ -189,7 +189,7 @@
   max-width: 100%;
   background: color-mix(in srgb, var(--accent) 2%, var(--bg-elevated));
   box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 4%, transparent);
-  font-size: 13px;
+  font-size: calc(13px * var(--control-ui-text-scale));
   display: block;
   overflow-x: auto;
 }
@@ -261,7 +261,7 @@
   gap: 6px;
   width: auto;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
 }
 
 .markdown-table__actions button:hover,
@@ -695,7 +695,7 @@
 
 .chat-text :where(a:not(.chat-assistant-attachment-card__action)) {
   color: var(--chat-text-link, var(--link));
-  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-decoration-color: color-mix(in srgb, currentColor 80%, transparent);
   text-underline-offset: 2px;
 }
 
@@ -1255,7 +1255,7 @@
   background: transparent;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--control-ui-text-scale));
   cursor: var(--cursor-action);
 }
 
@@ -1371,7 +1371,7 @@
 .chat-text :where(pre code) {
   background: none;
   padding: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   white-space: pre;
 }
 
@@ -1382,7 +1382,7 @@
   width: max-content;
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   font-variant-ligatures: none;
   letter-spacing: 0;
   line-height: 0.86;
@@ -1431,7 +1431,7 @@
 
 @media (max-width: 640px) {
   .chat-text :where(pre) {
-    font-size: 12px;
+    font-size: calc(12px * var(--control-ui-text-scale));
   }
 
   .chat-text :where(.markdown-inline-image) {
@@ -1442,6 +1442,24 @@
   .chat-text :where(blockquote) {
     padding: 2px 10px 2px 12px;
   }
+}
+
+.chat-text :where(.markdown-inline-image-button--diagram) {
+  max-width: 100%;
+}
+
+.chat-text :where(.markdown-inline-image--diagram) {
+  max-width: 100%;
+  max-height: 640px;
+}
+
+.chat-thread
+  .chat-group.assistant
+  .chat-text
+  :where(p, ul, ol, blockquote, details, h1, h2, h3, h4, h5, h6):not(
+    :has(pre, table, .markdown-inline-image--diagram)
+  ) {
+  max-width: var(--chat-prose-measure, calc(var(--chat-text-size) * 38));
 }
 
 .chat-text > * {
@@ -1494,7 +1512,7 @@
 }
 
 .chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
-  margin-block-end: calc(var(--chat-block-gap) * 1.5);
+  margin-block-end: calc(var(--chat-block-gap) * 1.75);
 }
 
 .chat-text
@@ -1531,15 +1549,15 @@
 }
 
 .chat-text :where(h1) {
-  font-size: 1.6em;
+  font-size: 1.75em;
 }
 
 .chat-text :where(h2) {
-  font-size: 1.3em;
+  font-size: 1.45em;
 }
 
 .chat-text :where(h3) {
-  font-size: 1.125em;
+  font-size: 1.2em;
 }
 
 .chat-text :where(h5, h6) {

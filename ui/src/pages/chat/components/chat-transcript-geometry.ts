@@ -326,6 +326,14 @@ export function createPositionRailGutter(
     const { viewport, gutter, columnWidth, regionHeight } = geometry;
     if (columnWidth > 0) {
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
+      const footer = viewport
+        .closest(".chat-main__conversation")
+        ?.querySelector<HTMLElement>(":scope > .chat-footer");
+      footer?.style.setProperty("--chat-footer-column-width", `${columnWidth}px`);
+      footer?.toggleAttribute(
+        "data-avatar-gutter",
+        !viewport.classList.contains("chat-thread--direct"),
+      );
     }
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);

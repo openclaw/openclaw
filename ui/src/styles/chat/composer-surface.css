@@ -1109,6 +1109,19 @@
   transition-property: none;
 }
 
+@media (min-width: 769px) and (min-height: 501px) {
+  .chat-footer > .agent-chat__composer-shell {
+    max-width: min(var(--chat-thread-max-width, 48rem), var(--chat-footer-column-width, 100%));
+  }
+
+  .chat-footer[data-avatar-gutter] > .agent-chat__composer-shell {
+    max-width: min(
+      var(--chat-thread-max-width, 48rem),
+      var(--chat-footer-column-width, 100%) - 2 * (4px + 36px + 10px)
+    );
+  }
+}
+
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .agent-chat__input-btn,
   .chat-send-btn {

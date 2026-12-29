@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readStyleSheet } from "../../../../test/helpers/ui-style-fixtures.js";
 import { withBrowserPage } from "../../test-helpers/browser-page.ts";
@@ -21,6 +21,8 @@ const STYLESHEETS = [
   "sidebar-markdown",
   "chat/sidebar",
   "settings",
+  "components",
+  "chat/tool-cards",
 ];
 
 let uiCss: string | undefined;
@@ -147,7 +149,7 @@ describeBrowser("chat transcript typography", () => {
         expect(styles.transcript.color).toBe(styles.chatInk);
         expect(styles.transcript.color).not.toBe(styles.strongInk);
         expect(styles.heading.color).toBe(styles.strongInk);
-        expect(styles.heading.fontSize).toBe("19.5px");
+        expect(styles.heading.fontSize).toBe("21.75px");
         expect(styles.emphasis.color).toBe(styles.strongInk);
         expect(styles.emphasis.fontWeight).toBe("600");
         expect(styles.header.color).toBe(styles.strongInk);
@@ -229,5 +231,137 @@ describeBrowser("chat transcript typography", () => {
         expect(metrics.appearanceProse).toBe("18.75px");
       },
     );
+  });
+
+  const readingHtml = `
+    <div class="chat-thread">
+      <div class="chat-group assistant">
+        <div class="chat-group-messages">
+          <div class="chat-bubble">
+            <div class="chat-text">
+              <h2>Migration plan</h2>
+              <p id="prose">${"A long line of reading prose that has to wrap somewhere sensible. ".repeat(6)}
+                <a href="https://example.com/notes">compatibility note</a></p>
+              <h3>Rollout checkpoints</h3>
+              <ul id="code-list"><li><pre><code>nested</code></pre></li></ul>
+              <div class="markdown-table"><div class="markdown-table__viewport">
+                <table><tbody><tr><td>Canary</td></tr></tbody></table>
+              </div></div>
+              <div class="code-block-wrapper">
+                <div class="code-block-header"><span class="code-block-lang">ts</span></div>
+                <pre><code>const version = 3;</code></pre>
+              </div>
+              <div class="chat-diff" id="diff">+ changed</div>
+              <p><button class="markdown-inline-image-button markdown-inline-image-button--diagram">
+                <img class="markdown-inline-image markdown-inline-image--diagram" alt="chart"
+                  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='220'/%3E">
+              </button></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  async function withReadingPage(
+    options: { width: number; theme?: "light" | "dark"; scale?: number },
+    run: (page: Page) => Promise<void>,
+  ) {
+    await withBrowserPage(
+      browser.newPage({ viewport: { width: options.width, height: 900 } }),
+      async (page) => {
+        const theme = options.theme ?? "dark";
+        await page.setContent(
+          `<!doctype html><html data-theme="${theme}" data-theme-mode="${theme}" style="--control-ui-text-scale: ${options.scale ?? 1}"><head><style>${readUiCss()}</style></head><body>${readingHtml}</body></html>`,
+        );
+        await run(page);
+      },
+    );
+  }
+
+  it.each([0.9, 1, 1.4])("scales table, code and diff type with text size %s", async (scale) => {
+    await withReadingPage({ width: 1440, scale }, async (page) => {
+      const size = (selector: string) =>
+        page
+          .locator(selector)
+          .first()
+          .evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize));
+
+      expect(await size("table")).toBeCloseTo(13 * scale, 1);
+      expect(await size(".code-block-wrapper pre code")).toBeCloseTo(12 * scale, 1);
+      expect(await size(".code-block-lang")).toBeCloseTo(11 * scale, 1);
+      expect(await size("#diff")).toBeCloseTo(12 * scale, 1);
+    });
+  });
+
+  it.each([1440, 320])("lets SVG diagrams use the reading column at %i px", async (width) => {
+    await withReadingPage({ width }, async (page) => {
+      const { image, column } = await page.evaluate(() => ({
+        image: document.querySelector("img")!.getBoundingClientRect().width,
+        column: document.querySelector(".chat-text")!.getBoundingClientRect().width,
+      }));
+
+      expect(image).toBeCloseTo(Math.min(642, column), 0);
+    });
+  });
+
+  it.each(["light", "dark"] as const)(
+    "draws %s link underlines at non-text contrast",
+    async (theme) => {
+      await withReadingPage({ width: 1440, theme }, async (page) => {
+        const contrast = await page.locator("#prose a").evaluate((link) => {
+          const context = document.createElement("canvas").getContext("2d")!;
+          const paint = (...colors: string[]) => {
+            for (const color of colors) {
+              context.fillStyle = color;
+              context.fillRect(0, 0, 1, 1);
+            }
+            const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+            const [x, y, z] = [r!, g!, b!].map((value) => {
+              const channel = value / 255;
+              return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * x! + 0.7152 * y! + 0.0722 * z!;
+          };
+          const background = getComputedStyle(document.documentElement).getPropertyValue("--bg");
+          const page = paint(background);
+          const underline = paint(background, getComputedStyle(link).textDecorationColor);
+          return (Math.max(page, underline) + 0.05) / (Math.min(page, underline) + 0.05);
+        });
+
+        expect(contrast).toBeGreaterThanOrEqual(3);
+      });
+    },
+  );
+
+  it("holds prose to a reading measure while tables and code keep the column", async () => {
+    await withReadingPage({ width: 1440 }, async (page) => {
+      const widths = await page.evaluate(() => {
+        const width = (selector: string) =>
+          document.querySelector(selector)!.getBoundingClientRect().width;
+        return {
+          column: width(".chat-text"),
+          prose: width("#prose"),
+          table: width(".markdown-table"),
+          code: width(".code-block-wrapper"),
+          codeList: width("#code-list"),
+        };
+      });
+
+      expect(widths.column).toBeGreaterThan(640);
+      expect(widths.prose).toBe(38 * 15);
+      expect(widths.table).toBeGreaterThanOrEqual(widths.column);
+      expect(widths.code).toBe(widths.column);
+      expect(widths.codeList).toBeGreaterThan(38 * 15);
+    });
+  });
+
+  it("separates section headings from body text by size", async () => {
+    await withReadingPage({ width: 390 }, async (page) => {
+      const size = (selector: string) =>
+        page.locator(selector).evaluate((node) => getComputedStyle(node).fontSize);
+
+      expect(await size(".chat-text h2")).toBe("21.75px");
+      expect(await size(".chat-text h3")).toBe("18px");
+    });
   });
 });

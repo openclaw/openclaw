@@ -164,6 +164,18 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelectorAll("button.markdown-inline-image-button")).toHaveLength(1);
   });
 
+  it("marks SVG images as diagrams apart from photos", () => {
+    const fragment = render(
+      "![Chart](data:image/svg+xml;base64,PHN2Zy8+) ![Photo](data:image/png;base64,Qg==)",
+      { interactiveImages: true },
+    );
+    const diagrams = fragment.querySelectorAll(".markdown-inline-image--diagram");
+
+    expect(diagrams).toHaveLength(1);
+    expect(diagrams[0]?.getAttribute("alt")).toBe("Chart");
+    expect(fragment.querySelectorAll(".markdown-inline-image-button--diagram")).toHaveLength(1);
+  });
+
   it("labels unlabeled inline data image buttons", () => {
     const fragment = render("![](data:image/png;base64,iVBORw0KGgo=)", {
       interactiveImages: true,
