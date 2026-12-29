@@ -609,6 +609,11 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
+    clientConversation:
+      params.suppressPromptPersistenceOnRetry ||
+      (!params.isFallbackRetry && effectivePrompt === params.opts.message)
+        ? params.opts.clientConversation
+        : undefined,
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,
     clientTools: params.opts.clientTools,

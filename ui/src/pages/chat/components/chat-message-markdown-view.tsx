@@ -108,8 +108,11 @@ export function resolveMessageActionDetails(
   if (!copyMarkdown && !markdown && !replyText && !fullMessage && !reactionMessageId) {
     return null;
   }
+  const meta = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
+  const clipped =
+    expansion?.status === "loading" && !meta?.truncatedField && meta?.reason !== "oversized";
   return {
-    copyMarkdown,
+    copyMarkdown: clipped ? undefined : copyMarkdown,
     ...(role === "assistant" && visibleMarkdown ? { readAloudText: visibleMarkdown } : {}),
     ...(reactionMessageId ? { reactionMessageId } : {}),
     ...(markdown === undefined ? {} : { markdown }),
@@ -139,7 +142,8 @@ export function hasMessageActionButtons(
 ): details is MessageActionDetails {
   return Boolean(
     details &&
-    (details.markdown ||
+    (details.readAloudText ||
+      (details.markdown && details.copyMarkdown) ||
       (details.replyTarget && opts.onReply) ||
       hasActionRowReactionPicker(details.reactionMessageId, opts)),
   );
@@ -163,7 +167,7 @@ export function MessageActions(props: {
       <Show when={props.details?.replyTarget && props.options.onReply}>
         <ReplyButton target={props.details!.replyTarget!} onReply={props.options.onReply!} />
       </Show>
-      <Show when={props.details?.markdown}>
+      <Show when={props.details?.markdown && props.details.copyMarkdown}>
         <CopyButton
           text={props.details!.markdown!}
           class={MESSAGE_ACTION_BUTTON_CLASS}

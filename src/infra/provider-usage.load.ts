@@ -35,6 +35,7 @@ export async function loadProviderUsageSummary(
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
     requiredAuthProfileId?: string;
+    allowProviderScopedUsage?: boolean;
     onResolvedOAuthFingerprint?: (fingerprint: string) => void;
     authStore?: AuthProfileStore;
     agentDir?: string;
@@ -135,7 +136,7 @@ export async function loadProviderUsageSummary(
             resolveUsageProviderId(saved.provider, { credentialType: saved.type }) === auth.provider
               ? saved
               : undefined;
-          const snapshot = await resolveProviderUsageSnapshotWithPlugin({
+          const request = {
             provider: auth.hookProvider ?? auth.provider,
             config,
             workspaceDir: opts.workspaceDir,
@@ -171,7 +172,25 @@ export async function loadProviderUsageSummary(
                 });
               },
             },
-          });
+          } satisfies Parameters<typeof resolveProviderUsageSnapshotWithPlugin>[0];
+          let snapshot = await resolveProviderUsageSnapshotWithPlugin(request);
+          const transport = config.models?.providers?.[provider]?.request;
+          if (
+            !snapshot &&
+            opts.requiredAuthProfileId &&
+            opts.allowProviderScopedUsage &&
+            ((transport?.auth && transport.auth.mode !== "provider-default") ||
+              Object.keys(transport?.headers ?? {}).some((key) => /^authorization$/i.test(key)))
+          ) {
+            signal.throwIfAborted();
+            const balance = await resolveProviderUsageSnapshotWithPlugin({
+              ...request,
+              context: { ...request.context, requiredAuthProfileId: undefined },
+            });
+            if (balance?.usageSource === "provider") {
+              snapshot = balance;
+            }
+          }
           return snapshot
             ? {
                 ...snapshot,

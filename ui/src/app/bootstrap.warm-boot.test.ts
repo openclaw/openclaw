@@ -139,6 +139,7 @@ describe("warm boot profile validation", () => {
       url: loadSettings().gatewayUrl,
       offlineRecoveryScope: "account-a",
     });
+    expect(client.canPipelineHistory).toBe(false);
     const request = vi.spyOn(client, "request");
     gateway.snapshot.client = client;
     const create = (sessionKey: string) =>
@@ -302,6 +303,7 @@ describe("warm boot profile validation", () => {
       expect(clearSnapshots).not.toHaveBeenCalled();
 
       publish("connected");
+      expect(runtime.warmBoot).toBe(!credentialsChanged && !clears);
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
       if (clears > 0) {
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
@@ -365,6 +367,36 @@ describe("warm boot profile validation", () => {
       }
     },
   );
+
+  it("waits until the client resolves an omitted scope before retiring the saved account", () => {
+    const { scope } = seedBootRecord({ recoveryScope: "account-a" });
+    const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+    let profile = "profile-a";
+    const { client, publish } = captureRecoveryAccount(() => ({ profile }));
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get");
+    const recovery = vi.spyOn(client, "recoveryScope", "get");
+    const connect = (account?: string, id = "profile-a") => {
+      profile = id;
+      ready.mockReturnValue(account !== undefined);
+      recovery.mockReturnValue(account ?? "");
+      publish("connected");
+    };
+    const runtime = bootstrapApplication();
+    connect();
+    connect("account-a");
+    expect(runtime.warmBoot).toBe(true);
+    publish("reconnecting");
+    connect(undefined, "provisional-profile");
+    publish("reconnecting");
+    expect(runtime.warmBoot).toBe(true);
+    expect(clear).not.toHaveBeenCalled();
+    connect();
+    connect("account-b");
+    expect(runtime.warmBoot).toBe(false);
+    const previousScope = `scope:${JSON.stringify([scope, "account-a"])}\u0000`;
+    expect(clear).toHaveBeenCalledExactlyOnceWith(previousScope, "cache-eviction");
+    expect(client.offlineRecoveryRetired).toBe(false);
+  });
 
   it.each([
     [false, "current-profile"],

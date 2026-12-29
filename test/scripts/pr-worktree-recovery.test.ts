@@ -22,6 +22,10 @@ import {
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import {
+  type DependencyInputAudit,
+  projectDependencyInputs,
+} from "../../scripts/pr-lib/materialize-dependencies.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
@@ -197,18 +201,18 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     const files = {
       "scripts/pr": "#!/bin/bash\n",
       "scripts/pr-lib/wrapper-components.txt": "scripts/dependency-hook.mjs\n",
-      "scripts/pr-lib/dependency-inputs.json": JSON.stringify({
-        files: ["scripts/dependency-hook.mjs"],
-        directories: ["packages/native/src"],
-        presence: ["optional"],
-        auditSha256: "stale-cache-audit",
-      }),
+      "scripts/pr-lib/dependency-inputs.json": readFileSync(
+        "scripts/pr-lib/dependency-inputs.json",
+        "utf8",
+      ),
       "scripts/pr-lib/owner.mjs": "export const owner = 1;\n",
       "scripts/dependency-hook.mjs": "export const hook = 1;\n",
+      "scripts/generate-control-ui-validators.mts": "export const validator = 1;\n",
+      "openclaw.mjs": "#!/usr/bin/env node\n",
       "package.json": "{}\n",
-      "packages/native/package.json": "{}\n",
+      "packages/gateway-protocol/package.json": "{}\n",
       "packages/café/package.json": "{}\n",
-      "packages/native/src/native.ts": "export const native = 1;\n",
+      "packages/gateway-protocol/src/native.ts": "export const native = 1;\n",
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "pnpm-workspace.yaml": "packages: []\n",
       ".npmrc": "node-linker=isolated\n",
@@ -994,17 +998,76 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
 
+  function pinAudit(f: RecoveryFixture, manifestRevision?: string) {
+    const baseline = manifestRevision ?? f.head;
+    const file = "scripts/pr-lib/dependency-inputs.json";
+    const audit = JSON.parse(f.git(["show", `${f.head}:${file}`])) as DependencyInputAudit;
+    const rows = f.git(["ls-tree", "-r", "-z", baseline]).split("\0").filter(Boolean);
+    const { inputs } = projectDependencyInputs(rows, audit);
+    const auditSha256 = sha(Buffer.from(inputs.join("\0")));
+    const manifestMetadata = manifestRevision
+      ? {
+          "package.json": {
+            blob: f.git(["rev-parse", `${baseline}:package.json`]),
+            field: "testCommands",
+          },
+        }
+      : undefined;
+    return advanceWorkflow(f, file, JSON.stringify({ ...audit, auditSha256, manifestMetadata }));
+  }
+
+  it("resumes after a patch documentation change with a matching audit", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const source = pinAudit(f);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
+  it("keeps audited manifest edits distinct but resumes across patch documentation", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const manifest = (test: string) => `${JSON.stringify({ scripts: { test } }, null, 2)}\n`;
+    pinAudit(f, advanceWorkflow(f, "package.json", manifest("node --test a")));
+    const command = manifest("node --test b");
+    const source = advanceWorkflow(f, "package.json", command);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    const changed = advanceWorkflow(f, "package.json", manifest("node --test c"));
+    expectRecoveryFailure(
+      await f.run("apply", sha(plan), "", false, false, changed),
+      "Recovery workflow dependencies changed since planning",
+    );
+    expectPlanPreserved(f, plan, before);
+    advanceWorkflow(f, "package.json", command);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
   it.each([
     "scripts/pr-lib/owner.mjs",
     "scripts/dependency-hook.mjs",
+    "scripts/generate-control-ui-validators.mts",
+    "scripts/protocol-gen-swift.js",
+    "scripts/runtime-postbuild-shared.mts",
+    "openclaw.mjs",
+    ".pr-dependency-check",
+    ".PR-BIN",
+    "ui/node_modules",
     "package.json",
     "packages/café/package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".npmrc",
     "patches/native.patch",
-    "packages/native/src/native.ts",
-    "optional/presence.txt",
+    "patches/custom.diff",
+    "patches/README.md",
+    "packages/gateway-protocol/src/native.ts",
+    "packages/gateway-protocol/src/new.ts/README.md",
+    "git-hooks/presence.txt",
   ])("refuses a sealed plan after current workflow input changes: %s", async (name) => {
     const f = await fixture({ workflowInputs: true });
     expect((await f.run("plan")).status).toBe(0);
@@ -1021,17 +1084,18 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
 
   it("refuses a changed target behind an unchanged selected dependency symlink", async () => {
     const f = await fixture({ workflowInputs: true });
-    const input = path.join(f.root, "packages/native/src/native.ts");
+    const name = "packages/gateway-protocol/src/native.ts";
+    const input = path.join(f.root, name);
     rmSync(input);
     symlinkSync("../../../unselected.ts", input);
-    f.git(["add", "--", "packages/native/src/native.ts"]);
+    f.git(["add", "--", name]);
     const source = advanceWorkflow(f, "unselected.ts", "export const input = 1;\n");
     expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
     const plan = readFileSync(f.plan);
     const before = f.preserved();
-    const link = f.git(["rev-parse", `${source}:packages/native/src/native.ts`]);
+    const link = f.git(["rev-parse", `${source}:${name}`]);
     const current = advanceWorkflow(f, "unselected.ts", "export const input = 2;\n");
-    expect(f.git(["rev-parse", `${current}:packages/native/src/native.ts`])).toBe(link);
+    expect(f.git(["rev-parse", `${current}:${name}`])).toBe(link);
     expectRecoveryFailure(
       await f.run("apply", sha(plan), "", false, false, current),
       "Recovery workflow indirect inputs changed since planning",

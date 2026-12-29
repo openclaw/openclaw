@@ -8,7 +8,7 @@ import {
   createSandboxRuntime,
   createWorktreeRuntime,
 } from "./test/interaction-fixtures.js";
-import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
 import { resolveCommandWorkboardWorkspaceAccess } from "./workspace-access.js";
 
 function ownerContext(isCurrent: () => boolean) {
@@ -43,9 +43,9 @@ function workspaceConfig(...agents: string[]) {
 
 function createCommandFixture(
   run = vi.fn().mockResolvedValue({ runId: "run-1" }),
-  options: Parameters<typeof createWorkboardSqliteTestStore>[0] = {},
+  options: Parameters<typeof createWorkboardSqliteTestHarness>[0] = {},
 ) {
-  const store = createWorkboardSqliteTestStore(options);
+  const { store, stores } = createWorkboardSqliteTestHarness(options);
   const registerCommand = vi.fn<(definition: OpenClawPluginCommandDefinition) => void>();
   const api = {
     registerCommand,
@@ -70,7 +70,7 @@ function createCommandFixture(
       text: expect.stringContaining(text),
       ...(isError === undefined ? {} : { isError }),
     });
-  return { store, api, command, ready, reply };
+  return { store, cards: stores.cards, api, command, ready, reply };
 }
 
 describe("handleWorkboardCommand", () => {
@@ -191,7 +191,7 @@ describe("handleWorkboardCommand", () => {
   it("rechecks owner authority after create and move preparation without gating reads", async () => {
     let ownerCurrent = true;
     let revokeBeforeWrite = false;
-    const { store, command, reply } = createCommandFixture(undefined, {
+    const { store, cards, command, reply } = createCommandFixture(undefined, {
       beforeCardWrite: () => {
         if (revokeBeforeWrite) {
           ownerCurrent = false;
@@ -200,11 +200,11 @@ describe("handleWorkboardCommand", () => {
     });
     const card = await store.create({ title: "Keep original", status: "ready" });
     const context = ownerContext(() => ownerCurrent);
-    const list = store.list.bind(store);
-    vi.spyOn(store, "list").mockImplementationOnce(async (...args) => {
-      const cards = await list(...args);
+    const maxPosition = cards.maxPosition.bind(cards);
+    vi.spyOn(cards, "maxPosition").mockImplementationOnce(async (...args) => {
+      const position = await maxPosition(...args);
       ownerCurrent = false;
-      return cards;
+      return position;
     });
     await expect(command("create Denied", context)).rejects.toThrow("owner revoked");
     expect(await store.list()).toEqual([card]);

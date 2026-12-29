@@ -8,6 +8,7 @@ import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-li
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import "../modal-dialog.tsx";
 import { showResetDialog } from "./reset-dialog.tsx";
 
 let finish: () => void;
@@ -233,6 +234,32 @@ it.each([
   await shows(impact.hostname);
   expect(dialog.actions).toEqual(["status", "status", "preview"]);
   expect(button("Start reset")?.disabled).toBe(true);
+});
+
+it.each([
+  [
+    1,
+    "1 background command is still running. OpenClaw can’t tell who started it, so ending remote access didn’t stop it. How to check and stop it",
+  ],
+  [
+    3,
+    "3 background commands are still running. OpenClaw can’t tell who started them, so ending remote access didn’t stop them. How to check and stop them",
+  ],
+  [
+    null,
+    "Background commands may still be running. OpenClaw couldn’t check them. Restart the Gateway, then check them. How to check and stop them",
+  ],
+])("says that %s unknown commands are still running after the reset", async (count, text) => {
+  open({ state: "published", unknownCommands: { count, endedAccess: "g1" } });
+  const notice = await waitForSolid(() => {
+    const element = document.querySelector(".id-reset .callout.warning");
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  expect(notice.textContent).toBe(text);
+  expect(notice.querySelector("a")!.href).toBe(
+    "https://docs.openclaw.ai/cli/id#check-commands-that-are-still-running",
+  );
 });
 
 it("reads the real outcome when cancellation lost the race to commit", async () => {

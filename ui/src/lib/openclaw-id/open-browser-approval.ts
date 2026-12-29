@@ -23,7 +23,12 @@ export async function openOwnerInboxAction(
         () => import("../../components/openclaw-id/enrollment-dialog.tsx"),
       );
       if (client && current() && revision === gateway.connectionRevision) {
-        await showEnrollmentDialog({ client, gateway, revision });
+        await showEnrollmentDialog({
+          client,
+          gateway,
+          revision,
+          operationId: action.operationId,
+        });
         if (current()) {
           context.sidebarAttention.refreshOpenClawId();
         }

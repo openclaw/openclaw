@@ -14,7 +14,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { worktreesHandlers } from "../../gateway/server-methods/worktrees.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import { createSessionWorktreeBinding } from "../../gateway/session-worktree-binding.js";
+import { RejectedLocalWorkspaceResultError } from "../../gateway/worker-environments/local-workspace-checkpoint.js";
+import * as workspace from "../../gateway/worker-environments/local-workspace-projection.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
+import { localWorkspaceBaseRefreshRef } from "../../gateway/worker-environments/workspace-result-inventory.js";
 import { controllerGate } from "../../sessions/controller-core.test-support.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -116,6 +119,77 @@ const remove = () => {
   const options = { ownerCleanup: { terminalBefore: cutoff } };
   return service.removeIfLossless(record.id, options);
 };
+
+it.each([false, true])(
+  "rechecks the terminal owner before preserving a rejected checkpoint (resumed: %s)",
+  async (resumed) => {
+    const rejection = new RejectedLocalWorkspaceResultError(
+      "Workspace result exceeds the byte limit",
+      false,
+      "pending-result",
+      record.path,
+    );
+    const settle = vi
+      .spyOn(workspace, "withSettledLocalWorkspace")
+      .mockImplementationOnce(async () => {
+        if (resumed) {
+          await ownerEntry({ lastActivityAt: Date.now() });
+        }
+        throw rejection;
+      });
+    if (resumed) {
+      await expect(remove()).resolves.toBe(false);
+      expect(registry()?.gcProtection).toBeUndefined();
+      expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
+    } else {
+      await expect(remove()).rejects.toThrow("byte limit");
+      expect(registry()?.cleanup).toMatchObject({
+        state: "preserved",
+        reason: expect.stringContaining("canonical workspace"),
+        nextAttemptAt: null,
+      });
+      expect(registry()?.cleanup?.reason).toContain(
+        "Lossless cleanup keeps the checkout protected",
+      );
+      expect(registry()?.cleanup?.reason).not.toMatch(/--retry-|repeat.*removal/);
+      await expect(remove()).resolves.toBe(false);
+    }
+    expect(settle).toHaveBeenCalledTimes(1);
+    await expect(fs.stat(record.path)).resolves.toBeDefined();
+    await noPendingRemoval();
+  },
+);
+
+it("reports the preserved base refresh on an ordinary lossless retry", async () => {
+  const rejection = new RejectedLocalWorkspaceResultError(
+    "Workspace result exceeds the byte limit",
+    false,
+    localWorkspaceBaseRefreshRef("b".repeat(64)),
+    record.path,
+  );
+  const settle = vi.spyOn(workspace, "withSettledLocalWorkspace").mockRejectedValueOnce(rejection);
+  await expect(service.removeIfLossless(record.id)).rejects.toThrow("byte limit");
+  expect(registry()?.runEndCleanup?.outcome).toBe("failed");
+  const preserved = registry()?.cleanup;
+  let reported: ManagedWorktreeRunEndCleanup | undefined;
+  await expect(
+    service.removeIfLossless(record.id, {
+      onCleanup: (cleanup) => {
+        reported = cleanup;
+      },
+    }),
+  ).resolves.toBe(false);
+  expect({ reported, stored: registry()?.runEndCleanup, preserved }).toMatchObject({
+    reported: { outcome: "retained-busy", reason: preserved?.reason },
+    stored: { outcome: "retained-busy" },
+    preserved: { state: "preserved", reason: expect.stringContaining("base refresh") },
+  });
+  expect(preserved?.reason).not.toContain("retry workspace preparation");
+  expect(registry()?.cleanup).toEqual(preserved);
+  expect(settle).toHaveBeenCalledTimes(1);
+  await expect(fs.stat(record.path)).resolves.toBeDefined();
+  await noPendingRemoval();
+});
 
 it("retains a terminal owner resumed after listing without a worktree lease", async () => {
   expect((await service.listRegistryRecords())[0]?.id).toBe(record.id);

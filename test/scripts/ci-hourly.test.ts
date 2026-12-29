@@ -8,13 +8,13 @@ import {
   runWorkflowShellScript,
 } from "./ci-workflow.test-support.js";
 
-const auxiliary = [
-  "node-runtime-conformance",
-  "plugin-init-scaffold-validation",
-  "sandbox-common-smoke",
-  "vitest-cache-warm",
-  "plugin-npm-release",
-].map((name) => [name, readWorkflow(`.github/workflows/${name}.yml`)] as const);
+const auxiliary = Object.entries({
+  "node-runtime-conformance": "scope",
+  "plugin-init-scaffold-validation": "scope",
+  "sandbox-common-smoke": "sandbox-common-smoke",
+  "vitest-cache-warm": "dependencies",
+  "plugin-npm-release": "preview_plugins_npm",
+}).map(([name, job]) => [name, readWorkflow(`.github/workflows/${name}.yml`), job] as const);
 const ci = readCiWorkflow();
 const base = { repository: "openclaw/openclaw", runAttempt: 1, releasePriorityRun: "123" } as const;
 type Context = Parameters<typeof evaluateWorkflowExpression>[1];
@@ -39,7 +39,7 @@ describe("hourly main CI admission", () => {
     for (const name of ["preflight", "security-fast", "ci-gate"]) {
       expectAdmission(ci.jobs[name].if, true);
     }
-    for (const [name, workflow] of auxiliary) {
+    for (const [name, workflow, job] of auxiliary) {
       expect(workflow.on.schedule).toHaveLength(1);
       const hour = name === "sandbox-common-smoke" ? "5" : "*";
       expect(workflow.on.schedule[0].cron.split(" ")).toEqual([
@@ -49,8 +49,7 @@ describe("hourly main CI admission", () => {
         "*",
         "*",
       ]);
-      const entry = Object.values(workflow.jobs)[0] as { if: string };
-      expectAdmission(entry.if);
+      expectAdmission(workflow.jobs[job].if);
     }
   });
 

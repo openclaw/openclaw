@@ -35,6 +35,33 @@ describe("registerMessageCommands", () => {
     },
   );
 
+  it("rejects conflicting poll durations before dispatching a dry run", async () => {
+    const args = [
+      "message",
+      "poll",
+      "--channel",
+      "telegram",
+      "--target",
+      "123",
+      "--poll-question",
+      "Lunch",
+      "--poll-option",
+      "A",
+      "--poll-option",
+      "B",
+      "--poll-duration-seconds",
+      "60",
+      "--poll-duration-hours",
+      "2",
+      "--dry-run",
+      "--json",
+    ];
+    await expect(createProgram().parseAsync(args, { from: "user" })).rejects.toMatchObject({
+      machineOutput: "--poll-duration-hours and --poll-duration-seconds are mutually exclusive.",
+    });
+    expect(runMessageAction).not.toHaveBeenCalled();
+  });
+
   it("forwards the pinned resource id separately from the message id", async () => {
     await createProgram().parseAsync(
       [

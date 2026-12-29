@@ -9,7 +9,10 @@ import {
   jsonPathValue,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
@@ -264,6 +267,13 @@ export function readSessionTranscriptMaintenance(
           : {
               kind: "transcript-maintenance",
               version: readTranscriptContextVersionInTransaction(database, target.sessionId),
+              rewrittenAt: executeSqliteQueryTakeFirstSync(
+                database.db,
+                getSessionKysely(database.db)
+                  .selectFrom("transcript_rewrite_watermarks")
+                  .select("updated_at")
+                  .where("session_id", "=", target.sessionId),
+              )?.updated_at,
               lifecycleRevision: readSessionEntryIdentity(database, target.sessionKey)
                 ?.lifecycleRevision,
               appendParentId: resolveTranscriptMessageAppendParent(database, target.sessionId, {}),

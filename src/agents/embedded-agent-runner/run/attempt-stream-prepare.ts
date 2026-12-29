@@ -422,7 +422,16 @@ function prepareStream(
     hasRepliedRef: attempt.hasRepliedRef,
     internalEvents: attempt.internalEvents,
     compactionCountOwner: attempt.compactionCountOwner,
-    onContextAccountingEvent: attempt.onContextAccountingEvent,
+    onContextAccountingEvent: (event) => {
+      if (
+        event.kind === "model" &&
+        event.contextTokens === undefined &&
+        input.getRunState().yieldDetected
+      ) {
+        return;
+      }
+      attempt.onContextAccountingEvent?.(event);
+    },
     builtinToolNames: agentSession.builtinToolNames,
     coreBuiltinToolNames: agentSession.coreBuiltinToolNames,
     replaySafeToolNames: agentSession.replaySafeToolNames,

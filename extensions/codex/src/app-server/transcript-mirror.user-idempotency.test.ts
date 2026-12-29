@@ -79,8 +79,10 @@ const transcriptRace = vi.hoisted(() => ({
   competingMessage: undefined as unknown,
   publishByIdentity: vi.fn(),
   publish: vi.fn(),
-  beforeFacts: vi.fn<(keys: readonly string[]) => Promise<void>>().mockResolvedValue(undefined),
+  beforeBatch: vi.fn<(keys: readonly string[]) => Promise<void>>().mockResolvedValue(undefined),
   beforeAppend: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  beforeGroup: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  afterGroup: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
@@ -97,6 +99,17 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
     await importOriginal<typeof import("openclaw/plugin-sdk/codex-session-transcript-runtime")>();
   return {
     ...actual,
+    appendCodexSessionTranscriptMirrorBatch: async (
+      params: Parameters<typeof actual.appendCodexSessionTranscriptMirrorBatch>[0],
+    ) => {
+      await transcriptRace.beforeGroup();
+      await transcriptRace.beforeBatch(
+        params.messages.map((message) => (isRecord(message) ? String(message.idempotencyKey) : "")),
+      );
+      const saved = await actual.appendCodexSessionTranscriptMirrorBatch(params);
+      await transcriptRace.afterGroup();
+      return saved;
+    },
     withCodexSessionTranscriptMirrorWrite: async (
       params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
       run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
@@ -111,7 +124,7 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
             transcriptRace.publish({ update });
           },
           readMessageFacts: async (factParams) => {
-            await transcriptRace.beforeFacts(factParams.idempotencyKeys);
+            await transcriptRace.beforeBatch(factParams.idempotencyKeys);
             const staleFacts = await locked.readMessageFacts(factParams);
             if (competingMessage) {
               await locked.appendMessage({
@@ -136,8 +149,10 @@ afterEach(() => {
   transcriptRace.competingMessage = undefined;
   transcriptRace.publishByIdentity.mockReset();
   transcriptRace.publish.mockReset();
-  transcriptRace.beforeFacts.mockReset().mockResolvedValue(undefined);
+  transcriptRace.beforeBatch.mockReset().mockResolvedValue(undefined);
   transcriptRace.beforeAppend.mockReset().mockResolvedValue(undefined);
+  transcriptRace.beforeGroup.mockReset().mockResolvedValue(undefined);
+  transcriptRace.afterGroup.mockReset().mockResolvedValue(undefined);
 });
 
 it("publishes each committed assistant before a later mirror append can stall", async () => {
@@ -244,7 +259,7 @@ it("adopts a competing indexed user without duplicating writes or slowing assist
   });
 });
 
-it("bounds checkpoint reads by payload and entry count while preserving write order", async () => {
+it("bounds checkpoint batches by payload and entry count while preserving write order", async () => {
   const target = await createTarget("checkpoint-batches");
   const params = { ...(await createParams()), ...target, sessionTarget: target };
   const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
@@ -264,7 +279,7 @@ it("bounds checkpoint reads by payload and entry count while preserving write or
   }
   await checkpoint.flush();
   await checkpoint.flush(true);
-  const sizes = transcriptRace.beforeFacts.mock.calls.map(([keys]) => keys.length);
+  const sizes = transcriptRace.beforeBatch.mock.calls.map(([keys]) => keys.length);
   expect(sizes.length).toBeGreaterThan(2);
   expect(Math.max(...sizes)).toBeLessThan(37);
   const messages = await readSessionTranscriptEvents(target);
@@ -284,7 +299,7 @@ it("keeps a split through worker recovery and advances past the rejected item on
   const params = { ...(await createParams()), ...target, sessionTarget: target };
   const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
   const warn = vi.spyOn(embeddedAgentLog, "warn");
-  transcriptRace.beforeFacts
+  transcriptRace.beforeBatch
     .mockRejectedValueOnce(workerOutOfMemory())
     .mockRejectedValueOnce(new Error("Worker reopening"))
     .mockImplementation(async (keys) => {
@@ -306,10 +321,10 @@ it("keeps a split through worker recovery and advances past the rejected item on
     await Promise.all([checkpoint.flush(), otherWrite]);
     await checkpoint.flush(true);
 
-    expect(transcriptRace.beforeFacts.mock.calls.map(([keys]) => keys.length)).toEqual([
+    expect(transcriptRace.beforeBatch.mock.calls.map(([keys]) => keys.length)).toEqual([
       3, 1, 1, 1, 1, 1,
     ]);
-    transcriptRace.beforeFacts.mockResolvedValue(undefined);
+    transcriptRace.beforeBatch.mockResolvedValue(undefined);
     await codexTranscriptMirrorRuntime.mirror({
       ...target,
       messages,
@@ -334,11 +349,40 @@ it("keeps a split through worker recovery and advances past the rejected item on
   }
 }, 30_000);
 
+it("saves a checkpoint alone after its shared save ran out of memory", async () => {
+  const target = await createTarget("checkpoint-shared-memory");
+  const params = { ...(await createParams()), ...target, sessionTarget: target };
+  const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
+  transcriptRace.beforeGroup.mockRejectedValue(workerOutOfMemory());
+  checkpoint.enqueue({ read: () => assistant("small", 1, "turn-1:small") });
+  await checkpoint.flush(true);
+  expect(transcriptRace.beforeGroup).toHaveBeenCalledOnce();
+  expect(await readMirrorMessages(target)).toHaveLength(1);
+});
+
+it("publishes the saved anchor after a shared save lost its receipt", async () => {
+  const target = await createTarget("checkpoint-lost-receipt");
+  const params = { ...(await createParams()), ...target, sessionTarget: target };
+  const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
+  const enqueue = (id: string) =>
+    checkpoint.enqueue({ read: () => assistant(id, 1, `turn-1:${id}`) });
+  transcriptRace.afterGroup.mockRejectedValueOnce(new Error("lost receipt"));
+  enqueue("first");
+  await checkpoint.flush();
+  expect(transcriptRace.publish).not.toHaveBeenCalled();
+  await checkpoint.flush();
+  expectPublished({ anchor: { displaySeq: 1 } });
+  enqueue("second");
+  await checkpoint.flush(true);
+  expect(transcriptRace.beforeGroup).toHaveBeenCalledTimes(2);
+  expect(await readMirrorMessages(target)).toHaveLength(2);
+});
+
 it("uses the recovered batch limit for every remaining checkpoint item", async () => {
   const target = await createTarget("checkpoint-split-siblings");
   const params = { ...(await createParams()), ...target, sessionTarget: target };
   const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
-  transcriptRace.beforeFacts.mockImplementation(async (keys) => {
+  transcriptRace.beforeBatch.mockImplementation(async (keys) => {
     if (keys.length > 1) {
       throw workerOutOfMemory();
     }
@@ -347,7 +391,7 @@ it("uses the recovered batch limit for every remaining checkpoint item", async (
     checkpoint.enqueue({ read: () => assistant(id, 1, `turn-1:${id}`) });
   }
   await checkpoint.flush(true);
-  expect(transcriptRace.beforeFacts.mock.calls.map(([keys]) => keys.length)).toEqual([
+  expect(transcriptRace.beforeBatch.mock.calls.map(([keys]) => keys.length)).toEqual([
     4, 2, 1, 1, 1, 1,
   ]);
   expect(await readMirrorMessages(target)).toHaveLength(4);
@@ -359,9 +403,9 @@ it.each([true, false])(
     const target = await createTarget("async-oversized");
     const onBlockReply = vi.fn();
     const params = { ...(await createParams()), ...target, sessionTarget: target, onBlockReply };
-    transcriptRace.beforeFacts.mockRejectedValueOnce(workerOutOfMemory());
+    transcriptRace.beforeBatch.mockRejectedValueOnce(workerOutOfMemory());
     if (!recovers) {
-      transcriptRace.beforeFacts.mockRejectedValueOnce(workerOutOfMemory());
+      transcriptRace.beforeBatch.mockRejectedValueOnce(workerOutOfMemory());
       onBlockReply.mockRejectedValueOnce(new Error("Channel temporarily unavailable"));
     }
     const warn = vi.spyOn(embeddedAgentLog, "warn");
@@ -382,7 +426,7 @@ it.each([true, false])(
         await expect(deliver()).resolves.toBe("retry");
       }
       await expect(deliver()).resolves.toBe("settled");
-      expect(transcriptRace.beforeFacts).toHaveBeenCalledTimes(2);
+      expect(transcriptRace.beforeBatch).toHaveBeenCalledTimes(2);
       expect(onBlockReply).toHaveBeenCalledTimes(recovers ? 1 : 2);
       expect(onBlockReply).toHaveBeenLastCalledWith(
         expect.objectContaining({

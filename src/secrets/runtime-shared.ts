@@ -38,6 +38,7 @@ export type SecretAssignment = {
   ownerId: string;
   requiredForGateway: boolean;
   disposition: SecretAssignmentDisposition;
+  isolateAnyFailure?: boolean;
   ownerContractDigest?: string;
   apply: (value: unknown) => void;
   applyUnavailable?: () => void;
@@ -71,12 +72,13 @@ export function getSecretAssignmentValidationFailures(
 
 export type SecretAssignmentOwner = Pick<
   SecretAssignment,
-  "ownerKind" | "ownerId" | "requiredForGateway" | "disposition"
+  "ownerKind" | "ownerId" | "requiredForGateway" | "disposition" | "isolateAnyFailure"
 > & {
   contract?: unknown;
 };
 
 export type ResolverContext = {
+  assertCurrent?: () => void;
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   cache: SecretRefResolveCache;
@@ -90,11 +92,13 @@ export type ResolverContext = {
 export type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
 
 export function createResolverContext(params: {
+  assertCurrent?: () => void;
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): ResolverContext {
   return {
+    assertCurrent: params.assertCurrent,
     sourceConfig: params.sourceConfig,
     env: params.env,
     cache: {},
@@ -175,6 +179,7 @@ export function collectCanonicalSecretInputAssignment(params: {
     ownerId: params.owner?.ownerId ?? params.path,
     requiredForGateway: params.owner?.requiredForGateway ?? false,
     disposition: params.owner?.disposition ?? "isolate",
+    ...(params.owner?.isolateAnyFailure ? { isolateAnyFailure: true } : {}),
     ...(params.owner?.contract !== undefined
       ? {
           ownerContractDigest: digestSecretOwnerContract(

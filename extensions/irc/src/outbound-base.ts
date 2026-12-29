@@ -4,6 +4,11 @@ import {
   sanitizeAssistantVisibleText,
 } from "openclaw/plugin-sdk/text-chunking";
 
+const fileNote = "(file not sent because this chat only supports links)";
+export function ircLink(url: string) {
+  return /^https?:/i.test(url.trim()) && URL.canParse(url) ? url : fileNote;
+}
+
 export function sanitizeIrcAssistantText(text: string): string {
   return sanitizeForPlainText(sanitizeAssistantVisibleText(text));
 }

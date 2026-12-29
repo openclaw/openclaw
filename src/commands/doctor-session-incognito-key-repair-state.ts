@@ -30,7 +30,7 @@ type SharedStateSchemaDatabase = {
 
 type DynamicSharedStateDatabase = Record<string, Record<string, unknown>>;
 
-function listTuiLastSessionStateRows(database: EngineConnection) {
+function listTuiLastSessions(database: EngineConnection) {
   const db =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
   return executeSqliteQuerySync(
@@ -39,7 +39,13 @@ function listTuiLastSessionStateRows(database: EngineConnection) {
       .selectFrom("config_machine_state")
       .select(["state_key", "value_json"])
       .where("state_key", "like", "tui.lastSession.%"),
-  ).rows;
+  ).rows.map(({ state_key: stateKey, value_json: value }) => {
+    let sessionKey: unknown;
+    try {
+      sessionKey = JSON.parse(value);
+    } catch {}
+    return { stateKey, sessionKey: typeof sessionKey === "string" ? sessionKey : undefined };
+  });
 }
 
 function schemaIdentifier(value: string) {
@@ -99,12 +105,6 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
           collectJsonStringValues(JSON.parse(value), keys);
         } catch {}
       }
-    }
-  }
-  for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
-    if (typeof sessionKey === "string") {
-      keys.add(sessionKey);
     }
   }
   return keys;
@@ -170,16 +170,15 @@ export function rewriteSharedStateSessionKeys(
   }
   const stateDb =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
-  for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
-    const renamedKey = typeof sessionKey === "string" ? renames.get(sessionKey) : undefined;
+  for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
+    const renamedKey = sessionKey && renames.get(sessionKey);
     if (renamedKey) {
       executeSqliteQuerySync(
         database,
         stateDb
           .updateTable("config_machine_state")
           .set({ value_json: JSON.stringify(renamedKey) })
-          .where("state_key", "=", row.state_key),
+          .where("state_key", "=", stateKey),
       );
     }
   }
@@ -225,7 +224,16 @@ function readRepairJournal(database: EngineConnection): ReservedKeyRename[] {
 
 export function readReservedIncognitoKeyRepairState(database: EngineConnection) {
   const occupiedKeys = collectSharedStateSessionKeys(database);
+  const damagedTuiSessions: string[] = [];
+  for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
+    if (sessionKey === undefined) {
+      damagedTuiSessions.push(stateKey);
+    } else {
+      occupiedKeys.add(sessionKey);
+    }
+  }
   return {
+    damagedTuiSessions,
     occupiedKeys,
     reservedKeys: [...occupiedKeys].filter(isIncognitoSessionKey),
     renames: readRepairJournal(database),

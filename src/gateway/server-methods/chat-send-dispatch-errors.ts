@@ -72,9 +72,10 @@ function formatReturnedAgentErrors(params: {
   runtimeError?: string;
   fallbackError?: string;
   collaborativeSteeringRefused?: boolean;
+  collaborativeSteeringRefusalNotice?: string;
 }): string | undefined {
   if (params.collaborativeSteeringRefused) {
-    return COLLABORATIVE_STEERING_DISABLED_TEXT;
+    return params.collaborativeSteeringRefusalNotice ?? COLLABORATIVE_STEERING_DISABLED_TEXT;
   }
   if (params.runtimeError !== undefined) {
     return params.runtimeError;
@@ -99,6 +100,7 @@ export function resolveChatSendReturnedOutcome(params: {
   agentRunStarted: boolean;
   isInternalTextSlashCommandTurn: boolean;
   collaborativeSteeringRefused?: boolean;
+  collaborativeSteeringRefusalNotice?: string;
 }) {
   const { runtimeOutcome, deliveredReplies, agentRunStarted, isInternalTextSlashCommandTurn } =
     params;
@@ -132,6 +134,7 @@ export function resolveChatSendReturnedOutcome(params: {
       ? (readAgentRunTerminalError(params.dispatchResult) ?? "agent run failed")
       : undefined,
     collaborativeSteeringRefused: params.collaborativeSteeringRefused,
+    collaborativeSteeringRefusalNotice: params.collaborativeSteeringRefusalNotice,
   });
   return {
     runtimeClassification,

@@ -20,6 +20,41 @@ const helper = join(scripts, "pr-lib/review-artifacts.mjs");
 const head = "b".repeat(40);
 const cli = (...args) => spawnSync(process.execPath, [helper, ...args], { encoding: "utf8" });
 
+test(
+  "a guarded review initialization rejects failed template output",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pr-review-artifact-write-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const local = join(root, ".local");
+    mkdirSync(local);
+    writeFileSync(join(local, "pr-meta.env"), "PR_NUMBER=42\n");
+    writeFileSync(join(local, "pr-meta.json"), JSON.stringify({ number: 42, headRefOid: head }));
+    const previous = JSON.stringify({ pr: { number: 42, headSha: "a".repeat(40) } });
+    const artifact = join(local, "review.json");
+    writeFileSync(artifact, previous);
+
+    const command = [
+      'source "$1"',
+      "enter_worktree() { :; }",
+      'require_artifact() { [ -s "$1" ]; }',
+      "mark_pr_operation_side_effects_started() { :; }",
+      "node() { printf '%s' '{'; return 1; }",
+      "review_artifacts_init 42 || exit 1",
+    ].join("\n");
+    const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+    const result = spawnSync(
+      bash,
+      ["-e", "-c", command, "pr-review-init", join(scripts, "pr-lib/review.sh")],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /review artifact templates are ready/);
+    assert.equal(readFileSync(artifact, "utf8"), previous);
+    assert.equal(existsSync(join(local, "superseded")), false);
+  },
+);
+
 function completeSimplification(review) {
   review.simplification = {
     performed: true,
