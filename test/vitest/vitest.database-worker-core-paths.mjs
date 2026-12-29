@@ -105,6 +105,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner.compaction-thinking-prefix.test.ts",
   "src/agents/embedded-agent-runner.idle-compaction-prefix.integration.test.ts",
   "src/agents/embedded-agent-runner.memory-flush-prefix.test.ts",
+  "src/agents/embedded-agent-runner.google-retry.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
   "src/agents/embedded-agent-runner.steer-during-compaction.test.ts",

@@ -22,6 +22,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
   formatExecApprovalContinuationSourceOutput,
@@ -181,9 +182,14 @@ async function reviewNodeHostCommand(
       "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
     );
   }
-  if (requiresAsk && params.nonInteractiveApproval) {
-    const text = `Exec denied (approval_required): ${params.command}`;
-    return buildExecApprovalDeniedToolResult(text, prepared.cwd, "approval_required");
+  const denyNonInteractiveApproval = () =>
+    buildExecApprovalDeniedToolResult(
+      buildNonInteractiveApprovalDeniedText(params.command),
+      prepared.cwd,
+      "approval_required",
+    );
+  if (requiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
+    return denyNonInteractiveApproval();
   }
   const registerNodeApproval = async (
     approvalId: string,
@@ -381,6 +387,9 @@ async function reviewNodeHostCommand(
           `Exec auto-review deferred to human approval (${formatExecAutoReviewAssessment(decision)}): ${decision.rationale}`,
         );
       }
+    }
+    if (!inlineApprovedByAsk && params.nonInteractiveApproval) {
+      return denyNonInteractiveApproval();
     }
 
     if (!inlineApprovedByAsk) {
