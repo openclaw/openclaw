@@ -7352,20 +7352,18 @@ jobs:
     steps:
       - name: Report PR failure classification
         if: always() && needs.pr-failure-report.outputs.summary_json != ''
+        shell: bash
         env:
           SUMMARY_JSON: ${{ needs.pr-failure-report.outputs.summary_json }}
           FAILURES_JSON: ${{ needs.pr-failure-report.outputs.failures_json }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-
-          summary = json.loads(os.environ["SUMMARY_JSON"])
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-              output.write(summary)
-          print(summary)
-          print(f"Failure classification JSON: {os.environ['FAILURES_JSON']}")
-          PY
+          # Decode before appending, and keep trailing newlines and embedded NULs out of shell variables.
+          summary=$(mktemp "$RUNNER_TEMP/pr-failure-summary.XXXXXXXX")
+          trap 'rm -f -- "$summary"' EXIT
+          jq -jn '$ENV.SUMMARY_JSON | fromjson | strings // error("expected a classification summary string")' > "$summary"
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          cat "$summary"
+          printf '\nFailure classification JSON: %s\n' "$FAILURES_JSON"
       - name: Record published-driver dispatch limitation
         if: always() && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision != github.sha
         run: |

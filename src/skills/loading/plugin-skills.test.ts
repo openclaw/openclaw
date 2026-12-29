@@ -875,6 +875,20 @@ describe("resolvePluginSkillRoots", () => {
     f.use({ skills: symlink ? ["./skills-link"] : ["./skills", path.relative(f.p, outside)] });
     expect(f.resolve()).toStrictEqual(symlink ? [] : [{ dir: f.s, rejectHardlinks: true }]);
   });
+  it("watches missing skill roots only below the physical plugin root", async () => {
+    await fs.symlink(f.o, path.join(f.p, "outside-link"), symlinkType);
+    f.use({ skills: ["./skills", "./nested/skills", "./outside-link/skills"] });
+    const watchedSkillRoots = new Set<string>();
+    expect(
+      resolvePluginSkillRoots({
+        workspaceDir: f.w,
+        pluginSkillsDir: f.m,
+        config: f.config,
+        watchedSkillRoots,
+      }),
+    ).toStrictEqual([]);
+    expect([...watchedSkillRoots]).toStrictEqual([f.s, path.join(f.p, "nested", "skills")]);
+  });
   it.each([false, true])("cleans generated links (active workspace=%s)", async (active) => {
     const stale = path.join(f.o, "stale-skill");
     await fs.mkdir(stale);
@@ -1528,13 +1542,11 @@ describe("resolvePluginSkillRoots", () => {
         format: "bundle",
         bundleCapabilities: bundle.manifest.capabilities,
       });
-      register(
-        plugin,
-        makePlugin(f.o, {
-          id: "fallback",
-          skills: ["reviewer", "z-unnamed", "ranked-reviewer"],
-        }),
-      );
+      const fallbackPlugin = makePlugin(f.o, {
+        id: "fallback",
+        skills: ["reviewer", "z-unnamed", "ranked-reviewer"],
+      });
+      register(plugin, fallbackPlugin);
       const config = {
         ...enabled("helper", "fallback"),
         skills: { limits: { maxSkillsLoadedPerSource } },
@@ -1660,6 +1672,107 @@ describe("resolvePluginSkillRoots", () => {
             path: "reference.txt",
           }),
         ).rejects.toThrow("Plugin skill file not found");
+        const unnamedWindow = windowContent.replace("name: window-reviewer\n", "");
+        const windowRoot = path.dirname(windowDirectory);
+        await fs.mkdir(path.join(windowRoot, ".claude-plugin"));
+        await fs.writeFile(
+          path.join(windowRoot, ".claude-plugin/plugin.json"),
+          JSON.stringify({
+            name: "helper",
+            commands: ["./z/SKILL.md", "."],
+            agents: ["./z/SKILL.md"],
+          }),
+        );
+        const windowBundle = loadBundleManifest({ rootDir: windowRoot, bundleFormat: "claude" });
+        if (!windowBundle.ok) {
+          throw new Error(windowBundle.error);
+        }
+        const windowPlugin = makePlugin(windowRoot, {
+          ...windowBundle.manifest,
+          format: "bundle",
+          bundleCapabilities: windowBundle.manifest.capabilities,
+        });
+        await fs.writeFile(path.join(windowDirectory, "SKILL.md"), unnamedWindow);
+        try {
+          register(windowPlugin);
+          await withPluginCache(createPluginCache(), async () => {
+            for (const [maxCandidatesPerRoot, windowName, windowScope] of [
+              [1, "SKILL", "file"],
+              [2, "z", undefined],
+            ] as const) {
+              const windowConfig = {
+                ...config,
+                skills: { limits: { maxSkillsLoadedPerSource, maxCandidatesPerRoot } },
+              };
+              const windowEntries = loadWorkspaceSkills(f.w, {
+                config: windowConfig,
+                pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
+                  workspaceDir: f.w,
+                  config: windowConfig,
+                  env: process.env,
+                }),
+                pluginSkillsDir: f.m,
+                bundledSkillsDir: path.join(f.o, "empty"),
+                managedSkillsDir: path.join(f.o, "empty"),
+              });
+              const windowSkill = windowEntries.find(
+                ({ skill }) => skill.name === windowName,
+              )!.skill;
+              expect(await fs.realpath(windowSkill.filePath)).toBe(
+                await fs.realpath(path.join(windowDirectory, "SKILL.md")),
+              );
+              expect(windowSkill.resourceScope).toBe(windowScope);
+              const windowResources = await readSkillResourceFiles(windowSkill, {
+                allowMissingRoot: false,
+              });
+              expect(windowResources?.map((file) => file.path)).toEqual(
+                windowScope === "file" ? ["SKILL.md"] : ["SKILL.md", "reference.txt"],
+              );
+              const instruction = windowResources!.find((file) => file.path === "SKILL.md")!;
+              expect(
+                Buffer.from(instruction.content, instruction.encoding ?? "utf8").toString("utf8"),
+              ).toBe(unnamedWindow);
+              const unnamedPreview = await readPluginSkill(windowPlugin, windowName, {
+                config: windowConfig,
+              });
+              expect(unnamedPreview.files.find((file) => file.path === "SKILL.md")).toMatchObject({
+                status: "ready",
+                content: unnamedWindow,
+              });
+              expect(unnamedPreview.files.map((file) => file.path)).toEqual(
+                windowScope === "file" ? ["SKILL.md"] : ["SKILL.md", "reference.txt"],
+              );
+              expect(
+                inspectSkills(windowPlugin, windowConfig).skillDetails?.filter(
+                  (skill) => skill.name === "SKILL" || skill.name === "z",
+                ),
+              ).toEqual([{ name: windowName, description: "Window review" }]);
+              const support = readPluginSkill(windowPlugin, windowName, {
+                config: windowConfig,
+                path: "reference.txt",
+              });
+              if (windowScope === "file") {
+                await expect(support).rejects.toThrow("Plugin skill file not found");
+              } else {
+                expect(
+                  (await support).files.find((file) => file.path === "reference.txt"),
+                ).toMatchObject({
+                  content: "Window companion.\n",
+                });
+              }
+            }
+            const audit = await readInstalledPluginSkill(windowPlugin, "z", {
+              config: limitedConfig,
+              path: "reference.txt",
+            });
+            expect(audit.files.find((file) => file.path === "reference.txt")).toMatchObject({
+              content: "Window companion.\n",
+            });
+          });
+        } finally {
+          register(plugin, fallbackPlugin);
+          await fs.writeFile(path.join(windowDirectory, "SKILL.md"), windowContent);
+        }
         const pluginSkillRoots = f.resolve(config);
         const roots = resolvePluginSkillSourceRoots(pluginSkillRoots);
         const owned = new Set(

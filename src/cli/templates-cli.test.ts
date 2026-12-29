@@ -208,6 +208,24 @@ describe("templates cli", () => {
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("reports MCP config read failures (json=%s)", async (json) => {
+    const error = "Config file is invalid; fix it before using MCP config commands.";
+    mocks.listConfiguredMcpServers.mockResolvedValueOnce({ ok: false, path: "cfg", error });
+    const out = await add(json ? ["--dry-run", "--json"] : ["--dry-run"]);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    if (json) {
+      expect(out).toEqual({
+        schemaVersion: "openclaw.templateAddPlan.v1",
+        stability: "experimental",
+        ok: false,
+        error: { code: "config_unavailable", message: error },
+      });
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(error);
+    }
+  });
+
   it("resolves a registry name to verified artifact bytes for dry-run and scoped Add", async () => {
     const registry = await registryFixture();
     const workspace = join(tempDirs.make("openclaw-registry-cli-"), "workspace");

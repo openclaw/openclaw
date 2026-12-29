@@ -530,6 +530,7 @@ function selectPluginEntries(
       knownNames.set(file.dir, file.entry.skill.name);
     }
   }
+  const seededNames = new Set(unresolved);
   const strongestFirst = candidates.toSorted(
     (a, b) =>
       b.sourceOrder - a.sourceOrder ||
@@ -550,17 +551,21 @@ function selectPluginEntries(
       entries.push(file.entry);
       continue;
     }
+    const acceptedNames = file.directory ? unresolved : seededNames;
     const known = knownNames.get(file.dir);
-    if (!unresolved.size || (known !== undefined && !unresolved.has(known))) {
+    if (!acceptedNames.size || (known !== undefined && !acceptedNames.has(known))) {
       continue;
     }
     const record = file.read((name) => {
       knownNames.set(file.dir, name);
-      return unresolved.has(name);
+      return acceptedNames.has(name);
     });
     if (record) {
       knownNames.set(file.dir, record.skill.name);
-      if (unresolved.delete(record.skill.name)) {
+      if (
+        unresolved.delete(record.skill.name) ||
+        (record.skill.resourceScope === "file" && seededNames.has(record.skill.name))
+      ) {
         const entry = (record.entry ??= createSkillEntry(record));
         entries.push({ ...entry, sourceOrder: file.sourceOrder });
       }

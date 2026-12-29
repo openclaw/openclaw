@@ -647,8 +647,9 @@ wait_for_run_background() {
   local expected_sha="$3"
   local result_file="$4"
   local approve_environments="${5:-true}"
+  local wait_for_terminal="${6:-false}"
   (
-    if wait_for_run "${workflow}" "${run_id}" "${expected_sha}" "" "${approve_environments}"; then
+    if wait_for_run "${workflow}" "${run_id}" "${expected_sha}" "" "${approve_environments}" "${wait_for_terminal}"; then
       printf 'success\n' > "${result_file}"
     else
       printf 'failure\n' > "${result_file}"

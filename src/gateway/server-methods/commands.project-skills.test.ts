@@ -3,8 +3,15 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { registerPluginCommand } from "../../plugins/commands.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
-import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
+import {
+  expandExplicitSkillReferences,
+  resolveSkillCommandInvocation,
+  skillCommandsToExplicitSelections,
+} from "../../skills/discovery/chat-command-invocation.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
 import * as discovery from "../../skills/runtime/refresh.js";
@@ -267,6 +274,13 @@ test.each([
       await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
       await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
       await fs.writeFile(path.join(commandsDir, "manual-review.md"), "Bundle review");
+      const agentFile = path.join(bundle, "agents/bundle-review.md");
+      const agentContent =
+        "---\nname: bundle-review\ndescription: Agent review\n---\nAgent-only instructions.\n";
+      if (format === "claude") {
+        await fs.mkdir(path.dirname(agentFile));
+        await fs.writeFile(agentFile, agentContent);
+      }
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
@@ -287,11 +301,118 @@ test.each([
         skillDisplayName: "/manual_review_2",
         skillReferenceable: false,
       });
+      if (format === "claude") {
+        const preparedCommands = await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] });
+        for (const text of ["/bundle_review changes", "/skill bundle-review changes"]) {
+          const expanded = expandExplicitSkillReferences({ text, skillCommands: preparedCommands });
+          expect(expanded.body).toBe("Review changes");
+          const invocation = resolveSkillCommandInvocation({
+            commandBodyNormalized: text,
+            skillCommands: preparedCommands,
+          });
+          expect(invocation?.command.promptTemplate).toBe("Review $ARGUMENTS");
+          expect(await fs.realpath(invocation!.command.sourceFilePath!)).toBe(
+            await fs.realpath(path.join(commandsDir, "bundle-review.md")),
+          );
+          expect(skillCommandsToExplicitSelections(expanded.skills)).toEqual([]);
+        }
+        for (const text of ["/bundle_review_2 changes", "/skill bundle_review_2 changes"]) {
+          const expanded = expandExplicitSkillReferences({ text, skillCommands: preparedCommands });
+          const invocation = resolveSkillCommandInvocation({
+            commandBodyNormalized: text,
+            skillCommands: preparedCommands,
+          });
+          expect(invocation?.command.skillName).toBe("bundle-review");
+          expect(invocation?.command.promptTemplate).toBeUndefined();
+          const selections = skillCommandsToExplicitSelections(expanded.skills);
+          expect(selections).toEqual([
+            { name: "bundle_review_2", path: await fs.realpath(agentFile) },
+          ]);
+          expect(await fs.readFile(selections[0]!.path, "utf8")).toBe(agentContent);
+        }
+        for (const text of ["/manual_review", "/skill manual-review"]) {
+          const invocation = resolveSkillCommandInvocation({
+            commandBodyNormalized: text,
+            skillCommands: preparedCommands,
+          });
+          expect(invocation?.command.skillFile).toBe(
+            await fs.realpath(path.join(workspace, "skills/manual-review/SKILL.md")),
+          );
+          expect(invocation?.command.promptTemplate).toBeUndefined();
+        }
+        for (const text of ["/manual_review_2", "/skill manual_review_2"]) {
+          expect(
+            expandExplicitSkillReferences({ text, skillCommands: preparedCommands }).body,
+          ).toBe("Bundle review");
+        }
+        expect(commands.find((command) => command.name === "bundle_review_2")).toMatchObject({
+          source: "skill",
+          skillModelVisible: true,
+          skillReferenceable: true,
+        });
+      }
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
         source: "skill",
         skillModelVisible: false,
         skillReferenceable: false,
       });
+    }),
+  );
+});
+
+test("bundle commands shadowed by a plugin command are listed only under /skill", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "commands"));
+      await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
+      await fs.writeFile(path.join(bundle, "commands", "voice.md"), "Brand voice: $ARGUMENTS");
+      await fs.writeFile(path.join(bundle, "commands", "recap.md"), "Summarize: $ARGUMENTS");
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: ["writer"],
+        load: { paths: [bundle] },
+        entries: { writer: { enabled: true } },
+      };
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      registerPluginCommand("talk-voice", {
+        name: "voice",
+        description: "Talk voices",
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      registerPluginCommand("webchat-recap", {
+        name: "recap",
+        description: "WebChat recap",
+        channels: ["webchat"],
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      try {
+        const result = await listCommands(cfg, {});
+        expect(result.error).toBeUndefined();
+        const voices = (result.payload as CommandsListResult).commands
+          .filter((command) => command.name === "voice")
+          .map(({ source, description }) => ({ source, description }));
+        expect(voices).toEqual([{ source: "plugin", description: "Talk voices" }]);
+        expect(skillCommands(result)).toEqual([]);
+        expect(skillCommands(await listCommands(cfg, { provider: "telegram" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
+        ]);
+        expect(skillCommands(await listCommands(cfg, { scope: "both" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
+          { name: "voice", description: "Brand voice: $ARGUMENTS" },
+        ]);
+        const invocation = resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill voice draft",
+          skillCommands: await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] }),
+        });
+        expect(invocation?.command.promptTemplate).toBe("Brand voice: $ARGUMENTS");
+        expect(invocation?.args).toBe("draft");
+      } finally {
+        resetPluginRuntimeStateForTest();
+      }
     }),
   );
 });

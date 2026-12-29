@@ -207,11 +207,13 @@ it.each([
   { directorySource: "plugin", samePath: false },
   { directorySource: "plugin", samePath: true },
   { directorySource: "same-root", samePath: false },
+  { directorySource: "same-root-full", samePath: false },
 ])(
   "preserves $directorySource companions without replacing a retained flat (samePath=$samePath)",
   async ({ directorySource, samePath }) => {
     const pluginRoot = path.join(params.workspaceDir, "alias-reviewer");
-    const sameRoot = directorySource === "same-root";
+    const fullQuota = directorySource === "same-root-full";
+    const sameRoot = directorySource === "same-root" || fullQuota;
     const directory = path.join(pluginRoot, sameRoot ? "agents/reviewer" : "content/reviewer");
     const alias = path.join(pluginRoot, "reviewer-alias");
     const selectedFile = sameRoot
@@ -252,7 +254,7 @@ it.each([
     };
     params.config.skills = {
       load: { extraDirs: directorySource === "extra" ? [directory] : [], watch: false },
-      ...(sameRoot ? { limits: { maxSkillsLoadedPerSource: 2 } } : {}),
+      ...(sameRoot ? { limits: { maxSkillsLoadedPerSource: fullQuota ? 1 : 2 } } : {}),
     };
     try {
       await withPluginCache(createPluginCache(), async () => {
@@ -271,11 +273,13 @@ it.each([
           options,
         );
         if (sameRoot) {
-          const other = expectDefined(
-            fresh.entries.find(({ skill }) => skill.name === "same-root-other"),
-            "distinct same-root instruction",
-          );
-          expect(fs.readFileSync(other.skill.filePath, "utf8")).toBe(otherContent);
+          const other = fresh.entries.find(({ skill }) => skill.name === "same-root-other");
+          if (fullQuota) {
+            expect(other).toBeUndefined();
+          } else {
+            const admittedOther = expectDefined(other, "distinct same-root instruction");
+            expect(fs.readFileSync(admittedOther.skill.filePath, "utf8")).toBe(otherContent);
+          }
         }
         const selected = expectDefined(
           fresh.entries.find(({ skill }) => skill.name === "reviewer"),
@@ -329,7 +333,6 @@ it.each([
         const before = structuredClone(saved);
         const hydrated = await params.resolve({
           existingSnapshot: saved,
-          snapshotVersion: original.version,
           pluginMetadataSnapshot,
         });
         expect(original.version).toBe(getSkillsSnapshotVersion(params.workspaceDir));
@@ -362,7 +365,6 @@ it.each([
         source.fileHost = "workspace";
         const denied = await params.resolve({
           existingSnapshot: otherHost,
-          snapshotVersion: original.version,
           pluginMetadataSnapshot,
         });
         expect(names(denied.snapshot.discoverySkills)).not.toContain("reviewer");
