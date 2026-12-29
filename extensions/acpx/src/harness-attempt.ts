@@ -516,18 +516,6 @@ function buildReplayMessages(
   return buildSessionContext(replay).messages;
 }
 
-export function requiresAgyContainment(
-  input: Pick<
-    AgentHarnessAttemptParamsV2,
-    "pluginHarnessToolPolicyRestricted" | "pluginHarnessToolPolicySafeDeniedTools"
-  >,
-): boolean {
-  return (
-    input.pluginHarnessToolPolicyRestricted === true ||
-    Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length)
-  );
-}
-
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -1080,7 +1068,9 @@ export async function runAcpHarnessAttempt(params: {
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
     const contained =
-      params.containment && requiresAgyContainment(input)
+      params.containment &&
+      (input.pluginHarnessToolPolicyRestricted === true ||
+        Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
         ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
         : undefined;
     assertActive();

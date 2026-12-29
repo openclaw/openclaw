@@ -3,10 +3,6 @@ import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
-import {
-  isInstalledAgyCommand,
-  isInstalledAntigravityStandaloneCommand,
-} from "./native-cli-launch.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -37,62 +33,6 @@ function hostPath(files: Record<string, string>) {
 const launchOf = (rawConfig: unknown) =>
   createAcpxAgentRegistry(rawConfig).inspect("antigravity")?.launch;
 const registryRuntime: Record<string, string> = { "agy_acp_server.par": "process.exit(0);" };
-
-it("validates a saved CLI in a later PATH directory", () => {
-  const name = process.platform === "win32" ? "agy.exe" : "agy";
-  const saved = tempDirs.make("openclaw-acpx-saved-cli-");
-  const savedDir = process.platform === "win32" ? saved : path.join(saved, "with space ");
-  fs.mkdirSync(savedDir, { recursive: true });
-  const savedPath = fs.realpathSync(savedDir);
-  const original = writeExecutable(savedPath, name, agyBody);
-  const preferred = hostPath({ [name]: agyBody });
-  vi.stubEnv("PATH", [preferred, savedPath].join(path.delimiter));
-  if (process.platform === "win32") {
-    vi.stubEnv("PATHEXT", ".EXE");
-  }
-  expect(launchOf({})).toMatchObject({
-    kind: "installed",
-    argv: [path.join(preferred, name), "acp"],
-  });
-  expect(isInstalledAgyCommand([original, "acp"])).toBe(true);
-  expect(isInstalledAgyCommand([original, "acp", "--login"])).toBe(false);
-  vi.stubEnv("PATH", preferred);
-  expect(isInstalledAgyCommand([original, "acp"])).toBe(false);
-});
-
-it("validates a saved standalone launcher with its stock arguments", () => {
-  const name = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
-  const earlier = hostPath({ [name]: agyBody });
-  const saved = hostPath({ [name]: agyBody });
-  vi.stubEnv("PATH", [earlier, saved].join(path.delimiter));
-  const command = [path.join(saved, name), ...(process.platform === "linux" ? ["--uid="] : [])];
-  expect(launchOf({})).toMatchObject({
-    kind: "installed",
-    argv: [path.join(earlier, name), ...command.slice(1)],
-  });
-  expect(isInstalledAntigravityStandaloneCommand(command)).toBe(true);
-  expect(isInstalledAntigravityStandaloneCommand([...command, "--custom"])).toBe(false);
-});
-
-it.skipIf(process.platform === "win32")("resolves a saved agy through an empty PATH entry", () => {
-  const saved = hostPath({ agy: agyBody });
-  const earlier = hostPath({ agy: agyBody });
-  vi.stubEnv("PATH", `${earlier}${path.delimiter}`);
-  const cwd = vi.spyOn(process, "cwd").mockReturnValue(saved);
-  try {
-    expect(isInstalledAgyCommand([path.join(saved, "agy"), "acp"])).toBe(true);
-  } finally {
-    cwd.mockRestore();
-  }
-});
-
-it.skipIf(process.platform !== "win32")("accepts a saved agy.cmd from PATHEXT", () => {
-  const saved = hostPath({ "agy.cmd": "exit /b 0" });
-  const earlier = hostPath({ "agy.exe": agyBody });
-  vi.stubEnv("PATH", [earlier, saved].join(path.delimiter));
-  vi.stubEnv("PATHEXT", ".EXE;.CMD");
-  expect(isInstalledAgyCommand([path.join(saved, "agy.cmd"), "acp"])).toBe(true);
-});
 
 it.skipIf(process.platform === "win32")(
   "launches Antigravity through its CLI's own ACP server first when the CLI is on PATH",

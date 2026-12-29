@@ -9,7 +9,7 @@ import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
-import { isInstalledAgyCommand, resolveNativeCliLaunch } from "./native-cli-launch.js";
+import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { nativeCliEnvironment } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -185,21 +185,12 @@ async function buildContainedRoot(root: string): Promise<void> {
 }
 
 export function isNativeAgyLaunch(command: readonly string[]): boolean {
-  const current = resolveNativeCliLaunch("antigravity");
+  const native = resolveNativeCliLaunch("antigravity");
   return (
-    (current?.argv.length === command.length &&
-      current.argv.every((arg, index) => arg === command[index])) ||
-    isInstalledAgyCommand(command)
+    native !== undefined &&
+    native.argv.length === command.length &&
+    native.argv.every((arg, index) => arg === command[index])
   );
-}
-
-export function agyContainedCommand(command: readonly string[], stateDir: string): string[] {
-  return [
-    ...command,
-    "--gemini-dir",
-    path.join(stateDir, "acpx", "agy-contained", "gemini"),
-    "--include-default-customizations=false",
-  ];
 }
 
 export async function withAgyThrowawayGeminiDir<T>(
@@ -275,7 +266,12 @@ export async function prepareAgyContainedLaunch(params: {
     rootBuilds.set(root, building);
   }
   await building;
-  const command = agyContainedCommand(params.command, params.stateDir);
+  const command = [
+    ...params.command,
+    "--gemini-dir",
+    geminiDir,
+    "--include-default-customizations=false",
+  ];
   if (command.some((arg) => arg.startsWith(SKIP_PERMISSIONS_FLAG))) {
     throw containmentError(`its launch must not pass ${SKIP_PERMISSIONS_FLAG}.`);
   }

@@ -48,10 +48,6 @@ export type CompleteAcpRuntime = Omit<
       agent: string;
       agentId?: string;
     }): ReturnType<UpstreamRuntime["findSession"]>;
-    findSessionLaunch(input: {
-      sessionKey: string;
-      agentId: string;
-    }): Promise<string[] | undefined>;
     advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     advertisesAntigravity(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     advertisesSystemPromptAppend(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
@@ -90,7 +86,6 @@ export function createLazyAcpRuntimeProxy(
   return {
     ownerAwareSessions: 1,
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
-    findSessionLaunch: bind((runtime) => runtime.findSessionLaunch.bind(runtime)),
     advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
     advertisesAntigravity: bind((runtime) => runtime.advertisesAntigravity.bind(runtime)),
     advertisesSystemPromptAppend: bind((runtime) =>
