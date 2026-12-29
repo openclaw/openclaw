@@ -91,15 +91,19 @@ it("preserves each caller's ref selection against a local repository", async () 
   });
 });
 
-it.each(["remote URL", "template"])(
-  "reports the source fetched through a %s rewrite",
+it.each(["remote URL", "template", "home"])(
+  "clones the selected source through a %s rewrite and retains the requested origin",
   async (kind) => {
     await withTestDir({ prefix: "openclaw-git-remote-" }, async (root) => {
       const source = path.join(root, "source");
       await git(root, "init", "--initial-branch=main", source);
       await git(source, "commit", "--allow-empty", "-m", "selected");
       const commit = await git(source, "rev-parse", "HEAD");
-      const url = pathToFileURL(path.join(root, "requested")).href;
+      const requested = path.join(root, "requested");
+      const url = kind === "remote URL" ? requested : pathToFileURL(requested).href;
+      if (kind === "remote URL") {
+        await git(root, "init", "--bare", `${requested}.git`);
+      }
       const template = path.join(root, "template");
       await fs.mkdir(template);
       const config = path.join(root, "global");
@@ -118,17 +122,21 @@ it.each(["remote URL", "template"])(
         root,
         "config",
         "--file",
-        kind === "template" ? rules : path.join(root, "rules"),
-        `url.${pathToFileURL(source).href}.insteadOf`,
+        kind === "remote URL" ? path.join(root, "rules") : kind === "template" ? rules : config,
+        `url.${kind === "home" ? "~/source" : pathToFileURL(source).href}.insteadOf`,
         url,
       );
+      const repoDir = path.join(root, "checkout");
       const result = await acquireGitSource({
         url,
         label: "fixture",
-        repoDir: path.join(root, "checkout"),
+        repoDir,
         refMode: "resolve-remote",
-        commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config, GIT_TEMPLATE_DIR: template } }),
-        resolveOriginPath: (value) => fileURLToPath(value.toString()),
+        commandEnv: () => ({
+          env: { HOME: root, GIT_CONFIG_GLOBAL: config, GIT_TEMPLATE_DIR: template },
+        }),
+        resolveOriginPath: (value) =>
+          kind === "home" ? path.normalize(value.toString()) : fileURLToPath(value.toString()),
       });
       expect(result).toEqual({
         ok: true,
@@ -136,6 +144,35 @@ it.each(["remote URL", "template"])(
         originPath: source,
         originGitDir: path.join(source, ".git"),
       });
+      expect(await git(repoDir, "config", "--get", "remote.origin.url")).toBe(url);
     });
   },
 );
+
+it("preserves clone object format, origin/HEAD and explicit refs without a default branch", async () => {
+  await withTestDir({ prefix: "openclaw-git-refs-" }, async (root) => {
+    const source = path.join(root, "source");
+    await git(root, "init", "--object-format=sha256", "--initial-branch=main", source);
+    await git(source, "commit", "--allow-empty", "-m", "selected");
+    const commit = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "v1");
+    const acquire = async (ref: string, name: string) => {
+      const repoDir = path.join(root, name);
+      const result = await acquireGitSource({
+        url: pathToFileURL(source).href,
+        label: "fixture",
+        repoDir,
+        ref,
+        refMode: "resolve-remote",
+        resolveOriginPath: (value) => fileURLToPath(value.toString()),
+      });
+      expect(result).toMatchObject({ ok: true, commit, originPath: source });
+      expect(await git(repoDir, "rev-parse", "--show-object-format")).toBe("sha256");
+      expect(await git(repoDir, "rev-parse", "HEAD")).toBe(commit);
+    };
+    await acquire("origin/HEAD", "default");
+    await git(source, "symbolic-ref", "HEAD", "refs/heads/unborn");
+    await acquire("main", "branch");
+    await acquire("v1", "tag");
+  });
+});
