@@ -86,6 +86,7 @@ describe("matrix scenario runtime shared", () => {
     "requires observed ingress throughout the no-reply window (trigger=$observeTrigger, reply=$reply)",
     async ({ observeTrigger, reply, error }) => {
       vi.useFakeTimers();
+      const replyAt = Date.now() + 8_000;
       let polls = 0;
       mockMatrixQaHttp(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
@@ -104,7 +105,7 @@ describe("matrix scenario runtime shared", () => {
         const event =
           polls === 1 && observeTrigger
             ? matrixMessage("$trigger", "marker", "@observer:matrix-qa.test")
-            : polls > 1 && reply
+            : reply && Date.now() >= replyAt
               ? matrixMessage("$reply", "marker", "@sut:matrix-qa.test")
               : undefined;
         return matrixSyncResponse("!room:matrix-qa.test", event ? [event] : [], `batch-${polls}`);
@@ -128,6 +129,7 @@ describe("matrix scenario runtime shared", () => {
         await vi.advanceTimersByTimeAsync(7_999);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledOnce();
         await assertion;
       } finally {
         await vi.runAllTimersAsync();
