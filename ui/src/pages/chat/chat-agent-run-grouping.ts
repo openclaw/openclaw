@@ -321,13 +321,7 @@ export function coalesceAgentRunFrames(
       boundaryId = candidateBoundaryId;
       segmentId = undefined;
     }
-    if (candidateBoundaryId) {
-      const effectiveBoundaryId = boundaryId ?? (runId ? `send:${runId}` : undefined);
-      if (candidateBoundaryId !== effectiveBoundaryId) {
-        flush();
-      }
-      boundaryId = candidateBoundaryId;
-    }
+    boundaryId ??= candidateBoundaryId;
     if (!candidateRunId) {
       flush();
       result.push(item);

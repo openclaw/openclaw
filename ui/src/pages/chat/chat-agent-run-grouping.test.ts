@@ -401,6 +401,20 @@ describe("coalesceAgentRunFrames", () => {
     expect(requireFrame(streaming.at(-1)).key).toBe(requireFrame(paused[0]).key);
   });
 
+  it("keeps a steered run in one frame while its next reply streams", () => {
+    const steer = userBoundary("steer");
+    const saved = group("assistant", "after-steer", "run-1");
+    const stream = streamRun("run-1", "send:run-1", "stream:next");
+    const streaming = coalesceAgentRunFrames([steer, stream]);
+    const both = coalesceAgentRunFrames([steer, saved, stream]);
+    const settled = coalesceAgentRunFrames([steer, saved]);
+
+    expect(both).toHaveLength(2);
+    expect(requireFrame(both[1]).parts).toEqual([saved, stream]);
+    expect(requireFrame(streaming[1]).key).toBe(requireFrame(both[1]).key);
+    expect(requireFrame(settled[1]).key).toBe(requireFrame(both[1]).key);
+  });
+
   it("leaves active search projections uncomposed", () => {
     const input = [userBoundary(), group("assistant", "match", "run-1")];
 
