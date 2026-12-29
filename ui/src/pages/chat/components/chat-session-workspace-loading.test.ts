@@ -135,6 +135,7 @@ it.each([
 
 it.each([
   "file",
+  "refresh",
   "missing",
   "unknown",
   "wrong-path",
@@ -153,7 +154,8 @@ it.each([
   workspace.browserPath = folder ? "@team" : "";
   workspace.pendingReveal = target.replace(/^\.\//, "");
   const remote = status === "unknown" || status === "wrong-path";
-  const rooted = status === "file" || status === "missing" || remote;
+  const refreshFails = status === "refresh";
+  const rooted = status === "file" || refreshFails || status === "missing" || remote;
   const page: SessionWorkspaceListResult = {
     ...listing,
     root: rooted ? "/workspace" : undefined,
@@ -172,9 +174,9 @@ it.each([
     };
   }
   const path = `/workspace/${target}`;
-  const statFiles = vi
-    .fn()
-    .mockResolvedValue({ files: [{ path, status: remote ? "unknown" : status }] });
+  const statFiles = vi.fn().mockResolvedValue({
+    files: [{ path, status: remote ? "unknown" : refreshFails ? "file" : status }],
+  });
   const getFile = vi.fn().mockResolvedValue({
     file: textFile(workspace.pendingReveal, "last", {
       workspacePath: status === "wrong-path" ? "other.md" : target,
@@ -207,8 +209,11 @@ it.each([
     });
     listFiles.mockResolvedValue(page);
   }
-  if (status === "file") {
+  if (status === "file" || refreshFails) {
     statFiles.mockImplementationOnce(async () => {
+      if (refreshFails) {
+        listFiles.mockRejectedValueOnce(new Error("Folder refresh failed"));
+      }
       refreshSessionWorkspaceState(state, true);
       return { files: [{ path, status: "missing" }] };
     });
@@ -217,6 +222,20 @@ it.each([
   reload();
   resolve(page);
   await workspace.readResult;
+  if (refreshFails) {
+    await workspace.readResult;
+    expect(props().error).toContain("Folder refresh failed");
+    listFiles.mockResolvedValueOnce({
+      ...page,
+      browser: {
+        path: folder,
+        truncated: true,
+        entries: [{ name: "new.md", path: `${folder}/new.md`, kind: "file" }],
+      },
+    });
+    props().onRetry();
+    await workspace.readResult;
+  }
   if (interrupted) {
     expect(props().error).toContain("Reconnect the device");
     expect(props().list?.browser).toEqual(page.browser);
@@ -237,7 +256,9 @@ it.each([
     return;
   }
   const absent = status === "missing" || status === "unavailable" || status === "wrong-path";
-  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(absent ? [] : [target]);
+  expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
+    absent ? [] : refreshFails ? [`${folder}/new.md`, target] : [target],
+  );
   expect(props().activeId).toBe(
     absent ? null : sessionWorkspaceFileKey(state.sessionKey, page.root, target),
   );
