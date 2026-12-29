@@ -440,7 +440,7 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
         }
         if (mode !== "refuses connections") {
           await new Promise((resolve) => {
-            setTimeout(resolve, options.timeoutMs);
+            setTimeout(resolve, options.timeoutMs ?? 0);
           });
         }
         throw Object.assign(new Error("connection dropped"), {
