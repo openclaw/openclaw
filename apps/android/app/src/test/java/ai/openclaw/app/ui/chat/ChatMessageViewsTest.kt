@@ -486,9 +486,10 @@ class ChatMessageViewsTest {
         CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
           LazyColumn(
             state = reader.listState,
-            reverseLayout = true,
-            modifier = Modifier.size(360.dp, 240.dp).clipToBounds(),
+            contentPadding = ChatReaderContentPadding,
+            modifier = Modifier.size(360.dp, 240.dp).clipToBounds().then(reader.modifier),
           ) {
+            item(key = "history-older") {}
             item {
               ChatBubble(
                 messageId = message.id,
@@ -510,6 +511,7 @@ class ChatMessageViewsTest {
                 loadMediaArtifact = { _, _, _ -> null },
               )
             }
+            item(key = "reader-tail") {}
           }
         }
       }

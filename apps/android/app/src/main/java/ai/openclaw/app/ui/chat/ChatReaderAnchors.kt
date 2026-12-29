@@ -36,6 +36,7 @@ private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 
 internal class ChatReaderAnchors(
   val listState: LazyListState?,
+  var restoredPosition: List<Int>? = null,
 ) {
   internal class Row(
     val owner: ChatReaderAnchors,
@@ -282,8 +283,9 @@ internal class ChatReaderAnchors(
         val point = reply.findPoint(row) ?: return@let null
         reply.restore(point, view) ?: return
       }
-    for ((index, item) in visible.withIndex()) {
-      val row = rows[item.key] ?: continue
+    val indices = if (layoutInfo?.reverseLayout == true) visible.indices else visible.indices.reversed()
+    for (index in indices) {
+      val row = rows[visible[index].key] ?: continue
       if (restored != null && restored.point.row !== row) continue
       val selected = restored ?: select(row, view) ?: continue
       pendingReply = null
@@ -323,14 +325,15 @@ internal class ChatReaderAnchors(
     scroll: (Float) -> Float,
   ) {
     val (point, y) = current() ?: return
-    val requested = (point.targetY - y).roundToInt().toFloat()
+    val direction = if (layoutInfo?.reverseLayout == true) 1 else -1
+    val requested = ((point.targetY - y) * direction).roundToInt().toFloat()
     if (requested == 0f) return
     val placement = point.point.placement
     val consumed = scroll(requested)
     if (reading !== point) return
     // A fast-path scroll can defer placement. Keep the target until that layout,
     // accounting only for a real clamp rather than absorbing coalesced content growth.
-    point.targetY -= requested - consumed
+    point.targetY -= (requested - consumed) * direction
     point.awaitingPlacement = placement.takeIf { consumed != 0f }
   }
 }

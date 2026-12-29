@@ -128,6 +128,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -234,7 +235,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -2090,21 +2090,19 @@ private fun ChatMessageList(
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier = Modifier.fillMaxSize().then(readerScroll.modifier),
               state = readerScroll.listState,
-              reverseLayout = true,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-              contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+              contentPadding = ChatReaderContentPadding,
             ) {
-              if (historyPaging.hasNewer) {
-                item(key = "history-newer") {
-                  HistoryPageControl(historyPaging, older = false, enabled = !gatewayOffline) {
-                    readerScroll.navigation.pause()
-                    onLoadHistoryPage(false)
-                  }
+              item(key = "history-older") {
+                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
+                  readerScroll.navigation.pause()
+                  onLoadHistoryPage(true)
                 }
               }
-              itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { _, item ->
+              items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
+                val item = timeline.items[timeline.items.lastIndex - index]
+                Spacer(Modifier.height(12.dp))
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
@@ -2273,11 +2271,14 @@ private fun ChatMessageList(
                   }
                 }
               }
-              item(key = "history-older") {
-                // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
-                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
-                  readerScroll.navigation.pause()
-                  onLoadHistoryPage(true)
+              item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
+              if (historyPaging.hasNewer) {
+                item(key = "history-newer") {
+                  Spacer(Modifier.height(12.dp))
+                  HistoryPageControl(historyPaging, older = false, enabled = !gatewayOffline) {
+                    readerScroll.navigation.pause()
+                    onLoadHistoryPage(false)
+                  }
                 }
               }
             }

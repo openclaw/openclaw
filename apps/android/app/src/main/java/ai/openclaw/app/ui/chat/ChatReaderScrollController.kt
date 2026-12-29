@@ -3,12 +3,13 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -20,10 +21,15 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -53,9 +59,13 @@ internal data class ChatReaderState(
   val readingOffset: Int = 0,
 )
 
-internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
+internal fun createChatReaderStateSaver(
+  expectedSessionKey: String? = null,
+  readingPosition: () -> Pair<String, Int>? = { null },
+) =
   listSaver<ChatReaderState, Any>(
     save = { state ->
+      val reading = if (state.followTarget == null) readingPosition() else null
       listOf(
         state.ownerSessionKey != null,
         state.ownerSessionKey.orEmpty(),
@@ -68,8 +78,8 @@ internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
         state.latestUserMessageVersion.orEmpty(),
         state.latestContentVersion != null,
         state.latestContentVersion.orEmpty(),
-        state.readingItemKey.orEmpty(),
-        state.readingOffset,
+        reading?.first ?: state.readingItemKey.orEmpty(),
+        reading?.second ?: state.readingOffset,
       )
     },
     restore = { saved ->
@@ -98,10 +108,11 @@ internal data class ChatReaderTransition(
 
 internal data class ChatReaderScrollController(
   val listState: LazyListState,
+  val layout: ChatReaderLayout,
+  val modifier: Modifier,
   val showJumpToLatest: Boolean,
   val jumpToLatest: () -> Unit,
   val navigation: ChatReaderNavigation,
-  val nestedScrollConnection: NestedScrollConnection,
 )
 
 private data class ChatReaderViewport(
@@ -207,11 +218,34 @@ internal fun rememberChatReaderAction(): ChatReaderAction {
 
 private const val ChatHistoryPrefetchThresholdItems = 6
 
-@Composable
-internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors {
-  val listState = key(sessionKey) { rememberLazyListState() }
-  return remember(listState) { ChatReaderAnchors(listState) }
+internal val ChatReaderContentPadding = PaddingValues(top = 6.dp, bottom = 3.dp)
+
+private val ChatReaderAnchorsSaver =
+  listSaver<ChatReaderAnchors, Int>(
+    save = { anchors ->
+      anchors.restoredPosition ?: checkNotNull(anchors.listState).layoutInfo.let { info ->
+        val item = info.readingItem()
+        if (item == null) listOf(0, 0) else listOf((info.totalItemsCount - 2 - item.index).coerceAtLeast(0), (item.offset + item.size - info.contentHeight).coerceAtLeast(0))
+      }
+    },
+    restore = { ChatReaderAnchors(LazyListState(), restoredPosition = it) },
+  )
+
+private val LazyListLayoutInfo.contentHeight: Int get() = viewportEndOffset - afterContentPadding
+
+private fun LazyListLayoutInfo.readingItem() =
+  visibleItemsInfo.lastOrNull { it.key != "reader-tail" && it.offset < contentHeight } ?: visibleItemsInfo.lastOrNull { it.key != "reader-tail" }
+
+private suspend fun LazyListState.restoreReadingPosition(index: Int, offset: Int) {
+  scrollToItem(index)
+  val info = layoutInfo
+  val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+  scrollToItem(index, item.size - info.contentHeight - offset)
 }
+
+@Composable
+internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors =
+  key(sessionKey) { rememberSaveable(saver = ChatReaderAnchorsSaver) { ChatReaderAnchors(LazyListState()) } }
 
 @Composable
 internal fun rememberChatReaderScrollController(
@@ -226,18 +260,27 @@ internal fun rememberChatReaderScrollController(
   val listState = checkNotNull(anchors.listState)
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
-  val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
+  val contentPaddingPx = with(LocalDensity.current) { ChatReaderContentPadding.calculateTopPadding().roundToPx() + ChatReaderContentPadding.calculateBottomPadding().roundToPx() }
+  val readerLayout = remember(timeline, historyPaging.hasNewer) { ChatReaderLayout(timeline, historyPaging.hasNewer) }
   val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
   val currentTimeline by rememberUpdatedState(timeline)
-  val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
+  val currentLayout by rememberUpdatedState(readerLayout)
+  val readerStateSaver =
+    remember(sessionKey, listState) {
+      createChatReaderStateSaver(sessionKey) {
+        val info = listState.layoutInfo
+        info.readingItem()?.let { row ->
+          currentLayout.item(row.index)?.let { chatTimelineItemKey(it) to (row.offset + row.size - info.contentHeight).coerceAtLeast(0) }
+        }
+      }
+    }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var transcriptDrag by remember(listState) { mutableStateOf<DragInteraction.Start?>(null) }
-  var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
+  var restoring by remember(sessionKey) { mutableStateOf(anchors.restoredPosition != null || (readerState.readingItemKey != null && readerState.followTarget == null)) }
 
   val navigation =
     remember(scope, anchors) {
@@ -247,6 +290,7 @@ internal fun rememberChatReaderScrollController(
         isUserScrolling = false
         transcriptDrag = null
         restoring = false
+        anchors.restoredPosition = null
         readerState = readerState.copy(followTarget = null, hasNewerContent = true)
       }
     }
@@ -280,6 +324,7 @@ internal fun rememberChatReaderScrollController(
           if (source == NestedScrollSource.UserInput && available.y != 0f) {
             navigation.anchors.invalidate()
             restoring = false
+            anchors.restoredPosition = null
             readerState = readerState.copy(followTarget = null)
             // Bring-into-view also emits UserInput; do not cancel its own reveal.
             navigation.cancelAutomatic()
@@ -304,10 +349,11 @@ internal fun rememberChatReaderScrollController(
       val index = transition.scrollIndex ?: return@coroutineScope
       navigation
         .launch(this, automatic = true) {
-          if (transition.animated) {
-            listState.animateScrollToItem(index + currentItemIndexOffset)
+          if (transition.state.followTarget == ChatScrollFollowTarget.LatestContent) {
+            val offset = -listState.layoutInfo.contentHeight
+            if (transition.animated) listState.animateScrollToItem(currentLayout.tailIndex, offset) else listState.scrollToItem(currentLayout.tailIndex, offset)
           } else {
-            listState.scrollToItem(index + currentItemIndexOffset)
+            listState.restoreReadingPosition(currentLayout.index(index), 0)
           }
         }.join()
     }
@@ -322,25 +368,30 @@ internal fun rememberChatReaderScrollController(
   LaunchedEffect(sessionKey, timeline, historyLoading) {
     if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
     val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == readerState.readingItemKey }
-    if (index >= 0) {
+    val raw = anchors.restoredPosition
+    val physicalIndex = if (index >= 0) currentLayout.index(index) else raw?.let { currentLayout.restoredIndex(it[0]) }
+    if (physicalIndex != null && readerState.followTarget == null) {
       navigation
         .launch(this, automatic = true) {
-          listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
+          listState.restoreReadingPosition(physicalIndex, if (index >= 0) readerState.readingOffset else checkNotNull(raw)[1])
         }.join()
     }
-    if (index >= 0 || !historyLoading) restoring = false
+    anchors.restoredPosition = null
+    if (index >= 0 || !historyLoading || readerState.followTarget != null) restoring = false
   }
 
-  // Loading only changes empty-timeline transitions. A populated-history refresh
-  // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
+  SideEffect {
     val transition =
       if (readerState.initialized) {
         readerState.onTimelineChanged(timeline, historyLoading)
       } else {
         initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
       }
-    applyTransition(transition)
+    if (transition.scrollIndex != null && (transition.animated || transition.state.followTarget != ChatScrollFollowTarget.LatestContent)) {
+      scope.launch(start = CoroutineStart.UNDISPATCHED) { applyTransition(transition) }
+    } else {
+      readerState = transition.state
+    }
   }
 
   LaunchedEffect(sessionKey) {
@@ -360,33 +411,29 @@ internal fun rememberChatReaderScrollController(
       val previous = previousViewport
       previousViewport = viewport
       if (!readerState.initialized || viewport.navigating || restoring) return@collect
-      val (scrolling, index, offset) = viewport
+      val scrolling = viewport.scrolling
       val resizedToFit =
         previous != null && !previous.navigating && !previous.scrolling && previous.canScroll &&
           !viewport.canScroll && viewport.layout.totalItemsCount > 0 &&
           previous.layout.viewportSize != viewport.layout.viewportSize
       if (scrolling) {
-        val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.copy(readingItemKey = chatTimelineItemKey(item), readingOffset = offset)
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
-        if (transcriptDrag == null || !listState.lastScrolledForward) return@collect
+        if (transcriptDrag == null || !listState.lastScrolledBackward) return@collect
         val oldestVisible =
           viewport.layout.visibleItemsInfo
-            .lastOrNull()
+            .firstOrNull()
             ?.index ?: return@collect
-        if (viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
+        if (oldestVisible <= ChatHistoryPrefetchThresholdItems) {
           currentOnLoadOlderHistory?.invoke()
         }
         return@collect
       } else if (isUserScrolling || resizedToFit) {
         isUserScrolling = false
-        readerState = readerState.onViewportChanged(index - currentItemIndexOffset, offset, currentTimeline, targetTolerancePx)
-      }
-      if (readerState.followTarget == null) {
-        val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.copy(readingItemKey = chatTimelineItemKey(item), readingOffset = offset)
+        val readingItem = viewport.layout.readingItem()
+        val readingOffset = readingItem?.let { (it.offset + it.size - viewport.layout.contentHeight).coerceAtLeast(0) } ?: 0
+        readerState = readerState.onViewportChanged(readingItem?.let { currentTimeline.items.size - it.index } ?: -1, readingOffset, currentTimeline, targetTolerancePx)
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
@@ -395,7 +442,7 @@ internal fun rememberChatReaderScrollController(
         if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
         navigation
           .launch(this, automatic = true) {
-            if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
+            if (replyIndex != null) listState.restoreReadingPosition(currentLayout.index(replyIndex), 0)
             listState.scroll {
               if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
             }
@@ -404,18 +451,25 @@ internal fun rememberChatReaderScrollController(
     }
   }
 
-  // reverseLayout puts the latest tail at the viewport start. Scrolling within
-  // content padding does not hide text; this geometry must not change follow intent.
   val latestContentHidden by
     remember(listState) {
-      derivedStateOf {
-        val layoutInfo = listState.layoutInfo
-        val latestItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentTimeline.latestContentIndex?.plus(currentItemIndexOffset) }
-        latestItem?.let { it.offset < layoutInfo.viewportStartOffset } ?: listState.canScrollBackward
-      }
+      derivedStateOf { !latestTailVisible(listState, currentLayout) }
     }
   return ChatReaderScrollController(
     listState = listState,
+    layout = readerLayout,
+    modifier =
+      Modifier
+        .nestedScroll(nestedScroll)
+        .layout { measurable, constraints ->
+          Snapshot.withoutReadObservation {
+            if (readerState.followTarget == ChatScrollFollowTarget.LatestContent && !navigation.isNavigating && !listState.isScrollInProgress && !restoring) {
+              listState.requestScrollToItem(readerLayout.tailIndex, -(constraints.maxHeight - contentPaddingPx).coerceAtLeast(0))
+            }
+          }
+          val placeable = measurable.measure(constraints)
+          layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        }.onGloballyPositioned(anchors::viewportPlaced),
     showJumpToLatest = readerState.hasNewerContent && timeline.items.isNotEmpty() && latestContentHidden,
     jumpToLatest = {
       navigation.retire()
@@ -424,8 +478,17 @@ internal fun rememberChatReaderScrollController(
       }
     },
     navigation = navigation,
-    nestedScrollConnection = nestedScroll,
   )
+}
+
+private fun latestTailVisible(
+  listState: LazyListState,
+  layout: ChatReaderLayout,
+): Boolean {
+  val info = listState.layoutInfo
+  val latestIndex = layout.timeline.latestContentIndex ?: return false
+  val latest = info.visibleItemsInfo.firstOrNull { it.index == layout.index(latestIndex) }
+  return latest?.let { it.offset + it.size <= info.viewportEndOffset } ?: !listState.canScrollForward
 }
 
 internal fun initialChatReaderTransition(

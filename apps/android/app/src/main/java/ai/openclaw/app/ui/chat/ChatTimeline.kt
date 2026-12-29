@@ -188,7 +188,7 @@ internal fun PreparedChatHistory.buildTimeline(
   val waitingForSubagents = subagentRunning && !latestTurnLive
   val sourceItems =
     buildList {
-      // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
+      // Logical index 0 is newest; queued commands are the newest user input.
       questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
@@ -221,7 +221,7 @@ internal fun PreparedChatHistory.buildTimeline(
   val items = projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
-  // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
+  // Logical index 0 is newest. Keep the latest prompt as a stable
   // reader anchor even after streaming rows collapse into a finished reply.
   val readAnchorIndex = latestUserIndex ?: latestContentIndex
 
@@ -423,6 +423,20 @@ private fun StringBuilder.appendContentVersion(content: ChatMessageContent) {
   append(content.toolActivity?.arguments?.hashCode() ?: 0)
 }
 
+internal class ChatReaderLayout(
+  val timeline: ChatTimeline,
+  val hasNewer: Boolean,
+) {
+  val tailIndex: Int get() = timeline.items.size + 1
+
+  fun index(logicalIndex: Int): Int = timeline.items.size - logicalIndex
+
+  fun restoredIndex(reverseIndex: Int): Int =
+    if (hasNewer && reverseIndex == 0) tailIndex + 1 else (timeline.items.size + (if (hasNewer) 1 else 0) - reverseIndex).coerceAtLeast(0)
+
+  fun item(index: Int): ChatTimelineItem? = timeline.items.getOrNull(timeline.items.size - index)
+}
+
 internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
   items.any { item ->
     val message = (item as? ChatTimelineItem.Message)?.message ?: return@any false
@@ -431,7 +445,7 @@ internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
 
 internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
   if (recap == null) return this
-  // reverseLayout makes index 0 the newest visual edge. The recap replaces the terminal
+  // Logical index 0 is the newest edge. The recap replaces the terminal
   // thinking slot there, while shifting the saved user-message anchor to the same row.
   return copy(
     items = listOf(ChatTimelineItem.TurnRecapSummary(recap)) + items,

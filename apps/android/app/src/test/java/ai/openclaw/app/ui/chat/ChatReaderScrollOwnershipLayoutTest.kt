@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -8,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Base64
 import android.view.ViewConfiguration
@@ -15,11 +18,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,15 +35,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -48,6 +58,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -60,7 +71,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertEquals
@@ -144,7 +160,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       val reading = composeRule.onNodeWithText("assistant 59").assertIsDisplayed().getUnclippedBoundsInRoot()
       click("Append assistant")
       composeRule.waitForIdle()
-      assertEquals(62, reader.listState.layoutInfo.totalItemsCount)
+      assertEquals(62, reader.listState.layoutInfo.totalItemsCount - 2)
       val after = composeRule.onNodeWithText("assistant 59").assertIsDisplayed().getUnclippedBoundsInRoot()
       assertEquals("Explicit reading must survive the previous fling's idle event", reading.top.value, after.top.value, 1f / composeRule.density.density)
       composeRule.onNodeWithText("assistant 60").assertIsNotDisplayed()
@@ -175,7 +191,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val initialLayout = reader.listState.layoutInfo
-    assertEquals("Only the prompt, Thinking and actual streaming row are present", 3, initialLayout.totalItemsCount)
+    assertEquals("Only the prompt, Thinking and actual streaming row are present", 3, initialLayout.totalItemsCount - 2)
     assertEquals("The starting overflow distinguishes the two intent cases", heldResize, reader.listState.canScrollBackward || reader.listState.canScrollForward)
     try {
       click("Read here")
@@ -208,7 +224,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       assertEquals("Only stream content grows", streamText(26), after.second.layoutInput.text.text)
       assertTrue("Actual text grows past the fitting preview", after.second.size.height > before.second.size.height)
       assertEquals("Content growth must not change viewport geometry", clip, transcript.fetchSemanticsNode().boundsInRoot)
-      assertFalse("Reading stops at the oldest-history boundary: $diagnostic", reader.listState.canScrollForward)
+      assertFalse("Reading stops at the oldest-history boundary: $diagnostic", reader.listState.canScrollBackward)
       assertTrue("The same logical glyph remains visible: $diagnostic", inside(clip, afterGlyph))
       assertFalse("Growth must not silently resume live following", inside(clip, endingBounds(after)))
       assertTrue(reader.showJumpToLatest)
@@ -258,7 +274,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     assertTrue("The selected logical glyph must be away from either text boundary", character > 0 && character < text.lastIndex)
     val relativeY = reading.top - beforeClip.top
     val oldLayout = reader.listState.layoutInfo
-    val selected = oldLayout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }
+    val selected = readingRow()
     assertEquals("stream", selected.key)
     assertTrue("These cases deliberately preserve an attainable, nonclamped target", relativeY >= 0f && relativeY + reading.height < with(composeRule.density) { height.toPx() })
 
@@ -291,10 +307,9 @@ class ChatReaderScrollOwnershipLayoutTest {
       assertEquals("Width alone changes the viewport", beforeClip.height, afterClip.height, 0f)
       assertEquals("The selected glyph height does not trigger the existing geometry reset", reading.height, glyph.height, 0f)
       assertEquals("Reflow retains the same rendered text node", before.first.id, after.first.id)
-      assertFalse("Correction reaches the actual latest scroll boundary: $diagnostic", reader.listState.canScrollBackward)
-      assertTrue("Older history still overflows, so this is not a full-fit resume: $diagnostic", reader.listState.canScrollForward)
-      assertEquals("The boundary is the actual latest item", 0, reader.listState.firstVisibleItemIndex)
-      assertEquals("There is no remaining scroll toward latest", 0, reader.listState.firstVisibleItemScrollOffset)
+      assertFalse("Correction reaches the actual latest scroll boundary: $diagnostic", reader.listState.canScrollForward)
+      assertTrue("Older history still overflows, so this is not a full-fit resume: $diagnostic", reader.listState.canScrollBackward)
+      assertEquals("The boundary is the actual latest item", "stream", readingRow().key)
       assertTrue("The preferred target must really be excluded by the scroll boundary: $diagnostic", glyph.top > afterClip.top + relativeY + 1f)
       assertTrue("The same glyph remains visible at the achievable target: $diagnostic", inside(afterClip, glyph))
       assertTrue("Widening reveals the actual ending at that boundary", inside(afterClip, endingBounds(after)))
@@ -337,7 +352,8 @@ class ChatReaderScrollOwnershipLayoutTest {
   }
 
   private fun assertPausedStreamingGrowth(pauseAgain: Boolean) {
-    showReader(initialStreamingLines = 24)
+    var sampleDraw: (() -> Unit)? = null
+    showReader(initialStreamingLines = 24, onStreamingDraw = { sampleDraw?.invoke() })
     composeRule.waitForIdle()
     assertEquals(GraphicsMode.Mode.NATIVE, ConfigurationRegistry.get(GraphicsMode.Mode::class.java))
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
@@ -359,8 +375,51 @@ class ChatReaderScrollOwnershipLayoutTest {
     val height = before.second.size.height
 
     if (pauseAgain) click("Read here")
-    click("Append stream")
-    composeRule.waitForIdle()
+    val drawnGlyphs = mutableListOf<Pair<String, Rect>>()
+    composeRule.runOnIdle {
+      sampleDraw = {
+        val layouts = mutableListOf<TextLayoutResult>()
+        check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(layouts))
+        val layout = layouts.single()
+        drawnGlyphs += layout.layoutInput.text.text to markerBounds(before.first to layout, marker)
+      }
+    }
+    val append =
+      checkNotNull(
+        composeRule
+          .onNodeWithText("Append stream")
+          .fetchSemanticsNode()
+          .config[SemanticsActions.OnClick]
+          .action,
+      )
+    val root = checkNotNull(before.first.root) as ViewRootForTest
+    val originalAutoAdvance = composeRule.mainClock.autoAdvance
+    composeRule.mainClock.autoAdvance = false
+    try {
+      composeRule.runOnUiThread { check(append()) }
+      composeRule.drawChatReaderFrame(root, beforeDraw = {
+        val measured = mutableListOf<TextLayoutResult>()
+        check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(measured))
+        assertEquals(
+          "The same-turn traversal must measure the grown text",
+          streamText(48),
+          measured
+            .single()
+            .layoutInput.text.text,
+        )
+      })
+      composeRule.mainClock.autoAdvance = true
+      composeRule.waitForIdle()
+    } finally {
+      composeRule.mainClock.autoAdvance = originalAutoAdvance
+      sampleDraw = null
+    }
+    val grownDraws = drawnGlyphs.filter { it.first == streamText(48) }.map { it.second }
+    assertTrue("Grown text must reach an actual Compose draw, not only settle in layout", grownDraws.isNotEmpty())
+    grownDraws.forEachIndexed { index, glyph ->
+      assertEquals("Paused growth must preserve the reading glyph in draw $index, including the first grown-text draw", reading.top, glyph.top, 1f)
+      assertTrue("The reading glyph must remain visible in draw $index", inside(clip, glyph))
+    }
     val after = renderedStream()
     assertEquals(streamText(48), after.second.layoutInput.text.text)
     assertTrue("The same streaming text layout must actually grow", after.second.size.height > height)
@@ -387,17 +446,92 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun streamingGrowthAtLiveEdgeKeepsEndingGlyphsVisible() {
-    showReader(initialStreamingLines = 24)
+  fun cachedStartupPaintsLatestBeforeAnyOlderHistory() = assertStartupPaint(empty = false)
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun loadedStartupPaintsLatestBeforeAnyOlderHistory() = assertStartupPaint(empty = true)
+
+  private fun assertStartupPaint(empty: Boolean) {
+    val paints = mutableListOf<Triple<String?, Rect, Rect?>>()
+    showReader(initialStreamingLines = 24, emptyStartup = empty, onTranscriptDraw = { root, clip, populated ->
+      if (populated) {
+        val node =
+          root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).firstOrNull {
+            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true
+          }
+        val layouts = mutableListOf<TextLayoutResult>()
+        node
+          ?.config
+          ?.getOrNull(SemanticsActions.GetTextLayoutResult)
+          ?.action
+          ?.invoke(layouts)
+        val layout = layouts.singleOrNull()
+        paints += Triple(layout?.layoutInput?.text?.text, clip, layout?.let { endingBounds(checkNotNull(node) to it) })
+      }
+    })
     composeRule.waitForIdle()
-    val clip = composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
-    assertTrue(inside(clip, endingBounds(renderedStream())))
-    click("Append stream")
+    if (empty) click("Load history")
     composeRule.waitForIdle()
-    val after = renderedStream()
-    assertEquals(streamText(48), after.second.layoutInput.text.text)
-    assertTrue("Following must reveal the actual ending after measured growth", inside(clip, endingBounds(after)))
-    assertFalse(reader.showJumpToLatest)
+    val root = checkNotNull(composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().root) as ViewRootForTest
+    repeat(4) { update ->
+      if (update > 0) click("Append stream")
+      composeRule.drawChatReaderFrame(root)
+      val expected = streamText(24 + update * 24)
+      val updated = paints.filter { it.first == expected }
+      assertTrue("Every update must actually paint", updated.isNotEmpty())
+      (if (update == 0) paints else updated).forEachIndexed { index, (text, clip, ending) ->
+        println("READER_STARTUP empty=$empty update=$update draw=$index clip=$clip ending=$ending")
+        assertEquals("The paint must contain this update, not an earlier settled state", expected, text)
+        assertTrue("Every populated paint, including the first, must show the latest ending", ending != null && inside(clip, ending))
+      }
+      assertFalse(reader.showJumpToLatest)
+      paints.clear()
+    }
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun savedReplyPreservesGlyphOnFirstReplacementPaint() {
+    var snapshot by mutableStateOf<List<ChatMessage>?>(null)
+    var sampleDraw: ((ViewRootForTest) -> Unit)? = null
+    val paints = mutableListOf<Rect?>()
+    showReader(initialStreamingLines = 24, captionedStream = true, replySnapshot = { snapshot }, onTranscriptDraw = { root, _, _ -> sampleDraw?.invoke(root) })
+    composeRule.waitForIdle()
+    val transcript = composeRule.onNode(hasScrollToIndexAction())
+    val distance = with(composeRule.density) { 80.dp.toPx() }
+    transcript.performTouchInput { swipeWithVelocity(center, center + Offset(0f, distance), endVelocity = 0f) }
+    composeRule.waitForIdle()
+    assertTrue(reader.showJumpToLatest)
+    val before = renderedStream()
+    val clip = transcript.fetchSemanticsNode().boundsInRoot
+    val marker = (1..24).map { "S%03d".format(it) }.first { inside(clip, markerBounds(before, it)) }
+    val glyph = markerBounds(before, marker)
+    println("READER_SAVED_BEFORE body=${before.first.positionInRoot} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) }}")
+    sampleDraw = { root ->
+      val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+      if (nodes.none { it.id == before.first.id }) {
+        val node = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.startsWith("S001 Synthetic") } == true }
+        val layouts = mutableListOf<TextLayoutResult>()
+        node
+          ?.config
+          ?.getOrNull(SemanticsActions.GetTextLayoutResult)
+          ?.action
+          ?.invoke(layouts)
+        println("READER_SAVED_AFTER body=${node?.positionInRoot} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) }}")
+        paints += layouts.singleOrNull()?.let { markerBounds(checkNotNull(node) to it, marker) }
+      }
+    }
+    composeRule.runOnIdle { snapshot = listOf(message(streamText(24), "assistant", 1000).copy(id = "saved-reply", runId = "reader-run")) }
+    composeRule.drawChatReaderFrame(checkNotNull(before.first.root) as ViewRootForTest)
+    composeRule.waitForIdle()
+    sampleDraw = null
+    assertTrue("The live node must be replaced during an actual paint", paints.isNotEmpty())
+    paints.forEachIndexed { index, after ->
+      println("READER_SAVED draw=$index marker=$marker before=$glyph after=$after")
+      assertTrue("The first saved replacement paint must contain the selected body", after != null)
+      assertEquals("The first saved replacement paint must preserve the reading glyph", glyph.top, checkNotNull(after).top, 1f)
+    }
   }
 
   @Test
@@ -414,7 +548,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     assertTrue(reader.showJumpToLatest)
     assertFalse(viewport().scrolling)
     val beforeLayout = reader.listState.layoutInfo
-    assertEquals("stream", beforeLayout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }.key)
+    assertEquals("stream", readingRow().key)
     val older = beforeLayout.visibleItemsInfo.single { it.key == "message:assistant 59" }
     val before = renderedStream()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
@@ -555,7 +689,7 @@ class ChatReaderScrollOwnershipLayoutTest {
         }
       val reducedPixels = with(composeRule.density) { reducedHeight.toPx() }
       val oldLayout = reader.listState.layoutInfo
-      assertEquals("The real decoded image must own the first visible row", "stream", oldLayout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }.key)
+      assertEquals("The real decoded image must own the first visible row", "stream", readingRow().key)
       assertTrue("The selected image begins inside the old viewport", beforeRect.top > beforeClip.top && beforeRect.top < beforeClip.bottom)
       assertTrue("Its existing target must be excluded by the short viewport", beforeRect.top - beforeClip.top > reducedPixels)
       assertTrue("There must be actual image area available to show", size.width > 0 && size.height > 0 && reducedPixels > 0)
@@ -602,7 +736,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       assertEquals("No timeline insertion or session change", oldLayout.totalItemsCount, reader.listState.layoutInfo.totalItemsCount)
       assertFalse(viewport().scrolling)
       assertFalse(reader.navigation.isNavigating)
-      assertTrue("The excluded image must be able to move up into the viewport: $diagnostic", reader.listState.canScrollBackward)
+      assertTrue("The excluded image must be able to move up into the viewport: $diagnostic", reader.listState.canScrollForward)
       assertTrue("The retained image must intersect the new viewport: $diagnostic", visibleWidth > 0f && visibleHeight > 0f)
       return
     }
@@ -625,19 +759,15 @@ class ChatReaderScrollOwnershipLayoutTest {
     val distance = with(composeRule.density) { 80.dp.toPx() }
     transcript.performTouchInput { swipeWithVelocity(center, center + Offset(0f, distance), endVelocity = 0f) }
     composeRule.waitForIdle()
-    val before = viewport().position
-    val row =
-      reader.listState.layoutInfo.visibleItemsInfo
-        .single { it.index == reader.listState.firstVisibleItemIndex }
+    val row = readingRow()
     assertEquals("message:assistant 59", row.key)
-    assertTrue(before.offset > 0)
+    val hiddenTail = row.offset + row.size - (reader.listState.layoutInfo.viewportEndOffset - reader.listState.layoutInfo.afterContentPadding)
+    assertTrue(hiddenTail > 0)
     composeRule.runOnIdle { assertTrue(ready.complete(Unit)) }
     composeRule.waitForIdle()
-    val current =
-      reader.listState.layoutInfo.visibleItemsInfo
-        .single { it.index == reader.listState.firstVisibleItemIndex }
-    assertTrue("The suffix removal must exceed the available backward scroll", row.size - current.size > before.offset)
-    assertEquals(ViewportPosition(0, 0), viewport().position)
+    val current = readingRow()
+    assertTrue("The suffix removal must exceed the available backward scroll", row.size - current.size > hiddenTail)
+    assertFalse("The latest loaded tail is fully reached", reader.listState.canScrollForward)
     assertFalse(viewport().scrolling)
     assertFalse(reader.navigation.isNavigating)
     val clamped = markerBounds(renderedStream(), "S001")
@@ -688,9 +818,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     assertFalse(viewport().scrolling)
     assertTrue("The reader must be manually paused before the deferred child arrives", reader.showJumpToLatest)
-    val selected =
-      reader.listState.layoutInfo.visibleItemsInfo
-        .single { it.index == reader.listState.firstVisibleItemIndex }
+    val selected = readingRow()
     assertEquals("message:assistant 59", selected.key)
     val before = renderedStream()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
@@ -700,9 +828,7 @@ class ChatReaderScrollOwnershipLayoutTest {
 
     composeRule.runOnIdle { assertTrue(prefixReady.complete(Unit)) }
     composeRule.waitForIdle()
-    val current =
-      reader.listState.layoutInfo.visibleItemsInfo
-        .single { it.index == reader.listState.firstVisibleItemIndex }
+    val current = readingRow()
     assertEquals("The selected message key must remain stable", selected.key, current.key)
     assertTrue("The same selected row must grow above its metadata", current.size > selected.size)
     val after = renderedStream()
@@ -778,7 +904,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     assertFalse(viewport().scrolling)
     assertTrue(reader.showJumpToLatest)
     val layout = reader.listState.layoutInfo
-    val first = layout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }
+    val first = readingRow()
     assertEquals("stream", first.key)
     composeRule.onNodeWithText("OpenClaw · Live", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNode(hasText("S001 Synthetic", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
@@ -789,7 +915,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val before = renderedReaderText(textMarker)
     if (collapsedUserPrompt) {
       assertEquals("The actual user renderer must remain collapsed", ChatUserMessageDisclosurePolicy.collapsedPreview(collapsedPromptText()), before.second.layoutInput.text.text)
-      assertEquals("Only the original user message and the two transient rows belong to this timeline", 3, layout.totalItemsCount)
+      assertEquals("Only the original user message and the two transient rows belong to this timeline", 3, layout.totalItemsCount - 2)
     }
     val marker =
       if (collapsedUserPrompt) {
@@ -857,10 +983,11 @@ class ChatReaderScrollOwnershipLayoutTest {
     assertEquals("Growth below a visible older leaf must preserve its reading point", reading.top, afterGlyphs.top, 1f)
     assertTrue(inside(clip, afterGlyphs))
     if (insertPendingTool) {
-      assertEquals("The actual timeline inserted a row before the reading item", older.index + 1, afterLayout.visibleItemsInfo.single { it.key == older.key }.index)
+      assertEquals("The actual timeline inserts a newer row", layout.totalItemsCount + 1, afterLayout.totalItemsCount)
+      assertEquals("The insertion remains after the older reading item", older.index, afterLayout.visibleItemsInfo.single { it.key == older.key }.index)
       click("Jump to latest")
       composeRule.waitForIdle()
-      assertEquals(ViewportPosition(0, 0), viewport().position)
+      assertFalse("The latest loaded tail is fully reached", reader.listState.canScrollForward)
       composeRule.onNode(hasText("O001 Earlier", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
       assertTrue("Explicit following must release the retained older row", olderReadingDisposals > 0)
     }
@@ -873,7 +1000,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     click("Read earlier")
     composeRule.waitForIdle()
     val initial = viewport()
-    assertTrue("History must begin away from the latest row", initial.index > 0)
+    assertTrue("History must begin away from the latest row", reader.listState.canScrollForward)
     val originalAutoAdvance = composeRule.mainClock.autoAdvance
     composeRule.mainClock.autoAdvance = false
     try {
@@ -889,7 +1016,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       composeRule.onNodeWithText("Loading: false").assertIsDisplayed()
       composeRule.mainClock.autoAdvance = true
       composeRule.waitForIdle()
-      assertEquals("Finishing history must preserve the in-progress new-turn scroll", ViewportPosition(0, 0), viewport().position)
+      assertFalse("Finishing history must preserve the in-progress new-turn scroll", reader.listState.canScrollForward)
       composeRule.onNodeWithText("new user").assertIsDisplayed()
       assertFalse(viewport().scrolling)
     } finally {
@@ -905,7 +1032,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     click("Read earlier")
     composeRule.waitForIdle()
     val initial = viewport()
-    assertTrue("History must begin away from the latest row", initial.index > 0)
+    assertTrue("History must begin away from the latest row", reader.listState.canScrollForward)
     assertFalse(initial.scrolling)
 
     val originalAutoAdvance = composeRule.mainClock.autoAdvance
@@ -940,7 +1067,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       composeRule.mainClock.autoAdvance = true
       click("Jump to latest")
       composeRule.waitForIdle()
-      assertEquals(ViewportPosition(0, 0), viewport().position)
+      assertFalse("The latest loaded tail is fully reached", reader.listState.canScrollForward)
       composeRule.onNodeWithText(if (replaceRunningTransition) "new user" else "assistant 59").assertIsDisplayed()
       assertEquals("Manual navigation must stop the automatic viewport movement", stopped.position, afterFrames.position)
       assertFalse("No automatic mutation may remain after manual takeover", afterFrames.scrolling)
@@ -960,7 +1087,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     }
     composeRule.waitForIdle()
     val moving = viewport()
-    assertTrue("$label must have observable animation frames, not an instant jump", moving.scrolling && moving.index > 0)
+    assertTrue("$label must have observable animation frames, not an instant jump", moving.scrolling && reader.listState.canScrollForward)
     assertTrue("$label must actually move", before.position != moving.position)
     println("READER_SCROLL phase=$label clock=${composeRule.mainClock.currentTime} before=${before.position} after=${moving.position} scale=$observedScale")
     return moving
@@ -970,6 +1097,11 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
     composeRule.waitForIdle()
   }
+
+  private fun readingRow() =
+    reader.listState.layoutInfo.let { info ->
+      info.visibleItemsInfo.last { it.key != "reader-tail" && it.offset < info.viewportEndOffset - info.afterContentPadding }
+    }
 
   private fun viewport(): Viewport =
     composeRule.runOnUiThread {
@@ -1006,6 +1138,10 @@ class ChatReaderScrollOwnershipLayoutTest {
     viewportHeight: () -> Dp = { 480.dp },
     historyAssistantCount: Int = 60,
     heldReading: CompletableDeferred<Unit>? = null,
+    onStreamingDraw: (() -> Unit)? = null,
+    replySnapshot: (() -> List<ChatMessage>?)? = null,
+    emptyStartup: Boolean = false,
+    onTranscriptDraw: ((ViewRootForTest, Rect, Boolean) -> Unit)? = null,
   ) {
     val initialMessages =
       if (collapsedUserPrompt) {
@@ -1015,10 +1151,10 @@ class ChatReaderScrollOwnershipLayoutTest {
       }
     composeRule.setContent {
       ClawDesignTheme {
-        var messages by remember { mutableStateOf(initialMessages) }
+        var messages by remember { mutableStateOf(if (emptyStartup) emptyList() else initialMessages) }
         var localSendAdmission by remember { mutableStateOf<String?>(null) }
         var historyLoading by remember { mutableStateOf(initialHistoryLoading) }
-        var streamingLines by remember { mutableStateOf(initialStreamingLines) }
+        var streamingLines by remember { mutableStateOf(if (emptyStartup) null else initialStreamingLines) }
         var prefixVisible by remember { mutableStateOf(false) }
         var deferredTailLines by remember { mutableStateOf(0) }
         var olderRowGrown by remember { mutableStateOf(false) }
@@ -1028,19 +1164,27 @@ class ChatReaderScrollOwnershipLayoutTest {
             prefixVisible = true
           }
         }
+        val view = LocalView.current as ViewRootForTest
+        val clip = remember { arrayOf(Rect.Zero) }
         val scope = rememberCoroutineScope()
+        val anchors = rememberChatReaderAnchors("animation-owner")
+        val snapshot = replySnapshot?.invoke()
+        val history = remember(messages, snapshot) { prepareChatHistory(messages + snapshot.orEmpty(), "agent:main:telegram:direct:projection", mainSessionKey = "agent:main:main") }
+        val stream = streamingLines?.takeIf { snapshot == null }?.let { lines -> inlineImage?.let { "![](data:image/png;base64,$it)\n\n" }.orEmpty() + streamText(lines) }
+        val owner = ChatComposerOwner("reader-fixture", "main", "agent:main:telegram:direct:projection")
+        val displayed =
+          if (replySnapshot == null) stream else anchors.rememberReaderReply(owner, stream?.let { ChatController.StreamingAssistant(ChatController.ChatRunOwner(owner, "reader-run"), it) }, history, emptyList())?.text
         val timeline =
-          remember(messages, streamingLines) {
-            val stream = streamingLines?.let { lines -> inlineImage?.let { "![](data:image/png;base64,$it)\n\n" }.orEmpty() + streamText(lines) }
+          remember(history, displayed, streamingLines) {
             val pending =
               if (insertPendingToolOnGrowth && checkNotNull(streamingLines) > checkNotNull(initialStreamingLines)) {
                 listOf(ChatPendingToolCall(toolCallId = "pending", name = "Pending tool", startedAtMs = 0))
               } else {
                 emptyList()
               }
-            prepareChatHistory(messages, "agent:main:telegram:direct:projection", mainSessionKey = "agent:main:main").buildTimeline(if (streamingLines == null) 0 else 1, pending, stream)
+            history.buildTimeline(if (stream == null) 0 else 1, pending, displayed)
           }
-        val current = rememberChatReaderScrollController("animation-owner", timeline, historyLoading = historyLoading, localSendAdmission = localSendAdmission)
+        val current = rememberChatReaderScrollController("animation-owner", timeline, historyLoading = historyLoading, localSendAdmission = localSendAdmission, anchors = anchors)
         SideEffect { reader = current }
         LaunchedEffect(Unit) { observedScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor }
         CompositionLocalProvider(
@@ -1053,12 +1197,12 @@ class ChatReaderScrollOwnershipLayoutTest {
               TextButton(onClick = current.jumpToLatest) { Text("Jump to latest") }
               TextButton(
                 onClick = {
-                  navigation.launch(scope) { current.listState.scrollToItem(checkNotNull(timeline.readAnchorIndex)) }
+                  navigation.launch(scope) { current.listState.scrollToItem(current.layout.index(checkNotNull(timeline.readAnchorIndex))) }
                 },
               ) { Text("Read earlier") }
               TextButton(onClick = {
                 if (readLatestOnNavigation) {
-                  navigation.launch(scope) { current.listState.scrollToItem(checkNotNull(timeline.latestContentIndex)) }
+                  navigation.launch(scope) { current.listState.scrollToItem(current.layout.index(checkNotNull(timeline.latestContentIndex))) }
                 } else if (heldReading != null) {
                   navigation.launch(scope) { heldReading.await() }
                 } else {
@@ -1087,16 +1231,29 @@ class ChatReaderScrollOwnershipLayoutTest {
               if (deferredPrefix != null && prefixVisible) deferredTailLines += 8 else historyLoading = !historyLoading
             }) { Text(if (deferredPrefix != null && prefixVisible) "Append stream" else "Loading: $historyLoading") }
             Text("User turns: ${messages.count { it.role == "user" }}")
+            if (emptyStartup) {
+              TextButton(onClick = {
+                messages = initialMessages
+                streamingLines = initialStreamingLines
+              }) { Text("Load history") }
+            }
             LazyColumn(
               state = current.listState,
-              reverseLayout = true,
+              contentPadding = ChatReaderContentPadding,
               modifier =
                 Modifier
                   .size(width = viewportWidth(), height = viewportHeight())
-                  .nestedScroll(current.nestedScrollConnection)
-                  .onGloballyPositioned(current.navigation.anchors::viewportPlaced),
+                  .then(current.modifier)
+                  .onGloballyPositioned { clip[0] = it.boundsInRoot() }
+                  .drawWithContent {
+                    drawContent()
+                    onTranscriptDraw?.invoke(view, clip[0], timeline.items.isNotEmpty())
+                  },
             ) {
-              items(timeline.items, key = ::chatTimelineItemKey) { item ->
+              item(key = "history-older") {}
+              items(count = timeline.items.size, key = { index -> chatTimelineItemKey(timeline.items[timeline.items.lastIndex - index]) }) { index ->
+                val item = timeline.items[timeline.items.lastIndex - index]
+                Spacer(Modifier.height(12.dp))
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.StreamingAssistant -> {
@@ -1104,7 +1261,14 @@ class ChatReaderScrollOwnershipLayoutTest {
                       if (captionedStream) {
                         ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
                       } else {
-                        ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+                        Box(
+                          Modifier.drawWithContent {
+                            drawContent()
+                            onStreamingDraw?.invoke()
+                          },
+                        ) {
+                          ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
+                        }
                       }
                     }
 
@@ -1124,7 +1288,9 @@ class ChatReaderScrollOwnershipLayoutTest {
                     }
 
                     is ChatTimelineItem.Message -> {
-                      if (collapsedUserPrompt) {
+                      if (replySnapshot != null && item.message.id == "saved-reply") {
+                        ReaderFixtureBubble(messageId = item.message.id, role = "assistant", live = false, content = item.message.content)
+                      } else if (collapsedUserPrompt) {
                         DisposableEffect(item.message.id) { onDispose { olderReadingDisposals++ } }
                         ReaderFixtureBubble(messageId = item.message.id, role = "user", live = false, content = item.message.content)
                       } else if (captionedStream && item.message.id == "assistant 59") {
@@ -1171,6 +1337,7 @@ class ChatReaderScrollOwnershipLayoutTest {
                   }
                 }
               }
+              item(key = "reader-tail") { Spacer(Modifier.height(0.dp)) }
             }
           }
         }
@@ -1272,5 +1439,32 @@ class ChatReaderScrollOwnershipLayoutTest {
     val scrolling: Boolean,
   ) {
     val index: Int get() = position.index
+  }
+}
+
+private fun ComposeTestRule.drawChatReaderFrame(
+  root: ViewRootForTest,
+  beforeDraw: () -> Unit = {},
+) {
+  val bitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
+  try {
+    runOnUiThread { Snapshot.sendApplyNotifications() }
+    mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+    val traversal =
+      runOnUiThread {
+        CoroutineScope(StandardTestDispatcher(mainClock.scheduler)).async(start = CoroutineStart.UNDISPATCHED) {
+          delay(16)
+          root.measureAndLayoutForTest()
+          beforeDraw()
+          if (!root.view.viewTreeObserver.dispatchOnPreDraw()) {
+            root.view.draw(Canvas(bitmap))
+          }
+        }
+      }
+    mainClock.advanceTimeByFrame()
+    assertTrue("The native reader traversal must execute", traversal.isCompleted)
+    runBlocking { traversal.await() }
+  } finally {
+    bitmap.recycle()
   }
 }
