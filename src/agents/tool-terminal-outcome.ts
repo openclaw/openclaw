@@ -22,7 +22,7 @@ import {
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import {
-  isSuccessfulExecExit,
+  observeCronExecRecovery,
   resolveCronExecDenial,
   type ToolErrorSummary,
 } from "./tool-error-summary.js";
@@ -121,21 +121,8 @@ export function createToolTerminalObserver(
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
     if (!preservesFailure && observation.outcome === "success" && executionStarted) {
-      if (cronWork?.pendingCronExecDenial) {
-        const name = normalizeLowercaseStringOrEmpty(observation.toolName);
-        const sameTool =
-          name === normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName);
-        const sessionId = typeof details?.sessionId === "string" ? details.sessionId : undefined;
-        if (sameTool && details?.status === "running" && sessionId) {
-          const exitReceipt = cronWork.trackCronExecExit?.(sessionId);
-          if (exitReceipt) {
-            (cronWork.cronExecRecoveryReceipts ??= new Set()).add(exitReceipt);
-          }
-        }
-        if (sameTool && details && isSuccessfulExecExit(details.status, details)) {
-          cronWork.pendingCronExecDenial = undefined;
-          cronWork.cronExecRecoveryReceipts = undefined;
-        }
+      if (cronWork) {
+        observeCronExecRecovery(cronWork, observation.toolName, details);
       }
       if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
         unresolvedPublications.delete(requestId);

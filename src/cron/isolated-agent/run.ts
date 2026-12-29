@@ -718,13 +718,13 @@ async function runCronIsolatedAgentTurnInTrace(
                 model: prepared.context.liveSelection.model,
                 diagnostics: mergeCronRunDiagnostics(
                   prepared.context.preflightDiagnostics,
+                  latestPromptDenial
+                    ? createCronRunDiagnosticsFromError("tool", latestPromptDenial.message)
+                    : undefined,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
                     isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
                   ),
-                  latestPromptDenial
-                    ? createCronRunDiagnosticsFromError("tool", latestPromptDenial.message)
-                    : undefined,
                 ),
               });
             } finally {

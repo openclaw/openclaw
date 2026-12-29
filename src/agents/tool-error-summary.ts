@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddedRunFailureSignal } from "./embedded-agent-runner/result.types.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 
 export type ProcessTerminalDiagnostic = {
   kind: "process";
@@ -57,6 +58,30 @@ export function isSuccessfulExecExit(
     result.timedOut !== true &&
     result.finalizationFailed !== true
   );
+}
+
+export function observeCronExecRecovery(
+  work: RunModelWorkState,
+  toolName: string,
+  details: Record<string, unknown> | undefined,
+): void {
+  if (
+    !details ||
+    !work.pendingCronExecDenial ||
+    normalizeOptionalLowercaseString(toolName) !==
+      normalizeOptionalLowercaseString(work.pendingCronExecDenial.toolName)
+  ) {
+    return;
+  }
+  if (details.status === "running" && typeof details.sessionId === "string" && details.sessionId) {
+    const receipt = work.trackCronExecExit?.(details.sessionId);
+    if (receipt) {
+      (work.cronExecRecoveryReceipts ??= new Set()).add(receipt);
+    }
+  } else if (isSuccessfulExecExit(details.status, details)) {
+    work.pendingCronExecDenial = undefined;
+    work.cronExecRecoveryReceipts = undefined;
+  }
 }
 
 export function resolveCronExecDenial(

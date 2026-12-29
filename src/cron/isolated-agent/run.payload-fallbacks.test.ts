@@ -157,6 +157,7 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
         error: expect.stringContaining(expected),
         ...(outcome === "throw" || outcome === "write" ? {} : { outputText: expected }),
         diagnostics: {
+          ...(outcome === "throw" || outcome === "write" ? { summary: expected } : {}),
           entries: expect.arrayContaining([
             expect.objectContaining({ source: "tool", message: "allowlist miss" }),
           ]),
