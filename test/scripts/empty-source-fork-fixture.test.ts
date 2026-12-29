@@ -22,8 +22,7 @@ it("creates missing fork commits and reuses existing ones without touching their
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull };
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", input: "" }).trim();
-  const generate = (name: string, history: string) => {
-    const dest = `${operand}${path.sep}${name}`;
+  const generate = (name: string, history: string, dest = `${operand}${path.sep}${name}`) => {
     const result = spawnSync(process.execPath, [script, dest, "--history", history], {
       env,
       encoding: "utf8",
@@ -51,7 +50,11 @@ it("creates missing fork commits and reuses existing ones without touching their
     "base",
   );
   git(source, "update-ref", "refs/heads/main", upstream);
-  const first = generate("first", `${operand}${path.sep}source.git`);
+  const first = generate(
+    "first",
+    `${operand}${path.sep}source.git`,
+    `${operand}${path.sep}first${path.sep}.`,
+  );
   expect(git(first, "rev-parse", "fork^^")).toBe(upstream);
   const looseCommits = ["fork^", "fork"].map((ref) => {
     const id = git(first, "rev-parse", ref);
@@ -59,7 +62,13 @@ it("creates missing fork commits and reuses existing ones without touching their
   });
   const mtimes = () => looseCommits.map((file) => statSync(file, { bigint: true }).mtimeNs);
   const before = mtimes();
-  const second = generate("second", first);
+  let secondOutput = path.join(store, "second");
+  if (process.platform !== "win32") {
+    const link = path.join(store, "second-link");
+    symlinkSync("second", link);
+    secondOutput = link;
+  }
+  const second = generate("second", first, secondOutput);
   expect(mtimes()).toEqual(before);
   expect(git(second, "rev-parse", "fork")).toBe(git(first, "rev-parse", "fork"));
   const alternates = readFileSync(path.join(second, "objects/info/alternates"), "utf8").trim();

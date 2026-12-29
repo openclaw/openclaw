@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -79,10 +79,34 @@ function commit(repo, tree, parent, message) {
   return git(repo, [...args, "-w"], raw);
 }
 
-mkdirSync(positionals[0]);
-const root = realpathSync.native(positionals[0]);
+function resolveFixturePath(input, links = new Set()) {
+  const dirname = path.dirname(input);
+  try {
+    return realpathSync.native(input);
+  } catch (error) {
+    if (dirname === input || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) {
+      throw error;
+    }
+  }
+  const parent = resolveFixturePath(dirname, links);
+  const resolved = path.join(parent, path.basename(input));
+  if (!lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return resolved;
+  }
+  if (links.has(resolved)) {
+    throw new Error(`Circular fixture path: ${resolved}`);
+  }
+  const target = readlinkSync(resolved);
+  return resolveFixturePath(
+    path.isAbsolute(target) ? target : `${parent}${path.sep}${target}`,
+    new Set(links).add(resolved),
+  );
+}
+
+const root = resolveFixturePath(positionals[0] || ".");
+mkdirSync(root);
 const remote = path.join(root, "origin.git");
-const history = values.history === undefined ? null : realpathSync.native(values.history || ".");
+const history = values.history === undefined ? null : resolveFixturePath(values.history || ".");
 if (history) {
   git(root, ["clone", "--bare", "--shared", history, remote]);
 } else {
