@@ -313,3 +313,16 @@ it("keeps a carried reply across a reset of later speech", async () => {
   await stop();
   expect(saved).toEqual(["Carried."]);
 });
+it("records both sides of a fresh turn after provider continuity resets", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.resetContinuity();
+  recording.transcript("Stale question");
+  recording.reply("Stale answer");
+  speak(recording);
+  recording.transcript("New question");
+  recording.reply("New answer");
+  await stop();
+  expect(saved).toEqual(["New question", "New answer"]);
+});

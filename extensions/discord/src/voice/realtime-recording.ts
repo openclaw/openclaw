@@ -341,6 +341,12 @@ export class DiscordRealtimeRecording {
     this.close();
     this.endReply();
     this.latestInputs = [];
+    this.capture = undefined;
+    this.speaker = undefined;
+    this.firstStartedAt = undefined;
+    this.inputCount = 0;
+    this.unavailable = false;
+    this.stopped = this.draining;
   }
 
   close(): void {
