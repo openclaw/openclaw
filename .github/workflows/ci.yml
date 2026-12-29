@@ -3301,6 +3301,7 @@ jobs:
       - name: Run baseline ratchets
         timeout-minutes: 12
         env:
+          RATCHET_RUN_NODE: ${{ needs.preflight.outputs.run_node }}
           RATCHET_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         shell: bash
         run: |
@@ -3336,7 +3337,9 @@ jobs:
           fi
           source .ci-harness/scripts/ci-collect-checks.sh
           prepare_ratchet_base_args "$base_ref"
-          if has_package_script check:baseline-ratchets; then
+          if [[ -n "${RATCHET_PR_HEAD_SHA:-}" && "${RATCHET_RUN_NODE:-}" == "false" ]]; then
+            run_check configurable-timeouts pnpm check:configurable-timeouts "${ratchet_base_args[@]}"
+          elif has_package_script check:baseline-ratchets; then
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
@@ -3946,11 +3949,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: &node_test_version "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: &node_test_dependency_cache ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
           vitest-fs-cache: "false"
           vitest-worker-cache: "true"
           vitest-worker-preset: "full"
@@ -4038,11 +4041,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: *node_test_version
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: *node_test_dependency_cache
           vitest-fs-cache: "true"
           vitest-worker-cache: ${{ needs.preflight.outputs.frozen_target != 'true' && matrix.pretest_build_mode == null && (matrix.node_version == null || matrix.node_version == '24.x') && 'true' || 'false' }}
           vitest-worker-preset: ${{ matrix.worker_cache_preset || 'full' }}
@@ -4118,6 +4121,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-child-env.mts
             scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts
