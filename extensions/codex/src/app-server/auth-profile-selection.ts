@@ -21,6 +21,8 @@ export type CodexAppServerAuthProfileLookup = {
   agentDir?: string;
   config?: AuthProfileOrderConfig;
   enforceQuotaReserve?: boolean;
+  /** Model the profile will serve, when known. */
+  modelId?: string;
 };
 
 export function hasQuotaReserve(config: AuthProfileOrderConfig): boolean {
@@ -73,6 +75,7 @@ export function createCodexAuthProfileSelection({
     agentDir: string;
     store: AuthProfileStore;
     preferredProfile?: string;
+    modelId?: string;
   }): Promise<string | undefined> {
     const { resolveAutomaticAuthProfileId } = await loadProviderAuthRuntime();
     return resolveAutomaticAuthProfileId({
@@ -81,6 +84,7 @@ export function createCodexAuthProfileSelection({
       agentDir: params.agentDir,
       provider: CODEX_APP_SERVER_AUTH_PROVIDER,
       preferredProfile: params.preferredProfile,
+      modelId: params.modelId,
     });
   }
 

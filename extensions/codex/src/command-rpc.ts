@@ -182,6 +182,7 @@ export async function prepareCodexControlSessionAuth(
             authProfileId: attachedProfileId,
             agentDir,
             config,
+            modelId: model.provider === "openai" ? model.model : undefined,
           });
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({

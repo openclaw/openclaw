@@ -277,7 +277,8 @@ async function resolveCodexAppServerClientStartContext(
             authProfileId: requestedAuthProfileId,
             agentDir,
             config: options?.config,
-            enforceQuotaReserve: options?.enforceQuotaReserve ?? true,
+            enforceQuotaReserve:
+              authRequirement !== "api-key" && (options?.enforceQuotaReserve ?? true),
             ...(authProfileStore ? { authProfileStore } : {}),
           });
   const preparedAuthProfileSnapshot =

@@ -72,6 +72,7 @@ export async function resolveHarnessAuthProfileSelection(params: {
   workspaceDir: string;
   provider: string;
   authProfileProvider: string;
+  modelId?: string;
   sessionAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user";
   harnessId?: string;
@@ -133,6 +134,7 @@ export async function resolveHarnessAuthProfileSelection(params: {
     store,
     agentDir: params.agentDir,
     providers: [harnessAuthProvider],
+    route: { modelId: params.modelId },
   });
   const authProfileId = resolveAuthProfileOrder({
     cfg: params.config,

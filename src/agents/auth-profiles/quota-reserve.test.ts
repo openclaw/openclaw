@@ -188,6 +188,54 @@ describe("auth profile quota reserve", () => {
     expect(probedAccounts()).toEqual(["account-secondary"]);
   });
 
+  it("reads no subscription usage for a request on an API-key-only route", async () => {
+    usage.set("primary", { short: 10 });
+    const apiKey = "openai:api-key";
+    const store: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        [apiKey]: { type: "api_key", provider: "openai", key: "synthetic-api-key" },
+        [primary]: credential("primary"),
+      },
+      order: { openai: [apiKey, primary] },
+    };
+    await expect(
+      resolveApiKeyForProviderCore({
+        provider: "openai",
+        modelId: "gpt-5.5",
+        modelApi: "openai-responses",
+        modelBaseUrl: "https://api.openai.com/v1",
+        cfg: reservePrimary,
+        store,
+      }),
+    ).resolves.toMatchObject({ mode: "api-key" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "the provider is set to API keys", provider: { auth: "api-key" as const } },
+    {
+      label: "the model only has the public API route",
+      provider: { api: "openai-responses" as const },
+    },
+  ])("reads no usage before route selection when $label", async ({ provider }) => {
+    const cfg: OpenClawConfig = {
+      ...reservePrimary,
+      models: {
+        providers: {
+          openai: { baseUrl: "https://api.openai.com/v1", models: [], ...provider },
+        },
+      },
+    };
+    await refreshAuthProfileQuotaReserves({
+      cfg,
+      store: twoAccounts(),
+      providers: ["openai"],
+      route: { modelId: "gpt-5.5" },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("names the reserve when every automatic account is at its floor", async () => {
     usage.set("primary", { short: 90 });
     usage.set("secondary", { weekly: 90 });

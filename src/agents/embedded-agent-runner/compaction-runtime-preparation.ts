@@ -171,6 +171,11 @@ export async function prepareCompactionHarnessAuth(params: {
       store: runtimeAuthProfileStore,
       agentDir: params.agentDir,
       providers: [params.provider],
+      route: {
+        modelId: params.modelId,
+        modelApi: params.model?.api,
+        modelBaseUrl: params.model?.baseUrl,
+      },
     });
   }
   const harnessSelectionParams = {

@@ -123,6 +123,7 @@ export async function loadRunAuthProfileStore(params: {
       store,
       agentDir: params.agentDir,
       providers: [params.provider, ...(harnessAuthProvider ? [harnessAuthProvider] : [])],
+      route: { modelId: params.modelId, modelApi: params.modelApi },
     });
   }
 

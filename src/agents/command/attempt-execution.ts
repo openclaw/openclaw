@@ -268,6 +268,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   const harnessAuthSelection = await resolveHarnessAuthProfileSelection({
     ...harnessAuthContext,
     agentDir: params.agentDir,
+    modelId: params.modelOverride,
     authProfileProvider: params.authProfileProvider,
     sessionAuthProfileId: selectedAuthProfile?.id,
     sessionAuthProfileSource: selectedAuthProfile?.source,

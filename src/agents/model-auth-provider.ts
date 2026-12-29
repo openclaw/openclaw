@@ -550,8 +550,23 @@ async function resolveApiKeyForProviderCoreInner(
     return { ...localMarkerEnv, mode: "api-key" };
   }
   const store = await getScopedStore();
+  const credentialAllowed = (credential: AuthProfileStore["profiles"][string]) =>
+    modeAllowed(
+      authConfig.profileTypeToAuthMode(credential.type),
+      credential.type === "oauth" ? credential.authFlow : undefined,
+    );
   if (params.allowAuthProfileFallback !== false) {
-    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers: [provider] });
+    await refreshAuthProfileQuotaReserves({
+      cfg,
+      store,
+      agentDir,
+      providers: [provider],
+      route: {
+        modelId: params.modelId,
+        allowsCredential: credentialAllowed,
+        excludedProfileIds: getDeprecatedProfileIds(),
+      },
+    });
     params.signal?.throwIfAborted();
   }
   const { profileIds: order, quotaReserveProfileIds = [] } =
@@ -641,13 +656,7 @@ async function resolveApiKeyForProviderCoreInner(
   }
   const withheldProfileIds = quotaReserveProfileIds.filter((candidate) => {
     const credential = store.profiles[candidate];
-    return (
-      credential &&
-      modeAllowed(
-        authConfig.profileTypeToAuthMode(credential.type),
-        credential.type === "oauth" ? credential.authFlow : undefined,
-      )
-    );
+    return credential && credentialAllowed(credential);
   });
   if (withheldProfileIds.length > 0) {
     throw createQuotaReserveError({

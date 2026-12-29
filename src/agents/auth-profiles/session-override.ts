@@ -353,7 +353,13 @@ async function resolveSessionAuthProfileOverride(
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
   const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
   if (!usesPickedProfile) {
-    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers });
+    await refreshAuthProfileQuotaReserves({
+      cfg,
+      store,
+      agentDir,
+      providers,
+      route: { modelId: params.modelId ?? sessionEntry.model },
+    });
   }
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({

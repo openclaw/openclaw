@@ -1,6 +1,9 @@
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveProviderModelRouteAuthRequirement } from "../provider-model-route-auth.js";
+import { resolveProviderModelAuthRoutes } from "../provider-model-route-fence.js";
 import {
   resolveAuthProfileEligibility,
   resolveAuthProfileOrder,
@@ -65,20 +68,69 @@ async function refreshReading(
   });
 }
 
+/** What the model request will accept, so no other credential is sent to the usage endpoint. */
+export type QuotaProbeRoute = {
+  modelId?: string;
+  modelApi?: string;
+  modelBaseUrl?: string;
+  /** Set once the route is selected. Otherwise every route the model can take is admitted. */
+  allowsCredential?: (credential: AuthProfileCredential) => boolean;
+  excludedProfileIds?: ReadonlySet<string>;
+};
+
 type RouteParams = RefreshParams & {
   providers: readonly string[];
   attachedProfileId?: string;
+  route?: QuotaProbeRoute;
 };
 
-function listAdmittedProfileIds({ cfg, store, providers, attachedProfileId }: RouteParams) {
+function createCredentialAdmission(cfg: OpenClawConfig | undefined, route: QuotaProbeRoute = {}) {
+  return (provider: string, credential: AuthProfileCredential): boolean => {
+    // Usage is only ever read with a subscription credential.
+    const configured = resolveMergedModelProviderConfig(cfg, provider)?.auth;
+    if (configured === "api-key" || configured === "aws-sdk") {
+      return false;
+    }
+    if (route.allowsCredential) {
+      return route.allowsCredential(credential);
+    }
+    if (!route.modelId) {
+      return true;
+    }
+    const resolution = resolveProviderModelAuthRoutes({
+      provider,
+      modelId: route.modelId,
+      api: route.modelApi,
+      baseUrl: route.modelBaseUrl,
+      config: cfg,
+      env: process.env,
+    });
+    if (resolution?.kind !== "routes") {
+      return resolution?.kind !== "incompatible";
+    }
+    const requirement = resolveProviderModelRouteAuthRequirement(credential.type);
+    return resolution.routes.some(
+      (candidate) => !candidate.authRequirement || candidate.authRequirement === requirement,
+    );
+  };
+}
+
+function listAdmittedProfileIds(params: RouteParams) {
+  const { cfg, store, providers, attachedProfileId, route } = params;
+  const admits = createCredentialAdmission(cfg, route);
   return providers.flatMap((provider) => {
     const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
-    if (!attachedProfileId) {
-      return resolveAuthProfileOrder(lookup);
-    }
-    return resolveAuthProfileEligibility({ ...lookup, profileId: attachedProfileId }).eligible
-      ? [attachedProfileId]
-      : [];
+    const candidates = !attachedProfileId
+      ? resolveAuthProfileOrder({ ...lookup, forModel: route?.modelId })
+      : resolveAuthProfileEligibility({ ...lookup, profileId: attachedProfileId }).eligible
+        ? [attachedProfileId]
+        : [];
+    return candidates.filter((profileId) => {
+      const credential = store.profiles[profileId];
+      return (
+        credential && !route?.excludedProfileIds?.has(profileId) && admits(provider, credential)
+      );
+    });
   });
 }
 
@@ -117,6 +169,8 @@ export async function resolveAutomaticAuthProfileId(params: {
   provider: string;
   preferredProfile?: string;
   keepPreferredProfile?: boolean;
+  /** Model the profile will serve, so only credentials its route accepts are checked. */
+  modelId?: string;
 }): Promise<string | undefined> {
   const store =
     params.store ??
@@ -133,6 +187,7 @@ export async function resolveAutomaticAuthProfileId(params: {
     agentDir: params.agentDir,
     providers: [params.provider],
     attachedProfileId: attached,
+    route: { modelId: params.modelId },
   });
   if (attached) {
     const state = readQuotaReserveState({ cfg: params.cfg, store, profileId: attached });

@@ -227,6 +227,7 @@ export async function resolveIsolatedCompletionRuntime(params: {
             store: prepared.preparedAuthStore,
             agentDir: params.agentDir,
             providers: [provider],
+            route: { modelId: params.model },
           });
         }
         const { attempts } = prepareAgentRuntimeAuth({

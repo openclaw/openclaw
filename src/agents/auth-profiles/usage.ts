@@ -487,6 +487,7 @@ export async function reconcileAuthProfileQuotaBlocks(params: {
       store,
       agentDir: params.agentDir,
       providers: [params.provider],
+      route: { modelId: params.modelId },
     });
   }
   if (normalizeProviderId(params.provider) !== "openai") {

@@ -249,6 +249,7 @@ async function resolveHarnessCompactApiKey(params: {
       store: runtimeAuthProfileStore,
       agentDir,
       providers: [provider],
+      route: { modelId, modelApi: model.api, modelBaseUrl: model.baseUrl },
     });
   }
   const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>

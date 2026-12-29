@@ -439,6 +439,9 @@ function preparePluginTools(params: PluginToolOptions) {
             store: authProfileStore,
             agentDir: params.options?.agentDir,
             providers: [providerId],
+            route: query?.credentialType
+              ? { allowsCredential: (credential) => credential.type === query.credentialType }
+              : undefined,
           });
         }
         if (query?.credentialType) {
