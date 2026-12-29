@@ -124,13 +124,26 @@ async function beginSessionControllerInputSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
+  // Withdrawal can win between admission and this continuation, before any dispatch.
+  if (params.input.injection?.withdrawal.signal.aborted && !params.input.abortSignal.aborted) {
+    injection.finish(false);
+    return undefined;
+  }
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
+  // Only our own withdrawal is a decline. Caller and source errors must still propagate.
+  let withdrawal: MessageInjectionWithdrawnError | undefined;
+  const isWithdrawn = (error: unknown) =>
+    withdrawal !== undefined && error === withdrawal && !params.input.abortSignal.aborted;
   try {
     const assertInputCurrent = () => {
       params.input.abortSignal.throwIfAborted();
       if (params.input.injection?.withdrawal.signal.aborted) {
-        throw new MessageInjectionWithdrawnError("Steering was withdrawn", "source_cancelled");
+        withdrawal ??= new MessageInjectionWithdrawnError(
+          "Steering was withdrawn",
+          "source_cancelled",
+        );
+        throw withdrawal;
       }
       params.input.sourceAdapter?.authority?.assertCurrent?.();
       params.options.abortSignal?.throwIfAborted();
@@ -181,8 +194,22 @@ async function beginSessionControllerInputSteer(
     });
   } catch (error) {
     injection.finish(false);
+    if (isWithdrawn(error)) {
+      return undefined;
+    }
     throw error;
   }
+  // A preparation recheck can also report the withdrawal as a failed attempt.
+  const original = attempt;
+  attempt = {
+    ...original,
+    outcome: original.outcome.then(async (result) => {
+      if (result.status === "failed" && isWithdrawn(result.error) && !(await original.acceptance)) {
+        return { status: "rejected", reason: "injection_unavailable" } as const;
+      }
+      return result;
+    }),
+  };
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
