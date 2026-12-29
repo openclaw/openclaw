@@ -10,8 +10,10 @@ import { readAgentRuntimeExecutionLineage } from "../../../gateway/agent-runtime
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
 import {
+  claimAgentRunContext,
   claimAgentRunDelegatedAuthority,
   hasLiveAgentRunContext,
+  releaseAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
@@ -345,11 +347,12 @@ describe("recursive spawn production boundary", () => {
     ["sibling", "recipient"],
     ["owned", "sender"],
     ["sibling", "sender"],
+    ["resumed sibling", "sender"],
     ["sibling", "both"],
   ] as const)(
     "delivers an idle %s follow-up once with replayable %s history",
     async (kind, saturated) => {
-      const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
+      const { DEDUPE_MAX, DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
       const { createSessionRowProjection } =
         await import("../../../gateway/session-row-projection.js");
       const { bindSessionRowProjection } =
@@ -410,7 +413,7 @@ describe("recursive spawn production boundary", () => {
           updatedAt,
           subagentTaskLaunches: launches,
         });
-        if (kind === "sibling") {
+        if (kind !== "owned") {
           await upsertSessionEntryCore(sender, {
             sessionId: sender.sessionId,
             updatedAt,
@@ -418,11 +421,27 @@ describe("recursive spawn production boundary", () => {
             subagentLaunchTurns: [{ runId: parentRunId, origin, updatedAt }],
           });
         }
-        const { prepareLaunchTurn } = await import("./subagent-launch-budget.js");
+        const { prepareLaunchTurn, reserveTaskLaunch } =
+          await import("./subagent-launch-budget.js");
+        using clock =
+          kind === "resumed sibling" ? vi.spyOn(Date, "now").mockReturnValue(updatedAt) : undefined;
+        const predecessor = links[1]!.runId;
+        if (kind === "resumed sibling") {
+          links[0]!.updatedAt -= DEDUPE_TTL_MS;
+          const claim = expectDefined(
+            claimAgentRunContext(
+              parentRunId,
+              { ...sender, resumesRunId: predecessor },
+              { trackOwner: true },
+            ),
+            "resumed sender",
+          );
+          onTestFinished(() => releaseAgentRunContext(parentRunId, claim));
+        }
         if (saturated !== "recipient") {
           await upsertSessionEntryCore(sender, { subagentLaunchTurns: links });
           expect(
-            await prepareLaunchTurn({ ...sender, runId: parentRunId }, links[0]!.runId),
+            await prepareLaunchTurn({ ...sender, runId: parentRunId }, predecessor),
           ).toBeUndefined();
           expect(readSession(bound, sender.sessionKey)?.subagentLaunchHistoryPruned).toBe(
             "untracked-turn",
@@ -470,9 +489,30 @@ describe("recursive spawn production boundary", () => {
         });
         held.finish();
         await live.input.settlement.promise;
+        clock?.mockReturnValue(updatedAt + 1);
+        using dedupe = vi.spyOn(context.dedupe, "get");
         expect((await send()).details).toMatchObject({ status: "accepted", runId: input });
+        expect(dedupe).toHaveBeenCalledWith(`agent:${input}`);
         expect(runEmbeddedAgent).toHaveBeenCalledOnce();
         const entry = readSession(bound, target.sessionKey);
+        if (kind === "resumed sibling") {
+          const senderLinks = readSession(bound, sender.sessionKey)?.subagentLaunchTurns;
+          expect(senderLinks?.find((link) => link.runId === parentRunId)?.origin).toEqual(origin);
+          expect(
+            entry?.subagentLaunchTurns?.find((link) => link.runId === input)?.origin,
+          ).toBeNull();
+          expect(
+            await reserveTaskLaunch({
+              ...target,
+              entry,
+              limit: 3,
+              turnId: input,
+              requestId: "after-replay",
+            }),
+          ).toEqual({
+            error: expect.stringContaining("cannot safely track this continuation"),
+          });
+        }
         expect(entry?.subagentLaunchTurns?.filter((link) => link.origin)).toEqual(targetLinks);
         if (saturated === "sender") {
           expect(entry?.subagentLaunchHistoryPruned).toBeUndefined();

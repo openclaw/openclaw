@@ -32,8 +32,8 @@ const read = async ({ sessionKey, agentId }: typeof parent) => {
   assert(entry);
   return entry;
 };
-const launch = async (caller: typeof parent, turnId: string, requestId: string) =>
-  reserveTaskLaunch({ ...caller, limit: 3, turnId, requestId, entry: await read(caller) });
+const launch = async (caller: typeof parent, turnId: string, requestId: string, limit = 3) =>
+  reserveTaskLaunch({ ...caller, limit, turnId, requestId, entry: await read(caller) });
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", dirs.make("native-launch-"));
   setRuntimeConfigSnapshot({});
@@ -634,6 +634,7 @@ it.each([
 const senderHistoryCases = [
   "owned",
   "sibling",
+  "missing predecessor",
   "disjoint",
   "other-root",
   "unrelated",
@@ -766,6 +767,39 @@ it.each(senderHistoryCases)(
       }
       expect(subagentRuns.has(runId)).toBe(false);
     };
+    if (kind === "missing predecessor") {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now + DEDUPE_TTL_MS + 1);
+      const resumed = "resume-after-overflow";
+      const claim = claimAgentRunContext(
+        resumed,
+        { ...sender, resumesRunId: senderRun },
+        { trackOwner: true },
+      );
+      assert(claim);
+      onTestFinished(() => releaseAgentRunContext(resumed, claim));
+      const denied = { error: expect.stringContaining("cannot safely track this continuation") };
+      expect(await launch(sender, resumed, "denied", 5)).toEqual(denied);
+      await send(sender, child, resumed, "after-denial");
+      expect(await launch(child, "after-denial", "nested", 5)).toEqual(denied);
+      for (const [scope, runId] of [
+        [sender, resumed],
+        [child, "after-denial"],
+      ] as const) {
+        const entry = await read(scope);
+        expect(entry.subagentLaunchTurns?.find((row) => row.runId === runId)?.origin).toBeNull();
+        expect(entry.subagentTaskLaunches).toBeUndefined();
+      }
+      await expect(bindLaunchTurn(origin, { ...child, runId: "after-denial" })).rejects.toThrow(
+        "could not verify",
+      );
+      await prepareLaunchTurn({ ...sender, runId: "next-user", userTurn: true });
+      expect(await launch(sender, "next-user", "first", 5)).toMatchObject({
+        origin: { ...sender, taskId: "next-user" },
+      });
+      expect((await read(parent)).subagentTaskLaunches).toEqual(launches);
+      return;
+    }
     await send(sender, child, senderRun, "first-forward");
     if (kind === "owned" || kind === "sibling") {
       await send(sender, child, senderRun, "first-forward");
