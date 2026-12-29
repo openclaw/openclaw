@@ -767,14 +767,14 @@ export class SessionManagerCore extends SessionManagerNavigation {
     if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
       return false;
     }
-    let unreadBytes = 0;
+    // Measures what a size compaction would keep: from the calls behind the images to the end.
+    let keptBytes = 0;
     let hasImages = false;
+    let atAssistant = false;
     let firstKeptId: string | undefined;
+    const unseenCalls = new Set<string>();
     for (const entry of this[sessionManagerReadTranscriptBranch]().toReversed()) {
-      if (
-        entry.type === "reset" ||
-        (entry.type === "message" && entry.message.role === "assistant")
-      ) {
+      if (entry.type === "reset") {
         break;
       }
       if (entry.type === "compaction") {
@@ -783,15 +783,33 @@ export class SessionManagerCore extends SessionManagerNavigation {
         }
         // The kept messages come before their checkpoint.
         firstKeptId = entry.firstKeptEntryId;
-      } else if (entry.type === "message" && entry.message.role === "toolResult") {
-        unreadBytes += Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
-        hasImages ||= entry.message.content.some((block) => block.type === "image");
+        continue;
+      }
+      keptBytes += Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
+      const message = entry.type === "message" ? entry.message : undefined;
+      if (message?.role === "assistant") {
+        atAssistant = true;
+        for (const block of message.content) {
+          if (block.type === "toolCall") {
+            unseenCalls.delete(block.id);
+          }
+        }
+        if (unseenCalls.size === 0) {
+          break;
+        }
+      } else if (
+        !atAssistant &&
+        message?.role === "toolResult" &&
+        message.content.some((block) => block.type === "image")
+      ) {
+        hasImages = true;
+        unseenCalls.add(message.toolCallId);
       }
       if (entry.id === firstKeptId) {
         break;
       }
     }
-    return hasImages && stored.bytes - unreadBytes < maxBytes * 0.4;
+    return hasImages && stored.bytes - keptBytes < maxBytes * 0.4;
   }
 
   getHeader(): SessionHeader | null {

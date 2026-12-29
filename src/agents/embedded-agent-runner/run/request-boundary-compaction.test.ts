@@ -884,6 +884,50 @@ describe("history guard compaction at the request boundary", () => {
     ]);
   });
 
+  it("sends unseen images with a later message that has images of its own", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const images = (name: string) =>
+      Array.from({ length: 3 }, (_, index) => ({
+        type: "image" as const,
+        data: `${name}${index}E${"A".repeat(39_997)}`,
+        mimeType: "image/jpeg",
+      }));
+    await writer.appendMessageAsync({ role: "user", content: "Read the pages", timestamp: 1 });
+    await writer.appendMessageAsync({
+      ...createAssistant(imageModel, "looking", "toolUse", 100),
+      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+    });
+    await writer.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      isError: false,
+      timestamp: 2,
+      content: images("PAGE"),
+    });
+    await writer.appendMessageAsync({ role: "user", content: images("PHOTO"), timestamp: 3 });
+    const history = await open(scope, limits);
+    expect(history.getHistoryGuardPressure(limits).shouldCompact).toBe(true);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: imageModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+    f.session.agent.state.messages = history.buildSessionContext().messages;
+    replies = ["summary"];
+    await f.prepareRequest(100);
+    expect(completedCompactions(f.events)).toEqual([]);
+    const view = JSON.stringify(f.session.agent.state.messages);
+    expect(["PAGE0E", "PAGE2E", "PHOTO0E", "PHOTO2E"].filter((id) => !view.includes(id))).toEqual(
+      [],
+    );
+    f.session.dispose();
+  });
+
   it("summarizes the live chat when only its stored size trips the guard", async () => {
     const limits = { maxBytes: 65_536, maxEvents: 1_000 };
     const { scope, writer } = await stored();
