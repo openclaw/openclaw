@@ -5,6 +5,11 @@ import type { SessionEntry } from "../config/sessions.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+
+export function resolveSessionRowAgentId(sessionKey: string, storeAgentId: string): string {
+  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
+}
 
 export function toSessionDisplayRow(key: string, entry: SessionEntry) {
   const updatedAt = entry?.updatedAt ?? null;

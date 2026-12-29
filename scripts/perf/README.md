@@ -5850,6 +5850,16 @@ contents and reduced copying/allocation without a material CPU or tail regressio
 This measures prepared native-style notification installation, excluding producer
 decoding, worker cold-freezing, Gateway traffic, and RPC latency.
 
+## App replacement CPU on macOS
+
+To observe a running app while troubleshooting a replacement, supply its PID, the installed bundle path and a duration in seconds. Run this on macOS with the Swift command-line tools.
+
+```sh
+swift scripts/perf/macos-app-replacement-cpu.swift "$pid" /Applications/OpenClaw.app 45
+```
+
+The first line reports how much CPU the process consumed during the interval. The second counts kernel notifications from the directory containing the bundle. Several filesystem changes can produce a single notification.
+
 ## Native worker CPU sampling
 
 `worker-cpu-measure.ts` exercises the registered CPU source of 50 real, idle
