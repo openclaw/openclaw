@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
@@ -23,6 +24,7 @@ import {
   usesLastCronChannel,
   withKnownLastChannel,
 } from "../delivery-plan.js";
+import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
@@ -35,7 +37,7 @@ import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import {
   prepareDeclaredFailureAlert,
-  resolveMovedAlertSession,
+  resolveDeclaredAlertMove,
   retargetFailureDelivery,
 } from "./failure-alerts.js";
 import { type CronJobWrite, runCronJobMutation } from "./job-write.js";
@@ -78,7 +80,7 @@ import {
   warnIfDisabled,
 } from "./store.js";
 
-type CronAlertSession = NonNullable<ReturnType<typeof resolveMovedAlertSession>>;
+type AlertLookup = NonNullable<NonNullable<ReturnType<typeof resolveDeclaredAlertMove>>["lookup"]>;
 
 const RETRY_ADD_AFTER_SESSION_CLEANUP = new Error("retry add after session cleanup");
 const RETRY_ADD_AFTER_ALERT_LOOKUP = new Error("retry add after alert lookup");
@@ -183,7 +185,7 @@ export async function add(
   state: CronServiceState,
   input: CronJobCreate,
   opts?: CronAddOptions,
-  lastAlert?: { session: CronAlertSession; channel?: string },
+  lastAlert?: { lookup: AlertLookup; channel?: string },
 ): Promise<CronAddResult> {
   const preparation = prepareCronServiceStore(state);
   if (preparation) {
@@ -191,7 +193,7 @@ export async function add(
   }
   const source = captureCronJobMutationSource(state);
   let pendingSessionCleanup: Promise<void> | undefined;
-  let pendingAlertSession: CronAlertSession | undefined;
+  let pendingAlertLookup: AlertLookup | undefined;
   return await runCronJobMutation<CronAddResult>(state, async () => {
     source.assertCurrent();
     warnIfDisabled(state, "add");
@@ -249,17 +251,22 @@ export async function add(
       mutation,
       configuredChannels,
       deliveryChannel: opts?.deliveryChannel,
-      prepareDelivery(storedJob, nextJob) {
-        const session = resolveMovedAlertSession(state, storedJob, nextJob);
-        if (session && !isDeepStrictEqual(session, lastAlert?.session)) {
-          pendingAlertSession = session;
+      prepareDelivery(previousJob, nextJob) {
+        const move = resolveDeclaredAlertMove(state, previousJob, nextJob);
+        if (move?.lookup && !isDeepStrictEqual(move.lookup, lastAlert?.lookup)) {
+          pendingAlertLookup = move.lookup;
           throw RETRY_ADD_AFTER_ALERT_LOOKUP;
         }
-        const previousJob = withKnownLastChannel(storedJob, nextJob, session && lastAlert?.channel);
-        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
+        const channel = lastAlert?.channel;
+        mutation.options.declaredAlert = prepareDeclaredFailureAlert(
+          state,
+          previousJob,
+          nextJob,
+          Boolean(move && (!move.lookup || (channel && channel !== move.channel))),
+        );
       },
       validateJob: opts?.validateJob,
-      onPlanRejected: () => pendingAlertSession || opts?.onPlanRejected?.(),
+      onPlanRejected: () => pendingAlertLookup || opts?.onPlanRejected?.(),
       async commit(plan, mutationSnapshot) {
         if (!plan.job) {
           throw new Error("Cron add produced no job");
@@ -348,11 +355,11 @@ export async function add(
       },
     };
   }).catch(async (error: unknown) => {
-    if (error === RETRY_ADD_AFTER_ALERT_LOOKUP && pendingAlertSession) {
-      const session = pendingAlertSession;
-      const channel = await readLastCronChannel(state, session);
+    if (error === RETRY_ADD_AFTER_ALERT_LOOKUP && pendingAlertLookup) {
+      const lookup = pendingAlertLookup;
+      const channel = await readAlertChannel(state, lookup);
       source.assertCurrent();
-      return await add(state, input, opts, { session, channel });
+      return await add(state, input, opts, { lookup, channel });
     }
     if (error !== RETRY_ADD_AFTER_SESSION_CLEANUP || !pendingSessionCleanup) {
       throw error;
@@ -374,12 +381,13 @@ export async function removeStaleJobFamily(
   });
 }
 
-async function readLastCronChannel(
-  state: CronServiceState,
-  session: { agentId?: string; sessionKey?: string },
-) {
+async function readAlertChannel(state: CronServiceState, { agentId, route }: AlertLookup) {
+  if (state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) === false) {
+    return undefined;
+  }
   try {
-    return (await state.deps.resolveOriginDeliveryContext?.(session))?.channel;
+    return (await resolveDeliveryTarget(readRuntimeConfig(), agentId, route, { dryRun: true }))
+      .channel;
   } catch {
     return undefined;
   }
@@ -399,7 +407,16 @@ function prepareLastCronChannel(state: CronServiceState, job: CronStoredJob, pat
     agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
     sessionKey: resolveCronDeliverySessionKey(job),
   };
-  return { job, read: () => readLastCronChannel(state, route) };
+  return {
+    job,
+    async read() {
+      try {
+        return (await state.deps.resolveOriginDeliveryContext?.(route))?.channel;
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 
 export async function resolveLastCronChannel(

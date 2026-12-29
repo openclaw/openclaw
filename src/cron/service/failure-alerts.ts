@@ -31,11 +31,7 @@ import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
-import {
-  resolveCronDeliveryPlan,
-  resolveFailureDestination,
-  usesLastCronChannel,
-} from "../delivery-plan.js";
+import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
@@ -391,42 +387,55 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function resolveMovedAlertSession(
+// A declaration keeps the job's agent and session, so one lookup answers "last" on either side.
+export function resolveDeclaredAlertMove(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
 ) {
-  if (!next.failureAlert || !next.failureAlert.accountId || !usesLastCronChannel(previous)) {
+  if (!next.failureAlert || !next.failureAlert.accountId) {
     return undefined;
   }
-  const before = resolveFailureAlert(state, asAnnouncement(previous));
-  const after = resolveFailureAlert(state, asAnnouncement(next));
+  const before = resolveFailureAlert(state, previous);
+  const after = resolveFailureAlert(state, next);
+  if (before?.mode !== "announce" || after?.mode !== "announce") {
+    return undefined;
+  }
+  if (before.channel === after.channel) {
+    return undefined;
+  }
+  const [last, named] = before.channel === "last" ? [before, after] : [after, before];
+  if (last.channel !== "last") {
+    return { channel: named.channel };
+  }
   const agentId = tryResolveCronJobEffectiveAgentId(
-    previous,
+    next,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  if (!agentId || before?.channel !== "last" || !after || after.channel === "last") {
+  if (!agentId) {
     return undefined;
   }
-  const { sessionKey } = resolveCronFailureAlertSessionRoute(previous, agentId, before);
-  return { agentId, sessionKey };
+  const { sessionKey } = resolveCronFailureAlertSessionRoute(next, agentId, last);
+  const route = { ...last, sessionKey, sessionTarget: next.sessionTarget };
+  return { channel: named.channel, lookup: { agentId, route } };
 }
 
 export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
+  moved: boolean,
 ) {
   const { delivery, failureAlert: original } = next;
   if (!original) {
     return undefined;
   }
   const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
-  if (before && before.channel === "last" && before.to && before.to === delivery?.to) {
+  if (!moved && before && before.channel === "last" && before.to && before.to === delivery?.to) {
     return undefined;
   }
   const candidate = { ...next, failureAlert: { ...original } };
-  retargetFailureDelivery(state, previous, candidate, { delivery });
+  retargetFailureDelivery(state, previous, candidate, { delivery }, moved);
   const { failureAlert } = candidate;
   const prior = previous.delivery?.failureDestination;
   const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
@@ -454,6 +463,7 @@ export function retargetFailureDelivery(
   previous: CronStoredJob,
   next: CronStoredJob,
   requested: CronJobPatch,
+  alertMoved = false,
 ): CronJobPatch {
   let patch = requested;
   const destination = next.delivery?.failureDestination;
@@ -474,7 +484,10 @@ export function retargetFailureDelivery(
     return clearRetargetedCronDeliveryAccount(route, change || {}, before, after, true);
   }
   const clearNested = clearAccount("failureDestination");
-  const clearAlert = clearAccount("failureAlert");
+  if (alertMoved && next.failureAlert) {
+    delete next.failureAlert.accountId;
+  }
+  const clearAlert = alertMoved || clearAccount("failureAlert");
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
   }
