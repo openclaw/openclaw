@@ -22,6 +22,7 @@ type CoverageTextRow = {
   external_key: string | null;
   role: string | null;
   consumed: number;
+  metadata: string | null;
 };
 
 type CoverageDatabase = {
@@ -153,17 +154,36 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
 
 type CliAggregateCoverage = { dropped: Set<number>; uncovered: Map<number, string> };
 
+export type CliCoverageUserTurn = {
+  id: number;
+  steerTargetRunId?: string;
+  runId?: string;
+};
+
+export function toCliCoverageUserTurn(row: {
+  id: number;
+  metadata: string | null;
+}): CliCoverageUserTurn {
+  const meta = row.metadata ? asOptionalRecord(JSON.parse(row.metadata)) : undefined;
+  const idempotencyKey = normalizeOptionalString(meta?.idempotencyKey);
+  return {
+    id: row.id,
+    steerTargetRunId: normalizeOptionalString(meta?.steerTargetRunId),
+    runId: idempotencyKey?.endsWith(":user") ? idempotencyKey.slice(0, -":user".length) : undefined,
+  };
+}
+
 export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCoverage {
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
-  const userIds = executeSqliteQuerySync(
+  const userTurns = executeSqliteQuerySync(
     database,
     db
       .selectFrom("messages")
-      .select("id")
+      .select(["id", "metadata"])
       .where("local_seq", "is not", null)
       .where("role", "=", "user")
       .orderBy("id"),
-  ).rows.map((row) => row.id);
+  ).rows.map(toCliCoverageUserTurn);
   const aggregateIds = executeSqliteQuerySync(
     database,
     db.selectFrom("coverage_aggregates").select("message_id").orderBy("message_id"),
@@ -173,7 +193,7 @@ export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCo
     db.selectFrom("coverage_segments").select(["import_id", "turn"]).orderBy("import_id"),
   ).rows;
   return selectCliAggregateCoverage({
-    userIds,
+    userTurns,
     aggregateIds,
     segments,
     readStoppedTexts: (ids) => {
@@ -206,14 +226,15 @@ export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCo
 }
 
 export function selectCliAggregateCoverage(params: {
-  userIds: readonly number[];
+  userTurns: readonly CliCoverageUserTurn[];
   aggregateIds: readonly number[];
   segments: ReadonlyArray<{ import_id: number; turn: number }>;
   readStoppedTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
   readAggregateTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
   readSegmentTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
 }): CliAggregateCoverage {
-  const { userIds, aggregateIds, segments: segmentRows } = params;
+  const { userTurns, aggregateIds, segments: segmentRows } = params;
+  const userIds = userTurns.map((turn) => turn.id);
   const dropped = new Set<number>();
   const uncovered = new Map<number, string>();
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
@@ -228,33 +249,66 @@ export function selectCliAggregateCoverage(params: {
       segmentsByTurn.set(row.turn, [row.import_id]);
     }
   }
-  const aggregatesByTurn = new Map<number, number[]>();
+  // A steering input belongs to the run it targets, so a stopped reply after
+  // it reconciles against segments recorded under the original prompt (and
+  // any segment matched to the steering input itself), not only the steer.
+  const aggregateTurns = (aggregateId: number): number[] => {
+    const nearest = greatestUserIdAtMost(userIds, aggregateId);
+    if (nearest === undefined) {
+      return [];
+    }
+    let index = userIds.indexOf(nearest);
+    const turns = [nearest];
+    while (index > 0) {
+      const steerTarget = userTurns[index]?.steerTargetRunId;
+      const previous = userTurns[index - 1];
+      if (
+        !steerTarget ||
+        !previous ||
+        (previous.runId !== undefined && previous.runId !== steerTarget) ||
+        (previous.steerTargetRunId !== undefined &&
+          previous.steerTargetRunId !== steerTarget &&
+          previous.runId === undefined)
+      ) {
+        break;
+      }
+      turns.unshift(previous.id);
+      index -= 1;
+    }
+    return turns;
+  };
+  const aggregatesByTurn = new Map<string, { turns: number[]; aggregateIds: number[] }>();
   for (const aggregateId of aggregateIds) {
-    const turn = greatestUserIdAtMost(userIds, aggregateId);
-    if (turn === undefined || !segmentsByTurn.has(turn)) {
+    const turns = aggregateTurns(aggregateId);
+    if (!turns.some((turn) => segmentsByTurn.has(turn))) {
       continue;
     }
-    const existing = aggregatesByTurn.get(turn);
+    const key = turns.join(",");
+    const existing = aggregatesByTurn.get(key);
     if (existing) {
-      existing.push(aggregateId);
+      existing.aggregateIds.push(aggregateId);
     } else {
-      aggregatesByTurn.set(turn, [aggregateId]);
+      aggregatesByTurn.set(key, { turns, aggregateIds: [aggregateId] });
     }
   }
-  const turns = [...aggregatesByTurn.keys()];
-  for (let offset = 0; offset < turns.length; offset += COVERAGE_TURN_BATCH) {
-    const batch = turns.slice(offset, offset + COVERAGE_TURN_BATCH);
-    const aggregateSlice = batch.flatMap((turn) => aggregatesByTurn.get(turn) ?? []);
-    const segmentSlice = batch.flatMap((turn) => segmentsByTurn.get(turn) ?? []);
+  const groups = [...aggregatesByTurn.values()];
+  for (let offset = 0; offset < groups.length; offset += COVERAGE_TURN_BATCH) {
+    const batch = groups.slice(offset, offset + COVERAGE_TURN_BATCH);
+    const aggregateSlice = batch.flatMap((group) => group.aggregateIds);
+    const segmentSlice = batch.flatMap((group) =>
+      group.turns.flatMap((turn) => segmentsByTurn.get(turn) ?? []),
+    );
     const stoppedTexts = params.readStoppedTexts(aggregateSlice);
     const aggregateTexts = params.readAggregateTexts(aggregateSlice);
     const segmentTexts = params.readSegmentTexts(segmentSlice);
-    for (const turn of batch) {
-      const segments = (segmentsByTurn.get(turn) ?? []).flatMap((id) => {
-        const text = segmentTexts.get(id);
-        return text ? [{ text }] : [];
-      });
-      const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap((id) => {
+    for (const group of batch) {
+      const segments = group.turns
+        .flatMap((turn) => segmentsByTurn.get(turn) ?? [])
+        .flatMap((id) => {
+          const text = segmentTexts.get(id);
+          return text ? [{ text }] : [];
+        });
+      const aggregates = group.aggregateIds.flatMap((id) => {
         const stoppedText = stoppedTexts.get(id);
         if (stoppedText !== undefined) {
           const rest = uncoveredStoppedText(stoppedText, segments);

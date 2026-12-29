@@ -857,4 +857,97 @@ describe.each([
       });
     },
   );
+
+  it("reconciles stopped text written before a steering input in the same run", async () => {
+    await withPagingHistory("cli-stopped-steer", async (fixture) => {
+      const { scope, entry, readers, filePath, homeDir } = fixture;
+      const question = local("question", null, "Which customer ordered most?", 1_000, "user");
+      const steer = local("steer", "question", "Also check refunds.", 3_000, "user");
+      const stopped = local(
+        "stopped",
+        "steer",
+        "Checking orders.\n\nExample Noo",
+        5_000,
+      );
+      await fixture.setEvents([
+        {
+          ...question,
+          message: {
+            ...question.message,
+            __openclaw: { id: "question", idempotencyKey: "run-1:user" },
+          },
+        },
+        {
+          ...steer,
+          message: {
+            ...steer.message,
+            __openclaw: { id: "steer", steerTargetRunId: "run-1" },
+          },
+        },
+        {
+          ...stopped,
+          message: {
+            ...stopped.message,
+            content: [
+              { type: "text", text: "Checking orders.\n\nExample Noo" },
+              { type: "text", text: "[Response interrupted]" },
+            ],
+            openclawDisplayContent: [
+              { type: "text", text: "Checking orders.\n\nExample Noo" },
+            ],
+            openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+            idempotencyKey: "run-1:assistant",
+            provider: "openclaw",
+            model: "gateway-injected",
+          },
+        },
+      ]);
+      await fs.writeFile(
+        filePath,
+        [
+          native("native-question", "Which customer ordered most?", 1_001, "user"),
+          native("native-0", "Checking orders.", 2_000),
+        ].join("\n"),
+      );
+      await fixture.owner.run(fixture.target.database, async () => {
+        const params = {
+          ...historyParams({ scope, entry }, homeDir),
+          entry: { ...entry, ...incognito },
+        };
+        const page = await withCliReader(params, readers, async (cli) =>
+          readPreparedPage(params, cli),
+        );
+        const aborted = page.messages
+          .map((message) => asOptionalRecord(message))
+          .filter((message) => message?.openclawAbort);
+        expect(aborted).toHaveLength(1);
+        expect(
+          readAssistantDisplayContent(aborted[0]).map((block) => block.text),
+        ).toEqual(["Example Noo"]);
+        let localPageReads = 0;
+        const countingReaders = {
+          ...readers,
+          readSessionMessagesPageWithStatsAsync: async (
+            ...args: Parameters<typeof readers.readSessionMessagesPageWithStatsAsync>
+          ) => {
+            localPageReads += 1;
+            return readers.readSessionMessagesPageWithStatsAsync(...args);
+          },
+        };
+        const direct = await readChatHistoryMessageFromReaders(
+          { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+          countingReaders,
+        );
+        expect(
+          readAssistantDisplayContent(asOptionalRecord(direct.message)).map(
+            (block) => block.text,
+          ),
+        ).toEqual(["Example Noo"]);
+        if (incognito.incognito) {
+          // Expanding after the page load must not walk the local history again.
+          expect(localPageReads).toBe(0);
+        }
+      });
+    });
+  });
 });

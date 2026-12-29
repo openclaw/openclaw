@@ -16,6 +16,7 @@ import {
   decodeIndexedHistoryText,
   noteImportedCliCoverage,
   selectCliAggregateCoverage,
+  toCliCoverageUserTurn,
   toLocalCoverageUsers,
 } from "./cli-session-history-index.coverage.js";
 import {
@@ -218,7 +219,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
             }),
           );
       this.uncoveredTexts = selectCliAggregateCoverage({
-        userIds: localUsers.map((row) => row.id),
+        userTurns: localUsers.map(toCliCoverageUserTurn),
         aggregateIds: [...this.stoppedTexts.keys()],
         segments: this.coverageSegments,
         readStoppedTexts: (ids) =>
