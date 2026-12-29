@@ -26,9 +26,10 @@ export const sessionManagerReadCacheTtlTimestamp = Symbol.for(
 export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
   "openclaw.session-manager.read-tool-result-projection-entries",
 );
-export const sessionManagerLoadRewriteHistory = Symbol.for(
-  "openclaw.session-manager.load-rewrite-history",
+export const sessionManagerOpenRewriteSource = Symbol.for(
+  "openclaw.session-manager.open-rewrite-source",
 );
+export const sessionManagerPrepareRewrite = Symbol.for("openclaw.session-manager.prepare-rewrite");
 
 export type CacheTtlContext = { provider?: string; modelId?: string };
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;

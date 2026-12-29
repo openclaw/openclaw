@@ -921,22 +921,32 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     const { anchor } = await full.appendMessageWithTranscriptAnchorAsync(current);
     const limits = { maxBytes: 4096, maxEvents: 9, omitReplacedMessages: true as const };
     const bounded = await SessionManager.openAsync(target, directory, limits);
-    const loaded = bounded.getEntries();
-    expect(loaded.map((entry) => entry.id)).not.toContain(ids[2]);
+    expect(bounded.getEntry(ids[2]!)).toBeUndefined();
+    const pending = bounded.getEntry(ids[1]!);
+    if (pending?.type === "message") {
+      Object.assign(pending.message, { content: "edited in memory" });
+    }
+    const loaded = structuredClone(bounded.getEntries());
     const replacements = full
       .getBranch()
       .flatMap((entry) =>
         entry.type === "message" ? { entryId: entry.id, message: entry.message } : [],
       );
-    const edited = await SessionManager.openAsync(target, directory, limits);
-    const pending = edited.getEntry(ids[1]!) as { message: { content: unknown } };
-    pending.message.content = "edited in memory";
-    for (const sessionManager of [bounded, edited]) {
-      const same = await rewriteTranscriptEntriesInSessionManager({ sessionManager, replacements });
-      expect(same.changed).toBe(false);
+    const same = { sessionManager: bounded, replacements };
+    expect((await rewriteTranscriptEntriesInSessionManager(same)).changed).toBe(false);
+    const changed = makeUserMessage("rewritten", index);
+    const admission = probe.admission(workerAdmission, (request, grant, admit) => {
+      if (request.stage === "commit") {
+        throw new Error("commit refused");
+      }
+      admit(request, grant);
+    });
+    try {
+      await expect(rewrite(bounded, ids[index]!, changed)).rejects.toThrow("commit refused");
+    } finally {
+      admission.mockRestore();
     }
     expect(bounded.getEntries()).toEqual(loaded);
-    const changed = makeUserMessage("rewritten", index);
     await runWithSessionTranscriptReadFence(
       { ...anchor!, logicalTurnId: "current", role: "user" },
       () => rewrite(bounded, ids[index]!, changed),

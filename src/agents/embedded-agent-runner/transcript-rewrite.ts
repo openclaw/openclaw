@@ -7,7 +7,8 @@ import type {
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
 import {
-  sessionManagerLoadRewriteHistory,
+  sessionManagerOpenRewriteSource,
+  sessionManagerPrepareRewrite,
   sessionManagerReadTranscriptBranch,
 } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
@@ -142,17 +143,8 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  const ready = await params.sessionManager[sessionManagerLoadRewriteHistory](
-    (entries, complete) => {
-      const targets = entries.filter((entry) => replacementsById.has(entry.id));
-      const { matchedIndices } = findTranscriptRewriteMatches(targets, replacementsById);
-      return matchedIndices.length > 0 || (!complete && targets.length < replacementsById.size);
-    },
-  );
-  if (!ready) {
-    return unchangedRewrite("no changed matching message entries");
-  }
-  const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
+  const source = await params.sessionManager[sessionManagerOpenRewriteSource]();
+  const activeBranch = source[sessionManagerReadTranscriptBranch]();
   if (activeBranch.length === 0) {
     return unchangedRewrite("empty session");
   }
@@ -166,7 +158,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no changed matching message entries");
   }
 
-  const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
+  const rewrite = await params.sessionManager[sessionManagerPrepareRewrite](source);
   const rewriteManager = rewrite.sessionManager;
   const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
   if (
