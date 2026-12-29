@@ -53,8 +53,8 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     const sweep = () =>
       title
         .getAnimations({ subtree: true })
-        .filter((mark) => mark instanceof CSSAnimation && mark.animationName === "text-shimmer")
-        .map((mark) => mark.playState);
+        .filter((light) => light instanceof CSSAnimation && light.animationName === "text-shimmer")
+        .map((light) => light.playState);
     await expect.poll(sweep).toEqual(["paused", "paused"]);
     await expect.poll(() => getComputedStyle(title).opacity).toBe("1");
     const queued = start("session-glyph__ring");

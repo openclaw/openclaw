@@ -1144,7 +1144,7 @@ textarea,
       overflow: hidden;
       gap: inherit;
       text-overflow: inherit;
-      -webkit-box-orient: inherit;
+      -webkit-box-orient: vertical;
       -webkit-line-clamp: inherit;
     }
 
