@@ -130,9 +130,9 @@ enum OpenClawConfigFile {
             defer { try? handle.close() }
             // Match the Gateway's 1 MiB bound; anything we cannot inspect keeps existing auth.
             let data = try handle.read(upToCount: 1024 * 1024 + 1) ?? Data()
-            guard data.count <= 1024 * 1024,
-                  let contents = String(data: data, encoding: .utf8)
-            else { return .unreadable }
+            guard data.count <= 1024 * 1024 else { return .unreadable }
+            guard let contents = String(data: data, encoding: .utf8)
+            else { return .undecodable(String(decoding: data, as: UTF8.self)) }
             return .contents(contents)
         } catch {
             return .unreadable
@@ -278,13 +278,22 @@ enum OpenClawConfigFile {
         }
     }
 
-    static func publishNewConfig(_ data: Data, at url: URL) throws -> Bool {
+    static func publishNewConfig(
+        _ data: Data,
+        at url: URL,
+        renameExclusively: (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_EXCL)) }) throws -> Bool
+    {
         let staged = url.deletingLastPathComponent().appendingPathComponent(".openclaw-config-\(UUID())")
         defer { try? FileManager.default.removeItem(at: staged) }
         guard FileManager.default.createFile(
             atPath: staged.path, contents: data, attributes: [.posixPermissions: 0o600])
         else { throw CocoaError(.fileWriteUnknown) }
-        if renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        if renameExclusively(staged.path, url.path) == 0 { return true }
+        if errno == ENOTSUP {
+            var info = stat()
+            if lstat(url.path, &info) == 0 { return false }
+            if rename(staged.path, url.path) == 0 { return true }
+        }
         let code = errno
         guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
         return false

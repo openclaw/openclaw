@@ -10,6 +10,7 @@ enum AppHostedGatewayAuth {
     enum DotEnvFile {
         case missing
         case unreadable
+        case undecodable(String)
         case contents(String)
     }
 
@@ -91,8 +92,13 @@ enum AppHostedGatewayAuth {
         options: .anchorsMatchLines)
 
     private static func dotEnvValues(_ file: DotEnvFile) -> [String: String] {
-        guard case let .contents(contents) = file else { return [:] }
-        let text = contents.replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression) as NSString
+        let contents: String
+        switch file {
+        case .missing, .unreadable: return [:]
+        case let .undecodable(text), let .contents(text): contents = text
+        }
+        let text = [("\r\n?", "\n"), ("[\u{B}\u{C}\u{FEFF}]", " "), ("\u{85}", "\u{FFFD}")]
+            .reduce(contents) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) } as NSString
         let matches = self.dotEnvLine?.matches(in: text as String, range: NSRange(location: 0, length: text.length))
         return (matches ?? []).reduce(into: [:]) { values, match in
             let range = match.range(at: 2)
@@ -105,7 +111,7 @@ enum AppHostedGatewayAuth {
     private static func dotEnvMaySupplyCredential(_ file: DotEnvFile) -> Bool {
         switch file {
         case .missing: return false
-        case .unreadable: return true
+        case .unreadable, .undecodable: return true
         case let .contents(contents):
             for line in contents.components(separatedBy: .newlines) {
                 var line = line.trimmingCharacters(in: .whitespaces)

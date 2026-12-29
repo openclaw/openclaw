@@ -74,6 +74,7 @@ struct AppHostedGatewayAuthTests {
             .contents("OPENCLAW_GATEWAY_TOKEN="),
             .contents("OPENCLAW_LOAD_SHELL_ENV=yes"),
             .contents("OPENCLAW_HOME=/another-home"),
+            .undecodable("OPENAI_API_KEY=test"),
         ]
         for file in preserved {
             #expect(AppHostedGatewayAuth.decision(root: [:], environment: [:], trustedDotEnvFiles: [file]) == .keep)
@@ -243,6 +244,15 @@ struct AppHostedGatewayAuthTests {
             let saved = try Data(contentsOf: config)
             #expect(try OpenClawConfigFile.publishNewConfig(authored, at: config) == false)
             #expect(try Data(contentsOf: config) == saved)
+            for existing in [true, false] {
+                if !existing { try FileManager.default.removeItem(at: config) }
+                let published = try OpenClawConfigFile.publishNewConfig(authored, at: config) { _, _ in
+                    errno = ENOTSUP
+                    return -1
+                }
+                #expect(published == !existing)
+                #expect(try Data(contentsOf: config) == (existing ? saved : authored))
+            }
             let unusable = config.deletingLastPathComponent().appendingPathComponent(String(repeating: "a", count: 256))
             #expect(throws: POSIXError.self) { try OpenClawConfigFile.publishNewConfig(authored, at: unusable) }
             #expect(try FileManager.default.contentsOfDirectory(atPath: config.deletingLastPathComponent().path)
@@ -287,6 +297,8 @@ struct AppHostedGatewayAuthTests {
         (variable: nil, dotEnv: "export OPENCLAW_CONFIG_READONLY=1"),
         (variable: nil, dotEnv: "OPENCLAW_NIX_MODE=0\nOPENCLAW_NIX_MODE = \"1\" # managed"),
         (variable: nil, dotEnv: "NOTE=\"first\nsecond\"\r\nOPENCLAW_CONFIG_READONLY: '1'"),
+        (variable: nil, dotEnv: "# caf\u{E9}\nOPENCLAW_CONFIG_READONLY=1"),
+        (variable: nil, dotEnv: "\u{FEFF}OPENCLAW_CONFIG_READONLY\u{FEFF}=1\u{B}"),
     ] as [(variable: String?, dotEnv: String?)], [nil, "OPENCLAW_GATEWAY_PASSWORD"])
     func `a missing read-only config is reported and not created`(
         policy: (variable: String?, dotEnv: String?), credentialKey: String?) async throws
@@ -295,7 +307,8 @@ struct AppHostedGatewayAuthTests {
             var environment = environment
             if let variable = policy.variable { environment[variable] = "1" }
             if let dotEnv = policy.dotEnv {
-                try Data(dotEnv.utf8).write(to: config.deletingLastPathComponent().appendingPathComponent(".env"))
+                try (dotEnv.data(using: .isoLatin1) ?? Data(dotEnv.utf8))
+                    .write(to: config.deletingLastPathComponent().appendingPathComponent(".env"))
             }
             let error = #expect(throws: GatewayHostingError.self) {
                 try OpenClawConfigFile.prepareAppHostedGatewayConfig(
@@ -333,6 +346,7 @@ struct AppHostedGatewayAuthTests {
         "OPENCLAW_CONFIG_READONLY==1",
         "OPENCLAW_CONFIG_READONLY=\"1'",
         "NOTE='\nOPENCLAW_CONFIG_READONLY=1\n'",
+        "NOTE\u{85}OPENCLAW_CONFIG_READONLY=1",
     ])
     func `a dotenv file that does not turn on read-only mode allows the config`(dotEnv: String) async throws {
         try await self.withMissingConfig { config, environment in
