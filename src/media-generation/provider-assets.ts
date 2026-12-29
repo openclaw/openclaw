@@ -125,7 +125,7 @@ export async function downloadGeneratedVideoAsset(params: {
     }
     const failure = error instanceof Error ? error : new Error(String(error), { cause: error });
     Object.defineProperty(failure, "message", {
-      value: `${failure.message}; ${params.provider} video task ${params.taskId} completed. Retrieve its output instead of generating another video.`,
+      value: `${failure.message}; ${params.provider} video task ${params.taskId} completed. Look up this task ID through the ${params.provider} API, then download its output instead of generating another video.`,
     });
     throw failure;
   } finally {

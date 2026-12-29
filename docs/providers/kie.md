@@ -94,9 +94,10 @@ Change this with `agents.defaults.mediaModels.video.timeoutMs`.
 
 ## Recovering a finished video
 
-If Kie finishes a video but downloading it fails, the error includes the Kie task ID.
+Errors from the Kie provider’s video download include the completed Kie task ID.
 Use that ID to look up the existing task and download its output instead of starting
-another generation. The failed download does not return a local file.
+another generation. The failed download does not return a local file. Later downloads
+of a hosted video link are separate and may not include that ID.
 
 Kie documents `GET /api/v1/jobs/recordInfo?taskId={taskId}` in its
 [Market API quickstart](https://docs.kie.ai/market/quickstart) (checked December 29, 2026).

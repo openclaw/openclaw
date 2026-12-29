@@ -503,6 +503,7 @@ it.each([
     await expect(generated).rejects.toThrow("task-1");
     if (mode === "disconnects") {
       await expect(generated).rejects.toBe(disconnected);
+      await expect(generated).rejects.toThrow(/runway API.*download its output/);
     }
     expect(body.locked).toBe(false);
     expect(cancel).toHaveBeenCalledTimes(mode === "disconnects" ? 0 : 1);
