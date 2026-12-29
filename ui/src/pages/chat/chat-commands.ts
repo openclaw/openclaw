@@ -134,7 +134,6 @@ export function localSlashCommandKeepsDraftInput(name: string): boolean {
     "export-session",
     "fork",
     "clear",
-    "reset",
   ].includes(name);
 }
 
