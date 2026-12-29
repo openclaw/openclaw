@@ -619,10 +619,13 @@ export function readScenarioToolCompletion(
     completedToolCall &&
     isCallInCurrentToolTurn(input, rootCall) &&
     (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall));
+  const wait = readWaitState(codeModeControlJson);
+  // Cold ordinary polls need the same ordering checks as writes and yields.
+  // Only writes and yields outlive the request log.
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&
-    (completedToolName === "write" || completedToolName === "sessions_yield") &&
+    (completedToolName === "write" || completedToolName === "sessions_yield" || wait?.pending) &&
     (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call")
       ? {
           plannedToolCallId: rootCallId,
@@ -634,7 +637,6 @@ export function readScenarioToolCompletion(
             : {}),
         }
       : undefined;
-  const wait = readWaitState(codeModeControlJson);
   const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });

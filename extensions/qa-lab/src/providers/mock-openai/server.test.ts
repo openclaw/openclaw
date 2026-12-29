@@ -1813,17 +1813,23 @@ describe("qa mock openai server", () => {
     );
   });
 
-  it.each([true, false])(
-    "dates a prompt before a different receipt and a resume (write echoed: %s)",
-    async (echo) => {
+  it.each([
+    ["before", true],
+    ["before", false],
+    ["after", true],
+    ["after", false],
+  ] as const)(
+    "dates a prompt with a different receipt %s a resume (write echoed: %s)",
+    async (order, echo) => {
       const server = await startMockServer();
       const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
       const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      const other = toolResult("other", "old");
+      const resume = "Continue after compaction.";
       const history = userInputs(
         ...(echo ? [write] : []),
         ferryPrompt,
-        toolResult("other", "old"),
-        "Continue after compaction.",
+        ...(order === "before" ? [other, resume] : [resume, other]),
         late,
       );
       expect(await openAiReply(server, history)).toBe(
@@ -2165,6 +2171,35 @@ describe("qa mock openai server", () => {
       await respondOpenAi(server, [...prefix, call, pending], options("ordered")),
       "wait",
     );
+  });
+
+  it("requires a live parent for a cold read poll after completion", async () => {
+    const server = await startMockServer();
+    const options = (session_id: string) => ({
+      tools: CODE_MODE_TOOLS,
+      client_metadata: { session_id },
+    });
+    const source = options("source");
+    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, source), "exec");
+    const waiting = (call: Record<string, unknown>) =>
+      toolResult(callIdOf(call, "call"), JSON.stringify({ status: "waiting", runId: "first" }));
+    const pending = waiting(exec);
+    const running = userInputs(emptyRecoveryPrompt, exec, pending);
+    const first = findToolCall(await respondOpenAi(server, running, source), "wait");
+    const second = findToolCall(await respondOpenAi(server, [pending], source), "wait");
+    const done = toolResult(
+      callIdOf(first, "wait"),
+      JSON.stringify({ status: "completed", value: "ok" }),
+    );
+    const next = waiting(second);
+    const closed = [...running, first, done];
+    expectNoTool(await respondOpenAi(server, [...closed, second, next], options("closed")));
+    for (const [i, history] of [
+      [...running, first, second, done, next],
+      [...closed, pending, second, next],
+    ].entries()) {
+      findToolCall(await respondOpenAi(server, history, options("live-" + i)), "wait");
+    }
   });
 
   it("binds result-only read retries to the first wait target", async () => {

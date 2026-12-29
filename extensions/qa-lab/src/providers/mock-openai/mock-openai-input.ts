@@ -52,12 +52,17 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
-  let beforeUnanchoredReceipt = origin !== undefined && isResponsesToolCallOutput(origin);
+  const unanchored = origin !== undefined && isResponsesToolCallOutput(origin);
+  // When the call was compacted away, another receipt on either side of
+  // a resume can separate an older prompt from the current task.
+  const lastOtherReceipt = unanchored
+    ? input.findLastIndex(
+        (item, i) =>
+          i < Math.max(lastUser, originIndex) && item !== origin && isResponsesToolCallOutput(item),
+      )
+    : -1;
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
-    if (item && item !== origin && isResponsesToolCallOutput(item)) {
-      beforeUnanchoredReceipt = false;
-    }
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
@@ -66,7 +71,11 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
         // A fresh prompt can supersede any receipt. Behind a later resume,
         // an old call and its matching result may both belong to another task.
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
-        beforeUnanchoredReceipt: beforeUnanchoredReceipt && index < originIndex && canStart,
+        beforeUnanchoredReceipt:
+          unanchored &&
+          index < originIndex &&
+          canStart &&
+          (index === lastUser || index > lastOtherReceipt),
         item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };
