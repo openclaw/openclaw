@@ -229,11 +229,14 @@ function resolveServiceConfigPath(
   if (!relative) {
     return resolveConfigPath(startupEnv);
   }
-  const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
+  const launcher = classifyNodeRunLauncher(
+    effective?.programArguments?.length ? effective.programArguments : managed.programArguments,
+  );
   if (
     !managed.workingDirectory ||
     effective?.managedOverrides?.launcher ||
     managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+    effective?.environment?.OPENCLAW_WRAPPER?.trim() ||
     (launcher && launcher.kind !== "standalone") ||
     effective?.workingDirectory !== managed.workingDirectory
   ) {
