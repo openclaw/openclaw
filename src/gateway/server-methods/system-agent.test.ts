@@ -560,6 +560,42 @@ describe("openclaw.chat", () => {
     );
   });
 
+  it.each([false, true])(
+    "reports setup as done once the saved settings are active (restart: %s)",
+    async (gatewayRestartRequired) => {
+      setupInferenceMocks.activateSetupInference.mockImplementationOnce(
+        async (params: ActivateSetupInferenceParams) => {
+          params.onActivationCompletion?.(async () => gatewayRestartRequired);
+          return { ok: true, modelRef: "openai/gpt-5.6-luna", latencyMs: 1, lines: [] };
+        },
+      );
+      const { wizardSessions, context: wizardContext } = makeWizardContext();
+      const settings = await makeVerificationContext();
+      const checked = createDeferred();
+      settings.isConfigReloadSettled.mockImplementation(() => {
+        checked.resolve();
+        return false;
+      });
+      const { respond } = makeRespond();
+      const sessionId = `saved-settings-${String(gatewayRestartRequired)}`;
+      await systemAgentHandler("openclaw.setup.activate.start")({
+        params: { sessionId, kind: "codex-cli" },
+        client: defaultClient,
+        context: { ...wizardContext, ...settings },
+        respond,
+      } as never);
+      const session = expectDefined(wizardSessions.get(sessionId), "admitted setup session");
+      if (!gatewayRestartRequired) {
+        await Promise.race([checked.promise, session.whenSettled()]);
+        expect(session.getStatus()).toBe("running");
+        settings.isConfigReloadSettled.mockReturnValue(true);
+      }
+      await session.whenSettled();
+      expect(session.getStatus()).toBe("done");
+      expect(settings.isConfigReloadSettled.mock.calls.length > 0).toBe(!gatewayRestartRequired);
+    },
+  );
+
   it("keeps activation progress through application without relabeling the connection test", async () => {
     const installing = createDeferred();
     const startVerification = createDeferred();

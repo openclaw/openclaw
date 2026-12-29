@@ -14,6 +14,7 @@ import {
 import {
   activateGatewaySetupInference,
   createSystemAgentGatewayRuntime,
+  waitForSavedSettings,
 } from "./system-agent-execution.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./types.js";
 
@@ -149,6 +150,7 @@ export async function startSetupActivationWizard(params: {
             signal,
             runnerSession,
             assertCurrent,
+            waitForSettings: () => waitForSavedSettings(context, signal),
           });
         },
         { timeoutMs: params.timeoutMs },
@@ -164,6 +166,7 @@ export async function runSetupActivation(params: {
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
+  waitForSettings?: () => Promise<void>;
 }): Promise<string> {
   const { prompter, signal, runnerSession } = params;
   // The browser sign-in must stay valid until its account is saved. Its time limit does not
@@ -209,6 +212,9 @@ export async function runSetupActivation(params: {
       );
     }
     throw new Error(result.error);
+  }
+  if (!result.gatewayRestartRequired) {
+    await params.waitForSettings?.();
   }
   runnerSession.setModelActivation({
     modelRef: result.modelRef,

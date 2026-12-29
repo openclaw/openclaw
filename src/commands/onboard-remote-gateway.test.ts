@@ -322,21 +322,26 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     );
   });
 
-  it("waits until the saved settings are active on the Gateway", async () => {
+  it("reports an unreachable provider after one check", async () => {
     let verifyAttempts = 0;
-    const call = vi.fn(async (options: CallGatewayCliOptions) =>
-      options.method === "openclaw.setup.verify" && ++verifyAttempts === 1
-        ? { ok: false, status: "unavailable", error: "saved but not active yet" }
-        : setupReply(options),
-    );
+    const call = vi.fn(async (options: CallGatewayCliOptions) => {
+      if (options.method === "openclaw.setup.verify") {
+        verifyAttempts += 1;
+        return verifyAttempts === 1
+          ? { ok: false, status: "unavailable", error: "provider unreachable" }
+          : setupReply(options);
+      }
+      return setupReply(options);
+    });
     await runWithGatewayMocks({
       callGateway: asGatewayCall(call),
       runGuidedOnboarding: async (_options, runtime, deps) => {
-        const result = await deps?.activate?.({ kind: "claude-cli", surface: "cli", runtime });
-        expect(result).toMatchObject({ ok: true, modelRef: "claude-cli/opus" });
+        await expect(
+          deps?.activate?.({ kind: "claude-cli", surface: "cli", runtime }),
+        ).rejects.toThrow("provider unreachable");
       },
     });
-    expect(verifyAttempts).toBe(2);
+    expect(verifyAttempts).toBe(1);
   });
 
   it.each(["accept", "decline", "cancel"] as const)(
