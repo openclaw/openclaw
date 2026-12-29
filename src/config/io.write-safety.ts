@@ -389,6 +389,7 @@ export function assertBaseSnapshotStillCurrent(
       retryable: false,
     });
   }
+  let contentConflict: ConfigMutationConflictError | undefined;
   for (const [includePath, expectedHash] of Object.entries(includeGraph?.hashes ?? {})) {
     try {
       const expectedTarget = includeGraph?.targets[includePath];
@@ -408,7 +409,9 @@ export function assertBaseSnapshotStillCurrent(
         continue;
       }
       if (hashConfigIncludeRaw(readSource(expectedTarget)) !== expectedHash) {
-        throw new ConfigMutationConflictError("included config changed since last load");
+        contentConflict ??= new ConfigMutationConflictError(
+          "included config changed since last load",
+        );
       }
     } catch (error) {
       if (!isMissingPathError(error)) {
@@ -420,6 +423,9 @@ export function assertBaseSnapshotStillCurrent(
     }
   }
   if (snapshot.readError) {
+    if (contentConflict) {
+      throw contentConflict;
+    }
     return;
   }
   const expectedHash = snapshot.raw === null ? null : hashConfigRaw(snapshot.raw);
@@ -439,9 +445,16 @@ export function assertBaseSnapshotStillCurrent(
     currentExists !== snapshot.exists ||
     (currentExists && expectedHash !== null && currentHash !== expectedHash)
   ) {
-    throw new ConfigMutationConflictError("config changed since last load", {
+    const rootConflict = new ConfigMutationConflictError("config changed since last load", {
       retryable: currentExists || !Object.values(includeGraph?.targets ?? {}).includes(configPath),
     });
+    if (!rootConflict.retryable) {
+      throw rootConflict;
+    }
+    contentConflict ??= rootConflict;
+  }
+  if (contentConflict) {
+    throw contentConflict;
   }
 }
 

@@ -705,6 +705,10 @@ actor GatewayEndpointStore {
             await self.sourceAdmitsTunnel(source, generation: generation) && self.routeRevision == admittedRevision
         }
         guard await self.sourceIsCurrent(source, generation: generation) else { throw CancellationError() }
+        guard self.routeRevision == admittedRevision else {
+            guard case .ready = self.state, self.resolvedEndpoint != nil else { throw CancellationError() }
+            return
+        }
         _ = try await self.ensureRemoteEndpoint(source: source, generation: generation)
     }
 

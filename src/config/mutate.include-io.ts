@@ -142,7 +142,7 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
   includePath: string;
   includeHash: string;
 }): Promise<void> {
-  await assertRootConfigStillMatchesSnapshot(params.snapshot);
+  let contentChanged = false;
   for (const [includePath, capturedHash] of Object.entries(
     params.writeOptions?.includeFileHashesForWrite ?? {},
   )) {
@@ -161,10 +161,17 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
     const expectedHash = includePath === params.includePath ? params.includeHash : capturedHash;
     const currentRaw = await readRootBoundFileRawIfExists(target);
     if (hashConfigIncludeRaw(currentRaw) !== expectedHash) {
-      throw new ConfigMutationConflictError("included config changed while preparing write", {
-        retryable: currentRaw !== null,
-      });
+      if (currentRaw === null) {
+        throw new ConfigMutationConflictError("included config changed while preparing write", {
+          retryable: false,
+        });
+      }
+      contentChanged = true;
     }
+  }
+  await assertRootConfigStillMatchesSnapshot(params.snapshot);
+  if (contentChanged) {
+    throw new ConfigMutationConflictError("included config changed while preparing write");
   }
 }
 

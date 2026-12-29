@@ -885,7 +885,11 @@ describe("config mutate helpers", () => {
   it.each(
     (["snapshot", "preflight", "publication"] as const).flatMap((phase) =>
       (["gateway.json", "logging.json"] as const).flatMap((changedFile) =>
-        (["disappeared", "content"] as const).map((change) => ({ phase, changedFile, change })),
+        (["disappeared", "content", "mixed"] as const).map((change) => ({
+          phase,
+          changedFile,
+          change,
+        })),
       ),
     ),
   )(
@@ -902,14 +906,21 @@ describe("config mutate helpers", () => {
           "logging.json": { level: "info" },
         },
       );
+      const editedFile =
+        change === "mixed"
+          ? changedFile === "gateway.json"
+            ? "logging.json"
+            : "gateway.json"
+          : changedFile;
       const concurrentRaw = json(
-        changedFile === "gateway.json" ? { mode: "local", port: 19003 } : { level: "debug" },
+        editedFile === "gateway.json" ? { mode: "local", port: 19003 } : { level: "debug" },
       );
       const alterInclude = async () => {
-        if (change === "disappeared") {
+        if (change !== "content") {
           await fs.unlink(file(changedFile));
-        } else {
-          await fs.writeFile(file(changedFile), concurrentRaw);
+        }
+        if (change !== "disappeared") {
+          await fs.writeFile(file(editedFile), concurrentRaw);
         }
       };
       if (phase === "snapshot") {
@@ -933,11 +944,11 @@ describe("config mutate helpers", () => {
       });
       expect(await fs.readFile(configPath, "utf8")).toBe(raws["openclaw.json"]);
       for (const name of ["gateway.json", "logging.json"] as const) {
-        if (name === changedFile && change === "disappeared") {
+        if (name === changedFile && change !== "content") {
           await expect(fs.stat(file(name))).rejects.toMatchObject({ code: "ENOENT" });
         } else {
           expect(await fs.readFile(file(name), "utf8")).toBe(
-            name === changedFile ? concurrentRaw : raws[name],
+            name === editedFile && change !== "disappeared" ? concurrentRaw : raws[name],
           );
         }
       }

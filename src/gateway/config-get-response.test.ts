@@ -435,14 +435,24 @@ it("refreshes the real config read cache after a terminal include-target refusal
   });
 });
 
-it.each(["root", "include-owned"] as const)(
-  "refreshes cached config after a disappeared include refuses the %s writer",
-  async (writer) => {
+it.each(
+  (["root", "include-owned"] as const).flatMap((writer) =>
+    [false, true].map((mixed) => ({ writer, mixed })),
+  ),
+)(
+  "refreshes cached config after a disappeared include refuses the $writer writer (mixed: $mixed)",
+  async ({ writer, mixed }) => {
     await withTestDir({ prefix: "config-get-disappeared-" }, async (dir) => {
       const configPath = path.join(dir, "openclaw.json");
       const includePath = path.join(dir, "gateway.json");
-      const rootRaw = JSON.stringify({ gateway: { $include: "./gateway.json" } });
+      const loggingPath = path.join(dir, "logging.json");
+      const loggingRaw = JSON.stringify({ level: mixed ? "debug" : "info" });
+      const rootRaw = JSON.stringify({
+        logging: { $include: "./logging.json" },
+        gateway: { $include: "./gateway.json" },
+      });
       await fs.promises.writeFile(configPath, rootRaw);
+      await fs.promises.writeFile(loggingPath, JSON.stringify({ level: "info" }));
       await fs.promises.writeFile(includePath, JSON.stringify({ mode: "local", port: 19001 }));
       const io = createConfigIO({
         env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_TEST_FAST: "1" },
@@ -453,19 +463,27 @@ it.each(["root", "include-owned"] as const)(
       mocks.snapshot.mockImplementation(() => io.readConfigFileSnapshot());
       expect(await readWatched()).toMatchObject({ valid: true });
       const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
-      if (writer === "include-owned") {
+      const alterIncludes = async () => {
         await fs.promises.unlink(includePath);
+        if (mixed) {
+          await fs.promises.writeFile(loggingPath, loggingRaw);
+        }
+      };
+      if (writer === "include-owned") {
+        await alterIncludes();
       }
       const nextConfig =
         writer === "root"
-          ? { ...snapshot.sourceConfig, logging: { level: "debug" as const } }
-          : { ...snapshot.sourceConfig, gateway: { mode: "local" as const, port: 19002 } };
+          ? { ...snapshot.sourceConfig, tools: { profile: "minimal" as const } }
+          : mixed
+            ? { ...snapshot.sourceConfig, logging: { level: "warn" as const } }
+            : { ...snapshot.sourceConfig, gateway: { mode: "local" as const, port: 19002 } };
       const write =
         writer === "root"
           ? io.writeConfigFile(nextConfig, {
               ...writeOptions,
               baseSnapshot: snapshot,
-              preCommitRuntimePreflight: () => fs.promises.unlink(includePath),
+              preCommitRuntimePreflight: alterIncludes,
             })
           : replaceConfigFile({ io, snapshot, writeOptions, baseHash: snapshot.hash, nextConfig });
       const respond = vi.fn();
@@ -491,6 +509,7 @@ it.each(["root", "include-owned"] as const)(
         }),
       );
       expect(await fs.promises.readFile(configPath, "utf8")).toBe(rootRaw);
+      expect(await fs.promises.readFile(loggingPath, "utf8")).toBe(loggingRaw);
       await expect(fs.promises.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await readWatched()).toMatchObject({ valid: false });
       expect(mocks.snapshot).toHaveBeenCalledTimes(2);

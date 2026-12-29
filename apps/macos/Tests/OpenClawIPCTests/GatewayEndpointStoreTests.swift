@@ -1823,6 +1823,54 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @Test func `older recovery preserves newer same selection readiness when its stop is refused`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote, token: "same-token", transport: .ssh)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(.init(localPort: 49218, generation: 7))
+            let stops = LockIsolated(0)
+            let refusals = LockIsolated(0)
+            let ensures = LockIsolated(0)
+            let stopGate = GatewayEndpointRouteLookupGate()
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIfRunning: { running.value },
+                remoteRouteIsCurrent: { running.value == $0 },
+                ensureRemoteTunnel: {
+                    ensures.withValue { $0 += 1 }
+                    let route = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+                    running.setValue(route)
+                    return route
+                },
+                stopRemoteTunnel: { admitted in
+                    let call = stops.withValue { $0 += 1
+                        return $0
+                    }
+                    if call == 1 { _ = await stopGate.lookup() }
+                    guard await admitted() else {
+                        refusals.withValue { $0 += 1 }
+                        return
+                    }
+                    running.setValue(nil)
+                })
+            let original = try await store.requireEndpoint()
+            let captured = try #require(original.sourceSelection)
+            let older = Task { try await store.recoverRemoteControlTunnel(expectedSource: captured) }
+            await stopGate.waitUntilStarted()
+            try await store.recoverRemoteControlTunnel(expectedSource: captured)
+            let newer = try await store.requireEndpoint()
+            let ready = await store.currentState()
+            #expect(newer.revision != original.revision)
+            #expect(newer.routeAuthority == 8)
+            await stopGate.release()
+            try await older.value
+            #expect(refusals.value == 1)
+            #expect(ensures.value == 1)
+            #expect(await store.currentState() == ready)
+            #expect(store.routeRevision == newer.revision)
+            #expect(running.value == .init(localPort: 49219, generation: 8))
+        }
+    }
+
     @Test(arguments: ["tls", "ssh"])
     func `published selection survives tunnel recreation but not policy replacement`(policy: String) async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {

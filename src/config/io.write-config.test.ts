@@ -1007,7 +1007,7 @@ for (const phase of ["read", "write", "retry"] as const) {
 
 it.each(
   (["preflight", "publication"] as const).flatMap((phase) =>
-    (["disappeared", "content"] as const).map((change) => ({ phase, change })),
+    (["disappeared", "content", "mixed"] as const).map((change) => ({ phase, change })),
   ),
 )(
   "classifies $change include at $phase before root publication",
@@ -1019,17 +1019,19 @@ it.each(
       formatConfig({
         gateway: { mode: "local", port: 19001 },
         logging: { $include: "./logging.json" },
+        hooks: { $include: "./hooks.json" },
       }),
-      { "logging.json": before },
+      { "logging.json": before, "hooks.json": "{}" },
     );
-    const includePath = homePath(home, "logging.json");
+    const includePath = homePath(home, change === "mixed" ? "hooks.json" : "logging.json");
     const io = fastIO(home);
     const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
     const alterInclude = async () => {
-      if (change === "disappeared") {
+      if (change !== "content") {
         await fs.unlink(includePath);
-      } else {
-        await fs.writeFile(includePath, concurrentRaw);
+      }
+      if (change !== "disappeared") {
+        await fs.writeFile(homePath(home, "logging.json"), concurrentRaw);
       }
     };
     const write = io.writeConfigFile(
@@ -1050,10 +1052,14 @@ it.each(
       details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
     });
     await expectRaw(configPath, raw);
-    if (change === "disappeared") {
+    if (change !== "content") {
       await expect(fs.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      await expectRaw(includePath, concurrentRaw);
+    }
+    if (change !== "disappeared") {
+      await expectRaw(homePath(home, "logging.json"), concurrentRaw);
+    }
+    if (change !== "mixed") {
+      await expectRaw(homePath(home, "hooks.json"), "{}");
     }
   }),
 );

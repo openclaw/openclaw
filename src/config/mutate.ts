@@ -457,12 +457,24 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           const previousIncludeRaw = await readRootBoundFileRawIfExists(includeTarget);
           assertScopedOwner();
           const previousIncludeHash = hashConfigIncludeRaw(previousIncludeRaw);
+          const assertIncludeGraphForWrite = (includeHash = previousIncludeHash) =>
+            assertIncludeGraphStillMatchesSnapshot({
+              snapshot: params.snapshot,
+              writeOptions: params.writeOptions,
+              includePath,
+              includeHash,
+            });
           const expectedIncludeHash = params.writeOptions?.includeFileHashesForWrite?.[includePath];
           if (expectedIncludeHash !== undefined && expectedIncludeHash !== previousIncludeHash) {
+            if (previousIncludeRaw !== null) {
+              await assertIncludeGraphForWrite();
+            }
             throw new ConfigMutationConflictError("included config changed since last load", {
               retryable: previousIncludeRaw !== null,
             });
           }
+          await assertIncludeGraphForWrite();
+          assertScopedOwner();
           const envForRestore =
             resolveWriteEnvSnapshotForPath({
               actualConfigPath: params.snapshot.path,
@@ -572,13 +584,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           const committedIncludeRaw = formatJsonFileValue(includedValueToWrite);
           const committedIncludeHash = hashConfigIncludeRaw(committedIncludeRaw);
           const callerPreCommit = params.writeOptions?.preCommitRuntimePreflight;
-          const assertIncludeGraphForWrite = (includeHash = previousIncludeHash) =>
-            assertIncludeGraphStillMatchesSnapshot({
-              snapshot: params.snapshot,
-              writeOptions: params.writeOptions,
-              includePath,
-              includeHash,
-            });
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
             databaseAccess: params.writeOptions?.databaseAccess,
