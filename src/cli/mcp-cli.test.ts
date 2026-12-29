@@ -1424,3 +1424,22 @@ it("reports directories and continues past them on PATH", async () => {
     ],
   });
 });
+
+it("emits one JSON success object for mcp set --json", async () => {
+  await mcp("set", "browse", '{"command":"node","args":["server.mjs"]}', "--json");
+  expect(JSON.parse(lastLogLine())).toMatchObject({
+    ok: true,
+    name: "browse",
+    path: expect.stringContaining("openclaw.json"),
+  });
+  expect(mockError).not.toHaveBeenCalled();
+  expect(await readServer("browse")).toEqual({ command: "node", args: ["server.mjs"] });
+});
+
+it("emits one JSON failure for invalid mcp set --json input", async () => {
+  expect(await readJsonFailure("set", "browse", "{ invalid")).toMatchObject({
+    ok: false,
+    error: { type: "cli_error", message: expect.any(String) },
+  });
+  expect(mockError).not.toHaveBeenCalled();
+});
