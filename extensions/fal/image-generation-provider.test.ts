@@ -136,7 +136,14 @@ describe("fal image-generation provider", () => {
     );
   });
 
-  it.each([
+  it.each<{
+    model: string;
+    outputFormat: "jpeg" | "png";
+    requested?: string;
+    size?: string;
+    applied: string;
+    mode: "generate" | "style" | "edit";
+  }>([
     {
       model: "krea/v2/medium/text-to-image",
       outputFormat: "jpeg",
@@ -165,7 +172,29 @@ describe("fal image-generation provider", () => {
       applied: "21:9",
       mode: "edit",
     },
-  ] as const)("applies only supported geometry and output options for $model", async (testCase) => {
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1080x1350",
+      applied: "4:5",
+      mode: "generate",
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "1080x1350",
+      applied: "4:5",
+      mode: "edit",
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "1080x1350",
+      requested: "16:9",
+      applied: "16:9",
+      mode: "edit",
+    },
+  ])("applies only supported geometry and output options for $model", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
@@ -183,6 +212,7 @@ describe("fal image-generation provider", () => {
         },
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
+        size: testCase.size,
         outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
@@ -197,10 +227,11 @@ describe("fal image-generation provider", () => {
     expect(result.ignoredOverrides).toEqual(
       krea ? [{ key: "outputFormat", value: testCase.outputFormat }] : [],
     );
-    expect(result.normalization?.aspectRatio).toEqual({
-      requested: testCase.requested,
-      applied: testCase.applied,
-    });
+    expect(result.normalization?.aspectRatio).toEqual(
+      testCase.requested && testCase.requested !== testCase.applied
+        ? { requested: testCase.requested, applied: testCase.applied }
+        : undefined,
+    );
     expectFalJsonPost({
       url: `https://fal.run/${testCase.model}`,
       body: {

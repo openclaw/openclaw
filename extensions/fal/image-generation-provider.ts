@@ -447,6 +447,8 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         sizes: [...FAL_SUPPORTED_SIZES],
         sizesByModel: {
           ...mapGptImage25Models(() => []),
+          [`${FAL_NANO_BANANA_MODEL}-2`]: [],
+          [`${FAL_NANO_BANANA_MODEL}-2/edit`]: [],
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
         },
