@@ -905,3 +905,71 @@ it("retains only the admitted user input on a persisted retry", async () => {
     { selectedOwner: true, admittedReceipt: true, settledPrefix: true },
   );
 });
+
+it("binds only the persisted input key on current transcript recovery", async () => {
+  await withInterruptedTurn(
+    false,
+    async (fixture) => {
+      fixture.attempt.replayCurrentTranscript = true;
+      const prepared = await fixture.prepare();
+      try {
+        expect(prepared.prepareInitialUserTurnReplay).toBeUndefined();
+        const inputs = prepared.userMessageBoundary.getUserTranscriptContexts();
+        expect(inputs).toHaveLength(1);
+        const { messages } = await prepared.sessionManager[sessionManagerReadInitialContext]();
+        const current = messages.findLast((m) => m.role === "user");
+        if (!current || current.role !== "user") {
+          throw new Error("Missing recovered input");
+        }
+        const earlier = { ...current, idempotencyKey: "earlier" };
+        const { resolveUserTranscriptContexts } = await import("./attempt-history.js");
+        const resolved = resolveUserTranscriptContexts(
+          [earlier, { ...current }],
+          inputs,
+          undefined,
+        );
+        expect([...expectDefined(resolved).keys()]).toEqual([1]);
+        const fs = await import("node:fs/promises");
+        const { getMediaDir } = await import("../../../media/store.js");
+        const { materializeProviderContext } = await import("./images.js");
+        const { convertToLlm } = await import("../../sessions/messages.js");
+        const dir = path.join(getMediaDir(), "inbound");
+        await fs.mkdir(dir, { recursive: true });
+        const header = Buffer.alloc(27);
+        header.write("OggS");
+        header[5] = 2;
+        header[26] = 1;
+        const bytes = Buffer.concat([
+          header,
+          Buffer.from([19]),
+          Buffer.from("OpusHead"),
+          Buffer.from([1, 1, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]),
+          Buffer.from("synthetic note ".repeat(200)),
+        ]);
+        await fs.writeFile(path.join(dir, "replay.ogg"), bytes);
+        const projected = normalizeMessagesForLlmBoundary([earlier, { ...current }], {
+          userTranscriptContexts: inputs,
+        });
+        const readAgain = prepared.userMessageBoundary.getUserTranscriptContexts();
+        expect(readAgain?.[0]).toBe(inputs?.[0]);
+        const request = await materializeProviderContext({
+          context: { messages: convertToLlm(projected) },
+          workspaceDir: fixture.attempt.workspaceDir,
+          supportsNativeAudio: true,
+          sendOggVoiceNotes: true,
+          admittedInputs: readAgain,
+        });
+        expect(
+          request.messages.map((m) => JSON.stringify(m).includes(bytes.toString("base64"))),
+        ).toEqual([false, true]);
+        expect(resolveUserTranscriptContexts([earlier], inputs, undefined)?.size ?? 0).toBe(0);
+      } finally {
+        await cleanupEmbeddedAttemptResources({
+          sessionManager: prepared.sessionManager,
+          flushPendingToolResultsAfterIdle: async () => {},
+        });
+      }
+    },
+    { selectedOwner: true, admittedReceipt: true, settledPrefix: true, voiceNote: true },
+  );
+});

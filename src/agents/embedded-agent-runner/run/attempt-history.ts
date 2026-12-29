@@ -76,6 +76,23 @@ export function resolveUserTranscriptContexts(
   }
   const byTimestamp = new Map<number, UserTranscriptContext[]>();
   for (const context of unusedContexts) {
+    // Reopened transcript entries are new objects. Do not match a different turn by caption and time.
+    const key =
+      context.runtimeMessage === context.transcriptMessage &&
+      Reflect.get(context.transcriptMessage, "idempotencyKey");
+    if (typeof key === "string" && key) {
+      const index = messages.findIndex(
+        (message) =>
+          message.role === "user" &&
+          !message.operatorMessage &&
+          Reflect.get(message, "idempotencyKey") === key,
+      );
+      if (index >= 0 && !resolved.has(index)) {
+        resolved.set(index, context);
+      }
+      unusedContexts.delete(context);
+      continue;
+    }
     const timestamp = context.runtimeMessage.timestamp;
     if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
       continue;
