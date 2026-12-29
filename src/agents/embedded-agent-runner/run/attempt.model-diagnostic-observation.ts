@@ -648,7 +648,6 @@ export function createModelObserver(params: {
       if (
         !output ||
         (isRecord(chunk) && chunk.type === "toolcall_delta") ||
-        (timing?.pendingOutput && !timing.liveAppend) ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
           (isRedactedThinkingEvent(chunk) ||
@@ -657,9 +656,14 @@ export function createModelObserver(params: {
       ) {
         return;
       }
-      let live = timing?.liveAppend;
-      while (live?.previous) {
-        live = live.previous;
+      let live: NonNullable<typeof timing>["textAppends"];
+      for (let part = timing?.textAppends; part; part = part.previous) {
+        if (!part.pendingOutput) {
+          live = part;
+        }
+      }
+      if (timing?.pendingOutput && !live) {
+        return;
       }
       state.firstOutput = earlierOutput(state.firstOutput, {
         elapsed: live ? Math.max(0, live.first - startedAt) : elapsed,

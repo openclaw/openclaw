@@ -393,10 +393,10 @@ function transformAssistantEventText(
     const timing = prepareAssistantTextProjection(next, observeTiming);
     const length = timing?.firstTextLength;
     let liveRange: number[] | undefined;
-    if (timing?.liveAppend && length !== undefined) {
+    if (timing?.textAppends && length !== undefined) {
       liveRange = [];
       for (
-        let append: typeof timing.liveAppend | undefined = timing.liveAppend;
+        let append: typeof timing.textAppends | undefined = timing.textAppends;
         append;
         append = append.previous
       ) {

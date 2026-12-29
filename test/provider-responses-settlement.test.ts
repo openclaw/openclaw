@@ -4594,7 +4594,8 @@ it.each(
         "deferred",
         "pending error",
         "proof after",
-        ...(owner === "head" ? ["pending suffix"] : ["proof after fresh"]),
+        "proof after fresh",
+        ...(owner === "head" ? ["pending suffix"] : []),
       ].map((mode) => ({
         tracked,
         owner,
@@ -4804,6 +4805,101 @@ it.each(
       bound,
       first,
       generation: first === undefined ? undefined : 20,
+    });
+  },
+);
+
+it.each(
+  [false, true].flatMap((replay) =>
+    [false, true].flatMap((held) =>
+      ["keep", "drop first", "drop last", "erase"].map((rewrite) => ({ replay, held, rewrite })),
+    ),
+  ),
+)(
+  "pending queue ownership: replay=$replay held=$held $rewrite",
+  async ({ replay, held, rewrite }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => queue,
+        output: [
+          {
+            from:
+              rewrite === "keep"
+                ? "absent"
+                : rewrite === "drop first"
+                  ? "header"
+                  : rewrite === "drop last"
+                    ? "answer"
+                    : "headeranswer",
+            to: "",
+          },
+        ],
+      }),
+      {
+        runId: "pending",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "pending",
+      },
+    )(model, { messages: [] });
+    for (const [delta, ms, buffered] of [
+      ["header", 20, !held],
+      ["answer", 60, held],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      const event = {
+        type: "text_delta" as const,
+        contentIndex: 0,
+        delta,
+        ...(buffered ? { buffered: true as const } : {}),
+      };
+      recordAssistantEventSnapshot(
+        event,
+        replay && ms === 60 ? start + 45 : undefined,
+        false,
+        "text",
+        0,
+      );
+      source.push(event);
+    }
+    const combined = await source[Symbol.asyncIterator]().next();
+    if (combined.done || combined.value.type !== "text_delta") {
+      throw new Error("missing pending text");
+    }
+    const copy = { ...combined.value };
+    copyAssistantEventTimes(combined.value, copy, replay);
+    queue.push(copy);
+    clock.mockReturnValue(start + 100);
+    const output = createAssistantOutput(model);
+    output.content = [];
+    if (replay) {
+      failTransportStream({ stream: queue, output, error: new Error("interrupted") });
+    } else {
+      finalizeTransportStream({ stream: queue, output, terminalAt: start + 100 });
+    }
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta" && event.delta) {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    const expected =
+      rewrite === "drop first" ? "answer" : rewrite === "drop last" ? "header" : "headeranswer";
+    expect(seen).toEqual(
+      rewrite === "erase" ? [] : [[expected, replay || (rewrite === "drop first" ? held : !held)]],
+    );
+    expect((await stream.result()).content).toEqual([]);
+    expect(await exportedTiming()).toEqual({
+      first: undefined,
+      generation: undefined,
+      bound: !replay || rewrite === "erase" ? undefined : rewrite === "drop last" ? 60 : 45,
     });
   },
 );
