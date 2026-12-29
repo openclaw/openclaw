@@ -248,6 +248,7 @@ export function createMainRefreshFixture(
     failPrFetch: false,
     unsupportedNoLazy: false,
     prIdentityDriftAfterAcquisition: "" as "" | "oid" | "branch" | "repository",
+    prHeadDriftsAfterCheckout: false,
     wrongPrAcquisition: false,
     failDetach: false,
     failFetchAt: 0,
@@ -364,6 +365,11 @@ if ((prFetch || reusedPrHead) && result.status === 0) {
     control.metadata.headRepository.nameWithOwner = 'fixture/replacement';
   }
   if (control.prIdentityDriftAfterAcquisition) writeFileSync(controlFile, JSON.stringify(control));
+}
+if (control.prHeadDriftsAfterCheckout && result.status === 0 &&
+    args[0] === 'checkout' && args[1] === '--detach' && args.at(-1) === control.metadata.headRefOid) {
+  control.metadata.headRefOid = ${JSON.stringify(sameTreeHead)};
+  writeFileSync(controlFile, JSON.stringify(control));
 }
 if (mainFetch && result.status === 0) {
   const prefix = args.slice(0, args.indexOf('fetch'));

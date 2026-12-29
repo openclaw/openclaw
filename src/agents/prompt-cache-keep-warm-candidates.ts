@@ -59,6 +59,8 @@ export type BackgroundSummary = {
   route: { provider: string; model: string };
   /** The summary request now at the provider; absent while one is queued. */
   sent?: SummaryRequest;
+  /** When the provider last sent part of the summary. */
+  progressedAt?: number;
   /** Settles when the idle summary ends; absent when an early one started without it. */
   idle?: Promise<void>;
   /** An early summary runs, or continues once the idle one ends. */
@@ -68,6 +70,7 @@ export type BackgroundSummary = {
   signal: AbortSignal;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt: (throughEntryId: string, tokensBefore?: number) => void;
+  onProgress: () => void;
   end: () => void;
   cancel: () => void;
   /** Cancels the summary when its chat was reset or deleted. */

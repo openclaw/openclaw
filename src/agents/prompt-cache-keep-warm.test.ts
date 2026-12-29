@@ -1835,6 +1835,7 @@ describe("keep-warm eligibility", () => {
             cancelIfReplaced: () => {},
             signal: new AbortController().signal,
             onAttempt: () => {},
+            onProgress: () => {},
             end: () => {},
             done: Promise.resolve(),
           });
