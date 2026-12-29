@@ -2,6 +2,7 @@ import type { ArtifactsListResult } from "../../../../../packages/gateway-protoc
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceState, resolvePaneAgent } from "./chat-session-workspace-model.ts";
 import type {
   SessionWorkspaceArtifacts,
@@ -331,7 +332,8 @@ export function loadSessionWorkspace(
   workspace.loading = true;
   setSessionWorkspaceError(workspace, null);
   workspace.pendingReload = false;
-  const { sessionKey, browserPath, browserSearch } = workspace;
+  const { sessionKey, browserPath, browserSearch, pendingReveal } = workspace;
+  workspace.pendingReveal = undefined;
   if (force) {
     workspace.list = null;
     workspace.directories = Object.create(null);
@@ -352,19 +354,57 @@ export function loadSessionWorkspace(
       if (!isCurrentListing()) {
         return;
       }
+      let browser = files?.browser;
+      const revealPath =
+        pendingReveal &&
+        !browserSearch &&
+        browser?.path === browserPath &&
+        pendingReveal.slice(0, pendingReveal.lastIndexOf("/") + 1) ===
+          (browserPath ? `${browserPath}/` : "") &&
+        workspace.activeId === `file:${pendingReveal}`
+          ? pendingReveal
+          : undefined;
+      if (
+        revealPath &&
+        files?.root &&
+        browser?.truncated &&
+        !browser.entries.some((entry) => entry.path === revealPath)
+      ) {
+        const path = workspaceBrowserFilePath(files.root, revealPath);
+        const result = await state.sessions
+          .statFiles(sessionKey, [{ path }], { agentId: workspace.agentId })
+          .catch(() => null);
+        if (!isCurrentListing()) {
+          return;
+        }
+        const file = result?.files[0];
+        if (
+          workspace.activeId === `file:${revealPath}` &&
+          file?.path === path &&
+          file.status === "file"
+        ) {
+          const name = revealPath.slice(revealPath.lastIndexOf("/") + 1);
+          browser = {
+            ...browser,
+            entries: [...browser.entries, { path: revealPath, name, kind: "file" }],
+          };
+        }
+      }
       if (workspace.list && workspace.list.root !== files?.root) {
         workspace.directories = Object.create(null);
         fileLoads.delete(workspace);
       }
       workspace.list = {
         ...files,
+        browser,
+        revealPath,
         sessionKey,
         files: files?.files ?? [],
         artifacts: workspace.artifacts?.items ?? [],
       };
-      if (files?.browser && !browserSearch) {
+      if (browser && !browserSearch) {
         (workspace.directories ??= Object.create(null))[browserPath] = {
-          browser: files.browser,
+          browser,
           loading: false,
           error: null,
         };
@@ -520,7 +560,11 @@ export function openSessionWorkspacePreview(
   return preview;
 }
 
-export function selectSessionWorkspacePreview(state: SessionWorkspaceHost, id: string | null) {
+export function selectSessionWorkspacePreview(
+  state: SessionWorkspaceHost,
+  id: string | null,
+  options?: { restoreNavigation?: boolean },
+) {
   const workspace = getSessionWorkspace(state);
   if (id === null || workspace.previews.some((entry) => entry.id === id)) {
     workspace.pendingPreview = undefined;
@@ -536,7 +580,7 @@ export function selectSessionWorkspacePreview(state: SessionWorkspaceHost, id: s
       workspace.activeId = next?.canonicalKey ?? next?.id ?? null;
       const navigation =
         next?.catalogNavigation ?? (id === null ? workspace.catalogNavigation : undefined);
-      if (navigation) {
+      if (navigation && options?.restoreNavigation !== false) {
         restoreSessionWorkspaceNavigation(state, navigation);
       }
     }

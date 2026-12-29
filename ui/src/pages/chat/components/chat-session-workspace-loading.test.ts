@@ -130,6 +130,33 @@ it.each([
   });
 });
 
+it.each(["file", "missing"] as const)(
+  "reveals only an existing off-page file (%s)",
+  async (status) => {
+    const { state, resolve, props, settled, reload, listFiles } = await fixture();
+    const workspace = getSessionWorkspace(state);
+    workspace.browserPath = "reports";
+    workspace.pendingReveal = "reports/last.md";
+    workspace.activeId = "file:reports/last.md";
+    const path = "/workspace/reports/last.md";
+    const statFiles = vi
+      .fn()
+      .mockResolvedValue({ sessionKey: state.sessionKey, files: [{ path, status }] });
+    state.sessions = createSessionCapabilityFixture({ listFiles, statFiles });
+    reload();
+    resolve({
+      ...catalogListing([]),
+      sessionKey: state.sessionKey,
+      browser: { path: "reports", entries: [], truncated: true },
+    });
+    await settled();
+    expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
+      status === "file" ? ["reports/last.md"] : [],
+    );
+    expect(statFiles).toHaveBeenCalledWith(state.sessionKey, [{ path }], { agentId: "main" });
+  },
+);
+
 it.each([false, true])("retains selection across absent rows (reopen=%s)", async (reopen) => {
   const { listing, listFiles, resolve, props, settled, reload, openFile } = await fixture();
   if (reopen) {

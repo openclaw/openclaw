@@ -60,6 +60,7 @@ async function openSessionWorkspaceFileView(
 
 function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
   const workspace = getSessionWorkspace(state);
+  selectSessionWorkspacePreview(state, null, { restoreNavigation: false });
   clearWorkspaceTimer(workspace);
   const normalizedPath = path.replaceAll("\\", "/");
   const separator = normalizedPath.lastIndexOf("/");
@@ -68,9 +69,12 @@ function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
   workspace.filter = "all";
   workspace.tree!.treeVisible = true;
   workspace.tree!.searchOpen = false;
+  if (!workspace.tree!.expandedPaths.includes(workspace.browserPath)) {
+    workspace.tree!.expandedPaths.push(workspace.browserPath);
+  }
   workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
-  selectSessionWorkspacePreview(state, null);
-  workspace.activeId = `file:${path}`;
+  workspace.activeId = `file:${normalizedPath}`;
+  workspace.pendingReveal = normalizedPath;
   loadSessionWorkspace(state, workspace, true);
   sessionWorkspaceForHost(state).publish();
 }

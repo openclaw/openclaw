@@ -300,6 +300,21 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
         top: savedScroll().tree ?? 0,
       },
     }));
+    createScrollPosition(
+      () => {
+        const path = list()?.revealPath;
+        return {
+          reveal:
+            path && props.workspace.activeId === `file:${path}` && !searching()
+              ? {
+                  identity: [scope(), treeScroll(), path],
+                  target: () => treeScroll()?.querySelector<HTMLElement>('[aria-current="true"]'),
+                }
+              : undefined,
+        };
+      },
+      { region: () => treeScroll()!, revealTiming: "animation-frame" },
+    );
     createScrollPosition(() => ({
       restore: {
         identity: [
