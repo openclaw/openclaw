@@ -76,7 +76,7 @@ export async function forwardToReleaseLauncher(rootUrl) {
     const { resolveProfileLauncher } = await import(
       new URL("dist/cli/profile-launcher.js", rootUrl).href
     );
-    launcher = await resolveProfileLauncher(launcher);
+    launcher = await resolveProfileLauncher(root, launcher);
   }
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;

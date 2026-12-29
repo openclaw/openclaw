@@ -18,6 +18,11 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 it("runs CLI commands before activation and follows the selected release afterward", async () => {
   const root = dirs.make("entry-release-forward-");
   const runtime = createBuiltRuntime(path.join(root, "node_modules"));
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(root, "openclaw.cmd"), "");
+  } else {
+    fs.symlinkSync(path.join(runtime, "openclaw.mjs"), path.join(root, "openclaw"));
+  }
   const prefix = path.join(root, ".openclaw-work", "git-install");
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
@@ -32,6 +37,7 @@ it("runs CLI commands before activation and follows the selected release afterwa
         ...process.env,
         NODE_OPTIONS: "",
         OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
+        PATH: [root, process.env.PATH].join(path.delimiter),
         OPENCLAW_HOME: root,
         OPENCLAW_STATE_DIR: undefined,
         OPENCLAW_CONFIG_PATH: undefined,
@@ -59,8 +65,8 @@ it("runs CLI commands before activation and follows the selected release afterwa
   expect(after.stdout.trim(), after.stderr).toBe("selected release --version");
   expect(after.code).toBe(17);
 
-  const spare = await run(["--profile", "spare", "--version"]);
-  expect.soft(spare.stdout, spare.stderr).toContain(`OpenClaw ${version}`);
+  const rescue = await run(["--profile", "rescue", "doctor", "--fix"]);
+  expect(rescue.code, rescue.stderr).toBe(17);
   fs.unlinkSync(path.join(runtime, ".openclaw-launcher"));
   const work = await run(["--profile", "work", "--version"]);
   expect(work.stdout.trim(), work.stderr).toBe("selected release --profile work --version");
