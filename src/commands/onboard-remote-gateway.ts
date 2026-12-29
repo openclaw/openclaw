@@ -160,8 +160,7 @@ export async function runRemoteGatewayInferenceOnboarding(
           return undefined;
         }
       };
-      const next = async (answer?: WizardNextParams["answer"]) => {
-        contact();
+      const advance = async (answer?: WizardNextParams["answer"]) => {
         let current = await poll(answer);
         while (!current) {
           await sleep(1_000, params.signal);
@@ -212,7 +211,7 @@ export async function runRemoteGatewayInferenceOnboarding(
               signal: params.signal,
               prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
               poll,
-              submit: next,
+              submit: advance,
             });
             continue;
           }
@@ -224,7 +223,8 @@ export async function runRemoteGatewayInferenceOnboarding(
             answer = { stepId: step.id, value };
           }
         }
-        result = await next(answer);
+        contact();
+        result = await advance(answer);
       }
     } catch (error) {
       if (!result?.done && (result !== undefined || !isGatewayClientRequestError(error))) {

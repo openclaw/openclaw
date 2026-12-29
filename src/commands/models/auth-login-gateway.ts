@@ -178,7 +178,8 @@ export async function runGatewayLoginWizard(
               createClackPrompter(process.stderr, promptSignal),
               promptSignal,
             ),
-          poll: next,
+          poll: async () =>
+            await request<WizardNextResult>("wizard.next", { sessionId }, { signal }),
           submit: next,
         });
         continue;

@@ -415,6 +415,7 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     { mode: "refuses connections", hello: false, step: "browser", ends: true },
     { mode: "never answers", hello: false, step: "browser", ends: true },
     { mode: "never answers", hello: false, step: "pasted address", ends: true },
+    { mode: "never answers", hello: false, step: "late pasted address", ends: true },
     { mode: "never answers", hello: false, step: "device code", ends: true },
     { mode: "is busy", hello: true, step: "browser", ends: false },
     { mode: "is busy", hello: true, step: "device code", ends: false },
@@ -452,8 +453,8 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
         text: vi.fn(
           async ({ signal }) =>
             await new Promise<string>((resolve, reject) => {
-              if (step === "pasted address") {
-                resolve("pasted-address");
+              if (step.endsWith("pasted address")) {
+                setTimeout(() => resolve("pasted-address"), step.startsWith("late") ? 30_000 : 0);
               }
               signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
                 once: true,
