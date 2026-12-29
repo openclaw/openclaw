@@ -5,6 +5,7 @@ import {
   rekeyControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
 import { t } from "../../i18n/index.ts";
+import { chatQueueOrderKey } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
@@ -519,6 +520,16 @@ export async function sendPreparedChatQueueItem(
         if (!completed && isVisible()) {
           if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
             adoptStartedChatRun(host, ack.runId, startedAt);
+          }
+          if (host.chatRunId === ack.runId && !steering) {
+            chatOutboxOwner(host).admissions.queuedReplies.set(host, {
+              runId: ack.runId,
+              sessionId: sendingItem.sessionId,
+              order: chatQueueOrderKey(sendingItem),
+              route,
+              agentId: sendingItem.agentId,
+              isCurrent: requestConnectionIsCurrent,
+            });
           }
           const acknowledgedAt = performance.now();
           if (

@@ -550,7 +550,7 @@ send** invitation, your messages always wait their turn.
 
 ## Delivery and Gateway API
 
-- Dimmed messages haven’t reached the agent. **Waiting for reconnect** means offline. **Not sent**: **Retry**, **Discard**, or **Edit** if available. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- A dimmed message has not reached the agent yet. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

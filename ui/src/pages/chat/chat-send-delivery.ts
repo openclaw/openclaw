@@ -41,6 +41,10 @@ import {
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
 import { surfaceChatDeliveryFailure, chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import {
+  getPendingChatPickerPatch,
+  getPendingStoredChatPickerPatch,
+} from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -315,9 +319,22 @@ export async function deliverChatQueueItem(
           : await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies);
       return drained ?? "pending";
     };
-    result = item.localCommandName
-      ? await drain(item)
-      : await settleDeliverySettings(host, item, storageMode, sessionKey, sendOptions, drain);
+    const initialSettings = item.localCommandName
+      ? undefined
+      : (sendOptions.pendingSettings ??
+        (item.routingSessionKey === undefined
+          ? getPendingStoredChatPickerPatch
+          : getPendingChatPickerPatch)(host, routingSessionKey, item.agentId));
+    result = initialSettings
+      ? await settleDeliverySettings(
+          host,
+          item,
+          storageMode,
+          sessionKey,
+          { ...sendOptions, pendingSettings: initialSettings },
+          drain,
+        )
+      : await drain(item);
   }
   if (deliveryConnectionIsCurrent() && routeVisible(deliveryAgentId)) {
     scheduleChatScroll(host, true, true);

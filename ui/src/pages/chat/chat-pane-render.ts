@@ -713,11 +713,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
-      ...createChatPaneQueuedEditProps(
-        state,
-        sessionParticipationBlocked,
-        nativeConversation && mutationAccess.composeScope.allowed && composerAvailability.canSend,
-      ),
+      queuedEdit: createChatPaneQueuedEditProps(state, sessionParticipationBlocked),
       goalPending: chatGoalPending(state),
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,

@@ -139,8 +139,6 @@ attachment messages queue in the tab and send automatically after reconnect.
 - An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
-- If **Edit** appears beside **Not sent**, it opens the original input above
-  the composer. Correct it there without replacing your current draft.
 - If the browser can’t confirm a save, keep the tab open. If the editor didn’t
   open, try **Edit** again shortly. If you already submitted a correction, choose
   **Send message** in the editor again to check whether it was saved.

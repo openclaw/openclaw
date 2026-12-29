@@ -128,23 +128,6 @@ function isEditableQueuedItem(item: ChatQueueItem): boolean {
   );
 }
 
-export function editableFailedMessageIds(host: QueuedMessageEditHost): ReadonlySet<string> {
-  const ids = new Set<string>();
-  if (currentQueuedMessageEditOwner(host)) {
-    const owner = chatOutboxOwner(host);
-    for (const item of host.chatQueue) {
-      if (
-        owner.failedDraft(item.id) &&
-        isEditableQueuedItem(item) &&
-        !isQueuedMessageBeingEdited(host, item.id)
-      ) {
-        ids.add(item.id);
-      }
-    }
-  }
-  return ids;
-}
-
 export function beginQueuedMessageEdit(
   host: QueuedMessageEditHost,
   id: string,

@@ -34,6 +34,18 @@ function blocksSteer(entry: Reservation): boolean {
 }
 
 export class ChatOutboxAdmissions {
+  readonly queuedReplies = new WeakMap<
+    Composer,
+    {
+      runId: string;
+      sessionId?: string;
+      order: number;
+      route: string;
+      agentId?: string;
+      isCurrent: () => boolean;
+    }
+  >();
+
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -236,6 +248,15 @@ export class ChatOutboxAdmissions {
     const target = scope
       ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
       : undefined;
+    const reply = this.queuedReplies.get(host);
+    if (
+      reply &&
+      (!runId || runId === reply.runId) &&
+      (!target ||
+        sameScope(target, resolveUiConversationIdentity(host, reply.route, reply.agentId)))
+    ) {
+      this.queuedReplies.delete(host);
+    }
     if (target) {
       for (const entry of this.reservations) {
         if (!sameScope(entry.scope, target) || (runId && entry.runId !== runId)) {

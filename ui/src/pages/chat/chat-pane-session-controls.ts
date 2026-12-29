@@ -45,7 +45,7 @@ import {
   renderChatModelAccountControl,
 } from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
-import { activeQueuedMessageEdit, editableFailedMessageIds } from "./queued-message-edit.ts";
+import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 registerModelControlsEnglish();
@@ -74,27 +74,17 @@ const permissionSelections = new WeakMap<ChatPageHost, Map<string, PermissionSel
 export function createChatPaneQueuedEditProps(
   state: ChatPageHost,
   sessionParticipationBlocked: boolean,
-  canEditFailed: boolean,
-): Pick<ChatProps, "queuedEdit" | "failedMessageEdit"> {
+): NonNullable<ChatProps["queuedEdit"]> {
   const edit = activeQueuedMessageEdit(state);
-  const failedIds =
-    canEditFailed && !sessionParticipationBlocked && !edit && state.chatQueue.length
-      ? editableFailedMessageIds(state)
-      : undefined;
   return {
-    failedMessageEdit: failedIds?.size
-      ? { ids: failedIds, onEdit: state.editQueuedChatMessage }
-      : undefined,
-    queuedEdit: {
-      editingId: edit?.id ?? null,
-      editingText: edit?.draftText,
-      editingMentions: edit?.mentions,
-      source: edit?.source,
-      onEdit: sessionParticipationBlocked ? undefined : state.editQueuedChatMessage,
-      onEditChange: sessionParticipationBlocked ? undefined : state.updateQueuedChatMessageEdit,
-      onEditSubmit: sessionParticipationBlocked ? undefined : state.submitQueuedChatMessageEdit,
-      onCancel: state.cancelQueuedChatMessageEdit,
-    },
+    editingId: edit?.id ?? null,
+    editingText: edit?.draftText,
+    editingMentions: edit?.mentions,
+    source: edit?.source,
+    onEdit: sessionParticipationBlocked ? undefined : state.editQueuedChatMessage,
+    onEditChange: sessionParticipationBlocked ? undefined : state.updateQueuedChatMessageEdit,
+    onEditSubmit: sessionParticipationBlocked ? undefined : state.submitQueuedChatMessageEdit,
+    onCancel: state.cancelQueuedChatMessageEdit,
   };
 }
 

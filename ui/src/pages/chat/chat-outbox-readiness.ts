@@ -5,6 +5,7 @@ import {
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
+import { chatQueueOrderKey, compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
@@ -28,7 +29,11 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
+import {
+  getAcceptedChatHistorySession,
+  reviewedChatRetryMatches,
+  setChatError,
+} from "./chat-history-state.ts";
 import {
   chatOutboxItemWaits,
   scheduleStoredChatOutboxDrain,
@@ -155,6 +160,37 @@ function protectUnverifiedRetry(
   };
 }
 
+function followsQueuedDelivery(
+  host: ChatHost,
+  item: ChatQueueItem,
+  owner: ReturnType<typeof chatOutboxOwner>,
+) {
+  if (
+    host.chatQueue.some(
+      (row) =>
+        row.sendState === "sending" &&
+        row.sessionId === item.sessionId &&
+        visibleSessionMatches(host, row.routingSessionKey ?? row.sessionKey ?? "", row.agentId) &&
+        compareChatQueueOrder(row, item) < 0,
+    )
+  ) {
+    return true;
+  }
+  const prior = owner.admissions.queuedReplies.get(host);
+  const runId =
+    host.chatRunId ??
+    chatProviderReviewRow(host)?.lastRunId ??
+    getAcceptedChatHistorySession(host)?.lastRunId;
+  return Boolean(
+    prior &&
+    prior.runId === runId &&
+    prior.sessionId === item.sessionId &&
+    prior.isCurrent() &&
+    visibleSessionMatches(host, prior.route, prior.agentId) &&
+    prior.order < chatQueueOrderKey(item),
+  );
+}
+
 export async function retryStoppedChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
@@ -162,8 +198,9 @@ export async function retryStoppedChatDelivery(
   owner: ReturnType<typeof chatOutboxOwner>,
   current: () => boolean,
   signal: AbortSignal,
-  ordered: boolean,
+  reserved: boolean,
 ) {
+  let ordered = reserved;
   while (current()) {
     const latest = owner.locate(host, item.id);
     const displayed = host.chatQueue.find((row) => row.id === item.id);
@@ -181,19 +218,27 @@ export async function retryStoppedChatDelivery(
     if (predecessor === "unverified") {
       return;
     }
-    const waiting: Promise<unknown> | undefined =
-      predecessor?.settled.promise ??
-      (ordered && chatOutboxItemWaits(host, scope, item)
-        ? owner.waitForDeliveryProgress()
-        : undefined);
-    if (!waiting) {
+    ordered ||= Boolean(predecessor) || followsQueuedDelivery(host, item, owner);
+    let waiting: Promise<unknown> | undefined;
+    if (predecessor) {
+      waiting = predecessor.settled.promise;
+    } else if (ordered && chatOutboxItemWaits(host, scope, item)) {
+      waiting = owner.waitForDeliveryProgress();
+    } else {
       await scheduleStoredChatOutboxDrain(host, scope, chatOutboxDrainDependencies, item.id, {
         routingSessionKey: host.sessionKey,
         userInitiated: true,
         canDispatch: current,
         stoppedRetry: item,
         retryAbortedAttempt: item.retryAbortedAttempt,
+        onTurnBlocked: () => {
+          if (ordered || followsQueuedDelivery(host, item, owner)) {
+            waiting = owner.waitForDeliveryProgress();
+          }
+        },
       });
+    }
+    if (!waiting) {
       return;
     }
     try {

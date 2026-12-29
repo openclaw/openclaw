@@ -14,7 +14,6 @@ export type ChatSendStatusActions = {
   onSteerNow?: (runId: string) => void;
   connected?: boolean;
   onRetryQueuedMessage?: (id: string) => void;
-  failedMessageEdit?: { ids: ReadonlySet<string>; onEdit: (id: string) => void };
   retryPositions?: ReadonlyMap<string, number>;
   onDiscardQueuedMessage?: (id: string) => void;
   queuedMessageAction?: {
@@ -29,19 +28,14 @@ export type ChatSendStatusActions = {
 type SendStatus = ReturnType<typeof readPendingSendStatus>;
 
 function SendStatusAction(props: {
-  kind: "retry" | "edit" | "discard";
+  kind: "retry" | "discard";
   id: string;
   callback?: (id: string) => void;
   label?: string;
   retryPositions?: ReadonlyMap<string, number>;
 }) {
-  const accessibleName = () => {
-    if (props.kind === "discard") {
-      return undefined;
-    }
-    const action =
-      props.label ??
-      t(props.kind === "edit" ? "chat.queue.editUnsentMessage" : "chat.queue.retryQueuedMessage");
+  const retryName = () => {
+    const action = props.label ?? t("chat.queue.retryQueuedMessage");
     const positions = props.retryPositions;
     const position = positions?.get(props.id);
     return position && positions && positions.size > 1
@@ -59,7 +53,7 @@ function SendStatusAction(props: {
         <button
           class={["chat-send-status__action", `chat-send-status__${props.kind}`]}
           type="button"
-          aria-label={accessibleName()}
+          aria-label={props.kind === "retry" ? retryName() : undefined}
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
             if (props.kind === "retry" || event.detail <= 1) {
@@ -67,7 +61,9 @@ function SendStatusAction(props: {
             }
           }}
         >
-          {props.label ?? t(`chat.queue.${props.kind}`)}
+          {props.kind === "retry"
+            ? (props.label ?? t("chat.queue.retry"))
+            : t("chat.queue.discard")}
         </button>
       </span>
     </Show>
@@ -132,18 +128,6 @@ export function ChatSendStatus(props: {
             callback={retry()}
             retryPositions={props.actions.retryPositions}
             label={action()?.label}
-          />
-          <SendStatusAction
-            kind="edit"
-            id={status().id}
-            callback={
-              status().state === "failed" &&
-              !action() &&
-              props.actions.failedMessageEdit?.ids.has(status().id)
-                ? props.actions.failedMessageEdit.onEdit
-                : undefined
-            }
-            retryPositions={props.actions.retryPositions}
           />
           <SendStatusAction kind="discard" id={status().id} callback={discard()} />
         </span>

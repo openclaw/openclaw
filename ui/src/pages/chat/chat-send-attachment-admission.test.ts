@@ -1565,6 +1565,11 @@ it.for([
   "reply then detach",
   "reply then changed route",
   "reply without consent",
+  "reply active before Retry",
+  "reply active before two clicks",
+  "reply active before Retry then Stop",
+  "reply active before Retry then replacement",
+  "reply active but replaced before Retry",
 ] as const)(
   "keeps a stopped offline Retry behind a resumed PDF save: %s",
   async (scenario, { signal }) => {
@@ -1644,13 +1649,16 @@ it.for([
     expect(host.chatQueue[0]).toMatchObject(held);
     resumeChatQueue(host);
     expect(parkedChatQueueRows(host)).toBeUndefined();
-    const retry = retryQueuedChatMessage(
-      host,
-      offline.id,
-      scenario === "automatic" || scenario === "reply without consent"
-        ? { source: "automatic", canDispatch: () => true }
-        : { source: "user" },
-    );
+    const late = scenario.startsWith("reply active");
+    const click = () =>
+      retryQueuedChatMessage(
+        host,
+        offline.id,
+        scenario === "automatic" || scenario === "reply without consent"
+          ? { source: "automatic", canDispatch: () => true }
+          : { source: "user" },
+      );
+    let retry: Promise<unknown> = late ? Promise.resolve() : click();
     pending.push(retry);
     await vi.dynamicImportSettled();
     await drain();
@@ -1669,7 +1677,27 @@ it.for([
       });
       expect(host.chatRunId).toBe(pdf.sendRunId);
       expect(host.chatQueue[0]).toMatchObject(held);
-      if (scenario === "reply then Stop") {
+      if (late) {
+        expect([...owner.admissions.waitingRows()]).toEqual([]);
+        const unrelated = scenario === "reply active but replaced before Retry";
+        if (unrelated) {
+          host.chatRunId = "unrelated";
+        }
+        retry =
+          scenario === "reply active before two clicks" ? Promise.all([click(), click()]) : click();
+        pending.push(retry);
+        if (unrelated) {
+          await withinTest(retry, signal);
+        }
+        await vi.dynamicImportSettled();
+        await drain();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(host.chatQueue[0]).toMatchObject(held);
+      }
+      const replaced =
+        scenario === "reply then changed row" ||
+        scenario === "reply active before Retry then replacement";
+      if (scenario === "reply then Stop" || scenario === "reply active before Retry then Stop") {
         await stop();
         await withinTest(retry, signal);
       } else if (scenario === "reply then detach") {
@@ -1679,7 +1707,7 @@ it.for([
         host.connected = false;
         host.connectionEpoch += 1;
         host.connected = true;
-      } else if (scenario === "reply then changed row") {
+      } else if (replaced) {
         expect(
           updateQueuedMessage(host, offline.id, (row) => ({ ...row, text: "Replacement" })),
         ).toBeTruthy();
@@ -1696,7 +1724,13 @@ it.for([
       await withinTest(Promise.all([idle(), idle(), retry]), signal);
       host.sessionKey = route;
       await idle();
-      if (scenario === "reply then idle" || scenario === "reply then opaque idle") {
+      expect(owner.admissions.hasRequests).toBe(false);
+      if (
+        scenario === "reply then idle" ||
+        scenario === "reply then opaque idle" ||
+        scenario === "reply active before Retry" ||
+        scenario === "reply active before two clicks"
+      ) {
         expect(send.mock.calls.slice(2)).toEqual([
           [{ ...requireRecord(original, "original"), retryAbortedAttempt }],
         ]);
@@ -1705,7 +1739,7 @@ it.for([
         expect(send).toHaveBeenCalledTimes(2);
         expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
           ...held,
-          text: scenario === "reply then changed row" ? "Replacement" : "Offline follow-up",
+          text: replaced ? "Replacement" : "Offline follow-up",
         });
       }
       expect(host.chatMessage).toBe("Keep drafting");
@@ -4949,7 +4983,7 @@ async function failedWaitingSubmissionsFixture() {
   return { ...fixture, failures, sizeTranscript };
 }
 
-it("does not offer Edit for failed waiting submissions in a read-only transcript", async () => {
+it("keeps Discard available for failed waiting submissions in a read-only transcript", async () => {
   const { original, context, mountPage, visit, sizeTranscript } =
     await failedWaitingSubmissionsFixture();
   const snapshot = context.gateway.snapshot;
@@ -4965,7 +4999,6 @@ it("does not offer Edit for failed waiting submissions in a read-only transcript
     const viewerControls = within(viewer);
     await vi.waitFor(() => {
       expect(viewerControls.getAllByRole("button", { name: "Discard" })).toHaveLength(3);
-      expect(viewerControls.queryByRole("button", { name: /^Edit unsent message/ })).toBeNull();
     });
   } finally {
     page.remove();
@@ -4973,7 +5006,7 @@ it("does not offer Edit for failed waiting submissions in a read-only transcript
   }
 });
 
-it("edits failed waiting submissions from the transcript without replacing a newer draft", async () => {
+it("recovers two failed waiting submissions separately without replacing a newer draft", async () => {
   const { original, elsewhere, send, mountPage, visit, context, batch, failures, sizeTranscript } =
     await failedWaitingSubmissionsFixture();
   const account = vi
@@ -5017,13 +5050,8 @@ it("edits failed waiting submissions from the transcript without replacing a new
     { id: head.id, update: (item) => ({ ...item, sendAttempts: 1 }) },
   ]);
   await sizeTranscript(pane);
-  const button = (name: string) => controls.getByRole("button", { name });
   await vi.waitFor(() => {
-    expect(button("Retry queued message 1 of 3")).toBeDefined();
-    expect(controls.queryAllByRole("button", { name: /^Edit unsent message/ })).toHaveLength(2);
-    expect(controls.queryByRole("button", { name: "Edit unsent message 1 of 3" })).toBeNull();
-    expect(button("Edit unsent message 2 of 3").textContent).toBe("Edit");
-    expect(button("Edit unsent message 3 of 3").textContent).toBe("Edit");
+    expect(controls.getByRole("button", { name: "Retry queued message 1 of 3" })).toBeDefined();
   });
   state.removeQueuedMessage(head.id, "discard");
   const rows = [...state.chatQueue];
@@ -5032,23 +5060,9 @@ it("edits failed waiting submissions from the transcript without replacing a new
   );
   expect(rows.map(({ id, sendRunId }) => ({ id, sendRunId }))).toEqual([...failures.values()]);
   expect(new Set(rows.map(({ sendRunId }) => sendRunId)).size).toBe(2);
-  const openEditor = async (name: string) => {
-    (await vi.waitFor(() => button(name))).click();
-    return vi.waitFor(() =>
-      expectDefined(
-        pane.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input"),
-        "queue editor",
-      ),
-    );
-  };
-  const changeEditor = (editor: HTMLTextAreaElement, text: string) => {
-    editor.value = text;
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-  };
   for (const [i, { text, mentions, reply }] of waitingDrafts.entries()) {
     const row = rows[i]!;
-    const editor = await openEditor(`Edit unsent message ${i + 1} of 2`);
-    expect(editor.value).toBe(text);
+    state.editQueuedChatMessage(row.id);
     expect(state.chatQueuedEdit).toMatchObject({
       id: row.id,
       draftText: text,
@@ -5056,8 +5070,7 @@ it("edits failed waiting submissions from the transcript without replacing a new
       replyToId: reply.sourceMessageId,
       replyTarget: reply,
     });
-    changeEditor(editor, "Not submitting this edit");
-    button("Cancel editing and keep the queued message").click();
+    state.cancelQueuedChatMessageEdit();
     await vi.waitFor(() => {
       expect(state.chatQueuedEdit).toBeNull();
       expectNewerDraft();
@@ -5067,61 +5080,24 @@ it("edits failed waiting submissions from the transcript without replacing a new
   expect(state.chatQueue.map(({ id }) => id)).toEqual([rows[1]!.id]);
   await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
   expect(send).not.toHaveBeenCalled();
-  const draft = waitingDrafts[1]!;
-  const editor = await openEditor("Edit unsent message");
-  expect(editor.value).toBe(draft.text);
-  const corrected = "  Tell @Sam on Monday ";
-  changeEditor(editor, corrected);
-  expect(state.chatQueuedEdit?.draftText).toBe(corrected);
-  const failedButton = (name: string) =>
-    vi.waitFor(() => {
-      const footer = expectDefined(
-        pane.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]'),
-        "failed message in transcript",
-      );
-      return within(footer).getByRole("button", { name });
-    });
-  (await failedButton("Retry queued message")).click();
+  state.editQueuedChatMessage(rows[1]!.id);
+  await state.retryQueuedChatMessage(rows[1]!.id);
   expect(state.chatError).toBe(QUEUED_MESSAGE_RETRY_CONFLICT_ERROR);
-  (await failedButton("Discard")).click();
+  state.removeQueuedMessage(rows[1]!.id, "discard");
   expect(state.chatError).toBe(QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR);
   expect(state.chatQueue.map(({ id, sendState }) => [id, sendState])).toEqual([
     [rows[1]!.id, "failed"],
   ]);
-  expect(state.chatQueuedEdit).toMatchObject({
-    id: rows[1]!.id,
-    draftText: corrected,
-    mentions: draft.mentions,
-    replyTarget: draft.reply,
-  });
   expect(send).not.toHaveBeenCalled();
-  const row = await vi.waitFor(() => {
-    const current = expectDefined(
-      pane.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input"),
-      "queue editor after Retry and Discard",
-    );
-    expect(current.value).toBe(corrected);
-    return expectDefined(current.closest<HTMLElement>("[data-chat-queue-item]"), "editing row");
-  });
-  within(row).getByRole("button", { name: "Send message" }).click();
-  await vi.waitFor(() => {
-    expect(state.chatQueuedEdit).toBeNull();
-    expectNewerDraft();
-    expect(state.chatQueue).toEqual([]);
-  });
-  await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+  state.cancelQueuedChatMessageEdit();
+  state.removeQueuedMessage(rows[1]!.id, "discard");
+  expect(state.chatQueue).toEqual([]);
   expect(listStoredChatOutboxes(state)).toEqual([]);
   expect(chatOutboxOwner(state).allItems(state)).toEqual([]);
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(send.mock.calls[0]?.[1]).toMatchObject({
-    sessionKey: original,
-    ...expectedFollowUp({ ...draft, text: corrected }),
-  });
   expectNewerDraft();
 });
 
-it("edits the folded paste in a failed follow-up without resending the paste card", async () => {
-  const sizeTranscript = prepareFailedTranscript();
+it("retries a failed follow-up with its folded paste and PDF exactly once", async () => {
   const { original, send, mountPage, visit } = mountedAdmissionFixture([], true);
   const { pane, state } = await visit(mountPage(original), original);
   const gate = holdPayloadWrite();
@@ -5172,40 +5148,29 @@ it("edits the folded paste in a failed follow-up without resending the paste car
     "First file",
   ]);
 
-  await sizeTranscript(pane);
-  const controls = within(pane);
-  (await vi.waitFor(() => controls.getByRole("button", { name: "Edit unsent message" }))).click();
-  const editor = await vi.waitFor(() =>
-    expectDefined(
-      pane.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input"),
-      "failed follow-up editor",
-    ),
-  );
-  expect(editor.value).toBe(folded);
-  expect(state.chatQueuedEdit).toMatchObject({ mentions, replyTarget: reply });
-  expect(state.chatQueuedEdit?.attachments.map((item) => item.id)).toEqual([pdf.id]);
-  expect(pane.composerElement?.value).toBe("A newer draft");
-  editor.value = "  Tell @Sam today\n\n  Revised line  ";
-  editor.dispatchEvent(new Event("input", { bubbles: true }));
-  const row = expectDefined(editor.closest<HTMLElement>("[data-chat-queue-item]"), "editing row");
-  within(row).getByRole("button", { name: "Send message" }).click();
-  await vi.waitFor(() => {
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(state.chatQueue).toEqual([]);
-  });
+  const failed = expectDefined(state.chatQueue[0], "failed follow-up");
+  expect(failed).toMatchObject({ text: folded.trim(), sendState: "failed" });
+  const draft = expectDefined(chatOutboxOwner(state).failedDraft(failed.id), "retained input");
+  expect(draft).toMatchObject({ draftText: folded, mentions, replyTarget: reply });
+  expect(draft.attachments.map((item) => item.id)).toEqual([pdf.id]);
+  expect(draft.attachments.map(getChatAttachmentDataUrl)).toEqual([
+    "data:application/pdf;base64,JVBERi0xLjQK",
+  ]);
+  const editorBeforeRetry = state.chatQueuedEdit;
+  expect(activeQueuedMessageEdit(state)).toBeNull();
+  await state.retryQueuedChatMessage(failed.id);
   await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
   const wire = send.mock.calls.map(([, params]) => requireRecord(params, "send"));
-  expect(wire.map(({ message }) => message)).toEqual([
-    "First file",
-    "Tell @Sam today\n\n  Revised line",
-  ]);
+  expect(wire.map(({ message }) => message)).toEqual(["First file", folded.trim()]);
   expect(wire[1]).toMatchObject({
     sessionKey: original,
     mentions: [{ profileId: "sam", access: "read", start: 5, end: 9 }],
     replyToId: "entry-c",
     attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" }],
   });
-  expect(state.chatQueuedEdit).toBeNull();
+  expect(state.chatQueue).toEqual([]);
+  expect(state.chatQueuedEdit).toBe(editorBeforeRetry);
+  expect(activeQueuedMessageEdit(state)).toBeNull();
   expect(listStoredChatOutboxes(state)).toEqual([]);
   expect(pane.composerElement?.value).toBe("A newer draft");
 });

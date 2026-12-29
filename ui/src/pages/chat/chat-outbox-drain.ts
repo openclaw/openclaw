@@ -88,6 +88,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   submitSteer?: boolean;
   explicitSteer?: ChatQueueItem;
   stoppedRetry?: ChatQueueItem;
+  onTurnBlocked?: () => void;
   refreshTarget?: ChatRefreshSendTarget;
   precedingRunIds?: readonly string[];
   queueModePendingHistory?: boolean;
