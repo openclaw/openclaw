@@ -123,6 +123,36 @@ describe("chat composer suggestion accessibility", () => {
     expect(getComposerTextarea(container).value).toBe("Use $hea");
   });
 
+  it.each(["/", "$"])(
+    "keeps the full %s catalog reachable without mounting every match",
+    async (prefix) => {
+      replaceSkillCommands(
+        ...Array.from({ length: 100 }, (_, i) => ({
+          key: `demo_${String(i).padStart(2, "0")}`,
+          description: "Demo",
+        })),
+      );
+      const { container } = createReactiveDraftHarness();
+      inputDraftAtEnd(container, `${prefix}demo`);
+      await waitForSolid(() => {
+        expect(container.querySelector('[role="option"][aria-selected="true"]')).not.toBeNull();
+        expect(container.querySelector('.slash-menu [aria-busy="true"]')).toBeNull();
+      });
+      expect(optionNames(container).length).toBeLessThan(100);
+      for (const [key, position, name] of [
+        ["End", "100", "demo_99"],
+        ["ArrowDown", "1", "demo_00"],
+      ] as const) {
+        keydownComposer(container, key);
+        const option = container.querySelector('.slash-menu [aria-selected="true"]');
+        expect(option?.id).toBe(activeId(container));
+        expect(option?.getAttribute("aria-posinset")).toBe(position);
+        expect(option?.getAttribute("aria-setsize")).toBe("100");
+        expect(text(option, ".slash-menu-name")).toContain(name);
+      }
+    },
+  );
+
   it.each(["/", "/tools "])(
     "keeps %s options accessible while navigating and closing",
     async (draft) => {

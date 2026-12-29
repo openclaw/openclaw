@@ -9,7 +9,11 @@ import {
 } from "../../../lib/chat/commands.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import { ComposerMenu, ComposerMenuLoadingRows } from "./chat-composer-menu.tsx";
+import {
+  ComposerCommandWindow,
+  ComposerMenu,
+  ComposerMenuLoadingRows,
+} from "./chat-composer-menu.tsx";
 import { SlashCommandTrail } from "./chat-composer-slash-menu-dom.tsx";
 import {
   getActiveSlashMenuOptionId,
@@ -43,16 +47,18 @@ export function SlashMenu(props: {
   const mode = () =>
     isSlashMenuVisible(state()) ? (state().slashMenuMode === "args" ? "args" : "command") : null;
   const grouped = createMemo(() => {
-    const groups: Array<
-      [SlashCommandCategory | "skills", Array<{ command: SlashCommandDef; index: number }>]
-    > = [];
+    const groups: Array<{
+      category: SlashCommandCategory | "skills";
+      commands: SlashCommandDef[];
+      offset: number;
+    }> = [];
     for (const [index, command] of state().slashMenuItems.entries()) {
       const category = command.source === "skill" ? "skills" : (command.category ?? "session");
       const group = groups.at(-1);
-      if (group?.[0] === category) {
-        group[1].push({ command, index });
+      if (group?.category === category) {
+        group.commands.push(command);
       } else {
-        groups.push([category, [{ command, index }]]);
+        groups.push({ category, commands: [command], offset: index });
       }
     }
     return groups;
@@ -115,7 +121,7 @@ export function SlashMenu(props: {
             <For each={grouped()} keyed={false}>
               {(group) => {
                 const label = createMemo(() => {
-                  const category = group()[0];
+                  const category = group().category;
                   return category === "skills"
                     ? t("chat.skills.label")
                     : getSlashCommandCategoryLabel(category);
@@ -124,54 +130,67 @@ export function SlashMenu(props: {
                   <div
                     class={[
                       "slash-menu-group",
-                      { "slash-menu-group--skills": group()[0] === "skills" },
+                      { "slash-menu-group--skills": group().category === "skills" },
                     ]}
                   >
                     <MenuHeading label={label()} />
-                    <ChatLazyBoundary
-                      fallback={
-                        <ComposerMenuLoadingRows
-                          activeId={getActiveSlashMenuOptionId(state(), props.host.paneId)}
-                          rows={group()[1].map(({ command, index }) => ({
-                            id: getSlashCommandOptionId(props.host.paneId, command),
-                            name: (
-                              <>
-                                {getSlashCommandTitle(command, t) ?? `/${command.name}`}
-                                {command.args ? (
-                                  <span class="slash-menu-args"> {command.args}</span>
-                                ) : null}
-                              </>
-                            ),
-                            description: getSlashCommandDescription(command).replace(
-                              /(?<!\.)\.$/u,
-                              "",
-                            ),
-                            trailing: (
-                              <SlashCommandTrail
-                                command={command}
-                                host={props.host}
-                                current={
-                                  command.source !== "skill" && command.source !== "plugin"
-                                    ? currentValues()?.[command.key]
-                                    : undefined
-                                }
-                              />
-                            ),
-                            select: () => props.menu.selectCommand(command, props.host),
-                            hover: () => props.menu.hover(index),
-                          }))}
-                        />
-                      }
-                      onClose={() => props.menu.reset()}
+                    <ComposerCommandWindow
+                      commands={group().commands}
+                      offset={group().offset}
+                      count={state().slashMenuItems.length}
+                      active={state().slashMenuIndex}
                     >
-                      <SlashMenuOptions
-                        menu={props.menu}
-                        host={props.host}
-                        items={group()[1]}
-                        query={props.draft.slice(1)}
-                        currentValues={currentValues()}
-                      />
-                    </ChatLazyBoundary>
+                      {(rows) => (
+                        <ChatLazyBoundary
+                          fallback={
+                            <ComposerMenuLoadingRows
+                              activeId={getActiveSlashMenuOptionId(state(), props.host.paneId)}
+                              rows={rows().map((position) => {
+                                const { command, index } = position;
+                                return {
+                                  position,
+                                  id: getSlashCommandOptionId(props.host.paneId, command),
+                                  name: (
+                                    <>
+                                      {getSlashCommandTitle(command, t) ?? `/${command.name}`}
+                                      {command.args ? (
+                                        <span class="slash-menu-args"> {command.args}</span>
+                                      ) : null}
+                                    </>
+                                  ),
+                                  description: getSlashCommandDescription(command).replace(
+                                    /(?<!\.)\.$/u,
+                                    "",
+                                  ),
+                                  trailing: (
+                                    <SlashCommandTrail
+                                      command={command}
+                                      host={props.host}
+                                      current={
+                                        command.source !== "skill" && command.source !== "plugin"
+                                          ? currentValues()?.[command.key]
+                                          : undefined
+                                      }
+                                    />
+                                  ),
+                                  select: () => props.menu.selectCommand(command, props.host),
+                                  hover: () => props.menu.hover(index),
+                                };
+                              })}
+                            />
+                          }
+                          onClose={() => props.menu.reset()}
+                        >
+                          <SlashMenuOptions
+                            menu={props.menu}
+                            host={props.host}
+                            items={rows()}
+                            query={props.draft.slice(1)}
+                            currentValues={currentValues()}
+                          />
+                        </ChatLazyBoundary>
+                      )}
+                    </ComposerCommandWindow>
                   </div>
                 );
               }}

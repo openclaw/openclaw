@@ -3,7 +3,11 @@ import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { getSkillDisplayName, getSlashCommandDescription } from "../../../lib/chat/commands.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import { ComposerMenu, ComposerMenuLoadingRows } from "./chat-composer-menu.tsx";
+import {
+  ComposerCommandWindow,
+  ComposerMenu,
+  ComposerMenuLoadingRows,
+} from "./chat-composer-menu.tsx";
 import {
   getActiveSkillMenuOptionId,
   isSkillMenuVisible,
@@ -33,23 +37,33 @@ export function SkillMenu(props: { menu: SkillMenuState; host: SkillMenuHost }) 
         <div class="slash-menu-group">
           <MenuHeading label={t(loading() ? "chat.skills.loading" : "chat.skills.label")} />
           <Show when={!loading()}>
-            <ChatLazyBoundary
-              fallback={
-                <ComposerMenuLoadingRows
-                  activeId={getActiveSkillMenuOptionId(state(), props.host.paneId)}
-                  rows={state().skillMenuItems.map((command, index) => ({
-                    id: skillOptionId(props.host.paneId, command),
-                    name: getSkillDisplayName(command),
-                    description: getSlashCommandDescription(command),
-                    select: () => props.menu.select(command, props.host),
-                    hover: () => props.menu.hover(index),
-                  }))}
-                />
-              }
-              onClose={() => props.menu.reset()}
+            <ComposerCommandWindow
+              commands={state().skillMenuItems}
+              offset={0}
+              count={state().skillMenuItems.length}
+              active={state().skillMenuIndex}
             >
-              <SkillMenuOptions menu={props.menu} host={props.host} />
-            </ChatLazyBoundary>
+              {(rows) => (
+                <ChatLazyBoundary
+                  fallback={
+                    <ComposerMenuLoadingRows
+                      activeId={getActiveSkillMenuOptionId(state(), props.host.paneId)}
+                      rows={rows().map((position) => ({
+                        position,
+                        id: skillOptionId(props.host.paneId, position.command),
+                        name: getSkillDisplayName(position.command),
+                        description: getSlashCommandDescription(position.command),
+                        select: () => props.menu.select(position.command, props.host),
+                        hover: () => props.menu.hover(position.index),
+                      }))}
+                    />
+                  }
+                  onClose={() => props.menu.reset()}
+                >
+                  <SkillMenuOptions items={rows()} menu={props.menu} host={props.host} />
+                </ChatLazyBoundary>
+              )}
+            </ComposerCommandWindow>
           </Show>
         </div>
       </ComposerMenu>

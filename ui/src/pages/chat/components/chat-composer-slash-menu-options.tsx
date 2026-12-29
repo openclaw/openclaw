@@ -6,7 +6,10 @@ import {
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { renderComposerMenuOption as ComposerMenuOption } from "./chat-composer-menu.tsx";
+import {
+  type ComposerCommandRow,
+  renderComposerMenuOption as ComposerMenuOption,
+} from "./chat-composer-menu.tsx";
 import { renderSlashMatchedName, SlashCommandTrail } from "./chat-composer-slash-menu-dom.tsx";
 import {
   getSlashArgOptionId,
@@ -19,17 +22,18 @@ import type { SlashMenuCurrentValues } from "./chat-composer-slash-menu-values.t
 export function SlashMenuOptions(props: {
   menu: SlashMenuState;
   host: SlashMenuHost;
-  items: Array<{ command: SlashCommandDef; index: number }>;
+  items: ComposerCommandRow[];
   query: string;
   currentValues?: SlashMenuCurrentValues;
 }) {
-  function CommandOption(childProps: { command: SlashCommandDef; index: number }) {
+  function CommandOption(childProps: { command: SlashCommandDef; position: ComposerCommandRow }) {
     return (
       <ComposerMenuOption
         id={getSlashCommandOptionId(props.host.paneId, childProps.command)}
-        active={childProps.index === props.menu.state.slashMenuIndex}
+        position={childProps.position}
+        active={childProps.position.index === props.menu.state.slashMenuIndex}
         select={() => props.menu.selectCommand(childProps.command, props.host)}
-        hover={() => props.menu.hover(childProps.index)}
+        hover={() => props.menu.hover(childProps.position.index)}
         icon={
           <i
             class="session-css-icon"
@@ -72,7 +76,7 @@ export function SlashMenuOptions(props: {
 
   return (
     <For each={props.items} keyed={(entry) => entry.command.name}>
-      {(entry) => <CommandOption command={entry().command} index={entry().index} />}
+      {(entry) => <CommandOption command={entry().command} position={entry()} />}
     </For>
   );
 }
