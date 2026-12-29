@@ -27,6 +27,7 @@ import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { RewindButton } from "./chat-message-confirmation-view.tsx";
+import { visibleMessageContext } from "./chat-message-context-view.tsx";
 import {
   type GroupMessage,
   type MessageGroupFrame,
@@ -421,6 +422,16 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
     !frame().isTurnBlock;
   const bubbleReactions = () =>
     !frame().rowReactions || (props.index < frame().lastMessageIndex && !showActions());
+  const message = () => (
+    <PreparedMessage
+      group={frame().group}
+      item={props.item}
+      index={props.index}
+      options={options()}
+      prepared={prepared()}
+      bubbleReactions={bubbleReactions()}
+    />
+  );
   return (
     <>
       {}
@@ -431,27 +442,23 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
             {frame().isPeerGroup ? (
               <ReplyLineView line={line()} actions={frame().options} />
             ) : undefined}
-            <PreparedMessage
-              group={frame().group}
-              item={props.item}
-              index={props.index}
-              options={options()}
-              prepared={prepared()}
-              bubbleReactions={bubbleReactions()}
-            />
+            <Show
+              when={visibleMessageContext(props.item.message, options().contextVisibility)}
+              fallback={message()}
+            >
+              <div
+                class="chat-message--reply"
+                style={{ "align-items": "inherit", gap: "var(--chat-message-gap)" }}
+              >
+                {message()}
+              </div>
+            </Show>
           </>
         }
       >
         <div ref={(element) => (replyElements.group = element)} class="chat-message--reply">
           <ReplyLineView line={line()} actions={frame().options} elements={replyElements} />
-          <PreparedMessage
-            group={frame().group}
-            item={props.item}
-            index={props.index}
-            options={options()}
-            prepared={prepared()}
-            bubbleReactions={bubbleReactions()}
-          />
+          {message()}
           <GroupAvatar
             frame={props.frame}
             elementRef={(element) => (replyElements.avatar = element)}

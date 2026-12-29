@@ -576,7 +576,11 @@ async function submitChat(
     ? inlineEdit
       ? inlineEdit.source.workContext
       : attachedContext
-        ? { ...(ambientContext?.selection ? ambientContext : undefined), ...attachedContext }
+        ? {
+            ...(ambientContext?.selection ? ambientContext : undefined),
+            ...attachedContext,
+            title: attachedContext.title,
+          }
         : ambientContext
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
