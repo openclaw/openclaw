@@ -34,7 +34,11 @@ import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../../../logging/diagnostic-run-activity.js";
-import { resetDiagnosticSessionStateForTest } from "../../../logging/diagnostic-session-state.js";
+import {
+  diagnosticSessionStates,
+  readModelReasoningWarning,
+  resetDiagnosticSessionStateForTest,
+} from "../../../logging/diagnostic-session-state.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -150,6 +154,7 @@ async function completeSuppressedReasoning(params: {
   model?: string;
   suppressed?: boolean;
   reasoning?: boolean;
+  suppressSessionActivity?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -184,6 +189,7 @@ async function completeSuppressedReasoning(params: {
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     provider: model.provider,
     model: model.id,
+    suppressSessionActivity: params.suppressSessionActivity,
   })(model, { messages: [] });
   if (params.iterate) {
     for await (const _ of stream) {
@@ -1162,4 +1168,32 @@ describe("suppressed reasoning diagnostics", () => {
     await completeSuppressedReasoning({ model: "fixture-0" });
     expect(warning).toHaveBeenCalledTimes(16);
   });
+
+  it.each([true, false])(
+    "warns once per auxiliary call while preserving foreground deduplication (iterate=%s)",
+    async (iterate) => {
+      const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const params = { iterate, sessionId: null, sessionKey: "agent:main:reasoning-fixture" };
+      for (const count of [1, 2]) {
+        await completeSuppressedReasoning({ ...params, suppressSessionActivity: true });
+        expect(warning).toHaveBeenCalledTimes(count);
+        expect(warning).toHaveBeenLastCalledWith(
+          expect.stringContaining(
+            '"ollama/qwen3:4b" emitted reasoning while configured reasoning: false',
+          ),
+        );
+        expect(diagnosticSessionStates.size).toBe(0);
+        expect(readModelReasoningWarning()).toBeUndefined();
+      }
+
+      await completeSuppressedReasoning(params);
+      expect(warning).toHaveBeenCalledTimes(3);
+      expect(warning).toHaveBeenLastCalledWith(warning.mock.calls[0]?.[0]);
+      expect(diagnosticSessionStates.size).toBe(1);
+      expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
+      await completeSuppressedReasoning(params);
+      expect(warning).toHaveBeenCalledTimes(3);
+      expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
+    },
+  );
 });

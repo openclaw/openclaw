@@ -34,8 +34,15 @@ import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../logging/diagnostic-run-activity.js";
+import {
+  diagnosticSessionStates,
+  readModelReasoningWarning,
+  recordReasoningSuppressedDiagnostic,
+  resetDiagnosticSessionStateForTest,
+} from "../logging/diagnostic-session-state.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { log } from "./embedded-agent-runner/logger.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
@@ -236,12 +243,13 @@ it.each([false, true])(
       "runHostPreparedIsolatedCompletion",
     ]);
     const file = path.join(tempDirs.make("simple-completion-sdk-context-"), "timeline.jsonl");
-    const outer = {
+    const outer = Object.freeze({
       requestId: "outer-call",
       priority: "interactive" as const,
       maxRetryDelayMs: 1_000,
       timeoutMs: 2_500,
-    };
+      headersTimeoutMs: 2_000,
+    });
     const transportContext = {
       sessionKey: "sdk-session",
       runId: "sdk-run",
@@ -256,6 +264,7 @@ it.each([false, true])(
     let observed: ReturnType<typeof getModelTransportContext>;
     mocks.complete.mockImplementationOnce(async () => {
       observed = getModelTransportContext();
+      expect(observed?.headersTimeoutMs).toBe(2_000);
       if (timeline) {
         expect(observed).toMatchObject({
           runId: expect.any(String),
@@ -325,15 +334,16 @@ it.each([false, true])(
   async (timeline) => {
     const file = path.join(tempDirs.make("simple-completion-explicit-context-"), "timeline.jsonl");
     const outerWait = vi.fn();
-    const outer = {
+    const outer = Object.freeze({
       sessionKey: "foreground-session",
       runId: "foreground-run",
       requestId: "foreground-call",
       priority: "interactive" as const,
       maxRetryDelayMs: 1_000,
       timeoutMs: 2_500,
+      headersTimeoutMs: 2_000,
       onRateLimitWait: outerWait,
-    };
+    });
     const identities = [
       { sessionKey: "completion-a", runId: "run-a", requestId: "call-a", priority: "background" },
       { sessionKey: "completion-b", runId: "run-b", requestId: "call-b", priority: "background" },
@@ -353,7 +363,11 @@ it.each([false, true])(
         async (_model, _context, options?: SimpleStreamOptions) => {
           const transport = getModelTransportContext();
           expect(transport).toMatchObject(identity);
-          expect(transport).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+          expect(transport).toMatchObject({
+            maxRetryDelayMs: 1_000,
+            timeoutMs: 2_500,
+            headersTimeoutMs: 2_000,
+          });
           await Promise.resolve();
           expect(getModelTransportContext()).toBe(transport);
           transport?.onRateLimitWait?.(Date.now())?.();
@@ -500,6 +514,48 @@ it.each([false, true])(
     }
   },
 );
+
+it("warns about auxiliary suppressed reasoning without recording a session warning", async () => {
+  const sessionKey = "agent:main:completion-reasoning";
+  const model = { ...baseModel, reasoning: false };
+  const message = makeAssistantMessageFixture({
+    stopReason: "stop",
+    diagnostics: [{ type: "reasoning_suppressed", timestamp: 1 }],
+  });
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  resetDiagnosticSessionStateForTest();
+  setDiagnosticsEnabledForProcess(true);
+  const stop = onInternalDiagnosticEvent(() => {}, { include: ["model.call.completed"] });
+  const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+  mocks.complete.mockResolvedValueOnce(message);
+  try {
+    await expect(
+      completeWithHostAttributedSimpleCompletionModel({ model, context, auth }, { sessionKey }),
+    ).resolves.toBe(message);
+    await waitForDiagnosticEventsDrained();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        '"openai/gpt-5.4" emitted reasoning while configured reasoning: false',
+      ),
+    );
+    expect(diagnosticSessionStates.size).toBe(0);
+    expect(readModelReasoningWarning()).toBeUndefined();
+
+    expect(recordReasoningSuppressedDiagnostic({ sessionKey }, model.provider, model.id)).toBe(
+      warning.mock.calls[0]?.[0],
+    );
+    expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
+    expect(diagnosticSessionStates.size).toBe(1);
+    expect(
+      recordReasoningSuppressedDiagnostic({ sessionKey }, model.provider, model.id),
+    ).toBeUndefined();
+  } finally {
+    warning.mockRestore();
+    stop();
+    resetDiagnosticSessionStateForTest();
+    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+  }
+});
 
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",

@@ -188,6 +188,7 @@ async function executePreparedModel(
   const priority = transportContext?.priority ?? outerTransport?.priority;
   const maxRetryDelayMs = outerTransport?.maxRetryDelayMs;
   const timeoutMs = outerTransport?.timeoutMs;
+  const headersTimeoutMs = outerTransport?.headersTimeoutMs;
   if (!observe) {
     return await withModelTransportContext(
       {
@@ -197,6 +198,7 @@ async function executePreparedModel(
         ...(priority ? { priority } : {}),
         ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
       },
       () => complete(completionModel, params.context, completionOptions),
     );
@@ -226,6 +228,7 @@ async function executePreparedModel(
       priority,
       ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>

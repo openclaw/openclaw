@@ -50,7 +50,10 @@ import { withModelTransportContext } from "../../../llm/model-transport-context.
 import type { ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
-import { recordReasoningSuppressedDiagnostic } from "../../../logging/diagnostic-session-state.js";
+import {
+  formatReasoningSuppressedDiagnostic,
+  recordReasoningSuppressedDiagnostic,
+} from "../../../logging/diagnostic-session-state.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type {
   PluginHookAgentContext,
@@ -378,6 +381,7 @@ export function createModelLifecycle(params: {
   let waitReason: "response" | "slot" | null = null;
   let firstEventObserved = false;
   let reportedToolPreparation = false;
+  let auxiliaryReasoningWarned = false;
   const trackStatusDelivery = captureAsyncWorkTracker();
   const signal = params.options?.signal;
   function reportStatus(data: Record<string, unknown>) {
@@ -425,16 +429,23 @@ export function createModelLifecycle(params: {
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
     if (observer.state.reasoningSuppressed && !params.modelReasoning) {
-      const warning = recordReasoningSuppressedDiagnostic(
-        {
-          sessionKey: eventBase.sessionKey,
-          sessionId: eventBase.sessionId ?? (eventBase.sessionKey ? undefined : eventBase.runId),
-        },
-        eventBase.provider,
-        eventBase.model,
-      );
-      if (warning) {
-        log.warn(warning);
+      if (suppressSessionActivity === true) {
+        if (!auxiliaryReasoningWarned) {
+          auxiliaryReasoningWarned = true;
+          log.warn(formatReasoningSuppressedDiagnostic(eventBase.provider, eventBase.model));
+        }
+      } else {
+        const warning = recordReasoningSuppressedDiagnostic(
+          {
+            sessionKey: eventBase.sessionKey,
+            sessionId: eventBase.sessionId ?? (eventBase.sessionKey ? undefined : eventBase.runId),
+          },
+          eventBase.provider,
+          eventBase.model,
+        );
+        if (warning) {
+          log.warn(warning);
+        }
       }
     }
     if (observer.state.terminalEventEmitted) {
