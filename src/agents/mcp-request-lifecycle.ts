@@ -1,15 +1,20 @@
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 
 let clientModule: Promise<typeof import("@modelcontextprotocol/client")> | undefined;
 
-export function createMcpRequestLifecycle(humanInputTimeoutMs: number) {
+export function createMcpRequestLifecycle(humanInputTimeoutMs: () => number) {
   const timeouts = new WeakSet<object>();
   return {
     didTimeout: (error: unknown) =>
       error !== null && typeof error === "object" && timeouts.has(error),
     run: async <T>(
       { requestTimeoutMs: timeoutMs }: { requestTimeoutMs: number },
-      request: (signal: AbortSignal, holdForHumanInput: () => () => void) => Promise<T>,
+      request: (
+        signal: AbortSignal,
+        holdForHumanInput: () => () => void,
+        interactiveTimeoutMs: number,
+      ) => Promise<T>,
       parentSignal?: AbortSignal,
     ): Promise<T> => {
       const requestSignal = parentSignal ?? getSessionMcpRequestSignal();
@@ -28,7 +33,8 @@ export function createMcpRequestLifecycle(humanInputTimeoutMs: number) {
         timeouts.add(timeoutError);
         abortController.abort(timeoutError);
       };
-      let humanInputRemainingMs = humanInputTimeoutMs;
+      const interactiveTimeoutMs = addSafeTimeoutDelayGraceMs(timeoutMs, humanInputTimeoutMs());
+      let humanInputRemainingMs = interactiveTimeoutMs - timeoutMs;
       let humanInputStartedAt = 0;
       let humanInputWaits = 0;
       let finished = false;
@@ -61,7 +67,7 @@ export function createMcpRequestLifecycle(humanInputTimeoutMs: number) {
           onTimeout();
         }
         signal.throwIfAborted();
-        const result = await request(signal, holdForHumanInput);
+        const result = await request(signal, holdForHumanInput, interactiveTimeoutMs);
         requestSignal?.throwIfAborted();
         return result;
       } catch (error) {

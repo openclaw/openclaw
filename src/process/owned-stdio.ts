@@ -70,12 +70,10 @@ export async function createOwnedStdioProcess(
     if (!startupCleanup) {
       throw error;
     }
-    const cleanup = (await settlesWithin(
-      startupCleanup,
-      resolveTimeoutMs("process.owned-stdio.startup-cleanup", 5_000),
-    ))
+    const cleanupMs = resolveTimeoutMs("process.owned-stdio.startup-cleanup", 5_000);
+    const cleanup = (await settlesWithin(startupCleanup, cleanupMs))
       ? await startupCleanup
-      : { failure: new Error("stdio startup cleanup did not settle within 5s") };
+      : { failure: new Error(`stdio startup cleanup did not settle within ${cleanupMs / 1000}s`) };
     if (!("failure" in cleanup)) {
       throw error;
     }

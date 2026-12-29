@@ -192,7 +192,7 @@ function createServerMcpRuntime(
       void retireSessionIfCurrent(currentSession).catch(() => undefined);
     }
   };
-  const requests = createMcpRequestLifecycle(
+  const requests = createMcpRequestLifecycle(() =>
     resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
   );
   const runGuardedServerRequest = async <T>(
@@ -294,7 +294,11 @@ function createServerMcpRuntime(
   };
   const runGuardedMcpRequest = <T>(
     session: BundleMcpSession,
-    request: (signal: AbortSignal, holdForHumanInput: () => () => void) => Promise<T>,
+    request: (
+      signal: AbortSignal,
+      holdForHumanInput: () => () => void,
+      interactiveTimeoutMs: number,
+    ) => Promise<T>,
     options?: McpRequestOptions,
     toolDefinition?: Pick<Tool, "name" | "inputSchema">,
   ) =>
@@ -312,12 +316,11 @@ function createServerMcpRuntime(
   ) =>
     runGuardedMcpRequest(
       session,
-      (signal, holdForHumanInput) => {
+      (signal, holdForHumanInput, interactiveTimeoutMs) => {
         const timeout =
-          session.requestTimeoutMs +
-          (mcpAppsEnabled && session.withElicitation
-            ? resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS)
-            : 0);
+          mcpAppsEnabled && session.withElicitation
+            ? interactiveTimeoutMs
+            : session.requestTimeoutMs;
         const invoke = () => request({ signal, timeout });
         return session.withElicitation
           ? session.withElicitation(signal, invoke, holdForHumanInput)
@@ -484,20 +487,9 @@ function createServerMcpRuntime(
                 runGuardedServerRequest(createdSession, () =>
                   requests.run(
                     createdSession,
-                    (requestSignal, holdForHumanInput) => {
+                    (requestSignal, holdForHumanInput, timeout) => {
                       const execute = () =>
-                        request(
-                          {
-                            signal: requestSignal,
-                            timeout:
-                              createdSession.requestTimeoutMs +
-                              resolveTimeoutMs(
-                                "agents.mcp.elicitation",
-                                MCP_ELICITATION_TIMEOUT_MS,
-                              ),
-                          },
-                          holdForHumanInput,
-                        );
+                        request({ signal: requestSignal, timeout }, holdForHumanInput);
                       return method === "tools/list" ? runCatalogRequest(execute) : execute();
                     },
                     signal,
