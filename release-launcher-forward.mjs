@@ -68,7 +68,7 @@ export async function forwardToReleaseLauncher(rootUrl) {
     return false;
   }
   const root = fileURLToPath(rootUrl);
-  let launcher;
+  let launcher = readLauncher(root);
   if (
     path.basename(path.dirname(root)) === "node_modules" &&
     process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
@@ -76,10 +76,7 @@ export async function forwardToReleaseLauncher(rootUrl) {
     const { resolveProfileLauncher } = await import(
       new URL("dist/cli/profile-launcher.js", rootUrl).href
     );
-    launcher = await resolveProfileLauncher();
-  }
-  if (launcher === undefined) {
-    launcher = readLauncher(root);
+    launcher = await resolveProfileLauncher(launcher);
   }
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;

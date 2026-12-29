@@ -6,10 +6,12 @@ title: "Older Linux profile services"
 ## Older Linux user services for named profiles
 
 `openclaw --profile work update` keeps `openclaw-work.service` when the saved
-name matches. Once that service has its own launcher, use
-`openclaw --profile work --version` to check its version and
-`openclaw --profile work dashboard` to open its dashboard.
-Updating `work` leaves the version you get from `openclaw --version` unchanged.
+name matches. Once that service has its own launcher, `openclaw --profile work --version`
+shows the selected release. `openclaw --version` stays unchanged.
+
+If `openclaw --profile work dashboard` reports a newer database schema,
+check the running Gateway with `openclaw --profile work gateway status --require-rpc`.
+Older npm CLIs pick up the profile's launcher after you update the npm package.
 
 Older updaters may reject `OPENCLAW_SYSTEMD_UNIT` before reading
 the new package. Unsetting it in your shell leaves the saved name unchanged.
