@@ -2946,6 +2946,7 @@ private fun ToolActivityDisclosure(
     }
     if (expanded) {
       val details = toolActivityDetails(item.tools)
+      val visibleDetails = if (showAll) details else primaryToolActivityDetails(item, details)
       val guideColor = ClawTheme.colors.border
       Column(
         modifier =
@@ -2961,9 +2962,9 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        val count = if (showAll) details.size else minOf(details.size, COMPLETED_TOOL_DETAIL_LIMIT)
+        val count = if (showAll) visibleDetails.size else minOf(visibleDetails.size, COMPLETED_TOOL_DETAIL_LIMIT)
         for (index in 0 until count) {
-          val entry = details[index]
+          val entry = visibleDetails[index]
           val tool = entry.activity
           val toolKey = entry.identity
           val rowKey = tool.toolCallId?.takeIf { id -> item.tools.count { it.activity.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
@@ -2978,7 +2979,7 @@ private fun ToolActivityDisclosure(
             )
           }
         }
-        if (!showAll && details.size > COMPLETED_TOOL_DETAIL_LIMIT) {
+        if (!showAll && details.size > count) {
           Surface(
             onClick = { showAll = true },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },

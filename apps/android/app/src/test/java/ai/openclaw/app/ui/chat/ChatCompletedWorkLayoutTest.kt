@@ -919,6 +919,35 @@ class ChatCompletedWorkLayoutTest {
     poll.performClick()
     quiet.performClick()
     resetLiveTools()
+    showToolResults(
+      listOf(toolResult("sole-exec", "exec", "Only retained execution output.", false)),
+      preparedActivity("sole-exec" to "[]"),
+    )
+    inspectOutput("Execution details", "Only retained execution output.")
+    resetLiveTools()
+    val primaryItems = """[{"itemId":"tool:primary-command","toolCallId":"primary-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","commandBearing":true}]"""
+    showToolResults(
+      listOf(
+        toolResult("secondary-exec", "exec", "Wrapper timing and retained output.", false),
+        toolCall("primary-command", "exec", """{"command":"printf primary-output"}"""),
+        toolResult("primary-command-result", "exec", "Primary command output.", false, toolCallId = "primary-command"),
+      ),
+      preparedActivity("secondary-exec" to "[]", "primary-command-start" to primaryItems, "primary-command-result" to primaryItems),
+    )
+    val folded = toolGroup()
+    folded.performClick()
+    val primary = composeRule.onNode(hasText("printf primary-output") and hasClickAction())
+    primary.assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Primary command output.").assertIsDisplayed()
+    capture("secondary-exec-default")
+    assertions.checkSucceeds { composeRule.onNodeWithText("Execution details").assertDoesNotExist() }
+    composeRule.onNode(hasText("Show all", substring = true) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNode(hasText("Execution details") and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Wrapper timing and retained output.").assertIsDisplayed()
+    composeRule.onNodeWithText("Primary command output.").assertIsDisplayed()
+    capture("secondary-exec-all-output")
+    folded.performClick()
+    resetLiveTools()
     showToolResults(listOf(toolResult("visibility", "read", "Retained visible output", false)))
     for (hidden in listOf(true, false, true)) {
       composeRule.runOnIdle { controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:visibility","toolCallId":"visibility","name":"read","kind":"tool","phase":"update","title":"Read project","status":"running","hideFromChannelProgress":$hidden}}""") }

@@ -141,6 +141,34 @@ internal fun toolActivityDetails(tools: List<ChatTimelineTool>): List<ChatTimeli
   return details ?: tools
 }
 
+internal fun primaryToolActivityDetails(
+  item: ChatTimelineItem.ToolActivity,
+  details: List<ChatTimelineTool>,
+): List<ChatTimelineTool> {
+  if (details.size < 2) return details
+  var primary: MutableList<ChatTimelineTool>? = null
+  var hasPrimary = false
+  details.forEachIndexed { index, entry ->
+    val tool = entry.activity
+    val secondary =
+      if (tool.activityPrepared && tool.activity == null && !tool.isError && normalizedToolName(tool.name) == "exec") {
+        val identity = entry.identity
+        val live = item.liveTools[identity]
+        identity in item.settledToolKeys && live?.isComplete != false && live?.isError != true &&
+          live?.activity?.let { it.status == "completed" && !it.unpairedCall } != false
+      } else {
+        false
+      }
+    if (secondary) {
+      if (primary == null) primary = ArrayList<ChatTimelineTool>(details.size).apply { for (keptIndex in 0 until index) add(details[keptIndex]) }
+    } else {
+      primary?.add(entry)
+      hasPrimary = hasPrimary || tool.activity?.isVisible == true || !tool.result.isNullOrBlank() || !tool.detail.isNullOrBlank()
+    }
+  }
+  return if (hasPrimary) primary ?: details else details
+}
+
 internal fun completedToolGroupSummary(
   tools: Collection<ChatTimelineTool>,
   isRunning: (ChatTimelineTool) -> Boolean = { it.activity.activity?.status == "running" },
