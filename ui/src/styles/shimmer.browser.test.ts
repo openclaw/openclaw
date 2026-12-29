@@ -348,7 +348,7 @@ fixture.describe("Control UI shimmer", () => {
           #labels { width: 200px; --muted: #888; --text: #888; }
           .shimmer-light > span, .shimmer-light > span > span { animation: none !important; mask: none !important; transform: translateX(calc(var(--shimmer-travel) / 2)); }
           .activity-feed__session-row { position: relative; }
-          .activity-feed__session-row::after { content: ""; position: absolute; inset-block: 0; inset-inline-end: 0; width: 22px; background: #000; }
+          #labels > .activity-feed__session-row::after { content: ""; position: absolute; inset: 0; inset-inline-start: auto; width: 22px; height: auto; background: #000; }
           .lit .text-shimmer.text-shimmer { -webkit-text-fill-color: transparent; }
           .plain .shimmer-light { display: none; }`,
           `<div id="labels" dir="${dir}" class="activity-feed plain">${label("clip")}${label("ellipsis")}${fitting}${split}${wrapped}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
