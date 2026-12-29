@@ -332,6 +332,55 @@ describe("doctor lint state isolation", () => {
     },
   );
 
+  it("names the same CLI-backed agents in direct and mixed lint", async () => {
+    await withOpenClawTestState({ prefix: "openclaw-doctor-lint-cli-agents-" }, async (state) => {
+      const order = ["anthropic:api", "anthropic:claude-cli"];
+      await state.writeConfig({
+        gateway: { mode: "local" },
+        auth: {
+          profiles: {
+            "anthropic:api": { provider: "anthropic", mode: "api_key" },
+            "anthropic:claude-cli": { provider: "claude-cli", mode: "oauth" },
+          },
+          order: { anthropic: order },
+        },
+        agents: {
+          ownership: "explicit",
+          defaults: { model: { primary: "anthropic/claude-sonnet-5" } },
+          entries: { research: {}, writer: {} },
+        },
+      });
+      await state.writeAuthProfiles(
+        {
+          version: 1,
+          profiles: {
+            "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
+            "anthropic:claude-cli": {
+              type: "oauth",
+              provider: "claude-cli",
+              access: "test-access",
+              refresh: "test-refresh",
+              expires: Date.now() + 3_600_000,
+            },
+          },
+          order: { anthropic: order.toReversed() },
+        },
+        "research",
+      );
+      mocks.resolveDoctorContributionHealthChecks.mockResolvedValue([]);
+      const findings = async (opts: Parameters<typeof runDoctorLintCli>[1]) => {
+        using stdout = captureStdout();
+        await runDoctorLintCli(runtime, { json: true, severityMin: "info", ...opts });
+        return JSON.parse(String(stdout.mock.calls.at(-1)?.[0])).findings.filter(
+          (finding: { checkId: string }) => finding.checkId === SKILL_WORKSHOP_CHECK_ID,
+        );
+      };
+      const direct = await findings({ onlyIds: [SKILL_WORKSHOP_CHECK_ID] });
+      expect(direct).toMatchObject([{ target: "research", severity: "info" }]);
+      expect(await findings({ includeAllChecks: true })).toEqual(direct);
+    });
+  });
+
   it("retains auth findings and source paths when mixed lint uses legacy-main shared auth", async () => {
     await withOpenClawTestState({ prefix: "openclaw-doctor-lint-auth-" }, async (state) => {
       const customDir = state.path("custom-agent");
