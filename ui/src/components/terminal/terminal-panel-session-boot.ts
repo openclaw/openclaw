@@ -4,6 +4,7 @@ import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { takePreparedCatalogTerminal } from "../../lib/sessions/catalog-terminal-start.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   TerminalOpenTimeoutError,
   TerminalOpenUnusableSessionError,
@@ -32,10 +33,51 @@ import {
 } from "./terminal-panel-session-types.ts";
 import { createIsolatedGhosttyTerminal } from "./terminal-runtime.ts";
 import { createTerminalStartupInput } from "./terminal-startup-input.ts";
-import type { createTerminalTabReadiness } from "./terminal-tab-readiness.ts";
+import { CATALOG_TERMINAL_READY_TIMEOUT_MS } from "./terminal-tab-readiness.ts";
 import { terminalDynamicColors, terminalTheme } from "./terminal-theme.ts";
 
 registerTerminalEnglish();
+
+export function createTerminalTabReadiness(options: {
+  isCurrent: (tab: TerminalPanelSessionTab) => boolean;
+  onReady: (tab: TerminalPanelSessionTab) => void;
+  onTimeout: (tab: TerminalPanelSessionTab) => void;
+}) {
+  function stop(tab: TerminalPanelSessionTab): void {
+    if (tab.readyTimer) {
+      clearTimeout(tab.readyTimer);
+      tab.readyTimer = null;
+    }
+    tab.awaitFirstOutput = false;
+  }
+  return {
+    stop,
+    markReady(tab: TerminalPanelSessionTab): void {
+      stop(tab);
+      if (tab.status !== "connecting") {
+        return;
+      }
+      tab.status = "live";
+      options.onReady(tab);
+    },
+    arm(tab: TerminalPanelSessionTab): void {
+      if (tab.readyTimer || tab.status !== "connecting" || !tab.awaitFirstOutput) {
+        return;
+      }
+      tab.readyTimer = setTimeout(
+        () => {
+          tab.readyTimer = null;
+          if (!options.isCurrent(tab) || tab.status !== "connecting" || !tab.awaitFirstOutput) {
+            return;
+          }
+          tab.awaitFirstOutput = false;
+          options.onTimeout(tab);
+        },
+        resolveUiTimeoutMs("ui.terminal.first-output", CATALOG_TERMINAL_READY_TIMEOUT_MS),
+      );
+    },
+  };
+}
 
 type TerminalSink = Parameters<TerminalConnection["open"]>[1];
 
@@ -65,7 +107,7 @@ export function adoptTerminalPanelSession(params: {
   result: TerminalOpenResult;
   agentOwned: boolean;
   connection: TerminalConnection | null;
-  readiness: ReturnType<typeof createTerminalTabReadiness<TerminalPanelSessionTab>>;
+  readiness: ReturnType<typeof createTerminalTabReadiness>;
   onDeliveryError: () => void;
 }): void {
   const { tab, result } = params;

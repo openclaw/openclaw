@@ -13,6 +13,7 @@ import {
   bootTerminalPanelSession,
   captureTerminalDeliveryError,
   createTerminalSessionBootOperations,
+  createTerminalTabReadiness,
 } from "./terminal-panel-session-boot.ts";
 import { TerminalPanelSessionRecovery } from "./terminal-panel-session-recovery.ts";
 import {
@@ -29,10 +30,12 @@ import type {
   TerminalSessionListOptions,
   TerminalStagedInput,
 } from "./terminal-panel-session-types.ts";
-import { createTerminalIntentQueue, terminalIntentQueue } from "./terminal-pending-actions.ts";
-import type { TerminalIntentHost } from "./terminal-pending-actions.ts";
-import { createTerminalTabReadiness } from "./terminal-tab-readiness.ts";
-import { TerminalTaskQueue } from "./terminal-task-queue.ts";
+import {
+  createTerminalIntentQueue,
+  sharedTerminalIntentQueue,
+  type TerminalIntentHost,
+  TerminalTaskQueue,
+} from "./terminal-task-queue.ts";
 
 registerTerminalEnglish();
 
@@ -55,7 +58,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   let ownedActiveRecoveryScope: string | undefined;
   let ownedRecoveryRetired = false;
   let ownedLifecycleSyncToken = 0;
-  let ownedIntentQueue = terminalIntentQueue;
+  let ownedIntentQueue = sharedTerminalIntentQueue;
   const ownedBootQueue = new TerminalTaskQueue();
   function updateState(next: Partial<TerminalPanelSessionState>): void {
     Object.assign(state, next);
@@ -449,7 +452,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     },
     connectHost(): void {
       if (host.inputs.page) {
-        ownedIntentQueue = createTerminalIntentQueue(false);
+        ownedIntentQueue = createTerminalIntentQueue();
       }
       ownedActiveClient = host.inputs.client;
       ownedActiveRecoveryScope =
@@ -636,7 +639,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       refreshError = null;
     },
   };
-  const ownedReadiness = createTerminalTabReadiness<TerminalPanelSessionTab>({
+  const ownedReadiness = createTerminalTabReadiness({
     isCurrent: (tab) => state.tabs.includes(tab),
     onReady: (tab) => {
       delete tab.pendingOpen;
