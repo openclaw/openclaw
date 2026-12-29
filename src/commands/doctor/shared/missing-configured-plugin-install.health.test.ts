@@ -1,7 +1,7 @@
 import "./missing-configured-plugin-install.suite.test-support.js";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { channelPluginEntry } from "./missing-configured-plugin-install.test-helpers.js";
 
@@ -90,6 +90,16 @@ describe("configured plugin install health findings", () => {
         target: pluginId,
         dryRunSafe: deferred,
       });
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      try {
+        expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
+          deferred
+            ? "Rerun `openclaw --profile work doctor --fix` after the package update completes."
+            : "Run `openclaw --profile work doctor --fix` to install @openclaw/plugin-matrix.",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     },
   );
 
@@ -128,6 +138,16 @@ describe("configured plugin install health findings", () => {
           ? `Run \`openclaw plugins install ${command} --force\` to reinstall the configured plugin package.`
           : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
       });
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      try {
+        expect(configuredPluginInstallIssueToHealthFinding(issue).fixHint).toBe(
+          command
+            ? `Run \`openclaw --profile work plugins install ${command} --force\` to reinstall the configured plugin package.`
+            : "Run `openclaw --profile work doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
       expect(issues).toEqual([
         {
           kind: "missing-installed-payload",
