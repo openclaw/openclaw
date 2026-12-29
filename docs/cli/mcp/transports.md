@@ -209,6 +209,10 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
   from your provider.
 - When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
   reported for it.
+- For a browser sign-in, including a code pasted into the CLI or Settings, the token
+  response must report a nonempty scope. A narrower grant is fine. RFC 6749 allows the
+  provider to omit an unchanged scope, but OpenClaw's sign-in link only records what
+  OpenClaw prepared. It cannot confirm what request reached the provider.
 - OpenClaw saves only scopes that it asked for. If a renewal, or a sign-in that you
   started before you changed the list, returns another listed scope, OpenClaw does not
   save the new token. Sign in again to ask for the full list.

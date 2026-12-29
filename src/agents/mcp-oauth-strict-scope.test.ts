@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatErrorMessage } from "../infra/errors.js";
 import * as logger from "../logger.js";
 import {
@@ -36,6 +36,7 @@ import {
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
+  completeOAuthCallback,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
   readMcpOAuthCredentialsStatuses,
@@ -390,15 +391,62 @@ it("signs in with the configured scopes after a rejected token names a wider sco
   expect((await startSignIn(READ_ONLY)).get("scope")).toBe("docs.read");
 });
 
-it.each([
-  { returned: "docs.read", saved: "docs.read" },
-  { returned: undefined, saved: "docs.read docs.write" },
-])("saves a code exchange that returns $returned as $saved", async ({ returned, saved }) => {
-  const oauth = { scope: "docs.read docs.write", strictScope: true };
-  fixture.control.codeScope = returned;
+const UNCONFIRMED_SCOPE = "could not be confirmed, which `oauth.strictScope` requires";
+
+describe.each(["shared", "per-requester"] as const)("%s browser grant", (principal) => {
+  const identity = () => (principal === "shared" ? operator() : requester("first"));
+  const oauth = { ...READ_WRITE, identity: principal };
+  const completeBrowserSignIn = async () => {
+    const owner = identity();
+    const request = await startSignIn(oauth, owner);
+    expect(request.get("scope")).toBe("docs.read docs.write");
+    return principal === "shared"
+      ? finishSignIn(oauth, owner)
+      : completeOAuthCallback(owner, configFor(oauth), {
+          code: "fixture-code",
+          state: request.get("state") ?? "",
+        });
+  };
+
+  it.each([
+    { report: "missing", scope: undefined },
+    { report: "blank", scope: " \t" },
+  ])("retains the previous credentials when the report is $report", async ({ scope }) => {
+    const owner = identity();
+    seedGrant(
+      "docs.read",
+      { pendingAuthorizationChallenge: { requiresAuthorization: true } },
+      owner,
+    );
+    const saved = await readStore(owner);
+    fixture.control.codeScope = scope;
+    await expect(completeBrowserSignIn()).rejects.toMatchObject({
+      name: "McpOAuthScopeLimitError",
+      message: expect.stringContaining(UNCONFIRMED_SCOPE),
+      operatorDetail: undefined,
+    });
+    const current = await readStore(owner);
+    expect(current.tokens).toEqual(saved.tokens);
+    expect(current.authorizationId).toBe(saved.authorizationId);
+    expect(current.pendingAuthorizationChallenge).toEqual(saved.pendingAuthorizationChallenge);
+    expect(fixture.refreshRequests).toEqual([]);
+    expect(await statusOf(oauth, owner)).toBe("requires-authorization");
+  });
+
+  it("saves a confirmed narrower grant", async () => {
+    const owner = identity();
+    fixture.control.codeScope = "docs.read";
+    await expect(completeBrowserSignIn()).resolves.toBe("authorized");
+    expect((await readStore(owner)).tokens?.scope).toBe("docs.read");
+    expect(await accessToken(oauth, owner)).toBe("fixture-access-1");
+  });
+});
+
+it("accepts a browser grant without reported scope when strictScope is off", async () => {
+  const oauth = { scope: "docs.read", strictScope: false };
   await signIn(oauth);
-  expect((await readStore()).tokens?.scope).toBe(saved);
-  expect(await accessToken(oauth)).toBe("fixture-access-1");
+  expect((await readStore()).tokens).not.toHaveProperty("scope");
+  expect(await statusOf(oauth)).toBe("authorized");
 });
 
 it("does not replace or use a grant when a code exchange returns a wider scope", async () => {
@@ -416,27 +464,12 @@ it("does not replace or use a grant when a code exchange returns a wider scope",
   expect(fixture.bearers).toEqual([]);
 });
 
-it.each(["code exchange", "refresh"])("refuses a blank scope returned by a %s", async (grant) => {
+it("refuses a blank scope returned by a refresh", async () => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
   const saved = (await readStore()).tokens;
-  Object.assign(fixture.control, { codeScope: " ", refreshScope: " " });
-  await expect(grant === "refresh" ? accessToken(READ_ONLY) : replaceSignIn()).rejects.toThrow(
-    "could not be confirmed",
-  );
+  fixture.control.refreshScope = " ";
+  await expect(accessToken(READ_ONLY)).rejects.toThrow(UNCONFIRMED_SCOPE);
   expect((await readStore()).tokens).toEqual(saved);
-
-  async function replaceSignIn() {
-    seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
-    await signIn(READ_ONLY);
-  }
-});
-
-it("judges a missing exchange scope by the request that was sent", async () => {
-  await startSignIn({ scope: "docs.read docs.write" });
-  await expect(finishSignIn(READ_ONLY)).rejects.toMatchObject({
-    operatorDetail: '"docs.write", "offline_access"',
-  });
-  expect((await readStore()).tokens).toBeUndefined();
 });
 
 it("does not save a code exchange that returns an allowed scope its link did not ask for", async () => {
@@ -551,6 +584,7 @@ it("asks for a new sign-in when the provider rejects the scope of a refresh", as
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
   expect((await readStore()).tokens).toEqual(saved);
   expect(await statusOf(READ_ONLY)).toBe("requires-authorization");
+  fixture.control.codeScope = "docs.read";
   await signIn(READ_ONLY);
   expect(await accessToken(READ_ONLY)).toBe("fixture-access-1");
 });
@@ -652,6 +686,7 @@ it.each([
   await expect(session.call("read_page")).rejects.toThrow("not connected");
   expect(fixture.bearers).toEqual([]);
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
+  fixture.control.codeScope = oauth.scope;
   await signIn(oauth);
   expect(await accessToken(oauth)).toBe("fixture-access-2");
   expect((await readStore()).tokens?.scope).toBe(oauth.scope);
@@ -859,6 +894,7 @@ it("reuses a pending sign-in link only while it asks for the current list", asyn
 it("accepts only the new link after the list grew", async () => {
   const oauth = { scope: "docs.read docs.write", strictScope: true };
   seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
+  fixture.control.codeScope = oauth.scope;
   const replaced = await linkFor(READ_ONLY);
   const current = await linkFor(oauth);
   const finish = ({ authorizationUrl, redirectUrl: callback }: typeof current) => {
@@ -899,8 +935,12 @@ it.each([
       status === 403 ? REFUSED_SCOPE : "requires OAuth authorization",
     );
     if (status === 403) {
-      await expect(session.call("read_page")).rejects.toThrow(REFUSED_SCOPE);
+      await expect(session.call("read_page")).rejects.toMatchObject({
+        name: "McpOAuthScopeLimitError",
+        message: expect.stringContaining(REFUSED_SCOPE),
+      });
     }
+    expect(fixture.registrations).toEqual([]);
     expect(await readStore()).toEqual({
       credentialState: "uninitialized",
       pendingAuthorizationChallenge: { resourceMetadataUrl },
@@ -919,25 +959,46 @@ it.each([
     const callback = new URL(link.redirectUrl);
     callback.searchParams.set("state", authorization.searchParams.get("state") ?? "");
     callback.searchParams.set("code", "fixture-code");
+    fixture.control.codeScope = "docs.read";
     expect(
       await completeOperatorMcpOAuthLink({ ...linkParams(READ_ONLY), callbackUrl: callback.href }),
     ).toBe("authorized");
-    const fetchFn = withMcpOAuthBearer({
-      fetchFn: fetch,
-      authFetchFn: fetch,
-      identity: operator(),
-      config: READ_ONLY,
-    });
-    const response = await fetchFn(fixture.url, {
-      method: "POST",
-      body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "read_page" } }),
-    });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      result: { content: [{ text: "page text" }] },
+    await expect(session.call("read_page")).resolves.toMatchObject({
+      content: [{ text: "page text" }],
     });
   },
 );
+
+it("keeps a requester's startup refusal until that requester successfully signs in", async () => {
+  const oauth = { ...READ_ONLY, identity: "per-requester" as const };
+  const first = requester("first");
+  fixture.control.firstChallenge = {
+    status: 403,
+    header: 'error="insufficient_scope", scope="docs.write"',
+  };
+  await using session = openSession(oauth, undefined, "first");
+  const refusal = {
+    name: "McpOAuthScopeLimitError",
+    message: expect.stringContaining(REFUSED_SCOPE),
+  };
+  await expect(session.call("read_page")).rejects.toMatchObject(refusal);
+  const initialRequests = fixture.bearers.length;
+  expect(initialRequests).toBeGreaterThan(0);
+
+  await expect(signIn(oauth, first)).rejects.toThrow(UNCONFIRMED_SCOPE);
+  await expect(session.call("read_page")).rejects.toMatchObject(refusal);
+  expect(fixture.bearers).toHaveLength(initialRequests);
+
+  fixture.control.codeScope = "docs.read";
+  await signIn(oauth, requester("second"));
+  await expect(session.call("read_page")).rejects.toMatchObject(refusal);
+  expect(fixture.bearers).toHaveLength(initialRequests);
+
+  await signIn(oauth, first);
+  await expect(session.call("read_page")).resolves.toMatchObject({
+    content: [{ text: "page text" }],
+  });
+});
 
 it.each([
   { situation: "a saved grant", prepare: () => seedGrant("docs.read") },

@@ -4,7 +4,7 @@ import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js
 import type { McpOAuthAuthorizationFact } from "./mcp-oauth-authorization-facts.js";
 import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { mcpOAuthSavedScopeReason } from "./mcp-oauth-scope-limit.js";
-import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
+import { recordMcpStartupAuthorization } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
   revision: object;
@@ -68,14 +68,25 @@ export function retainMcpOAuthAuthorizationState(
   };
   return {
     assertSettled,
-    captureRevision() {
+    captureRevision({ untilSignedIn = false } = {}) {
       const revision = owner.revision;
+      const { authorizationId } = owner.fact;
+      let signedIn = false;
       return () => {
+        if (signedIn) {
+          return false;
+        }
         try {
           assertSettled();
-          return owner.revision === revision;
+          if (!untilSignedIn) {
+            return owner.revision === revision;
+          }
+          signedIn = Boolean(
+            owner.fact.authorizationId && owner.fact.authorizationId !== authorizationId,
+          );
+          return !signedIn;
         } catch {
-          return false;
+          return untilSignedIn;
         }
       };
     },
@@ -151,6 +162,19 @@ const signInReasons = {
   uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
 } as const;
 
+export function observeMcpOAuthStartupAuthorization(
+  identity: McpOAuthIdentity,
+  admission: OpenClawStateDatabaseReadAdmission,
+  error: Error,
+  kind: "required" | "scopeRefused",
+): void {
+  recordMcpStartupAuthorization(error, kind, () => {
+    const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
+    const isCurrent = owner.captureRevision({ untilSignedIn: kind === "scopeRefused" });
+    return { isCurrent, dispose: owner.release };
+  });
+}
+
 export function mcpOAuthAuthorizationRequiredError(
   identity: McpOAuthIdentity,
   admission: OpenClawStateDatabaseReadAdmission,
@@ -160,9 +184,6 @@ export function mcpOAuthAuthorizationRequiredError(
     identity,
     reason === "scopeLimit" ? mcpOAuthSavedScopeReason(identity) : signInReasons[reason],
   );
-  recordMcpStartupAuthorizationRequired(error, () => {
-    const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
-    return { isCurrent: owner.captureRevision(), dispose: owner.release };
-  });
+  observeMcpOAuthStartupAuthorization(identity, admission, error, "required");
   return error;
 }

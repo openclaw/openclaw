@@ -37,7 +37,10 @@ import {
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
-import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
+import {
+  mcpOAuthAuthorizationRequiredError,
+  observeMcpOAuthStartupAuthorization,
+} from "./mcp-oauth-store.authorization.js";
 import {
   clearMcpOAuthStore,
   consumeOAuthState,
@@ -174,17 +177,22 @@ export async function resolveMcpOAuthAccessToken(
           if (
             error instanceof McpOAuthScopeLimitError &&
             params.authorizationChallenge === true &&
-            params.resourceMetadataUrl &&
-            store.tokens === undefined &&
-            !store.codeVerifier &&
-            !store.lastAuthorizationUrl
+            store.tokens === undefined
           ) {
-            await mutateMcpOAuthStore(
-              { storeKey, lease, context },
-              {
-                kind: "authorizationChallenge",
-                resourceMetadataUrl: params.resourceMetadataUrl.toString(),
-              },
+            if (params.resourceMetadataUrl && !store.codeVerifier && !store.lastAuthorizationUrl) {
+              await mutateMcpOAuthStore(
+                { storeKey, lease, context },
+                {
+                  kind: "authorizationChallenge",
+                  resourceMetadataUrl: params.resourceMetadataUrl.toString(),
+                },
+              );
+            }
+            observeMcpOAuthStartupAuthorization(
+              params.identity,
+              context.admission,
+              error,
+              "scopeRefused",
             );
           }
           throw error;

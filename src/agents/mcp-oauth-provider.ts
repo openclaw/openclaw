@@ -164,10 +164,16 @@ export async function createMcpOAuthClientProvider(params: {
   };
   const confirmGrantedScope = async (tokens: OAuthTokens, limit: McpOAuthScopeLimit) => {
     const store = await readStore();
-    const requested = params.refreshBoundary?.claim
-      ? params.refreshBoundary.requestedScope
+    const refresh = params.refreshBoundary?.claim ? params.refreshBoundary : undefined;
+    const requested = refresh
+      ? refresh.requestedScope
       : (URL.parse(store.lastAuthorizationUrl ?? "")?.searchParams.get("scope") ?? undefined);
-    return confirmMcpOAuthGrantedScope(params.identity, limit, requested, tokens.scope);
+    return confirmMcpOAuthGrantedScope(
+      params.identity,
+      limit,
+      requested,
+      tokens.scope ?? refresh?.requestedScope,
+    );
   };
   return {
     get redirectUrl() {

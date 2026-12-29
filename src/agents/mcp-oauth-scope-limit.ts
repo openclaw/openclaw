@@ -139,7 +139,7 @@ export function confirmMcpOAuthGrantedScope(
   returned: string | undefined,
 ): string {
   const asked = scopeNames(requested);
-  const granted = scopeNames(returned ?? requested);
+  const granted = scopeNames(returned);
   const refused = granted.filter((name) => !limit.includes(name));
   const unasked = granted.filter((name) => !asked.includes(name));
   if (granted.length > 0 && refused.length === 0 && unasked.length === 0) {

@@ -17,6 +17,7 @@ import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 type RateLimitKeys = { catalog: string; initialize: string };
+type AuthorizationFailure = "required" | "scopeRefused";
 
 type StartupState = {
   owner: AbortSignal;
@@ -26,12 +27,16 @@ type StartupState = {
   promptMessage?: string;
   scopeLimitError?: McpOAuthScopeLimitError;
   pending?: Promise<void>;
-  authorization?: AuthorizationObservation & { error: Error };
+  authorization?: AuthorizationObservation & { error: Error; kind: AuthorizationFailure };
 };
 
 type AuthorizationObservation = { isCurrent: () => boolean; dispose: () => void };
 type StartupCapture = {
-  authorization: (error: Error, observe: () => AuthorizationObservation) => void;
+  authorization: (
+    error: Error,
+    kind: AuthorizationFailure,
+    observe: () => AuthorizationObservation,
+  ) => void;
   initializeRetry: (deadline: number) => void;
 };
 const startupCapture = resolveGlobalSingleton(
@@ -55,11 +60,12 @@ export function recordMcpInitializeRetryDeadline(deadline: number): void {
   startupCapture.getStore()?.initializeRetry(deadline);
 }
 
-export function recordMcpStartupAuthorizationRequired(
+export function recordMcpStartupAuthorization(
   error: Error,
+  kind: AuthorizationFailure,
   observe: () => AuthorizationObservation,
 ): void {
-  startupCapture.getStore()?.authorization(error, observe);
+  startupCapture.getStore()?.authorization(error, kind, observe);
 }
 
 const startups = resolveGlobalSingleton(
@@ -74,6 +80,7 @@ export class McpStartupBackoffError extends Error {
   readonly authorizationRequired: boolean;
   readonly promptMessage?: string;
   readonly scopeLimitError?: McpOAuthScopeLimitError;
+  readonly scopeRefusalIsCurrent?: () => boolean;
 
   constructor(
     state: StartupState,
@@ -81,7 +88,8 @@ export class McpStartupBackoffError extends Error {
     signal: AbortSignal,
     recoveryRetryMs: number,
   ) {
-    const retryAfterMs = state.authorization
+    const authorizationRequired = state.authorization?.kind === "required";
+    const retryAfterMs = authorizationRequired
       ? Infinity
       : state.owner === signal && state.delayMs === 30_000
         ? state.retryAfterMs - state.delayMs + recoveryRetryMs
@@ -91,14 +99,16 @@ export class McpStartupBackoffError extends Error {
       ? "the server's requested delay"
       : retryAt.toISOString();
     super(
-      state.authorization
+      authorizationRequired
         ? state.message
         : `${state.message}; server unavailable; retry after ${retryHint}. Check server reachability or reload MCP after fixing it.`,
     );
     this.retryAfterMs = retryAfterMs;
-    this.authorizationRequired = state.authorization !== undefined;
+    this.authorizationRequired = authorizationRequired;
     this.promptMessage = state.promptMessage;
     this.scopeLimitError = state.scopeLimitError;
+    this.scopeRefusalIsCurrent =
+      state.authorization?.kind === "scopeRefused" ? state.authorization.isCurrent : undefined;
   }
 }
 
@@ -181,10 +191,10 @@ async function connectWithMcpStartupBackoff(
   try {
     state.pending = startupCapture.run(
       {
-        authorization(error, observe) {
+        authorization(error, kind, observe) {
           if (capturing && startups.get(key) === state) {
             state.authorization?.dispose();
-            state.authorization = { error, ...observe() };
+            state.authorization = { error, kind, ...observe() };
           }
         },
         initializeRetry(deadline) {
@@ -240,11 +250,12 @@ async function connectWithMcpStartupBackoff(
       (candidate): candidate is McpOAuthScopeLimitError =>
         candidate instanceof McpOAuthScopeLimitError,
     );
+    const authorizationRequired = state.authorization?.kind === "required";
     const reportFailure =
-      !state.authorization ||
+      !authorizationRequired ||
       !startups.has(authorizationKey) ||
       startups.get(authorizationKey) === state;
-    if (state.authorization && startups.get(key) === state && authorizationKey !== key) {
+    if (authorizationRequired && startups.get(key) === state && authorizationKey !== key) {
       resetMcpStartupBackoff(authorizationKey);
       startups.delete(key);
       stateKey = authorizationKey;

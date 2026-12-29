@@ -91,7 +91,7 @@ function createServerMcpRuntime(
   const { loaded, fingerprint: computedFingerprint } = params.serverConfig;
   const serverName = params.serverName;
   const configFingerprint = params.configFingerprint ?? computedFingerprint;
-  let startupRetryAfterMs: number | undefined;
+  let startupFailure: McpStartupBackoffError | undefined;
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const createdAt = Date.now();
   let lastUsedAt = createdAt;
@@ -602,7 +602,7 @@ function createServerMcpRuntime(
             });
           });
         }
-        startupRetryAfterMs = undefined;
+        startupFailure = undefined;
         failIfDisposed();
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
@@ -651,8 +651,7 @@ function createServerMcpRuntime(
           lastListedCatalog = undefined;
           listedCatalogs?.forget(catalogIdentity);
         }
-        startupRetryAfterMs =
-          error instanceof McpStartupBackoffError ? error.retryAfterMs : undefined;
+        startupFailure = error instanceof McpStartupBackoffError ? error : undefined;
         if (
           !retiredCatalog &&
           (!(error instanceof McpStartupBackoffError) || error.reportFailure)
@@ -680,7 +679,8 @@ function createServerMcpRuntime(
         listedCatalogs?.remember(catalogIdentity, nextCatalog);
       }
       catalogRetryAfterMs = nextCatalog.diagnostics?.length
-        ? (startupRetryAfterMs ?? monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
+        ? (startupFailure?.retryAfterMs ??
+          monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
         : undefined;
       return nextCatalog;
     } finally {
@@ -692,8 +692,11 @@ function createServerMcpRuntime(
 
   const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
     failIfDisposed();
-    if (startupRetryAfterMs === Infinity && !startup.get()) {
-      startupRetryAfterMs = undefined;
+    if (
+      startupFailure?.scopeRefusalIsCurrent?.() === false ||
+      (startupFailure?.retryAfterMs === Infinity && !startup.get())
+    ) {
+      startupFailure = undefined;
       invalidateCatalog();
     }
     if (!catalog && !currentSession?.connected) {
@@ -704,7 +707,7 @@ function createServerMcpRuntime(
           listedCatalogs?.forget(catalogIdentity);
         }
         catalog = projectFailure(lastListedCatalog, serverName, backoff.message, backoff);
-        startupRetryAfterMs = backoff.retryAfterMs;
+        startupFailure = backoff;
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
     }
@@ -781,8 +784,8 @@ function createServerMcpRuntime(
     },
     resetStartupBackoff() {
       startup.reset();
-      if (startupRetryAfterMs !== undefined || (catalogInFlight && !currentSession?.connected)) {
-        startupRetryAfterMs = undefined;
+      if (startupFailure || (catalogInFlight && !currentSession?.connected)) {
+        startupFailure = undefined;
         invalidateCatalog();
       }
     },
