@@ -110,8 +110,16 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
 type TextRange = { candidate: Snapshot; start: number; end: number };
 type TextVisibility = Map<Snapshot, "visible" | "ambiguous" | "hidden">;
 
-function latestTextParts(entries: Snapshot[], content: readonly unknown[] = []) {
-  const parts = new Map(content.map(sourcePart).entries());
+function sourceParts(content: readonly unknown[], cleared?: ReadonlySet<number>) {
+  return content.map((part, index) => sourcePart(cleared?.has(index) ? undefined : part, index));
+}
+
+function latestTextParts(
+  entries: Snapshot[],
+  content: readonly unknown[] = [],
+  cleared?: ReadonlySet<number>,
+) {
+  const parts = new Map(sourceParts(content, cleared).entries());
   for (const { part } of entries) {
     if (part) {
       parts.set(part.index, part);
@@ -315,6 +323,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         at = embedded + base;
       } else if (
         !position.exact &&
+        (at === undefined || !next.indexed) &&
         next.base < raw.length &&
         base + part.text.length === next.base &&
         adjacent >= 0 &&
@@ -325,13 +334,14 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         at = uniquePosition(final, part.text);
       }
       if (at !== undefined && part.text && at + part.text.length <= next.at) {
+        const indexed = position.at === at;
         position.at = at;
-        return { base, at };
+        return { base, at, indexed };
       }
       position.at = undefined;
       return next;
     },
-    { base: raw.length, at: final.length },
+    { base: raw.length, at: final.length, indexed: false },
   );
   let previousSourceEnd = 0;
   let previousTargetEnd = 0;
@@ -392,8 +402,8 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const { shortened } = position;
     if (
       shortened &&
-      shortened.at >= from &&
-      shortened.at + shortened.length <= to &&
+      shortened.at >= from + leading &&
+      shortened.at + shortened.length <= to - trailing &&
       inside + fragment.length <= shortened.length
     ) {
       return shortened.at + inside;
@@ -553,7 +563,7 @@ export function createResponsesOutputTracker(
     | undefined;
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
-  const byItem = new WeakMap<object, Snapshot[]>();
+  const byItem = new WeakMap<object, { entries: Snapshot[]; cleared?: Set<number> }>();
   const publishSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
     if (options?.requestObservation) {
       options.requestObservation.snapshotOrdinal = ordinal;
@@ -646,12 +656,13 @@ export function createResponsesOutputTracker(
       if (!project || !options?.requestObservation) {
         return;
       }
-      const entries = byItem.get(item);
+      const history = byItem.get(item);
+      const entries = history?.entries;
       const owner = entries?.[0];
       if (!entries || !owner?.projected || owner.previewAt !== undefined) {
         return;
       }
-      const { parts, ordered } = latestTextParts(entries, content);
+      const { parts, ordered } = latestTextParts(entries, content, history?.cleared);
       const ranges: TextRange[] = [];
       const offsets = new Map<number, number>();
       let offset = 0;
@@ -685,22 +696,20 @@ export function createResponsesOutputTracker(
         return;
       }
       if (update?.revision && update.text === "" && sameIdentity(item.id, update.itemId)) {
-        const entries = byItem.get(item);
-        if (!entries) {
+        const history = byItem.get(item);
+        if (!history) {
           return;
         }
-        const kept = entries.filter((entry) => {
+        (history.cleared ??= new Set()).add(update.index);
+        history.entries = history.entries.filter((entry) => {
           if (entry.part?.index !== update.index) {
             return true;
           }
           candidates?.delete(entry);
           return false;
         });
-        if (kept.length !== entries.length) {
-          byItem.set(item, kept);
-          if (snapshot && !candidates?.has(snapshot)) {
-            snapshot = candidates?.values().next().value;
-          }
+        if (snapshot && !candidates?.has(snapshot)) {
+          snapshot = candidates?.values().next().value;
         }
         return;
       }
@@ -751,9 +760,12 @@ export function createResponsesOutputTracker(
         part,
         compactable,
       };
-      const entries = byItem.get(item) ?? [];
-      entries.push(candidate);
-      byItem.set(item, entries);
+      const history = byItem.get(item);
+      if (history) {
+        history.entries.push(candidate);
+      } else {
+        byItem.set(item, { entries: [candidate] });
+      }
       if (item.type !== "function_call") {
         (candidates ??= new Set()).add(candidate);
         snapshot ??= candidate;
@@ -765,10 +777,11 @@ export function createResponsesOutputTracker(
       content: readonly unknown[] | string | Pick<ToolCall, "arguments" | "argumentsSignature">,
       contentIndex?: number,
     ) {
-      const entries = byItem.get(item);
-      if (!entries) {
+      const history = byItem.get(item);
+      if (!history) {
         return;
       }
+      const { entries, cleared } = history;
       byItem.delete(item);
       const sameMessage = sameIdentity(item.id, completed.id);
       if (typeof content !== "string" && "arguments" in content) {
@@ -805,7 +818,7 @@ export function createResponsesOutputTracker(
       const project = reasoning ? undefined : options?.projectSnapshotText;
       const original: SnapshotPart[] | undefined =
         project && "content" in item && Array.isArray(item.content)
-          ? item.content.map(sourcePart)
+          ? sourceParts(item.content, cleared)
           : undefined;
       const alignment = original
         ? alignTextSnapshots(original, entries, parts, completed.id)
@@ -958,7 +971,7 @@ export function createResponsesOutputTracker(
             event.type === "toolcall_end";
           const outgoing = detachPartialSnapshot(event);
           const local = item && options?.projectSnapshotText && options.requestObservation;
-          const selected = local ? byItem.get(item)?.[0] : snapshot;
+          const selected = local ? byItem.get(item)?.entries[0] : snapshot;
           if (selected || pendingOutput || (options?.requestObservation && "delta" in event)) {
             recordAssistantEventSnapshot(
               outgoing,
