@@ -244,8 +244,8 @@ openclaw-modal-dialog.viewport-edge-to-edge > .oc-modal-dialog {
   box-shadow: none;
 }
 
-openclaw-modal-dialog.viewport-edge-to-edge > .oc-modal-dialog > .mobile-update {
-  margin: calc(var(--safe-area-top) + 12px) calc(var(--safe-area-right) + 68px) 4px
+.viewport-edge-to-edge > .oc-modal-dialog > .mobile-update {
+  margin: calc(var(--safe-area-top) + 68px) calc(var(--safe-area-right) + 12px) 4px
     calc(var(--safe-area-left) + 12px);
 }
 

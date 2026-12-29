@@ -47,28 +47,6 @@ function ToastStack(props: {
       ref={(element) => props.owner.laneElement(props.lane, element)}
       class={["app-toast-lane", `app-toast-lane--${props.lane}`]}
       data-open={props.open ? "" : undefined}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") {
-          props.owner.hover(props.lane, true);
-        }
-      }}
-      onPointerLeave={(event) => {
-        if (event.pointerType !== "touch") {
-          props.owner.hover(props.lane, false);
-        }
-      }}
-      onPointerDown={(event) => {
-        if (event.pointerType === "touch") {
-          props.owner.touch(props.lane);
-        }
-      }}
-      onFocusIn={() => props.owner.focus(props.lane, true)}
-      onFocusOut={(event) =>
-        props.owner.focus(
-          props.lane,
-          event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget),
-        )
-      }
     >
       <For each={props.entries} keyed={(entry) => entry.id}>
         {(entry) => <ToastCard entry={entry()} open={props.open} owner={props.owner} />}

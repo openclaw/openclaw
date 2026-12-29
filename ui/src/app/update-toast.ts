@@ -19,7 +19,7 @@ export function bindUpdateToast(
   }
   const mobile = createMobileUpdate(overlays.acknowledgeUpdateRun);
   let current:
-    | { runId: string; controller: AbortController; copyKey: string; inline: boolean }
+    | { runId: string; controller: AbortController; copyKey: string; expired?: boolean }
     | undefined;
   function publish() {
     const { updateRun: run, updateRunAcknowledged } = overlays.snapshot;
@@ -53,22 +53,21 @@ export function bindUpdateToast(
       : run.status === "failed"
         ? "error"
         : "warning";
-    const copyKey = JSON.stringify([message, description, severity]);
-    if (current?.runId !== run.runId || current.inline !== inline) {
+    const copyKey = JSON.stringify([message, description, severity, inline]);
+    if (current?.runId !== run.runId) {
       current?.controller.abort();
-      current = { runId: run.runId, controller: new AbortController(), copyKey: "", inline };
+      current = { runId: run.runId, controller: new AbortController(), copyKey: "" };
     }
     const receipt = current;
-    if (receipt.copyKey === copyKey) {
+    if (receipt.expired || receipt.copyKey === copyKey) {
       return;
     }
     receipt.copyKey = copyKey;
-    if (inline) {
-      mobile.show({ message, description, severity });
-      return;
+    if (!inline) {
+      mobile.clear();
     }
-    mobile.clear();
     showToast({
+      inline: inline ? mobile.show({ message, description, severity }) : undefined,
       message,
       description,
       severity,
@@ -78,12 +77,13 @@ export function bindUpdateToast(
       dedupeKey: run.runId,
       signal: receipt.controller.signal,
       onDismiss: (reason) => {
-        if (
-          !running &&
-          !receipt.controller.signal.aborted &&
-          current === receipt &&
-          reason === "dismiss"
-        ) {
+        if (running || receipt.controller.signal.aborted || current !== receipt) {
+          return;
+        }
+        if (reason === "timeout") {
+          receipt.expired = true;
+          mobile.clear();
+        } else if (reason === "dismiss") {
           overlays.acknowledgeUpdateRun();
         }
       },

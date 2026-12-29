@@ -11,9 +11,7 @@ export { mobileUpdate };
 export function createMobileUpdate(onDismiss: () => void) {
   let element: HTMLDivElement | undefined;
   let dispose: (() => void) | undefined;
-  let timer: number | undefined;
   function clear() {
-    clearTimeout(timer);
     setMobileUpdate(undefined);
   }
   return {
@@ -26,10 +24,7 @@ export function createMobileUpdate(onDismiss: () => void) {
       element.className = running ? "mobile-header__notice mobile-update" : "mobile-update";
       element.role = running ? "status" : null;
       setMobileUpdate({ ...notice, element });
-      clearTimeout(timer);
-      if (!running) {
-        timer = window.setTimeout(clear, 10_000);
-      }
+      return element;
     },
     clear,
     dispose() {
@@ -67,7 +62,7 @@ function MobileUpdateContent(props: { onDismiss: () => void }) {
 }
 
 export const [updateDialog, setUpdateDialog] = createSignal<HTMLElement>();
-const layers = { page: 0, drawer: 1, dialog: 2 };
+const layers = { page: 0, panel: 1, drawer: 2, dialog: 3 };
 type Row = () => number;
 const [rows, setRows] = createSignal<Row[]>([]);
 

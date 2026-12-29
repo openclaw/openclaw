@@ -276,6 +276,16 @@ suite.define(() => {
         expect(await error.isVisible()).toBe(true);
         await toast.blur();
 
+        const phone = { width: 390, height: 710 };
+        const desktop = { width: 1440, height: 900 };
+        const dismiss = page.locator(".mobile-update").getByRole("button", { name: "Dismiss" });
+        await page.setViewportSize(phone);
+        await dismiss.focus();
+        await page.clock.fastForward(12_000);
+        expect(await dismiss.isVisible()).toBe(true);
+        await dismiss.blur();
+        await page.setViewportSize(desktop);
+        await error.waitFor();
         await page.clock.fastForward(5_999);
         const screenshot = (name: string) =>
           page.screenshot({ path: path.join(suite.artifactDir, name), animations: "disabled" });
@@ -286,6 +296,10 @@ suite.define(() => {
         expect(await toast.count()).toBe(0);
 
         await page.clock.resume();
+        await page.setViewportSize(phone);
+        await page.getByRole("button", { name: "Expand sidebar" }).waitFor();
+        expect(await dismiss.count()).toBe(0);
+        await page.setViewportSize(desktop);
         const connections = (await gateway.getRequests("connect")).length;
         const statusReads = (await gateway.getRequests("update.status")).length;
         await gateway.closeLatest();

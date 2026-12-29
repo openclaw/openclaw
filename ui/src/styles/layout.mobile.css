@@ -51,10 +51,8 @@
       --shell-topbar-height: 58px;
       --sidebar-nav-row-height: 40px;
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: var(--shell-topbar-height) auto auto minmax(0, 1fr);
       grid-template-areas:
         "topbar"
-        "update"
         "notice"
         "content"
         "save-status";
@@ -279,7 +277,6 @@
 }
 
 .mobile-update {
-  grid-area: update;
   margin: 4px 12px;
 }
 
@@ -319,7 +316,7 @@
     --floating-header-radius: calc(
       var(--floating-header-control) / 2 * var(--openclaw-corner-radius-scale)
     );
-    grid-template-rows: 0 auto auto minmax(0, 1fr);
+    grid-template-rows: 0 auto minmax(0, 1fr);
 
     & .topbar {
       position: absolute;
@@ -466,24 +463,18 @@
       scroll-padding-top: var(--floating-header-clearance);
     }
 
-    & > .mobile-update,
-    & .shell-config-read-only {
+    & > .shell-notices:not(:empty) {
       margin-top: var(--floating-header-clearance);
-    }
 
-    & > .mobile-update + .shell-config-read-only {
-      margin-top: 0;
-    }
-
-    & > .mobile-update + main.content,
-    & .shell-config-read-only + main.content {
-      padding-top: 8px;
+      & + main.content {
+        padding-top: 8px;
+      }
     }
   }
 }
 
-.shell--mobile-nav :has(.mobile-header__notices) ~ .mobile-update {
-  margin-top: calc(var(--floating-header-clearance, 0px) + 42px);
+:has(.mobile-header__notices) ~ .shell-notices > .mobile-update {
+  margin-top: 42px;
 }
 
 html.openclaw-native-macos body .shell--mobile-nav {

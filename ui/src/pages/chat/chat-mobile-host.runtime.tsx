@@ -1,5 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import { Show, createSignal, onSettled } from "solid-js";
+import { MobileUpdate } from "../../app/mobile-update.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { createTextOverflow } from "../../components/solid/text-overflow.ts";
 import { createVelocityTracker, rubberBand } from "../../lib/motion/gesture.ts";
@@ -22,22 +23,24 @@ function expandedDetent(bounds: number, safeTop: number, maximum: number): numbe
 const MOBILE_HEADER_CONTROLS =
   "button, a, input, select, textarea, [role='button'], [contenteditable]";
 
+function coversChat({ mobileHost }: SidebarRegionViewProps) {
+  return Boolean(
+    mobileHost?.open &&
+    !mobileHost.suspended &&
+    (mobileHost.mode === "expanded" || mobileHost.destination.page?.presentation === "sheet"),
+  );
+}
+
 export function MobileHostBackdrop(props: MobileHostViewProps) {
   let backdropPointer: number | undefined;
   let backdropClicked = false;
-  const mobileVisible = () =>
-    Boolean(props.view.mobileHost?.open && !props.view.mobileHost.suspended);
   return (
     <Show when={props.view.mobileHost}>
       {}
       <div
         class="chat-mobile-host__backdrop"
         aria-hidden="true"
-        hidden={
-          !mobileVisible() ||
-          (props.view.mobileHost?.mode !== "expanded" &&
-            props.view.mobileHost?.destination.page?.presentation !== "sheet")
-        }
+        hidden={!coversChat(props.view)}
         onPointerDown={(event) => {
           backdropPointer = event.pointerId;
           backdropClicked = false;
@@ -478,6 +481,7 @@ export function MobileHostChrome(
           </button>
         </Show>
       </header>
+      <MobileUpdate enabled={coversChat(props.view)} layer="panel" />
     </Show>
   );
 }

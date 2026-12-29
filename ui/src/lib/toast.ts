@@ -11,6 +11,7 @@ export type ToastOptions = {
   dedupeKey?: string;
   description?: string;
   anchor?: Element;
+  inline?: HTMLElement;
   placement?: ToastPlacement;
   severity: ToastSeverity | undefined;
   avatar?: AgentIdentity;
@@ -25,7 +26,7 @@ export type ToastOptions = {
 };
 
 export type ToastPlacement = "top-center" | "top-right";
-export type ToastLane = ToastPlacement | "anchored";
+export type ToastLane = ToastPlacement | "anchored" | "inline";
 export const TOAST_LANES = ["top-center", "top-right"] as const satisfies ToastPlacement[];
 
 export type ToastEntry = {
@@ -113,12 +114,46 @@ class ToastOwner {
   private stopModalHandoff: (() => void) | undefined;
   private releaseCutouts: (() => void) | undefined;
 
+  private readonly releaseLane = new Map<ToastLane, () => void>();
+
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
-    if (element) {
-      this.lanes.set(lane, element);
-    } else {
-      this.lanes.delete(lane);
+    this.releaseLane.get(lane)?.();
+    if (!element) {
+      return;
     }
+    this.lanes.set(lane, element);
+    if (lane === "anchored") {
+      return;
+    }
+    const release = [
+      listen(element, "pointerenter", (event) => {
+        if (event.pointerType !== "touch") {
+          this.hover(lane, true);
+        }
+      }),
+      listen(element, "pointerleave", (event) => {
+        if (event.pointerType !== "touch") {
+          this.hover(lane, false);
+        }
+      }),
+      listen(element, "pointerdown", (event) => {
+        if (event.pointerType === "touch") {
+          this.touch(lane);
+        }
+      }),
+      listen(element, "focusin", () => this.focus(lane, true)),
+      listen(element, "focusout", (event) =>
+        this.focus(
+          lane,
+          event.relatedTarget instanceof Node && element.contains(event.relatedTarget),
+        ),
+      ),
+    ];
+    this.releaseLane.set(lane, () => {
+      release.forEach((stop) => stop());
+      this.releaseLane.delete(lane);
+      this.lanes.delete(lane);
+    });
   }
 
   hover(lane: ToastLane, hovered: boolean) {
@@ -287,11 +322,16 @@ class ToastOwner {
     if (options.signal?.aborted) {
       return;
     }
-    const lane = toastLane(options);
+    const lane = options.inline ? "inline" : toastLane(options);
     for (const toast of this.live) {
+      const moving =
+        toast.lane !== lane &&
+        (options.inline || toast.options.inline) &&
+        options.signal &&
+        toast.options.signal === options.signal;
       if (
         !toast.leaving &&
-        toast.lane === lane &&
+        (toast.lane === lane || moving) &&
         (lane === "anchored" ||
           (options.dedupeKey !== undefined
             ? toast.options.dedupeKey === options.dedupeKey
@@ -301,16 +341,27 @@ class ToastOwner {
       ) {
         if (
           options.dedupeKey &&
-          options.durationMs === null &&
-          toast.options.durationMs === null &&
+          options.durationMs === toast.options.durationMs &&
+          (options.durationMs === null || moving) &&
           toast.options.signal === options.signal
         ) {
+          if (moving) {
+            const previous = toast.lane;
+            toast.lane = lane;
+            this.releaseEmptyLane(previous);
+            if (options.inline) {
+              this.laneElement(lane, options.inline);
+            }
+          }
           toast.options = options;
           this.publish();
           return;
         }
         this.finish(toast, "replaced");
       }
+    }
+    if (options.inline) {
+      this.laneElement(lane, options.inline);
     }
     const id = nextToastId++;
     this.live.unshift({
@@ -334,6 +385,7 @@ class ToastOwner {
     }
     this.pause(toast);
     if (
+      toast.options.inline ||
       (reason !== "dismiss" && reason !== "timeout") ||
       !this.host.isConnected ||
       globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches
@@ -370,15 +422,22 @@ class ToastOwner {
     globalThis.clearTimeout(toast.exitTimer);
     toast.stopAbort?.();
     this.live = this.live.filter((candidate) => candidate !== toast);
-    if (!this.live.some((candidate) => candidate.lane === toast.lane)) {
-      this.hovered.delete(toast.lane);
-      this.focused.delete(toast.lane);
-      if (this.touchOpen === toast.lane) {
+    this.releaseEmptyLane(toast.lane);
+    toast.options.onDismiss?.(reason);
+    this.publish();
+  }
+
+  private releaseEmptyLane(lane: ToastLane) {
+    if (!this.live.some((candidate) => candidate.lane === lane)) {
+      if (lane === "inline") {
+        this.laneElement(lane, undefined);
+      }
+      this.hovered.delete(lane);
+      this.focused.delete(lane);
+      if (this.touchOpen === lane) {
         this.closeTouch();
       }
     }
-    toast.options.onDismiss?.(reason);
-    this.publish();
   }
 
   private pause(toast: LiveToast) {
@@ -418,13 +477,20 @@ class ToastOwner {
 
   private publish() {
     const depth = new Map<ToastLane, number>();
-    this.host.toasts = this.live.map((toast) => {
+    const cards = this.live.filter((toast) => !toast.options.inline);
+    this.host.toasts = cards.map((toast) => {
       if (toast.leaving) {
         return { id: toast.id, options: toast.options, lane: toast.lane, active: false };
       }
       const index = depth.get(toast.lane) ?? 0;
       depth.set(toast.lane, index + 1);
-      return { id: toast.id, options: toast.options, lane: toast.lane, depth: index, active: true };
+      return {
+        id: toast.id,
+        options: toast.options,
+        lane: toast.lane,
+        depth: index,
+        active: true,
+      };
     });
     this.host.open = TOAST_LANES.filter((lane) => this.isOpen(lane));
     this.syncTimers();
@@ -495,7 +561,9 @@ export function showToast(options: ToastOptions): boolean {
     return false;
   }
   const owner = toastOwnerFor(host);
-  owner.moveToActiveModal();
+  if (!options.inline) {
+    owner.moveToActiveModal();
+  }
   owner.show(options);
   return true;
 }

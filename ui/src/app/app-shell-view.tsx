@@ -444,36 +444,38 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <MobileUpdateFallback />
-        <Show when={view().readOnlyConfigNotice} keyed>
-          {(notice) => (
-            <InlineAlert
-              tone="info"
-              class="shell-config-read-only"
-              inert={view().mobileNavLayout && view().navDrawerOpen}
-              onDismiss={() =>
-                patchSettings({
-                  gatewayUrl: view().context.gateway.connection.gatewayUrl,
-                  dismissedReadOnlyConfigNotice: JSON.stringify(notice),
-                })
-              }
-            >
-              <strong>{t("nav.gateway.configReadOnly")}</strong>{" "}
-              {notice.message || t("nav.gateway.configReadOnlyHint")}
-              <Show when={notice.docsUrl}>
-                {" "}
-                <a
-                  href={notice.docsUrl}
-                  target={EXTERNAL_LINK_TARGET}
-                  rel={buildExternalLinkRel()}
-                  data-link-reader-external
-                >
-                  {t("common.learnMore")}
-                </a>
-              </Show>
-            </InlineAlert>
-          )}
-        </Show>
+        <div class="shell-notices">
+          <MobileUpdateFallback />
+          <Show when={view().readOnlyConfigNotice} keyed>
+            {(notice) => (
+              <InlineAlert
+                tone="info"
+                class="shell-config-read-only"
+                inert={view().mobileNavLayout && view().navDrawerOpen}
+                onDismiss={() =>
+                  patchSettings({
+                    gatewayUrl: view().context.gateway.connection.gatewayUrl,
+                    dismissedReadOnlyConfigNotice: JSON.stringify(notice),
+                  })
+                }
+              >
+                <strong>{t("nav.gateway.configReadOnly")}</strong>{" "}
+                {notice.message || t("nav.gateway.configReadOnlyHint")}
+                <Show when={notice.docsUrl}>
+                  {" "}
+                  <a
+                    href={notice.docsUrl}
+                    target={EXTERNAL_LINK_TARGET}
+                    rel={buildExternalLinkRel()}
+                    data-link-reader-external
+                  >
+                    {t("common.learnMore")}
+                  </a>
+                </Show>
+              </InlineAlert>
+            )}
+          </Show>
+        </div>
         <main
           id="control-ui-main"
           style={

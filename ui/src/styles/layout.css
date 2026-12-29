@@ -99,8 +99,12 @@
   line-height: 1;
 }
 
-.shell-config-read-only {
+.shell-notices {
+  display: grid;
   grid-area: notice;
+}
+
+.shell-config-read-only {
   margin: 0 var(--shell-dock-reserve-right) 0 0;
   text-align: center;
   overflow-wrap: anywhere;
