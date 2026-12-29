@@ -4,6 +4,7 @@ import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
 import {
+  matchesMockCall,
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
@@ -43,16 +44,26 @@ function projectedTurns(history: string) {
   return turns;
 }
 
+export function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
+  return input.findLast(
+    (item) =>
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      matchesMockCall(callId, item.call_id, item.id),
+  );
+}
+
 export function* scenarioHistory(input: ResponsesInputItem[]) {
   const lastUser = input.findLastIndex(isUserTurn);
-  const lastOutput = input.findLastIndex(isResponsesToolCallOutput);
+  const output = input.findLast(isResponsesToolCallOutput);
+  const call = output && findToolCallByCallId(input, readToolOutputCallId(output));
+  const currentUser = !output || lastUser > input.lastIndexOf(call ?? output);
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       yield {
         role: "user",
-        currentUser: index === lastUser && index > lastOutput,
+        currentUser: index === lastUser && currentUser,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };
       yield* projectedTurns(history).toReversed();

@@ -30,6 +30,7 @@ import {
   extractToolOutputCallId,
   extractToolOutputStructuredError,
   findCurrentToolOutput,
+  findToolCallByCallId,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
@@ -129,14 +130,6 @@ export function resolveCurrentToolDeclarationSurface(
 function baseCallId(id: string) {
   const separator = id.indexOf("|");
   return separator < 0 ? id : id.slice(0, separator);
-}
-
-function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
-  return input.findLast(
-    (item) =>
-      (item.type === "function_call" || item.type === "custom_tool_call") &&
-      matchesMockCall(callId, item.call_id, item.id),
-  );
 }
 
 function parseToolCallArguments(toolCall: ResponsesInputItem) {
@@ -626,6 +619,7 @@ export function readScenarioToolCompletion(
           plannedToolCallId: rootCallId,
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
           plannedToolName: completedToolName,
+          plannedToolArgs: completedTool?.args ?? undefined,
           ...(typeof rootCall.name === "string" && rootCall.name !== completedToolName
             ? { plannedWireToolName: rootCall.name }
             : {}),
@@ -634,13 +628,7 @@ export function readScenarioToolCompletion(
   const wait = readWaitState(codeModeControlJson);
   const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
-  const validationPlan =
-    plan ??
-    (echoedPlan && {
-      ...echoedPlan,
-      plannedToolArgs: completedTool?.args ?? undefined,
-      ...recovered,
-    });
+  const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
   const completedYields = new Set<string>();
   return {
     rawToolOutput,

@@ -32,7 +32,6 @@ import {
 import { planAutomationScenarioTurn } from "./mock-openai-automation-turns.js";
 import {
   QA_COMPACTION_RETRY_DURABLE_MARKER,
-  QA_COMPACTION_RETRY_BULKY_MARKER,
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
@@ -511,7 +510,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
   }
   if (scenarioState.task.compactionRetryActive) {
-    return hasCompletedToolOutput
+    return hasCompletedToolOutput || scenarioState.task.write
       ? buildAssistantEvents("")
       : buildToolCallEventsWithArgs("write", QA_COMPACTION_RETRY_WRITE);
   }
@@ -1875,6 +1874,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       rateLimitInjected: false,
     };
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
+    const compactionTask =
+      compactionRequested || taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER);
     if (
       (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
@@ -1884,10 +1885,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     ) {
       scenarioState.task = {
         started: true,
-        compactionRetryActive:
-          compactionRequested ||
-          taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
-          taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER),
+        compactionRetryActive: compactionTask,
         yields: [],
         waits: [],
       };
@@ -1918,14 +1916,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
       } else if (
-        (canonicalWrite && (compactionRequested || activeTask.prompt === undefined)) ||
-        (compactionRequested &&
+        (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
+        (compactionTask &&
           !toolOutputStructuredError &&
           isCompactionRetryWrite(completion) &&
           codeModeControlJson?.status === "waiting" &&
           !hasReceiptError(codeModeControlJson))
       ) {
-        task.write = { ...echoedPlan, plannedToolArgs: QA_COMPACTION_RETRY_WRITE };
+        task.write = echoedPlan;
         task.compactionRetryActive = !canonicalWrite;
       }
     }

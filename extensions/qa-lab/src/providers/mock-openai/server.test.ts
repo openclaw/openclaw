@@ -1256,6 +1256,22 @@ describe("qa mock openai server", () => {
       expectNoTool(response);
       expect(outputText(response)).not.toBe(marker);
     }
+    const historical = "QA-COMPACTION-BULKY-HISTORICAL-MARKER";
+    expectNoTool(
+      await respondOpenAi(server, historical, { client_metadata: { session_id: "history" } }),
+    );
+    expect(
+      await openAiReply(server, userInputs(historical, write, receipt), {
+        client_metadata: { session_id: "historical-replay" },
+      }),
+    ).not.toBe(marker);
+    expect(
+      await openAiReply(
+        server,
+        userInputs("Retain QA-COMPACTION-DURABLE-MARKER.", write, receipt),
+        { client_metadata: { session_id: "durable-replay" } },
+      ),
+    ).toBe(marker);
     const cold = { client_metadata: { session_id: "compacted-direct" } };
     expect(await openAiReply(server, [receipt], cold)).not.toBe(marker);
     const unrelated = { client_metadata: { session_id: "separate-task" } };
@@ -1319,6 +1335,8 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, full, options("direct"))).toBe(marker);
       expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
 
+      const durable = userInputs("Retain QA-COMPACTION-DURABLE-MARKER.", exec, pending);
+      findToolCall(await respondOpenAi(server, durable, options("durable-wait")), "wait");
       const running = userInputs(compactionPrompt, exec, pending);
       const afterSummary = options("after-summary");
       expectCheckpointHeadings(
@@ -1581,34 +1599,50 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it.each([false, true])(
-    "retires a pending write for an authored follow-up (older receipt: %s)",
-    async (olderReceipt) => {
+  it.each(["no output", "previous read", "late write"])(
+    "retires a pending write for an authored follow-up (%s)",
+    async (order) => {
       const server = await startMockServer();
       const options = { client_metadata: { session_id: "pending-then-ferry" } };
       const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
       const prompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
-      const input = olderReceipt
-        ? userInputs(
-            "Read the file.",
-            functionCall("read", { path: "before.txt" }, "before"),
-            toolResult("before", "old"),
-            prompt,
-          )
-        : userInputs(prompt);
-      const reply = await respondOpenAi(server, input, options);
-      expectNoTool(reply);
-      expect(outputText(reply)).toBe("FERRY-OK");
-
       const late = toolResult(
         callIdOf(write, "write"),
         "Successfully wrote 35 bytes to compaction-retry-summary.txt",
       );
+      const input =
+        order === "previous read"
+          ? userInputs(
+              "Read the file.",
+              functionCall("read", { path: "before.txt" }, "before"),
+              toolResult("before", "old"),
+              prompt,
+            )
+          : order === "late write"
+            ? userInputs(compactionPrompt, write, prompt, late)
+            : userInputs(prompt);
+      const reply = await respondOpenAi(server, input, options);
+      expectNoTool(reply);
+      expect(outputText(reply)).toBe("FERRY-OK");
+
       const after = await respondOpenAi(server, [late], options);
       expectNoTool(after);
       expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
     },
   );
+
+  it("keeps the first write through a receipt-free resume", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const resumed = await respondOpenAi(server, "Continue after compaction.");
+    expectNoTool(resumed);
+    expect(outputText(resumed)).toBe("");
+    const receipt = toolResult(
+      callIdOf(write, "write"),
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    expect(await openAiReply(server, [receipt])).toBe("Protocol note: replay unsafe after write.");
+  });
 
   it("retains a pending write across an older task's echoed read", async () => {
     const server = await startMockServer();
@@ -2396,6 +2430,10 @@ describe("qa mock openai server", () => {
         client_metadata: { session_id: flag },
       };
       const response = await respondOpenAi(server, userInputs(prompt, call, receipt), options);
+      const changed = { ...call, arguments: JSON.stringify({ message: "other task" }) };
+      const conflict = await respondOpenAi(server, userInputs(prompt, changed, receipt), options);
+      expectNoTool(conflict);
+      expect(outputText(conflict)).toBe("");
       expectNoTool(response, "sessions_yield");
       expect(callArgs(findToolCall(response, "message"))).toMatchObject({
         action: "send",
