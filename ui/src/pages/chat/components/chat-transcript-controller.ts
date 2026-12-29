@@ -60,6 +60,13 @@ export function createChatTranscript(
       }
       return render(sessionVirtualizer);
     },
+    get continuesReading(): boolean {
+      if (!sessionVirtualizer || sessionVirtualizer.searchReturn.hasPrepend) {
+        return false;
+      }
+      const input = sessionVirtualizer.offsetState;
+      return input.touchActive || (input.nativeInputActive && !input.inputTargetsStart);
+    },
     get isMaintenanceScroll(): boolean {
       return sessionVirtualizer?.isMaintenanceScroll ?? false;
     },
@@ -84,6 +91,9 @@ export function createChatTranscript(
     },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
+    },
+    get isFramePlaced(): boolean {
+      return sessionVirtualizer?.isFramePlaced ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;

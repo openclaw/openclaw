@@ -260,6 +260,10 @@ export function resolveSessionDisplayName(key: string, row?: SessionDisplayRow):
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
+export function resolveSessionRowTitle(row: SessionDisplayRow & { key: string }): string {
+  return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
+}
+
 export function resolveSessionDisplayKind(
   row: GatewaySessionRow,
 ): GatewaySessionRow["kind"] | "cron" {
