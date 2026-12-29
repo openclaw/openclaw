@@ -171,12 +171,14 @@ function firstVisibleSnapshot(candidates: Iterable<Snapshot>, visibility: TextVi
   return { first, uncertain };
 }
 
+type TrimmedSeed = { text: string; inside: number };
+
 function recoverTrimmedSeeds(
   entries: Snapshot[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
 ) {
   const { parts, ordered } = latestTextParts(entries);
-  const recovered = new Map<SnapshotPart, string>();
+  const recovered = new Map<SnapshotPart, TrimmedSeed>();
   recoverTrimmedParts(ordered, project, recovered);
   for (const { part } of entries) {
     if (part && parts.get(part.index) !== part) {
@@ -189,7 +191,7 @@ function recoverTrimmedSeeds(
 function recoverTrimmedParts(
   ordered: SnapshotPart[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
-  recovered: Map<SnapshotPart, string>,
+  recovered: Map<SnapshotPart, TrimmedSeed>,
 ) {
   const raw = ordered.map((part) => part.text).join("");
   let offset = 0;
@@ -199,19 +201,24 @@ function recoverTrimmedParts(
     return;
   }
   const ranges: number[] = [];
-  const fragments: { part: SnapshotPart; text: string }[] = [];
+  const fragments: { part: SnapshotPart; retained: TrimmedSeed }[] = [];
   offset = 0;
   for (const [index, part] of ordered.entries()) {
     const fragment = text.slice(ends[index - 1] ?? 0, ends[index]);
-    const inside = part.text.indexOf(fragment);
-    if (fragment && fragment.length < part.text.length && inside >= 0) {
-      ranges.push(
-        offset,
-        offset + inside,
-        offset + inside + fragment.length,
-        offset + part.text.length,
-      );
-      fragments.push({ part, text: fragment });
+    if (fragment && fragment.length < part.text.length) {
+      for (
+        let inside = part.text.indexOf(fragment);
+        inside >= 0;
+        inside = part.text.indexOf(fragment, inside + 1)
+      ) {
+        ranges.push(
+          offset,
+          offset + inside,
+          offset + inside + fragment.length,
+          offset + part.text.length,
+        );
+        fragments.push({ part, retained: { text: fragment, inside } });
+      }
     }
     offset += part.text.length;
   }
@@ -219,7 +226,7 @@ function recoverTrimmedParts(
     for (const [index, fragment] of fragments.entries()) {
       const i = 4 * index;
       if (ranges[i] === ranges[i + 1] && ranges[i + 2] === ranges[i + 3]) {
-        recovered.set(fragment.part, fragment.text);
+        recovered.set(fragment.part, fragment.retained);
       }
     }
   }
@@ -321,6 +328,23 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
     : input.map((part) => (kinds.has(part.refusal) ? part : sourcePart(undefined, part.index)));
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
+  const locate = (part: SnapshotPart) => {
+    let at: number | undefined;
+    for (const run of runs) {
+      if (run.refusal !== part.refusal || !part.text) {
+        continue;
+      }
+      const start = run.text.indexOf(part.text);
+      if (start < 0) {
+        continue;
+      }
+      if (at !== undefined || run.text.includes(part.text, start + 1)) {
+        return undefined;
+      }
+      at = run.offset + start;
+    }
+    return at;
+  };
   const accepts = (part: SnapshotPart, offset: number, length: number) =>
     runs.some(
       (run) =>
@@ -427,7 +451,7 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
           }
         }
       } else if (at === undefined && uniquePosition(raw, part.text) === base) {
-        at = uniquePosition(final, part.text);
+        at = locate(part);
       }
       if (
         at !== undefined &&
@@ -448,18 +472,19 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
   );
   if (crossed) {
     const located: { index: number; start: number; end: number }[] = [];
+    let missing = 0;
     for (const [index, { part, base }] of positions.entries()) {
-      const start = uniquePosition(final, part.text);
-      if (
-        start === undefined ||
-        uniquePosition(raw, part.text) !== base ||
-        !accepts(part, start, part.text.length)
-      ) {
+      if (!part.text || !final.includes(part.text)) {
+        missing++;
+        continue;
+      }
+      const start = locate(part);
+      if (start === undefined || uniquePosition(raw, part.text) !== base) {
         break;
       }
       located.push({ index, start, end: start + part.text.length });
     }
-    if (located.length === positions.length) {
+    if (located.length + missing === positions.length) {
       located.sort((a, b) => a.start - b.start);
       if (located.every(({ start }, i) => start >= (located[i - 1]?.end ?? 0))) {
         for (const { index, start } of located) {
@@ -996,7 +1021,7 @@ export function createResponsesOutputTracker(
       const parts = reasoning
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
-      let trimmed: Map<SnapshotPart, string> | undefined;
+      let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
       const original: SnapshotPart[] | undefined =
         project && "content" in item && Array.isArray(item.content)
@@ -1031,11 +1056,9 @@ export function createResponsesOutputTracker(
           }
           trimmed ??= recoverTrimmedSeeds(entries, project);
           const fragment = trimmed.get(seed);
-          const retainedAt = fragment
-            ? alignment(seed, fragment, seed.text.indexOf(fragment))
-            : undefined;
+          const retainedAt = fragment ? alignment(seed, fragment.text, fragment.inside) : undefined;
           if (fragment && retainedAt !== undefined) {
-            includeText(contentIndex, candidate, fragment, retainedAt);
+            includeText(contentIndex, candidate, fragment.text, retainedAt);
           } else {
             candidates.delete(candidate);
           }
@@ -1050,7 +1073,7 @@ export function createResponsesOutputTracker(
         let retained = seed.text;
         if (project && !part.text.includes(retained)) {
           trimmed ??= recoverTrimmedSeeds(entries, project);
-          retained = trimmed.get(seed) ?? retained;
+          retained = trimmed.get(seed)?.text ?? retained;
         }
         if (indexed ? !part.text.includes(retained) : part.text !== retained) {
           candidates.delete(candidate);

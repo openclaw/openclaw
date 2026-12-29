@@ -9338,6 +9338,7 @@ const displacedSnapshots: Array<{
   confirmedReasoning?: boolean;
   interleaved?: string;
   refusal?: boolean;
+  terminalRefusal?: string;
   delivered?: string;
   revisionIndex?: number;
   revision?: "output_text" | "content_part";
@@ -9944,6 +9945,36 @@ const displacedSnapshots: Array<{
     visible: "answer!",
     bound: 20,
   })),
+  ...[true, false].map((remove) => ({
+    name: "reordered before dropped sibling remove=" + String(remove),
+    seed: "draft",
+    delta: ":internal",
+    later: "Header",
+    trailing: "footer",
+    raw: ["draft public", "Header", "draft:internal"],
+    from: remove ? "draft:internal" : "draft public",
+    visible: remove ? "draft publicHeader" : "Headerdraft:internal",
+    bound: remove ? undefined : 20,
+  })),
+  {
+    name: "duplicate terminal refusal is not an output-text match",
+    seed: "answer",
+    delta: "",
+    raw: "Reply: answer",
+    terminalRefusal: "answer",
+    from: "Reply: ",
+    visible: "answeranswer",
+    bound: 20,
+  },
+  ...["answer: ", "answer: answer: "].map((label) => ({
+    name: "trim preceding copies " + label,
+    seed: label + "answer",
+    delta: "!",
+    raw: "answer!",
+    from: label,
+    visible: "answer!",
+    bound: 20,
+  })),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10251,15 +10282,22 @@ it.each(
         };
       }
       clock.mockReturnValue(start + 100);
+      const completed = item(raw);
+      const terminal = example.terminalRefusal
+        ? {
+            ...completed,
+            content: [...completed.content, { type: "refusal", refusal: example.terminalRefusal }],
+          }
+        : completed;
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: item(raw) };
+        yield { type: "response.output_item.done", output_index: 0, item: terminal };
       }
       yield {
         type: "response.completed",
         response: {
           id: "resp",
           status: "completed",
-          output: example.confirmedReasoning ? [item(raw), thought] : [item(raw)],
+          output: example.confirmedReasoning ? [terminal, thought] : [terminal],
         },
       };
     }
