@@ -97,6 +97,29 @@ const entry = (snapshot: any, binding: any) =>
 const query = (f: Awaited<ReturnType<typeof fixture>>, operation: string, input = {}) =>
   f.service.agent_query({ agent: "research", operation, input }, f.reader);
 
+it("uses the current assessment timeout when suggesting a Scribe", async () => {
+  const { api, host, service, admin } = await fixture();
+  admin.action.agentId = "main";
+  const complete = vi.fn().mockResolvedValue({ text: '{"decision":"offer","reader":"read"}' });
+  Object.assign(api.runtime, { llm: { complete } });
+  const source = {
+    name: "Notes",
+    description: "",
+    tools: [{ id: "read", description: "Read notes" }],
+  };
+  for (const timeout of [undefined, 5000, 240_000]) {
+    if (timeout !== undefined) {
+      Object.assign(host.config, { timeouts: { "knowledge.scribe-assess": timeout } });
+    }
+    expect(await service.scribe_assess(source, admin)).toBe("read");
+    expect(complete).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        execution: { mode: "isolated-agent-runtime", timeoutMs: timeout ?? 180_000 },
+      }),
+    );
+  }
+});
+
 it("membership decodes each published revision once and rejects changed ambiguous assignments", async () => {
   const base = tempDirs.make("knowledge-membership-");
   const host = hostApi(base, { agents: ["main", "research"] });

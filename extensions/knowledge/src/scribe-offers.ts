@@ -136,13 +136,7 @@ async function assess(ui: Page, agentId: string, { plugin, readers, sessionKey }
   return null;
 }
 
-function setup(
-  ui: Page,
-  agentId: string,
-  store: string,
-  members: readonly string[],
-  { plugin, readers, id, binding }: Source,
-) {
+function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, binding }: Source) {
   const host = ui.s.context.host;
   const title = t("knowledge.scribes.offer.title", { source: plugin.name });
   const frame = dialogFrame(title, tile());
@@ -173,10 +167,15 @@ function setup(
       if (!current()) {
         return;
       }
-      const [{ jobs, complete }, apps] = await Promise.all([
-        findJobs(host, agentId, members),
+      const [snapshot, apps] = await Promise.all([
+        ui.base.invoke("stores_snapshot", { includeRecordCounts: false }),
         sources(ui, agentId, binding),
       ]);
+      const storeEntry = storeOf(snapshot, agentId);
+      if (!storeEntry || storeEntry.binding !== binding) {
+        throw new ScribeActionError(t("knowledge.scribes.offer.checkStore"));
+      }
+      const { jobs, complete } = await findJobs(host, agentId, storeEntry.members);
       if (!current()) {
         return;
       }
@@ -343,7 +342,7 @@ export async function offerPluginScribes(
       ),
       button(
         t("knowledge.scribes.offer.setup"),
-        () => setup(ui, agentId, store, members, source),
+        () => setup(ui, agentId, store, source),
         "knowledge-button knowledge-primary knowledge-small",
       ),
     );

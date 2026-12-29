@@ -755,7 +755,10 @@ function createServerMcpRuntime(
         processStart = loadCatalog();
       }
       await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
-      if (awaitSessionRecovery && catalogInFlight) {
+      if (
+        catalogInFlight &&
+        (awaitSessionRecovery || scheduledScribe.getStore()?.plugin?.reading)
+      ) {
         await racePromiseWithAbortSignal(catalogInFlight, signal);
       }
       return requireConnectedSession();
@@ -859,6 +862,19 @@ function createServerMcpRuntime(
           session,
           (requestOptions) => {
             options?.assertCurrent?.();
+            if (scribe?.reading) {
+              const annotations = catalog?.tools.find(
+                (tool) => tool.toolName === toolName,
+              )?.codexAnnotations;
+              if (
+                catalog?.diagnostics?.length ||
+                annotations?.readOnlyHint !== true ||
+                annotations.destructiveHint
+              ) {
+                scribe.pending.add("reader");
+                throw new Error("This Scribe can only read from the app approved at setup.");
+              }
+            }
             return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
               session.client.callTool(
                 {

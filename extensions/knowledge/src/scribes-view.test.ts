@@ -2002,6 +2002,9 @@ it("offers a connected source and schedules only its readers after confirmation"
     .mockResolvedValue("boards__read");
   Object.assign(ui.base, {
     invoke: (action: string, ...args: unknown[]) => {
+      if (action === "stores_snapshot") {
+        return Promise.resolve(ui.s.storesSnapshot);
+      }
       if (action === "scribe_destination") {
         cancelStates.push(buttonNamed(page, "Cancel").disabled);
         return Promise.resolve("original-vault");
@@ -2080,6 +2083,9 @@ async function openBoardSetup(world: Parameters<typeof fixture>[0]) {
   ui.s.expectedVault = "boards-vault";
   Object.assign(ui.base, {
     invoke: async (action: string, input: { vault?: string }) => {
+      if (action === "stores_snapshot") {
+        return ui.s.storesSnapshot;
+      }
       if (action === "scribe_destination") {
         if (input.vault !== ui.s.expectedVault) {
           throw new Error("The Knowledge store changed.");
@@ -2128,10 +2134,11 @@ it("honors Cancel while checking a connected Scribe before setup", async () => {
 
 it("keeps a shared store’s other agent from scheduling the same app twice", async () => {
   const jobs: unknown[] = [];
-  const { start, page, render, create, calls } = await openBoardSetup({
-    members: ["main", "research"],
+  const { start, page, render, create, calls, ui } = await openBoardSetup({
+    members: ["main"],
     jobs,
   });
+  ui.s.storesSnapshot!.stores[0]!.members = ["main", "research"];
   const existing = {
     id: "research-boards",
     name: "Research Boards",

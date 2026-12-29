@@ -10,7 +10,7 @@ Skip if the plugin only acts, creates, edits, sends or deletes, or only retrieve
 Return a single JSON object. decision is offer, skip, or unsure. reader is a tool ID copied exactly for an offer, otherwise empty.`;
 
 export async function assessSource(
-  llm: OpenClawPluginApi["runtime"]["llm"],
+  runtime: OpenClawPluginApi["runtime"],
   agentId: string,
   source: {
     name: string;
@@ -18,9 +18,10 @@ export async function assessSource(
     tools: { id: string; description: string }[];
   },
 ) {
-  const result = await llm.complete({
+  const purpose = "knowledge.scribe-assess";
+  const result = await runtime.llm.complete({
     agentId,
-    purpose: "knowledge.scribe-assess",
+    purpose,
     messages: [{ role: "user", content: policy + "\n\n" + JSON.stringify(source) }],
     outputSchema: {
       type: "object",
@@ -33,7 +34,10 @@ export async function assessSource(
     },
     maxTokens: 200,
     temperature: 0,
-    execution: { mode: "isolated-agent-runtime", timeoutMs: 180_000 },
+    execution: {
+      mode: "isolated-agent-runtime",
+      timeoutMs: runtime.config.current().timeouts?.[purpose] ?? 180_000,
+    },
   });
   if (result.stopReason === "error") {
     throw new Error("Could not check this source.");

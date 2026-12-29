@@ -1196,7 +1196,7 @@ export function createKnowledgeService(
         throw operatorOnly();
       }
       client.assertCurrent?.();
-      return assessSource(api.runtime.llm, agentId, source);
+      return assessSource(api.runtime, agentId, source);
     },
     scribe_destination: async ({ agent, binding, vault }, context) => {
       if (

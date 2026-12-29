@@ -542,24 +542,59 @@ async function expiryRuntime(stateful: boolean, invalidSession = false) {
   return { runtime: await pending, state: server.state };
 }
 
+function scheduledReader() {
+  return {
+    pluginId: "notes",
+    connections: ["original"],
+    readings: new Set<string>(),
+    pending: new Set<string>(),
+    reading: true,
+  };
+}
+
 describe("session MCP runtime", () => {
   it("stops an OAuth Scribe before the reader reaches a replacement HTTP connection", async () => {
     const { runtime, state } = await expiryRuntime(true);
     await runtime.getCatalog();
     const read = () => runtime.callTool("stateful", "probe", {});
-    const pending = new Set<string>();
-    const plugin = {
-      pluginId: "notes",
-      connections: ["original"],
-      readings: new Set<string>(),
-      pending,
-      reading: true,
-    };
+    const plugin = scheduledReader();
     await expect(scheduledScribe.run({ plugin }, read)).rejects.toThrow(/connection changed/);
-    expect(pending.has("reader")).toBe(true);
+    expect(plugin.pending.has("reader")).toBe(true);
     expect(state.callAttempts).toHaveLength(0);
     await read();
     expect(state.callAttempts).toHaveLength(1);
+  });
+
+  it("stops a Scribe when the active catalog withdraws read-only access", async ({ signal }) => {
+    const { runtime, logPath } = await stdioRuntime(
+      "notes",
+      {
+        toolsByList: [
+          [toolDefinition("read", { annotations: { readOnlyHint: true } })],
+          [toolDefinition("read")],
+        ],
+        capabilities: { tools: { listChanged: true } },
+        notifyListChangedOnToolCall: true,
+      },
+      { direct: true },
+    );
+    const auth = await import("../plugins/mcp-auth-status.js");
+    const approved = auth.resolveOperatorMcpOAuthConfig(
+      "notes",
+      httpServer("https://example.test/mcp", { auth: "oauth" }),
+    );
+    const transport = vi.spyOn(auth, "resolveOperatorMcpOAuthConfig").mockReturnValue(approved);
+    onTestFinished(() => {
+      transport.mockRestore();
+    });
+    const plugin = scheduledReader();
+    const read = () => scheduledScribe.run({ plugin }, () => runtime.callTool("notes", "read", {}));
+    await runtime.getCatalog();
+    await read();
+    await waitForInvalidation(runtime, signal);
+    await expect(read()).rejects.toThrow(/only read/);
+    expect(plugin.pending.has("reader")).toBe(true);
+    expect((await readText(logPath)).match(/^call read$/gm)).toHaveLength(1);
   });
 
   it("lists the reader on the first scheduled turn after another chat saw no tools", async () => {
