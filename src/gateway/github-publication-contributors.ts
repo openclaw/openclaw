@@ -31,9 +31,10 @@ const authorsSelection = `authors(first: 100, after: $authorCursor) {
   pageInfo { hasNextPage endCursor }
 }`;
 
-export type GitHubPullRequestContributorMatch =
-  | { status: "verified"; accountId: number }
-  | { status: "unverified"; accountId: number };
+export type GitHubPullRequestContributorMatches = {
+  verifiedAccountIds: number[];
+  unverifiedAccountIds: number[];
+};
 
 export async function findGitHubPullRequestContributor(params: {
   read: ReturnType<typeof createGitHubPublicationJsonReader>;
@@ -43,7 +44,7 @@ export async function findGitHubPullRequestContributor(params: {
   accountIds: readonly number[];
   unverifiedAccountIds?: readonly number[];
   unavailable?: () => Error;
-}): Promise<GitHubPullRequestContributorMatch | undefined> {
+}): Promise<GitHubPullRequestContributorMatches | undefined> {
   const [owner, name] = params.repository.split("/");
   const unverifiedIds = params.unverifiedAccountIds ?? [];
   const unavailableError = () => {
@@ -64,19 +65,26 @@ export async function findGitHubPullRequestContributor(params: {
     }
     return response;
   };
-  let matchedUnverifiedId: number | undefined;
+  const verifiedTargets = new Set(params.accountIds);
+  const unverifiedTargets = new Set(unverifiedIds.filter((id) => !verifiedTargets.has(id)));
+  const verifiedAccountIds: number[] = [];
+  const matchedUnverifiedIds: number[] = [];
+  const allTargetsMatched = () =>
+    (verifiedTargets.size > 0 || unverifiedTargets.size > 0) &&
+    verifiedAccountIds.length >= verifiedTargets.size &&
+    matchedUnverifiedIds.length >= unverifiedTargets.size;
   const matchContributor = (value: z.infer<typeof contributor> | null) => {
     const id = value?.user?.databaseId;
     if (typeof id !== "number") {
-      return undefined;
+      return;
     }
-    if (params.accountIds.includes(id)) {
-      return { status: "verified", accountId: id } as const;
+    if (verifiedTargets.has(id)) {
+      if (!verifiedAccountIds.includes(id)) {
+        verifiedAccountIds.push(id);
+      }
+    } else if (unverifiedTargets.has(id) && !matchedUnverifiedIds.includes(id)) {
+      matchedUnverifiedIds.push(id);
     }
-    if (unverifiedIds.includes(id)) {
-      matchedUnverifiedId ??= id;
-    }
-    return undefined;
   };
   let after: string | null = null;
   do {
@@ -114,17 +122,17 @@ export async function findGitHubPullRequestContributor(params: {
       return undefined;
     }
     for (const { commit } of pr.commits.nodes) {
-      const committer = matchContributor(commit.committer);
-      if (committer) {
-        return committer;
+      matchContributor(commit.committer);
+      if (allTargetsMatched()) {
+        return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
       }
       let page = commit.authors;
       let authorCursor: string | null = null;
       for (;;) {
         for (const author of page.nodes) {
-          const match = matchContributor(author);
-          if (match) {
-            return match;
+          matchContributor(author);
+          if (allTargetsMatched()) {
+            return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
           }
         }
         const next = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
@@ -161,7 +169,7 @@ export async function findGitHubPullRequestContributor(params: {
     }
     after = next;
   } while (after);
-  return matchedUnverifiedId !== undefined
-    ? { status: "unverified", accountId: matchedUnverifiedId }
+  return verifiedAccountIds.length > 0 || matchedUnverifiedIds.length > 0
+    ? { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds }
     : undefined;
 }

@@ -69,6 +69,7 @@ const contributorGraphqlPage = (
     }),
   );
 const unavailableMessage = "The PR could not be verified as yours with current repository access";
+const readUnavailableMessage = "The PR could not be verified as yours right now";
 
 async function fixture(
   options: { linked?: boolean; host?: string; repository?: string; login?: string } = {},
@@ -474,7 +475,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     } else if (kind === "private base denied" || kind === "private head denied") {
       await expect(f.invoke()).rejects.toThrow("current repository access");
     } else if (kind === "API error") {
-      await expect(f.invoke()).rejects.toThrow(unavailableMessage);
+      await expect(f.invoke()).rejects.toThrow(readUnavailableMessage);
     } else {
       await expect(f.invoke()).rejects.toThrow("no linked account was verified");
     }
@@ -713,7 +714,8 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     const error = await f.inspectOwn().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
     expect(error).toMatchObject({ malformed: false });
-    expect((error as Error).message).toContain(unavailableMessage);
+    expect((error as Error).message).toContain(readUnavailableMessage);
+    expect((error as Error).message).toContain("Retry");
     expect((error as Error).message).not.toContain(
       "not authored by a GitHub account linked to you",
     );
@@ -872,7 +874,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       const error = await f.inspectOwn().catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
       expect(error).toMatchObject({ malformed: false });
-      expect((error as Error).message).toContain(unavailableMessage);
+      expect((error as Error).message).toContain(readUnavailableMessage);
       expect((error as Error).message).not.toContain("no linked account was verified");
       expect(graphqlCalls).toBe(
         scenario === "first page 429" ||
@@ -924,7 +926,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         .catch((caught: unknown) => caught);
       if (expectUnavailable) {
         expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
-        expect((error as Error).message).toContain(unavailableMessage);
+        expect((error as Error).message).toContain(readUnavailableMessage);
         expect((error as Error).message).not.toContain("not authored by a GitHub account");
       } else {
         expect(error).toBeInstanceOf(Error);
@@ -973,7 +975,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         const error = await run.catch((caught: unknown) => caught);
         if (scenario === "unverified credit") {
           expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
-          expect((error as Error).message).toContain(unavailableMessage);
+          expect((error as Error).message).toContain(readUnavailableMessage);
         } else {
           expect(error).toBeInstanceOf(Error);
           expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
@@ -1017,7 +1019,9 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         .inspectOwn({ accountIds: [101, 202], ownPublication: true })
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain(unavailableMessage);
+      expect((error as Error).message).toContain(
+        forkMode === "429" ? readUnavailableMessage : unavailableMessage,
+      );
       if (forkMode === "429") {
         expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
       } else {
@@ -1057,5 +1061,188 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
     expect((error as Error).message).toContain("no linked account was verified as a contributor");
+  });
+
+  it("marks HTTP 429 from sessions.github.action as retryable with retry copy", async () => {
+    const f = await fixture();
+    f.baseRepo.private = true;
+    overrideCommands((argv) =>
+      argv[0] === "gh" && argv.includes("GET") && argv.at(-1) === "user/101"
+        ? httpFailure("gh: API rate limit exceeded for user. (HTTP 429)")
+        : undefined,
+    );
+    const respond = vi.fn();
+    const operator = await prepareGatewayOperatorRunAuthority({
+      client: f.guestSource.client,
+      context: f.guestSource.context,
+    });
+    try {
+      await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: SESSION_KEY, operatorAuthority: operator?.authority },
+        () =>
+          handleGatewayRequest({
+            req: {
+              type: "req",
+              id: randomUUID(),
+              method: "sessions.github.action",
+              params: {
+                sessionKey: SESSION_KEY,
+                action: "inspect_pr",
+                pullRequestUrl: f.pr.html_url,
+              },
+            },
+            client: f.guestSource.client,
+            context: f.guestSource.context as GatewayRequestContext,
+            isWebchatConnect: () => false,
+            respond,
+          }),
+      );
+    } finally {
+      operator?.release();
+    }
+    expect(respond).toHaveBeenCalledOnce();
+    const [ok, , error] = respond.mock.calls[0]!;
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      retryable: true,
+      message: expect.stringContaining("The PR could not be verified as yours right now"),
+    });
+    expect(error.message).toContain("Retry");
+    expect(error.message).not.toContain("with current repository access");
+    expect(f.externalWrites).toEqual([]);
+  });
+
+  it("keeps confirmed HTTP 404 from sessions.github.action terminal without retryable", async () => {
+    const f = await fixture();
+    f.baseRepo.private = true;
+    overrideCommands((argv) =>
+      argv[0] === "gh" && argv.includes("GET") && argv.at(-1) === "user/101"
+        ? httpFailure("gh: Not Found (HTTP 404)")
+        : undefined,
+    );
+    const respond = vi.fn();
+    const operator = await prepareGatewayOperatorRunAuthority({
+      client: f.guestSource.client,
+      context: f.guestSource.context,
+    });
+    try {
+      await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: SESSION_KEY, operatorAuthority: operator?.authority },
+        () =>
+          handleGatewayRequest({
+            req: {
+              type: "req",
+              id: randomUUID(),
+              method: "sessions.github.action",
+              params: {
+                sessionKey: SESSION_KEY,
+                action: "inspect_pr",
+                pullRequestUrl: f.pr.html_url,
+              },
+            },
+            client: f.guestSource.client,
+            context: f.guestSource.context as GatewayRequestContext,
+            isWebchatConnect: () => false,
+            respond,
+          }),
+      );
+    } finally {
+      operator?.release();
+    }
+    expect(respond).toHaveBeenCalledOnce();
+    const [ok, , error] = respond.mock.calls[0]!;
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      message: expect.stringContaining(unavailableMessage),
+    });
+    expect(error).not.toHaveProperty("retryable");
+    expect(f.externalWrites).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "retains earlier unverified contributor credit when it can read the private fork",
+      accountIds: [101, 202],
+      commits: [[101], [202]],
+      fork101: "read",
+      expectRetryable: true,
+    },
+    {
+      name: "rejects terminally when every credited contributor lacks private fork read access",
+      accountIds: [101, 202],
+      commits: [[101], [202]],
+      fork101: "none",
+      expectRetryable: false,
+    },
+    {
+      name: "ignores base 429 for a linked account without commit credit on the PR",
+      accountIds: [303, 202],
+      commits: [[202]],
+      fork101: "none",
+      expectRetryable: false,
+    },
+  ])("$name", async ({ accountIds, commits, fork101, expectRetryable }) => {
+    const f = await fixture();
+    f.baseRepo.private = true;
+    f.fork.private = true;
+    f.pr.user = { id: 42, login: "publisher" };
+    overrideCommands((argv) => {
+      const endpoint = argv.at(-1)!;
+      if (argv.includes("graphql")) {
+        return contributorGraphqlPage(
+          HEAD,
+          commits.map((authors) => ({ authors })),
+        );
+      }
+      if (endpoint === "user/101") {
+        return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+      }
+      if (endpoint === "user/202") {
+        return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+      }
+      if (endpoint === "user/303") {
+        return commandResult(JSON.stringify({ id: 303, login: "tertiary" }));
+      }
+      if (endpoint === "repos/example/repository/collaborators/contributor/permission") {
+        return httpFailure("gh: API rate limit exceeded (HTTP 429)");
+      }
+      if (endpoint === "repos/example/repository/collaborators/tertiary/permission") {
+        return httpFailure("gh: API rate limit exceeded (HTTP 429)");
+      }
+      if (endpoint === "repos/example/repository/collaborators/secondary/permission") {
+        return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+      }
+      if (endpoint === "repos/contributor/repository/collaborators/contributor/permission") {
+        return commandResult(JSON.stringify({ permission: fork101, user: { id: 101 } }));
+      }
+      if (endpoint === "repos/contributor/repository/collaborators/secondary/permission") {
+        return commandResult(JSON.stringify({ permission: "none", user: { id: 202 } }));
+      }
+      return undefined;
+    });
+    const error = await f
+      .inspectOwn({ accountIds: [...accountIds] })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const calledEndpoints = mocks.runCommand.mock.calls.map(([argv]) => argv.at(-1));
+    if (expectRetryable) {
+      expect(error).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+      expect(error).toMatchObject({ malformed: false });
+      expect((error as Error).message).toContain(readUnavailableMessage);
+      expect(calledEndpoints).toContain(
+        "repos/contributor/repository/collaborators/contributor/permission",
+      );
+    } else {
+      expect(error).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+      expect((error as Error).message).toContain(unavailableMessage);
+      if (!accountIds.includes(101)) {
+        expect(calledEndpoints).not.toContain(
+          "repos/contributor/repository/collaborators/contributor/permission",
+        );
+      }
+    }
+    expect(f.externalWrites).toEqual([]);
   });
 });

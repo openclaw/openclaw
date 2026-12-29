@@ -30,7 +30,7 @@ import {
 } from "./github-publication-availability.js";
 import {
   findGitHubPullRequestContributor,
-  type GitHubPullRequestContributorMatch,
+  type GitHubPullRequestContributorMatches,
 } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
 import {
@@ -62,6 +62,10 @@ type Inspection = SessionGitHubPullRequestInspectResult;
 const unavailable = () =>
   new Error(
     "The PR could not be verified as yours with current repository access. Check its URL and your linked GitHub account.",
+  );
+const readUnavailable = () =>
+  new Error(
+    "The PR could not be verified as yours right now because GitHub did not answer the access check. Retry once GitHub is available.",
   );
 const commitPattern = /^[a-f0-9]{40}$/u;
 const loginPattern = new RegExp(GITHUB_PULL_REQUEST_LOGIN_PATTERN, "u");
@@ -455,7 +459,7 @@ export async function readOwnGitHubPullRequest(params: {
     host,
     env: identity.env,
     assertCurrent,
-    unavailable,
+    unavailable: readUnavailable,
     requireSuccess: false,
   });
   const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
@@ -625,7 +629,7 @@ export async function readOwnGitHubPullRequest(params: {
         )
       );
     }
-    let contributor: GitHubPullRequestContributorMatch | undefined;
+    let contributor: GitHubPullRequestContributorMatches | undefined;
     let contributorUnavailable: GitHubPublicationReadUnavailableError | undefined;
     if (
       author.id === identity.account.accountId &&
@@ -641,7 +645,7 @@ export async function readOwnGitHubPullRequest(params: {
           headCommit: pr.head.sha,
           accountIds: linkedIds,
           unverifiedAccountIds: [...unverifiedBaseErrors.keys()],
-          unavailable,
+          unavailable: readUnavailable,
         });
       } catch (error) {
         if (!isRetryableReadUnavailable(error)) {
@@ -650,12 +654,41 @@ export async function readOwnGitHubPullRequest(params: {
         contributorUnavailable = error;
       }
     }
-    if (contributor?.status === "verified") {
-      const contributorAccountId = contributor.accountId;
-      readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
+    if (contributor && contributor.verifiedAccountIds.length > 0) {
+      readsPrivateHead = async (repository) => {
+        let retryableError: GitHubPublicationReadUnavailableError | undefined;
+        for (const accountId of contributor.verifiedAccountIds) {
+          try {
+            if (await hasAccountAccess(repository, accountId)) {
+              return true;
+            }
+          } catch (error) {
+            if (!isRetryableReadUnavailable(error)) {
+              throw error;
+            }
+            retryableError ??= error;
+          }
+        }
+        for (const accountId of contributor.unverifiedAccountIds) {
+          try {
+            if (await hasAccountAccess(repository, accountId)) {
+              retryableError ??= unverifiedBaseErrors.get(accountId);
+            }
+          } catch (error) {
+            if (!isRetryableReadUnavailable(error)) {
+              throw error;
+            }
+            retryableError ??= error;
+          }
+        }
+        if (retryableError) {
+          throw retryableError;
+        }
+        return false;
+      };
     } else if (needsContribution) {
-      if (contributor?.status === "unverified") {
-        throw unverifiedBaseErrors.get(contributor.accountId)!;
+      if (contributor?.unverifiedAccountIds.length) {
+        throw unverifiedBaseErrors.get(contributor.unverifiedAccountIds[0]!)!;
       }
       if (contributorUnavailable) {
         throw contributorUnavailable;
@@ -668,8 +701,8 @@ export async function readOwnGitHubPullRequest(params: {
       } else {
         const retryableError =
           unverifiedBaseErrors.get(author.id) ??
-          (contributor?.status === "unverified"
-            ? unverifiedBaseErrors.get(contributor.accountId)
+          (contributor?.unverifiedAccountIds.length
+            ? unverifiedBaseErrors.get(contributor.unverifiedAccountIds[0]!)
             : undefined) ??
           contributorUnavailable ??
           branchWrite.unavailableError;

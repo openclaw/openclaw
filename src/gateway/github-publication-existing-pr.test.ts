@@ -503,7 +503,7 @@ describe("shared publication to a prepared original PR", () => {
       .catch((error: unknown) => error);
     expect(limitedError).toBeInstanceOf(GitHubPublicationReadUnavailableError);
     expect((limitedError as Error).message).toContain(
-      "The PR could not be verified as yours with current repository access",
+      "The PR could not be verified as yours right now",
     );
     f.expectWrites(0);
     expect(f.binding()).toBeUndefined();
@@ -711,4 +711,88 @@ describe("shared publication to a prepared original PR", () => {
     expect(await f.local.git("merge-base", accepted, f.pr.head.sha)).toBe(accepted);
     f.expectWrites(2);
   });
+
+  it.each(["account", "collaborator"] as const)(
+    "fails unavailable before the first push on %s HTTP 429 and updates the bound PR after recovery",
+    async (limitedEndpoint) => {
+      const f = await fixture(false, true, false);
+      f.pr.base.repo.private = true;
+      let rateLimited = true;
+      overrideCommands((argv) => {
+        if (argv[0] !== "gh" || !argv.includes("GET")) {
+          return undefined;
+        }
+        const endpoint = argv[argv.indexOf("GET") + 1]!;
+        if (endpoint === "user/101") {
+          return rateLimited && limitedEndpoint === "account"
+            ? {
+                ...commandResult("", 1),
+                stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+              }
+            : commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "repos/openclaw/openclaw/collaborators/contributor/permission") {
+          return rateLimited && limitedEndpoint === "collaborator"
+            ? {
+                ...commandResult("", 1),
+                stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+              }
+            : commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        return undefined;
+      });
+
+      const limited = await f.publish("pre-push-rate-limit");
+      expect(limited).toMatchObject({
+        status: "failed",
+        code: "unavailable",
+        nextAction: expect.stringContaining("Retry the publication."),
+      });
+      await expect(f.coordinator.readAsync(limited.requestId)).resolves.toMatchObject({
+        status: "failed",
+        code: "unavailable",
+      });
+      f.expectWrites(0);
+      expect(f.pr.head.sha).toBe(f.originalHead);
+
+      rateLimited = false;
+      const recovered = await f.publish("pre-push-rate-limit-retry");
+      f.expectPublished(recovered);
+      expect(f.pushes).toHaveLength(1);
+      expect(f.mutations).toEqual([]);
+      expect(await f.local.git("merge-base", f.originalHead, f.pr.head.sha)).toBe(f.originalHead);
+    },
+  );
+
+  it.each(["404", "none"] as const)(
+    "keeps confirmed pre-push %s denial on a bound private PR as identity_changed",
+    async (denial) => {
+      const f = await fixture(false, true, false);
+      f.pr.base.repo.private = true;
+      overrideCommands((argv) => {
+        if (argv[0] !== "gh" || !argv.includes("GET")) {
+          return undefined;
+        }
+        const endpoint = argv[argv.indexOf("GET") + 1]!;
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "repos/openclaw/openclaw/collaborators/contributor/permission") {
+          return denial === "404"
+            ? { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)\n") }
+            : commandResult(JSON.stringify({ permission: "none", user: { id: 101 } }));
+        }
+        return undefined;
+      });
+
+      const result = await f.publish("pre-push-confirmed-denial");
+      expect(result).toMatchObject({ status: "failed", code: "identity_changed" });
+      await expect(f.coordinator.readAsync(result.requestId)).resolves.toMatchObject({
+        status: "failed",
+        code: "identity_changed",
+      });
+      f.expectWrites(0);
+      expect(f.pr.head.sha).toBe(f.originalHead);
+    },
+  );
 });
