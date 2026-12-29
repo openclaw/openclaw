@@ -2,7 +2,7 @@
 
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.ts";
-import { GatewayBrowserClient } from "../api/gateway.ts";
+import { GatewayBrowserClient, resolveGatewayErrorDetailCode } from "../api/gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import type { ApplicationGatewayPhase } from "./gateway.ts";
 import { refreshControlUiServiceWorker } from "./sw-refresh.runtime.ts";
@@ -131,7 +131,9 @@ function setupRecovery(clientName?: "openclaw-control-ui") {
         notify();
       },
       onClose: (info) => {
-        snapshot.lastErrorCode = info.busy ? "GATEWAY_BUSY" : null;
+        snapshot.lastErrorCode = info.busy
+          ? "GATEWAY_BUSY"
+          : resolveGatewayErrorDetailCode(info.error);
         notify();
       },
     });
@@ -585,6 +587,38 @@ it("keeps the socket deadline for a stalled retry after a live upgrade diagnosti
   expect(wsInstances).toHaveLength(3);
   expect(connect).not.toHaveBeenCalled();
 });
+
+it.each(["restored tab", "restored link", "adopted client"])(
+  "leaves the access retry to the protocol after a %s",
+  async (trigger) => {
+    const { snapshot, socket, connect, fetchProbe, notify } = await connectRecovery();
+    snapshot.phase = "reconnecting";
+    socket.emitClose(
+      4001,
+      "Gateway access stopped [access-cause=plugin-lifetime-retired]; retry after policy refresh.",
+    );
+    expect(snapshot.lastErrorCode).toBe("OPERATOR_ACCESS_DENIED");
+    expect(snapshot.reconnectAt).toBe(Date.now() + 33_000);
+    if (trigger === "restored tab") {
+      pageshow(true);
+    } else if (trigger === "restored link") {
+      fetchProbe.mockRejectedValueOnce(new TypeError("offline"));
+    } else {
+      // Early boot can replay the close after the scheduling callback has fired.
+      snapshot.phase = "connecting";
+      snapshot.reconnectAt = undefined;
+      notify();
+      online();
+    }
+
+    await vi.advanceTimersByTimeAsync(32_999);
+    expect(connect).not.toHaveBeenCalled();
+    expect(fetchProbe).not.toHaveBeenCalled();
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+  },
+);
 
 it("keeps the busy retry deadline when the window regains focus", async () => {
   const { connect } = setupRecovery();
