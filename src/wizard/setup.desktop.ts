@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
 import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
+import { pluginEnablementBlockReason } from "../plugins/config-state.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WizardPrompter } from "./prompts.js";
@@ -339,7 +340,8 @@ export async function setupGatewayDesktop(params: {
     }
     return config;
   }
-  if (!manage && (enabled !== undefined || selection)) {
+  const blocked = pluginEnablementBlockReason(config.plugins, provider);
+  if (!manage && (enabled !== undefined || selection || blocked)) {
     return config;
   }
   const managed = hasManagedComputerOverride(config);
@@ -350,6 +352,9 @@ export async function setupGatewayDesktop(params: {
     const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     retryOff = await hasStoredComputerConsent(params.configPath);
   }
+  const canTurnOff =
+    retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
+  const revocationOnly = manual || managedOnly || (blocked && !params.action);
   if (manual) {
     await prompter.note(
       "A manual driver is configured. Clearing local approval does not stop the external driver.",
@@ -372,6 +377,11 @@ export async function setupGatewayDesktop(params: {
     if (!retryOff) {
       return config;
     }
+  } else if (blocked && !params.action) {
+    await prompter.note(`Desktop control: ${blocked}. Review the Gateway plugin policy.`, title);
+    if (!canTurnOff) {
+      return config;
+    }
   } else {
     await prompter.note(
       [
@@ -385,8 +395,6 @@ export async function setupGatewayDesktop(params: {
     );
   }
   const managing = enabled && selection !== "off";
-  const canTurnOff =
-    retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
   const offOption = {
     value: "off",
     label: manual
@@ -437,26 +445,25 @@ export async function setupGatewayDesktop(params: {
               ? "How should this Gateway use the signed-in desktop?"
               : "Allow OpenClaw to see and control this computer?",
         initialValue: "skip",
-        options:
-          manual || managedOnly
-            ? [{ value: "skip", label: "Keep current settings" }, offOption]
-            : managing
-              ? [
-                  { value: "skip", label: "Keep current settings" },
-                  { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
-                  offOption,
-                ]
-              : [
-                  { value: "skip", label: "Skip for now" },
-                  { value: "allow", label: `Allow and test on ${host}` },
-                  ...(canTurnOff ? [offOption] : []),
-                ],
+        options: revocationOnly
+          ? [{ value: "skip", label: "Keep current settings" }, offOption]
+          : managing
+            ? [
+                { value: "skip", label: "Keep current settings" },
+                { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
+                offOption,
+              ]
+            : [
+                { value: "skip", label: "Skip for now" },
+                { value: "allow", label: `Allow and test on ${host}` },
+                ...(canTurnOff ? [offOption] : []),
+              ],
       });
   if (requested && choice !== requestedChoice) {
     return config;
   }
   const off = choice === "off" && canTurnOff;
-  if (!off && (managedOnly || (!requested && choice !== (managing ? "test" : "allow")))) {
+  if (!off && (revocationOnly || (!requested && choice !== (managing ? "test" : "allow")))) {
     return config;
   }
   const target = await readDesktopTarget(params.configPath, config, resume, scope);
@@ -502,6 +509,7 @@ export async function setupGatewayDesktop(params: {
   const { enablePluginInConfig } = await import("../plugins/enable.js");
   const plugin = enablePluginInConfig(current, provider);
   if (!plugin.enabled) {
+    recordTest({ outcome: "failed", step: "policy" });
     await prompter.note(
       `Desktop control: ${plugin.reason}. Review the Gateway plugin policy.`,
       title,

@@ -8,6 +8,7 @@ import {
   type PluginActivationStateLike,
 } from "./config-activation-shared.js";
 import {
+  normalizePluginConfigList,
   normalizePluginsConfigWithResolverCore,
   type NormalizedPluginsConfig as SharedNormalizedPluginsConfig,
 } from "./config-normalization-shared.js";
@@ -37,6 +38,20 @@ const RETIRED_PLUGIN_IDS = new Set([
 export function normalizePluginId(id: string): string {
   const normalized = normalizePluginPolicyId(id);
   return BUILT_IN_PLUGIN_ALIAS_LOOKUP.get(normalized) ?? normalized;
+}
+
+export function pluginEnablementBlockReason(
+  plugins: OpenClawConfig["plugins"],
+  resolvedId: string,
+) {
+  if (plugins?.enabled === false) {
+    return "plugins disabled";
+  }
+  if (normalizePluginConfigList(plugins?.deny, normalizePluginId).includes(resolvedId)) {
+    return "blocked by denylist";
+  }
+  const allow = normalizePluginConfigList(plugins?.allow, normalizePluginId);
+  return allow.length > 0 && !allow.includes(resolvedId) ? "blocked by allowlist" : undefined;
 }
 
 export function isRetiredPluginId(id: string): boolean {

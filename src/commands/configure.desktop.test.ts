@@ -48,6 +48,9 @@ afterEach(() => {
 
 it.each([
   { gateway: { mode: "remote" } },
+  { plugins: { enabled: false } },
+  { plugins: { deny: [provider] } },
+  { plugins: { allow: ["other"] } },
   active,
   { plugins: { entries: { [provider]: { enabled: false } } } },
   { desktop: { host: { enabled: true, managed: true } } },
@@ -106,6 +109,34 @@ async function fixture(
     });
   });
 }
+
+it("offers only Skip and Off for a denied saved grant and allows explicit setup after policy permits it", async () => {
+  await fixture(vision, async ({ attempt, read, restore, check }) => {
+    check.mockResolvedValue(checked);
+    await attempt(["allow", "continue"]);
+    const saved = await read();
+    await restore({ ...saved, plugins: { ...saved.plugins, deny: [provider] } });
+    const prompts = await attempt(["off"]);
+    expect(prompts.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValue: "skip",
+        options: [
+          expect.objectContaining({ value: "skip" }),
+          expect.objectContaining({ value: "off" }),
+        ],
+      }),
+    );
+    expect((await read()).desktop?.computer).toBe("off");
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+    expect(check).toHaveBeenCalledOnce();
+    await restore({ ...vision, plugins: { entries: { [provider]: { enabled: false } } } });
+    await attempt(["allow", "continue"]);
+    const enabled = await read();
+    expect(enabled.plugins?.entries?.[provider]?.enabled).toBe(true);
+    expect(await hasComputerConsent(enabled.desktop!.computer!)).toBe(true);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+});
 
 it("does not select an agent for Skip or Off in a multi-agent profile", async () => {
   const config: OpenClawConfig = {

@@ -507,6 +507,76 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  it("reports the live worker while a saved provider disablement awaits reload", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    f.config.gateway = { reload: { mode: "off" } };
+    const saved = { ...f.config, plugins: { entries: { "cua-computer": { enabled: false } } } };
+    const source = { path: resolveConfigPath(), hash: null, config: saved };
+    const platform = mockProcessPlatform("darwin");
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    const service = createGatewayComputerService({
+      getConfig: () => f.config,
+      getAcceptedSource: () => source,
+      getPluginRegistry: () => f.registry,
+    });
+    const passive = async () =>
+      (await service.status({ probe: false, includeDesktop: true })).desktop;
+    try {
+      const cold = await passive();
+      expect((await service.status()).available).toBe(true);
+      await service.invoke(f.request());
+      const live = await passive();
+      await service.invoke(f.click("still-live"));
+      f.calls({ start: 1, snapshot: 1, act: 1 });
+      expect(live).toMatchObject({
+        availability: "available",
+        approval: "valid",
+        pendingApplication: true,
+        actions: expect.arrayContaining(["off"]),
+      });
+      expect(cold).toMatchObject({ availability: "unknown", pendingApplication: true });
+      f.config.plugins = saved.plugins;
+      await service.reconcileRuntimePolicy();
+      const applied = await passive();
+      expect(applied).toMatchObject({ availability: "unavailable", actions: ["setup", "off"] });
+      expect(applied).not.toHaveProperty("pendingApplication");
+      expect(capture).toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+      await service.close();
+    }
+  });
+
+  it.each([{ enabled: false }, { deny: ["cua-computer"] }, { allow: ["other"] }])(
+    "keeps only revocation under plugin policy %j",
+    async (policy) => {
+      const platform = mockProcessPlatform("darwin");
+      using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+      using capture = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockResolvedValue(async () => true);
+      const actions = async () =>
+        (await f.service.status({ probe: false, includeDesktop: true })).desktop?.actions;
+      try {
+        f.config.desktop = undefined;
+        f.config.plugins = policy;
+        expect(await actions()).toEqual([]);
+        stored.mockResolvedValueOnce(true);
+        expect(await actions()).toEqual(["off"]);
+        selectInteractive();
+        f.config.plugins = { ...f.config.plugins, ...policy };
+        expect(await actions()).toEqual(["off"]);
+        expect(capture).toHaveBeenCalledOnce();
+        f.config.plugins = { entries: { "cua-computer": { enabled: false } } };
+        expect(await actions()).toEqual(["setup", "off"]);
+        expect(startHost).not.toHaveBeenCalled();
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
+
   it("distinguishes a replacement approval from an applied idle desktop", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();

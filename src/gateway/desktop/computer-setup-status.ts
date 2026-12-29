@@ -7,6 +7,7 @@ import type {
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { pluginEnablementBlockReason } from "../../plugins/config-state.js";
 import { hasManagedComputerOverride, resolveGatewayComputerTarget } from "./computer-target.js";
 
 function targetKey(config: OpenClawConfig, path: string) {
@@ -47,14 +48,19 @@ export async function readDesktopSetupStatus(
   const computer = config.desktop?.computer;
   const selection = computer === "off" ? "off" : computer ? "on" : "unset";
   const route = resolveGatewayComputerTarget(runtime);
-  const runtimeEnabled = runtime.plugins?.entries?.["cua-computer"]?.enabled === true;
+  const blocked = pluginEnablementBlockReason(config.plugins, "cua-computer");
+  const runtimeEnabled =
+    runtime.plugins?.entries?.["cua-computer"]?.enabled === true &&
+    !(runtime.plugins === config.plugins
+      ? blocked
+      : pluginEnablementBlockReason(runtime.plugins, "cua-computer"));
   const aligned =
     route === resolveGatewayComputerTarget(config) && runtime.desktop?.computer === computer;
   const managed = hasManagedComputerOverride(config);
   const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
-  const enabled = config.plugins?.entries?.["cua-computer"]?.enabled === true;
+  const enabled = !blocked && config.plugins?.entries?.["cua-computer"]?.enabled === true;
   const pendingApplication =
-    selection === "on" && !managed && !manual && (!aligned || (enabled && !runtimeEnabled));
+    selection === "on" && !managed && !manual && (!aligned || enabled !== runtimeEnabled);
   const target =
     route === "off"
       ? "none"
@@ -109,6 +115,7 @@ export async function readDesktopSetupStatus(
   const ids: DesktopPermissionId[] = ["accessibility", "screenRecording", "eventPosting"];
   const actions: GatewayDesktopStatus["actions"] = [];
   if (
+    !blocked &&
     !managed &&
     !manual &&
     config.gateway?.mode !== "remote" &&
@@ -132,7 +139,7 @@ export async function readDesktopSetupStatus(
   } else if (aligned && target === "none") {
     availability = "unavailable";
   } else if (aligned && target === "interactive") {
-    if (!runtimeEnabled || !enabled || approval === "missing") {
+    if (!runtimeEnabled || approval === "missing") {
       availability = "unavailable";
     } else if (ready && approval === "valid") {
       availability = "available";

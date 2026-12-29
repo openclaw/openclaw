@@ -793,6 +793,37 @@ it.each([
   }, manual);
 });
 
+it("replaces a passed desktop test when plugin policy refuses the retest", async () => {
+  await withHostedDesktop(async ({ start, file, check, passiveStatus }) => {
+    const setup = await start("setup");
+    let result = await setup.next("allow");
+    while (result.step?.type === "progress") {
+      result = await setup.next();
+    }
+    expect(result.desktopOutcome).toBe("saved");
+    const saved = JSON.parse(await fs.readFile(file, "utf8"));
+    saved.plugins.deny = ["cua-computer"];
+    await fs.writeFile(file, JSON.stringify(saved));
+    const { resetConfigRuntimeState } = await import("../../config/io.js");
+    resetConfigRuntimeState();
+    expect(await passiveStatus()).toMatchObject({ desktop: { lastTest: { outcome: "passed" } } });
+    const test = await start("test");
+    expect((await test.next("test")).step?.message).toContain("blocked by denylist");
+    expect((await test.next()).desktopOutcome).toBe("unchanged");
+    expect(check).toHaveBeenCalledOnce();
+    expect(await passiveStatus()).toMatchObject({
+      desktop: {
+        approval: "valid",
+        lastTest: { outcome: "failed", step: "policy" },
+        actions: ["off"],
+      },
+    });
+    const off = await start("off");
+    await off.next("off");
+    expect((await off.next()).desktopOutcome).toBe("off");
+  });
+});
+
 it("keeps Windows retest available when identity times out but not when approval is missing", async () => {
   await withHostedDesktop(async ({ start, file, service, check }) => {
     const setup = await start("setup");

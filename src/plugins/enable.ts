@@ -3,7 +3,7 @@ import { normalizeChatChannelId } from "../channels/ids.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
-import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
+import { normalizePluginId, pluginEnablementBlockReason } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
@@ -39,15 +39,9 @@ export function enablePluginInConfig(
 ): PluginEnableResult {
   const builtInChannelId = normalizeChatChannelId(pluginId);
   const resolvedId = normalizePluginId(builtInChannelId ?? pluginId);
-  const plugins = normalizePluginsConfig(cfg.plugins);
-  if (!plugins.enabled) {
-    return { config: cfg, enabled: false, pluginId: resolvedId, reason: "plugins disabled" };
-  }
-  if (plugins.deny.includes(resolvedId)) {
-    return { config: cfg, enabled: false, pluginId: resolvedId, reason: "blocked by denylist" };
-  }
-  if (plugins.allow.length > 0 && !plugins.allow.includes(resolvedId)) {
-    return { config: cfg, enabled: false, pluginId: resolvedId, reason: "blocked by allowlist" };
+  const reason = pluginEnablementBlockReason(cfg.plugins, resolvedId);
+  if (reason) {
+    return { config: cfg, enabled: false, pluginId: resolvedId, reason };
   }
   return {
     config: setPluginEnabledInConfig(cfg, resolvedId, true, options),
