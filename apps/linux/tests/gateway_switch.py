@@ -309,8 +309,11 @@ class GatewaySwitchFixture(GatewayFixture):
         def expect_current_handler():
             expect_handler(generated.name)
             commands = {f'Exec="{binary}" %u', f"Exec={binary} %u"}
-            if commands.isdisjoint(generated.read_text().splitlines()):
+            fields = generated.read_text().splitlines()
+            if commands.isdisjoint(fields):
                 raise RuntimeError("The link handler does not forward the URL to the current executable")
+            if f"MimeType={mime};" not in fields:
+                raise RuntimeError("A cacheless XDG lookup cannot find the registered scheme")
 
         expect_current_handler()
         # A moved AppImage leaves its registration in the user cache. GIO
@@ -447,6 +450,8 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.exists() or desktop.read_bytes() != single_default:
             raise RuntimeError("Repair replaced the desktop-specific selection")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Generic XDG lookup missed the repaired desktop selection")
         os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
         expect_handler(handler.name)
         record("restart repairs the selected desktop handler and preserves another desktop's selection")

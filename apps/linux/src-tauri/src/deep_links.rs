@@ -100,6 +100,7 @@ fn saved_registration(
     bare: Option<&str>,
     xdg: &str,
     gio: &str,
+    installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     // Both resolvers skip unavailable executables. The XDG writer can still
     // replace that saved choice, including a user's ordered fallback list.
@@ -109,6 +110,7 @@ fn saved_registration(
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut preferred = false;
+    let mut assign = !installed && others.is_empty() && ![xdg, gio].contains(&generated);
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -143,7 +145,7 @@ fn saved_registration(
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
-                if others.contains(&first.as_str()) {
+                if ids.iter().any(|id| others.contains(&id.as_str())) {
                     return Ok(Registration::Keep);
                 }
                 continue;
@@ -163,17 +165,29 @@ fn saved_registration(
                 return Ok(Registration::Repair);
             }
         }
+        // Only first use may need a new global default. Check other sessions'
+        // overrides before writing a higher-priority user preference.
+        if assign && dir.is_dir() {
+            for item in std::fs::read_dir(&dir)? {
+                let item = item?;
+                let filename = item.file_name();
+                if filename.to_string_lossy().ends_with("-mimeapps.list") && item.path().is_file() {
+                    let entry = KeyFile::new();
+                    entry.load_from_file(item.path(), KeyFileFlags::NONE)?;
+                    if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
+                        assign = false;
+                        break;
+                    }
+                }
+            }
+        }
     }
-    // A cache hit is not permission to create a global default. That would
-    // also mask other desktops' preferences on the next login.
-    Ok(if preferred {
-        Registration::Repair
-    } else if !others.is_empty() {
+    Ok(if !preferred && !others.is_empty() {
         Registration::Keep
-    } else if [xdg, gio].contains(&generated) {
-        Registration::Repair
-    } else {
+    } else if assign {
         Registration::SetDefault
+    } else {
+        Registration::Repair
     })
 }
 
@@ -236,28 +250,30 @@ pub(crate) fn register_linux(
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
+    let applications = app.path().data_dir()?.join("applications");
+    let file = applications.join(&generated);
+    if file.is_symlink() {
+        return Ok(());
+    }
+    let installed = file.try_exists()?;
     let action = saved_registration(
         &mime,
         &generated,
         bare,
         default,
         current_id.as_deref().unwrap_or_default(),
+        installed,
     )?;
     if matches!(action, Registration::Keep) {
         return Ok(());
     }
-    let applications = app.path().data_dir()?.join("applications");
-    let file = applications.join(&generated);
     let entry = KeyFile::new();
     let appimage = app.env().appimage;
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let Some(exec) = desktop_exec(target) else {
         return Ok(());
     };
-    if file.is_symlink() {
-        return Ok(());
-    }
-    let changed = if file.try_exists()? {
+    let moved = if installed {
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
@@ -284,12 +300,25 @@ pub(crate) fn register_linux(
         std::fs::create_dir_all(&applications)?;
         entry.set_string("Desktop Entry", "Type", "Application");
         entry.set_string("Desktop Entry", "Name", product);
-        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         entry.set_boolean("Desktop Entry", "NoDisplay", true);
         entry.set_boolean("Desktop Entry", "Terminal", false);
         true
     };
+    // The generic cacheless scan looks for a literal trailing delimiter,
+    // which older Tauri entries omitted. Preserve any other advertised types.
+    let types = entry.value("Desktop Entry", "MimeType").unwrap_or_default();
+    let needs_type = !types.split(';').any(|value| value == mime);
+    let changed = moved || needs_type || !types.ends_with(';');
     if changed {
+        let mut list = types.to_string();
+        if !list.is_empty() && !list.ends_with(';') {
+            list.push(';');
+        }
+        if needs_type {
+            list.push_str(&mime);
+            list.push(';');
+        }
+        entry.set_value("Desktop Entry", "MimeType", &list);
         entry.set_string("Desktop Entry", "Exec", &exec);
         entry.save_to_file(&file)?;
     }
