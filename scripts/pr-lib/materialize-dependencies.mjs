@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeSync,
 } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, Module } from "node:module";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -25,14 +25,17 @@ export const publishedToolingOption = "--published-tooling";
 
 export function findPublishedTooling({
   canonical,
+  commonDir = join(canonical, ".git"),
   git,
   key,
   matches,
   sourceLock,
   workspaces = [],
   direct,
+  deadline = process.hrtime.bigint() + 30_000_000_000n,
 }) {
   const automatic = sourceLock !== undefined;
+  const withinBudget = () => !automatic || process.hrtime.bigint() < deadline;
   const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
   // The authenticated bootstrap cannot import the producer's YAML parser. Admit only
   // canonical one/two-document bytes, then key discovery before reading any donor.
@@ -62,7 +65,18 @@ export function findPublishedTooling({
     if (!automatic && (direct || key)) {
       yield direct || key;
     }
-    const registered = git(canonical, ["worktree", "list", "--porcelain", "-z"]);
+    let registered;
+    try {
+      if (!withinBudget()) {
+        return;
+      }
+      registered = git(canonical, ["worktree", "list", "--porcelain", "-z"]);
+    } catch (error) {
+      if (!automatic) {
+        throw error;
+      }
+      return;
+    }
     if (
       registered.status !== 0 ||
       (automatic && (registered.error || registered.signal || registered.stderr))
@@ -73,12 +87,18 @@ export function findPublishedTooling({
       return;
     }
     for (const field of registered.stdout.split("\0")) {
+      if (!withinBudget()) {
+        return;
+      }
       if (field.startsWith("worktree ")) {
         yield field.slice(9);
       }
     }
   }
   const physical = (path, directory = true) => {
+    if (!withinBudget()) {
+      throw new Error("Published tooling discovery budget exhausted");
+    }
     const stat = lstatSync(path);
     return (
       (directory ? stat.isDirectory() : stat.isFile()) &&
@@ -88,6 +108,9 @@ export function findPublishedTooling({
     );
   };
   const read = (directory, args) => {
+    if (!withinBudget()) {
+      throw new Error("Published tooling discovery budget exhausted");
+    }
     const result = git(directory, args);
     if (result.status !== 0 || (automatic && (result.error || result.signal || result.stderr))) {
       throw new Error("Unqualified tooling Git read");
@@ -95,6 +118,9 @@ export function findPublishedTooling({
     return result.stdout.trim();
   };
   for (const candidate of candidates()) {
+    if (!withinBudget()) {
+      return undefined;
+    }
     const name = basename(candidate);
     if (
       dirname(candidate) !== dirname(canonical) ||
@@ -164,6 +190,9 @@ export function findPublishedTooling({
             throw new Error("Unqualified tooling modules");
           }
           const ownedAlias = (path, aliasName) => {
+            if (!withinBudget()) {
+              throw new Error("Published tooling discovery budget exhausted");
+            }
             const target = realpathSync(path);
             if (statSync(target).uid !== process.getuid()) {
               return false;
@@ -209,7 +238,7 @@ export function findPublishedTooling({
         realpathSync(read(candidate, ["rev-parse", "--show-toplevel"])) !== candidate ||
         realpathSync(
           read(candidate, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-        ) !== join(canonical, ".git")
+        ) !== (automatic ? join(canonical, ".git") : commonDir)
       ) {
         continue;
       }
@@ -253,6 +282,9 @@ export function findPublishedTooling({
       }
     } catch {
       continue;
+    }
+    if (!withinBudget()) {
+      return undefined;
     }
     if (!automatic || !matches || matches(candidate)) {
       return candidate;
@@ -443,7 +475,17 @@ export function projectDependencyInputs(rows, audit, readBlob) {
 async function materializeDependencies() {
   const { assertDependencyTarget } = await import("./cache-lifetime.mjs");
   const automatic = process.argv[4] === publishedToolingOption;
+  const { _findPath: resolveInLookup } = Module;
+  const started = performance.now();
+  const deadline = automatic && process.argv[5] ? BigInt(process.argv[5]) : undefined;
+  const withinBudget = () =>
+    performance.now() - started <= 10_000 &&
+    (deadline === undefined || process.hrtime.bigint() < deadline);
   const assertFresh = () => {
+    if (automatic && !withinBudget()) {
+      console.error("Published dependency check budget exhausted");
+      process.exit(78);
+    }
     if (automatic && lstatSync(process.argv[3], { throwIfNoEntry: false })) {
       throw new Error("Automatic dependency destination changed");
     }
@@ -452,11 +494,15 @@ async function materializeDependencies() {
   const store = automatic ? resolve(process.argv[2], ".pnpm") : undefined;
   const candidate = dirname(resolve(process.argv[2]));
   const visited = new Set();
-  const started = performance.now();
   let entries = 0;
   let hiddenChecked = false;
   let importers;
   const checkPublished = (target, inspect) => {
+    inspect(() => {
+      if (typeof resolveInLookup !== "function") {
+        throw new Error("Scoped Node resolution is unavailable");
+      }
+    });
     const root = inspect(() => realpathSync.native(store));
     assertDependencyTarget(root, process.argv[3]);
     const storeStat = inspect(() => {
@@ -468,10 +514,23 @@ async function materializeDependencies() {
     });
     const bounded = (operation) =>
       inspect(() => {
-        if (++entries > 100_000 || performance.now() - started > 10_000) {
+        if (++entries > 100_000 || !withinBudget()) {
           throw new Error("Published dependency closure exceeds its bounds");
         }
         return operation();
+      });
+    const owned = (physical, stat, contained = physical.startsWith(store + sep)) =>
+      inspect(() => {
+        if (
+          !contained ||
+          stat.dev !== storeStat.dev ||
+          stat.uid !== process.getuid() ||
+          (stat.mode & 0o022) !== 0 ||
+          (!stat.isDirectory() && !stat.isFile())
+        ) {
+          throw new Error("Published dependency escapes its owned store");
+        }
+        return { physical, stat };
       });
     const checked = (path, aliasName) => {
       const physical = inspect(() => realpathSync.native(path));
@@ -529,23 +588,28 @@ async function materializeDependencies() {
           });
         }
       }
+      return owned(physical, stat, contained);
+    };
+    const readPackage = (directory) => {
+      const manifest = join(directory, "package.json");
+      const file = checked(manifest);
       return inspect(() => {
-        if (
-          !contained ||
-          stat.dev !== storeStat.dev ||
-          stat.uid !== process.getuid() ||
-          (stat.mode & 0o022) !== 0 ||
-          (!stat.isDirectory() && !stat.isFile())
-        ) {
-          throw new Error("Published dependency escapes its owned store");
+        if (!file.stat.isFile() || file.stat.size > 1024 ** 2) {
+          throw new Error("Unqualified published package manifest");
         }
-        return { physical, stat };
+        return JSON.parse(readFileSync(manifest, "utf8"));
       });
     };
     const each = (directory, visit) => {
       inspect(() => {
-        if (performance.now() - started > 10_000) {
+        if (!withinBudget()) {
           throw new Error("Published dependency closure exceeds its bounds");
+        }
+      });
+      const before = checked(directory);
+      inspect(() => {
+        if (before.physical !== directory || !before.stat.isDirectory()) {
+          throw new Error("Published dependency directory is not physical");
         }
       });
       const handle = inspect(() => opendirSync(directory));
@@ -560,6 +624,17 @@ async function materializeDependencies() {
       } finally {
         handle.closeSync();
       }
+      const after = checked(directory);
+      inspect(() => {
+        if (
+          after.physical !== before.physical ||
+          ["dev", "ino", "ctimeMs", "uid", "mode"].some(
+            (key) => after.stat[key] !== before.stat[key],
+          )
+        ) {
+          throw new Error("Published dependency directory changed during traversal");
+        }
+      });
     };
     // Node also searches this hidden hoist directory. Inspect aliases and bins,
     // not unrelated version trees. Workspace aliases must name a matched importer.
@@ -625,14 +700,9 @@ async function materializeDependencies() {
         (basename(parent).startsWith("@") && basename(dirname(parent)) === "node_modules")
       ) {
         const manifest = join(physical, "package.json");
-        const file = checked(manifest);
-        const pkg = inspect(() => {
-          if (!file.stat.isFile() || file.stat.size > 1024 ** 2) {
-            throw new Error("Unqualified published package manifest");
-          }
-          return JSON.parse(readFileSync(manifest, "utf8"));
-        });
+        const pkg = readPackage(physical);
         const require = createRequire(manifest);
+        const local = moduleRoot(physical);
         for (const name of new Set([
           ...Object.keys(pkg.dependencies ?? {}),
           ...Object.keys(pkg.peerDependencies ?? {}),
@@ -647,27 +717,83 @@ async function materializeDependencies() {
               throw new Error("Unqualified published dependency name");
             }
           });
-          let found = false;
+          let present = false;
+          let handled = false;
           // Declared dependencies must resolve in this checked package closure.
           // Never read NODE_PATH/global trees or admit a hoisted workspace as code.
-          const local = moduleRoot(physical);
           for (const lookup of lookups.filter((path) => path.startsWith(candidate + sep))) {
             const path = join(lookup, name);
             if (!bounded(() => lstatSync(path, { throwIfNoEntry: false }))) {
               continue;
             }
-            checked(path);
+            const localLookup = lookup === local || lookup.startsWith(local + sep);
+            let selectedPackage;
+            let exportsBoundary = false;
+            if (localLookup) {
+              selectedPackage = checked(path).physical;
+              exportsBoundary = readPackage(selectedPackage).exports != null;
+              present = true;
+            } else if (!handled) {
+              assertDependencyTarget(
+                inspect(() => realpathSync.native(path)),
+                process.argv[3],
+              );
+            }
+            if (!localLookup && handled) {
+              pending.push(moduleRoot(checked(path).physical));
+              continue;
+            }
+            const resolved = inspect(() => {
+              // Public resolve adds ancestors/globals. This native primitive accepts
+              // exactly one lookup root and only reads resolution metadata.
+              try {
+                return resolveInLookup(name, [lookup]);
+              } catch (error) {
+                // Exports or invalid-main refusal stops lookup; valid subpaths may remain.
+                if (
+                  localLookup &&
+                  ["ERR_PACKAGE_PATH_NOT_EXPORTED", "MODULE_NOT_FOUND"].includes(error.code)
+                ) {
+                  return true;
+                }
+                throw error;
+              }
+            });
+            if (!resolved) {
+              if (!localLookup) {
+                pending.push(moduleRoot(checked(path).physical));
+              }
+              continue;
+            }
+            if (typeof resolved === "string") {
+              const entry = checked(resolved).physical;
+              inspect(() => {
+                if (
+                  localLookup &&
+                  entry !== selectedPackage &&
+                  !entry.startsWith(selectedPackage + sep)
+                ) {
+                  throw new Error("Published dependency entry escapes its selected package");
+                }
+              });
+            }
             inspect(() => {
-              if (lookup !== local && !lookup.startsWith(local + sep)) {
+              if (!localLookup) {
                 throw new Error("Published dependency requires an unchecked fallback");
               }
             });
-            found = true;
-            break;
+            handled = true;
+            // Without exports, a missing subpath can fall through despite a local
+            // bare entry. Check same-name fallback packages in the same bounded walk.
+            if (exportsBoundary) {
+              break;
+            }
           }
           inspect(() => {
+            // A declared package can intentionally expose only subpaths. Absence
+            // of a root entry is safe when no unchecked candidate fallback resolves.
             if (
-              !found &&
+              !present &&
               Object.hasOwn(pkg.dependencies ?? {}, name) &&
               !Object.hasOwn(pkg.optionalDependencies ?? {}, name)
             ) {
@@ -677,7 +803,23 @@ async function materializeDependencies() {
         }
       }
       each(physical, (entry) => {
-        const child = checked(join(physical, entry.name));
+        const path = join(physical, entry.name);
+        // Direct regular children need no path resolution while their physical
+        // parent stays bound across traversal. Links and resolution inputs still do.
+        const ordinary =
+          entry.isFile() &&
+          entry.name !== "package.json" &&
+          basename(physical) !== "node_modules" &&
+          !(basename(physical).startsWith("@") && basename(dirname(physical)) === "node_modules") &&
+          !physical.split(sep).includes(".bin");
+        const childStat = ordinary ? inspect(() => lstatSync(path)) : undefined;
+        if (childStat && !childStat.isFile()) {
+          checked(path);
+          inspect(() => {
+            throw new Error("Published dependency entry changed during traversal");
+          });
+        }
+        const child = childStat ? owned(path, childStat) : checked(path);
         if (child.stat.isDirectory()) {
           pending.push(child.physical);
         }
@@ -773,7 +915,25 @@ async function materializeDependencies() {
     // contents, preserving the owner's reason instead of authorizing an install.
     assertDependencyTarget(target, process.argv[3]);
     if (automatic) {
-      checkPublished(target, inspectInstalled);
+      const drift = new Error("Published dependency drift");
+      try {
+        checkPublished(target, (operation) => {
+          try {
+            return operation();
+          } catch {
+            throw drift;
+          }
+        });
+      } catch (error) {
+        // Unwind nested directory iterators before the existing drift exit.
+        // Lifetime failures are never tagged and retain their terminal outcome.
+        if (error !== drift) {
+          throw error;
+        }
+        inspectInstalled(() => {
+          throw error;
+        });
+      }
     }
     return inspectInstalled(() => {
       if (!statSync(target).isDirectory()) {
@@ -798,6 +958,9 @@ async function materializeDependencies() {
   assertFresh();
   mkdirSync(process.argv[3], { recursive: !automatic });
   for (const { dependency, target, present } of dependencies) {
+    if (automatic && !withinBudget()) {
+      throw new Error("Published dependency write budget exhausted");
+    }
     if (present) {
       continue;
     }

@@ -139,7 +139,8 @@ only; changed lockfiles still need an independent install.
 
 When no tooling root is explicitly selected, a new materialized wrapper can reuse
 an existing published sibling after the canonical installation fails its version
-check. The sibling must belong to the same canonical checkout, remain registered
+check. A ready private installation for the verified dependency key takes precedence,
+with its durable hold acquired before projection. The sibling must belong to the same canonical checkout, remain registered
 and full, and match the frozen lockfile and current Node version, ABI, platform
 and architecture. A runtime receipt records the Node selected by pnpm after
 installation. It does not attest earlier build hooks.
@@ -154,7 +155,10 @@ selected materializer matching the authenticated bootstrap helper. It checks the
 bounded selected package closure, including transitive and executable links,
 inside the published store before writing pins. If package versions drift, the wrapper
 can try another qualified sibling. A lifetime error or a changed destination stops
-the operation.
+the operation. All automatic candidate attempts share a 30-second budget, with a
+10-second limit per package check. An unavailable worktree roster skips optional
+discovery and retains the private installation path. A failed canonical anchor
+read still stops the operation.
 
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,

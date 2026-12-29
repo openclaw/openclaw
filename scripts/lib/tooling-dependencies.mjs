@@ -214,7 +214,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         );
         const slot = (n) => (n === 0 ? keyed : `${keyed}-${n}`);
         const findPublished = (direct) =>
-          findPublishedTooling({ canonical, git, key: keyed, matches, direct });
+          findPublishedTooling({ canonical, commonDir, git, key: keyed, matches, direct });
         const findPublishedOrCheckSpace = (directory) => {
           const ready = findPublished();
           if (ready) {

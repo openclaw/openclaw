@@ -16,6 +16,7 @@ export const publishedToolingOption: "--published-tooling";
 
 export function findPublishedTooling(options: {
   canonical: string;
+  commonDir?: string;
   git: (
     directory: string,
     args: string[],
@@ -31,6 +32,7 @@ export function findPublishedTooling(options: {
   matches?: (directory: string) => boolean;
   sourceLock?: string | Buffer;
   workspaces?: readonly string[];
+  deadline?: bigint;
 }): string | undefined;
 
 export function projectDependencyInputs(
