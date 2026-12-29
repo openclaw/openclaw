@@ -354,9 +354,11 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  waitForCurrentWork(signal: AbortSignal): Promise<void> {
+  waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {
     const pending = () => [
-      ...this.retainedWork,
+      // A handover-capable lease needs the retry's reservation to yield. The
+      // reservation rechecks eligibility; actual calls and consumers still wait.
+      ...[...this.retainedWork].filter(({ canHandOver }) => !beforeReservation || !canHandOver?.()),
       ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
       ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
     ];

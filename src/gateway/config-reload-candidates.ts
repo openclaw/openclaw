@@ -124,7 +124,9 @@ export function reportConfigReloadFailure(params: {
   void Promise.all([
     ...deferred.instances.map((instance) =>
       handsOver(instance)
-        ? instance.waitForCurrentWork(retrySignal)
+        ? instance.waitForCurrentWork(retrySignal, {
+            beforeReservation: !(deferred instanceof PluginAdmittedWorkTimeoutError),
+          })
         : instance.waitForIdle(retrySignal),
     ),
     ...deferred.retirements.map((retirement) =>

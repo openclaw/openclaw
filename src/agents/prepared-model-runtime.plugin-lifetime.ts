@@ -314,6 +314,7 @@ export function createPreparedModelRuntimeLease(
   const handover = captureTurnHandoverRequest(
     new Set(registryByInstance?.values()),
     () => scope?.pendingReplacementInstances ?? [],
+    "prepared",
   );
   const scope =
     registryByInstance && registry

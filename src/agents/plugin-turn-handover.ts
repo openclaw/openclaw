@@ -24,6 +24,7 @@ function reservedPluginInstances(
 export function captureTurnHandoverRequest(
   registries: Iterable<PluginRegistry>,
   instances?: () => Iterable<PluginInstanceHandle>,
+  mode: "step" | "prepared" = "step",
 ): (pluginId: string, yieldHold: () => void) => void {
   const refresh = captureAgentPluginRuntimeRefresh();
   const held = [...registries];
@@ -55,7 +56,22 @@ export function captureTurnHandoverRequest(
       pendingYields.forEach((yieldHold) => yieldHold());
       return;
     }
-    const requested = refresh.request("reload", handoverReady);
+    // A turn awaiting the update cannot reach its next step until the drain finishes.
+    // Yield only the prepared lease. Calls and consumers have independent lifetimes.
+    const yieldNow = mode === "prepared" && refresh.canHandOver();
+    const requested = refresh.request(
+      "reload",
+      yieldNow
+        ? () =>
+            reserved.some(
+              (instance) =>
+                instance.replacementPending || instance.disposing || instance.owner?.revoked,
+            )
+        : handoverReady,
+    );
+    if (requested && yieldNow) {
+      pendingYields.forEach((yieldHold) => yieldHold());
+    }
     log.info(
       requested
         ? `plugin ${plugins} reload requested; turn will continue on the new generation at its next step boundary`

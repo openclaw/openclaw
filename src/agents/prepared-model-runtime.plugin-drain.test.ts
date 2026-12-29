@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
@@ -190,6 +191,53 @@ async function startChat(agentId: string, instance: PluginInstance) {
     },
   };
 }
+
+it("drains prepared hooks while overlapping turns await their own reload", async () => {
+  const instance = publishHandoverPlugin();
+  const { record, registry } = instance.owner!;
+  record.turnHandover = true;
+  if (!registry) {
+    throw new Error("Missing prepared registry");
+  }
+  registry.typedHooks.push({
+    pluginId: record.id,
+    hookName: "agent_end",
+    source: "test",
+    handler: () => {},
+  });
+  const input = await publishConfigured();
+  await using turns = new AsyncDisposableStack();
+  const controls = [];
+  for (let i = 0; i < 25; i++) {
+    const turn = createAgentPluginRuntimeRefresh();
+    turns.defer(turn.close);
+    controls.push(
+      await turn.run(async () => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        turns.use(await acquire(input));
+        return control;
+      }),
+    );
+  }
+  expect(instance.retainedWorkCount).toBe(25);
+  // Automatic retries must reach reservation before the waiting turns finish.
+  await instance.waitForCurrentWork(AbortSignal.timeout(5_000), { beforeReservation: true });
+  const finish = createDeferred();
+  const call = instance.run(() => finish.promise);
+  const cancel = instance.reserveReplacement();
+  try {
+    await nextTurn();
+    expect(controls.every((control) => control.isPending())).toBe(true);
+    expect(instance.ordinaryCallCount).toBe(1);
+    expect(instance.retainedWorkCount).toBe(0);
+  } finally {
+    finish.resolve();
+    await call;
+    cancel();
+  }
+  expect(controls.some((control) => control.stopAtStep())).toBe(false);
+});
 
 it("lets overlapping chat turns hand over once the turn that delayed the reload ends", async () => {
   const instance = publishHandoverPlugin();

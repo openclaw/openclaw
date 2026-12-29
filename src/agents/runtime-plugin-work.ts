@@ -59,6 +59,9 @@ export function createRuntimePluginWork(
         releases.push(
           watchPluginReplacement(instance, () =>
             onReplacementRequested(instance.pluginId, () => {
+              if (!instance.replacementPending) {
+                return;
+              }
               instances.delete(instance);
               close();
             }),
