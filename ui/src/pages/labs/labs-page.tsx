@@ -61,10 +61,12 @@ export function LabsPage() {
   let admittedFeatureId: string | null = null;
   let lifetime = Promise.withResolvers<void>();
   const [receipt, setReceipt] = createSignal({ completion: Promise.resolve() });
+  const [setupFailure, setSetupFailure] = createSignal<SetupFailure>();
   const page = useGatewayPage({
     getGateway: () => latest(() => context.gateway),
     invalidateRequests: () => {
       admittedFeatureId = null;
+      setSetupFailure(undefined);
       lifetime.resolve();
       lifetime = Promise.withResolvers<void>();
       setReceipt({ completion: Promise.resolve() });
@@ -76,18 +78,7 @@ export function LabsPage() {
     const runtimeConfig = context.runtimeConfig;
     const [expected, setExpected] = createOptimistic<ExpectedSetting | null>(null);
     const [saving, setSaving] = createOptimistic(false);
-    const [setupFailure, setSetupFailure] = createSignal<SetupFailure>();
-    return {
-      epoch,
-      gateway,
-      runtimeConfig,
-      expected,
-      setExpected,
-      saving,
-      setSaving,
-      setupFailure,
-      setSetupFailure,
-    };
+    return { epoch, gateway, runtimeConfig, expected, setExpected, saving, setSaving };
   });
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
@@ -165,7 +156,7 @@ export function LabsPage() {
     const work = (async () => {
       try {
         if (featureId === "localEmbeddings" && value === true) {
-          view.setSetupFailure(undefined);
+          setSetupFailure(undefined);
           const { client } = scope;
           const connection = gatewayPresentationScope(gateway);
           const sameConnection = () =>
@@ -180,7 +171,7 @@ export function LabsPage() {
             return;
           }
           if (failure) {
-            view.setSetupFailure(failure);
+            setSetupFailure(failure);
             return;
           }
           const status = await readEmbeddingStatus(client);
@@ -188,7 +179,7 @@ export function LabsPage() {
             return;
           }
           if (!status) {
-            view.setSetupFailure(status === undefined ? "retry" : "unavailable");
+            setSetupFailure(status === undefined ? "retry" : "unavailable");
             return;
           }
         }
@@ -390,7 +381,7 @@ export function LabsPage() {
     const embeddingStatus = createMemo(() => {
       const mode = embeddingMode();
       if (props.feature.id === "localEmbeddings" && !mode) {
-        const failure = presentation().setupFailure();
+        const failure = setupFailure();
         return failure ? (
           <span role="alert">
             <EmbeddingMessage state={failure} />

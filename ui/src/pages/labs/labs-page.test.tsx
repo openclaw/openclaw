@@ -277,9 +277,12 @@ describe("LabsPage", () => {
         .fn()
         .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: true }] })
         .mockRejectedValueOnce(error);
-      const { page, runtimeConfig } = await mountPage({}, request);
+      const { page, runtimeConfig, connected, publish } = await mountPage({}, request);
       changeToggle(labToggle(page, "Local embeddings"), true);
       await waitForSolid(() => expect(page.textContent).toContain(message));
+      publish({ ...connected, pluginCapabilities: { ok: true, generation: 2, descriptors: [] } });
+      flush();
+      expect(labRow(page, "Local embeddings").textContent).toContain(message);
       if (!(error instanceof GatewayProtocolRequestTimeoutError)) {
         expect(page.querySelector('[role="alert"] a')?.getAttribute("href")).toBe(
           "https://docs.openclaw.ai/plugins/onnx#local-embeddings",
