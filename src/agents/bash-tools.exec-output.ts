@@ -73,10 +73,13 @@ type ExitWakeFacts = {
 };
 
 export function hasExitWake(session: ExitWakeFacts): boolean {
+  return session.notifyOnExitEmptySuccess === true && canWakeOnExit(session);
+}
+
+export function canWakeOnExit(session: ExitWakeFacts): boolean {
   return (
     session.resumesYieldedRun !== false &&
     session.notifyOnExit === true &&
-    session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&
     (session.exitWakeAfterYield === true
       ? session.processActivity?.deadlineAtMs !== undefined ||

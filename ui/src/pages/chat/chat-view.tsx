@@ -22,7 +22,7 @@ import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
-import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
+import { isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
@@ -266,13 +266,7 @@ function ChatComposerCompanion(input: ChatViewInput) {
       </div>
       <ComposerQuestionDock panel={questionPanel()} />
       <ChatComposerGuidance banner={input.props.disabledBanner} />
-      <ComposerQueue
-        composer={composer()}
-        showAbortableUi={
-          Boolean(input.props.canAbort && input.props.onAbort) &&
-          !hasTerminalRunStatus(input.props.runStatus)
-        }
-      />
+      <ComposerQueue composer={composer()} />
       <Show when={!input.props.suggestionComposer}>
         <ChatSelectionAnnotations {...input.props} disabled={!input.props.canSend} />
       </Show>
