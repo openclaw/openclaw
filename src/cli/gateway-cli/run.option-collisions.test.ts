@@ -14,6 +14,7 @@ import type { GatewayServerOptions } from "../../gateway/server-public.js";
 import { createNewerSqliteSchemaVersionError } from "../../infra/sqlite-user-version.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import {
   agentConfig,
   closeDatabases,
@@ -1011,7 +1012,13 @@ describe("gateway run option collisions", () => {
     await withEnvAsync(withoutGatewayAuthEnv, () =>
       expectExit(78, ...(bind === "auto" ? [] : ["--bind", "lan"])),
     );
-    expect(runtimeErrors.join("\n")).toContain(`Refusing to bind gateway to ${bind} without auth.`);
+    const errors = redactSensitiveText(runtimeErrors.join("\n"), { mode: "tools" });
+    expect(errors).toContain(`Refusing to bind gateway to ${bind} without auth.`);
+    if (bind === "auto") {
+      expect(errors).toContain(
+        "To start with auth, set OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD, or pass --token/--password.",
+      );
+    }
     expect(startGatewayServer).not.toHaveBeenCalled();
   });
 
@@ -1332,16 +1339,15 @@ describe("gateway run option collisions", () => {
     const options = gatewayStartOptions();
     expect(options.auth?.mode).toBe("password");
     expect(options.auth?.password).toBe("pw_from_file"); // pragma: allowlist secret
-    expect(runtimeErrors).not.toContain(
-      "Warning: --password can be exposed via process listings. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
-    );
+    expect(runtimeErrors.join("\n")).not.toContain("process listings");
   });
 
   it("warns when gateway password is passed inline", async () => {
     await runUnconfigured("--auth", "password", "--password", "pw_inline");
 
-    expect(runtimeErrors).toContain(
-      "Warning: --password can be exposed via process listings. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
+    const errors = runtimeErrors.map((message) => redactSensitiveText(message, { mode: "tools" }));
+    expect(errors).toContain(
+      "Warning: process listings can expose the value of --password. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
     );
   });
 

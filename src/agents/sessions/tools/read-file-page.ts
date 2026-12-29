@@ -2,20 +2,22 @@ import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { root } from "@openclaw/fs-safe";
 import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
-import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
+import { isNativeAudioMime, MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
 import { createWindowsTextFileDecoder } from "../../../infra/windows-encoding.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { detectSupportedImageMimeType } from "../../utils/mime.js";
+import { classifyReadAttachment } from "./read-audio.js";
 import { createReadTextCapture, type ReadTextCapture } from "./read-text-capture.js";
 import { DEFAULT_MAX_LINES } from "./truncate.js";
 
 export type ReadFilePageParams = Pick<
   Parameters<typeof createReadTextCapture>[0],
   "offset" | "cursor" | "limit" | "maxChars"
-> & { skillRoot?: SkillReadPath; verifySource?: boolean };
+> & { audioLimit?: number; skillRoot?: SkillReadPath; verifySource?: boolean };
 export type ReadFilePage = {
   buffer: Buffer;
+  omittedAudioBytes?: number;
   text?: ReadTextCapture;
   version?: string;
   sha256?: string;
@@ -25,6 +27,7 @@ export async function captureReadFilePage(
   filePath: string,
   params: ReadFilePageParams,
   signal?: AbortSignal,
+  reserveAudio?: (size: number) => boolean,
 ): Promise<ReadFilePage> {
   signal?.throwIfAborted();
   const directory = params.skillRoot
@@ -44,9 +47,27 @@ export async function captureReadFilePage(
       return { buffer };
     }
     const mime = detectSupportedImageMimeType(buffer);
-    const attachment = mime ? undefined : await classifyAttachmentBytes({ buffer });
+    const attachment = mime ? undefined : await classifyReadAttachment(buffer);
     if (mime || attachment?.class === "image") {
       return { buffer: await opened.handle.readFile() };
+    }
+    if (attachment?.class === "audio") {
+      if (params.audioLimit === undefined || !isNativeAudioMime(attachment.mime)) {
+        return { buffer };
+      }
+      const { size } = opened.stat;
+      if (size > Math.min(MAX_AUDIO_BYTES, params.audioLimit) || reserveAudio?.(size) === false) {
+        return { buffer, omittedAudioBytes: size };
+      }
+      const audio = Buffer.allocUnsafe(size + 1);
+      buffer.copy(audio);
+      const end =
+        count +
+        (await readFileWindowFully(opened.handle, audio.subarray(count), count, { signal }));
+      if (end !== size) {
+        throw new Error("Audio file changed during read; retry the read.");
+      }
+      return { buffer: audio.subarray(0, size) };
     }
     if (attachment?.class === "document") {
       return { buffer };

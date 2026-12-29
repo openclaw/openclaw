@@ -19,6 +19,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { noteActiveCronJobOperator } from "./active-jobs.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -31,6 +32,7 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor } from "./human-owner.js";
+import { isJobOwnerSource } from "./job-owner-source.js";
 import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -235,16 +237,25 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
-  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) =>
-    !operatorSourceRequester &&
-    !run.operatorAuthority &&
-    (requester?.kind === "channel" || requester?.kind === "profile")
-      ? await admitScheduledRequesterGrant(
-          await captureRuntimeConfigAsyncReader()(),
-          run.agentId,
-          requester,
-        )
-      : undefined;
+  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
+    if (
+      operatorSourceRequester ||
+      run.operatorAuthority ||
+      (requester?.kind !== "channel" && requester?.kind !== "profile")
+    ) {
+      return undefined;
+    }
+    const admission = await admitScheduledRequesterGrant(
+      await captureRuntimeConfigAsyncReader()(),
+      run.agentId,
+      requester,
+    );
+    noteActiveCronJobOperator(
+      job.id,
+      admission?.principal.kind === "profile" ? admission.principal.profileId : undefined,
+    );
+    return admission;
+  };
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
@@ -255,6 +266,7 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let verifiedJobOwner = false;
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -286,6 +298,13 @@ export async function admitScheduledOccurrence(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
         );
+        if (result.status === "ready" && job.operatorSource) {
+          verifiedJobOwner = isJobOwnerSource(
+            job.operatorSource.source.snapshot,
+            job.ownerProfileId,
+            run.cfg,
+          );
+        }
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -327,6 +346,7 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
+            verifiedJobOwner,
           };
           const unbindContext = bindScheduledExecutionContext(admittedRun, context);
           unbind = () => {

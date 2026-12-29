@@ -1,5 +1,8 @@
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
@@ -22,6 +25,7 @@ import {
   resolveMatrixThreadRootId,
 } from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
+import { MatrixUnsentPlaintextError } from "./sdk/send-currentness.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
   resolveMediaMaxBytes,
@@ -303,14 +307,15 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await sendToMatrixThread(client, roomId, threadId, opts, () =>
+        let discardIfUnsent: (() => Promise<boolean>) | undefined;
+        const sending = sendToMatrixThread(client, roomId, threadId, opts, () =>
           client.sendMessage(
             roomId,
             planned.content,
             planned.transactionId || undefined,
             durableIdentity
               ? async (dispatch) => {
-                  await persistMatrixDeliveryPlan({
+                  const registration = await persistMatrixDeliveryPlan({
                     identity: durableIdentity,
                     accountId: opts.accountId,
                     roomId,
@@ -319,11 +324,20 @@ export async function sendMessageMatrix(
                     events: plannedEvents,
                     dispatch,
                   });
+                  if (!storedPlan) {
+                    discardIfUnsent = registration.discardIfUnsent;
+                  }
                   await opts.onPlatformSendDispatch?.();
                 }
               : opts.onPlatformSendDispatch,
           ),
         );
+        const eventId = await sending.catch(async (error: unknown) => {
+          if (error instanceof MatrixUnsentPlaintextError && (await discardIfUnsent?.())) {
+            throw new PlatformMessageNotDispatchedError(error.message, { cause: error });
+          }
+          throw error;
+        });
         lastMessageId = eventId || lastMessageId;
         if (!eventId) {
           continue;

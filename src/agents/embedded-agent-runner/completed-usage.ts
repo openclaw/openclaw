@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
-import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import { priceAggregateUsage } from "../../utils/usage-format.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 import {
@@ -19,22 +19,15 @@ export async function mergeCompletedAgentUsage(params: {
 }) {
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   for (const candidate of params.agentMetas) {
-    const priceUsage = async (usage: NormalizedUsage | undefined): Promise<NormalizedUsage> => {
-      const costUsd = await estimateAggregateUsageCostAsync({
+    const priceUsage = (usage: NormalizedUsage | undefined): Promise<NormalizedUsage> =>
+      priceAggregateUsage({
         usage,
-        includePartial: true,
         prepareCost: async () =>
           (await (pricing ??= captureModelCostPricing(params.config, params.agentDir))).resolve(
             candidate?.provider,
             candidate?.model,
           ),
       });
-      return {
-        ...usage,
-        cost: costUsd === undefined ? undefined : { ...usage?.cost, total: costUsd },
-        costStatus: costUsd === undefined ? "unavailable" : (usage?.costStatus ?? "complete"),
-      };
-    };
     const usage = await priceUsage(candidate?.usage);
     mergeUsageIntoAccumulator(params.usage, usage);
     mergeUsageIntoAccumulator(

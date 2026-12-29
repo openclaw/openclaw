@@ -44,6 +44,7 @@ A heartbeat is skipped while other work is active in the session.
 - The first five actions run the `command:stop` hook once.
 - Stopping subagents affects background subagents only. A child session that you opened as its own chat keeps running until you stop it there.
 - Messages that you send after a stop are kept and run later.
+- After a restart, while the Gateway is still waiting to check access for an interrupted turn, a session-wide stop ends that turn but not the messages queued before the restart. They run afterwards, in order. See [Restart recovery](/gateway/restart-recovery).
 - A stopped reply keeps the text it had already streamed. If the Gateway is killed within about two seconds of the stop, that text can be lost.
 - A run that is already finishing can no longer be canceled. A session-wide stop still clears the queue and stops subagents.
 
@@ -51,11 +52,15 @@ A heartbeat is skipped while other work is active in the session.
 
 ## Reset, delete, and compact
 
-| Action                                                      | Active run                 | Waiting messages | Subagents                    |
-| ----------------------------------------------------------- | -------------------------- | ---------------- | ---------------------------- |
-| Reset (`/new`, `/reset`, `sessions.reset`, automatic reset) | Stops                      | Canceled         | Stopped                      |
-| Delete (`sessions.delete`)                                  | Stops                      | Canceled         | Stopped after the active run |
-| Compact (`/compact`, `sessions.compact`)                    | Stops if it can be stopped | Kept             | Kept                         |
+| Action                                     | Active run                 | Waiting messages | Waiting command results           | Subagents                    |
+| ------------------------------------------ | -------------------------- | ---------------- | --------------------------------- | ---------------------------- |
+| Reset (`/new`, `/reset`, `sessions.reset`) | Stops                      | Canceled         | Discarded                         | Stopped                      |
+| Automatic reset (daily or idle)            | Stops                      | Canceled         | Delivered to the new conversation | Stopped                      |
+| Delete (`sessions.delete`)                 | Stops                      | Canceled         | Discarded                         | Stopped after the active run |
+| Compact (`/compact`, `sessions.compact`)   | Stops if it can be stopped | Kept             | Kept                              | Kept                         |
+
+A command result is the output of a background command that finished while the session
+was busy.
 
 These actions wait up to 15 seconds for the active turn to finish its writes. If the
 turn takes longer, the action fails with
@@ -72,6 +77,11 @@ answer from you, or a tool with its own deadline does not count as being stuck.
 If a stopped turn does not finish cleanup, the session reports that it is blocked and
 accepts no new turn. Continue in a separate session, or ask the operator to restart
 the Gateway.
+
+If Stop takes too long or the session keeps running anyway, an operator with admin
+access can tell all of its work to stop without waiting for it with
+[`openclaw sessions force-kill`](/cli/sessions#force-kill). The session takes new
+messages once its turns let go. If it stays blocked, restart the Gateway.
 
 After a restart, the Gateway resumes interrupted turns and then runs saved messages
 in order. See [Restart recovery](/gateway/restart-recovery) and

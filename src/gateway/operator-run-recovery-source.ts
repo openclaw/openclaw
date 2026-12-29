@@ -46,7 +46,7 @@ export function captureChatRunRecoveryStart(params: {
   const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
   if (
     !memoryImport &&
-    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
+    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
       restartResumeSkipReason(params.sessionKey, params.entry, false))
   ) {
     return undefined;

@@ -106,6 +106,53 @@ it.each([
   },
 );
 
+it.each([
+  { listener: "replacement Gateway", listenerPid: 4300, healthy: true },
+  { listener: "another Gateway", listenerPid: 4400, healthy: false },
+  { listener: "unidentified process", listenerPid: undefined, healthy: false },
+])("checks a changed replacement port held by $listener", async ({ listenerPid, healthy }) => {
+  inspectPortUsage.mockImplementation(async (port: number) =>
+    port === 19773
+      ? portUsage([{ pid: listenerPid, commandLine: "openclaw-gateway" }], { port })
+      : portUsage([], { port }),
+  );
+  const previousLockIdentity = mockGatewayLockReplacement({ pid: 4300, port: 19773 });
+
+  const snapshot = await waitForListener({ previousLockIdentity });
+
+  expect(snapshot.healthy).toBe(healthy);
+  expect(snapshot.portUsage.port).toBe(19773);
+  if (healthy) {
+    expect(callGateway).toHaveBeenCalledWith(expect.objectContaining({ localPortOverride: 19773 }));
+  } else {
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(snapshot.probeError).toContain("is not confirmed as the restarted Gateway (pid 4300)");
+  }
+});
+
+it.each([
+  { move: "on the same port", port: 18789 },
+  { move: "on a new port", port: 19773 },
+])("follows a second replacement $move after the first one dies", async ({ port }) => {
+  inspectPortUsage.mockImplementation(async (checkedPort: number) =>
+    checkedPort === port
+      ? portUsage([{ pid: 4400, commandLine: "openclaw-gateway" }], { port })
+      : portUsage([], { port: checkedPort }),
+  );
+  const previousLockIdentity = mockGatewayLockReplacement();
+  const first = { ...previousLockIdentity, ownerId: "first-replacement", pid: 4300, port };
+  readActiveGatewayLockIdentity
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue({ ...first, ownerId: "second-replacement", pid: 4400 });
+
+  const snapshot = await waitForListener({ previousLockIdentity, attempts: 2 });
+
+  expect(snapshot.healthy).toBe(true);
+  expect(snapshot.portUsage.port).toBe(port);
+  expect(callGateway).toHaveBeenCalledTimes(1);
+  expect(sleep).toHaveBeenCalledTimes(2);
+});
+
 it("bounds replacement health after an indefinite previous-owner wait", async () => {
   inspectPortUsage.mockResolvedValue(portUsage());
   const previousLockIdentity = mockGatewayLockReplacement();

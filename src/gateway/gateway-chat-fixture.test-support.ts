@@ -135,7 +135,7 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart(channels?: OpenClawConfig["channels"]) {
+    async restart(change?: Pick<OpenClawConfig, "channels" | "plugins" | "tools">) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
@@ -146,9 +146,7 @@ export function createChatFixture(
         import("../cli/gateway-cli/run-loop-startup.js"),
       ]);
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
-      if (channels) {
-        startup.cfg = { ...startup.cfg, channels };
-      }
+      startup.cfg = { ...startup.cfg, ...change };
       await launch();
     },
     async close() {

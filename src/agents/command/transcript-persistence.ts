@@ -177,6 +177,7 @@ async function persistTextTurnTranscript(
           return projectAgentHarnessTranscriptMessageForDisplay({
             runId: params.runId,
             hidden: params.privateCompletion === true || persistAssistantUsage,
+            privateCompletion: params.privateCompletion,
             inputProvenance,
             message: prepareAssistantTranscriptMessage
               ? prepareAssistantTranscriptMessage(assistant, replyText)

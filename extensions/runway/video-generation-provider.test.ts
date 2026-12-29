@@ -338,20 +338,56 @@ it.each([
 );
 
 it.each(["veo3.1", "veo3.1_fast", "veo3"])(
-  "rejects square image requests for %s before egress but preserves HD portrait",
+  "rejects square image requests for %s before egress",
   async (model) => {
     const inputImages = [{ url: "https://example.com/frame.png" }];
-    mockSuccessfulTask();
     await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
       "16:9 or 9:16",
     );
     expect(postJsonRequestMock).not.toHaveBeenCalled();
-    await generateVideo({ model, inputImages, size: "1080:1920" });
-    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
-      ratio: "1080:1920",
-    });
   },
 );
+
+it.each([
+  ["veo3.1", "imageToVideo", { size: "1080x1920" }, "1080:1920"],
+  ["veo3.1_fast", "imageToVideo", { size: "1920x1080" }, "1920:1080"],
+  ["veo3.1", "imageToVideo", { aspectRatio: "9:16" }, "720:1280"],
+  ["veo3.1", "generate", { size: "1920x1080" }, "1920:1080"],
+  ["veo3.1_fast", "generate", { size: "1080x1920" }, "1080:1920"],
+  ["gen4.5", "generate", { size: "1920x1080" }, "1280:720"],
+] as const)("submits %s %s with %o as %s", async (model, mode, geometry, ratio) => {
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      ...geometry,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    ratio,
+  });
+});
+
+it.each([
+  ["veo3", "1920x1080"],
+  ["veo3.1", "3840x2160"],
+] as const)("reports the portrait size sent for %s %s with 9:16", async (model, size) => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    { cfg: {}, prompt, modelOverride: `runway/${model}`, size, aspectRatio: "9:16" },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    ratio: "1080:1920",
+  });
+  expect(result.normalization?.size).toEqual({ requested: size, applied: "1080x1920" });
+});
 
 it.each([3, 5, 7, 9, 4.5])(
   "rejects unsupported Veo duration %s before egress",
@@ -433,6 +469,37 @@ it("returns the hosted video above the configured media cap", async () => {
   ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
 });
 
+it("retains the completed task ID when the output body stalls", async () => {
+  vi.useFakeTimers();
+  const cancel = vi.fn();
+  try {
+    mockSuccessfulTask(
+      [],
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("partial-video"));
+          },
+          cancel,
+        }),
+        { headers: { "content-type": "video/mp4" } },
+      ),
+    );
+    const outcome = expect(
+      generateVideo({
+        model: "aleph2",
+        inputVideos: [{ url: "https://example.com/input.mp4" }],
+      }),
+    ).rejects.toThrow(/task-1.*response body stalled/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await outcome;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
@@ -457,7 +524,7 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockSubmission(Response.json({ status: "FAILED", failure: "must validate id first" })),
   "Runway video generation completed with malformed output URLs": () =>
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
-  "Runway generated video download: malformed video response": () =>
+  "Runway generated video download for task task-1: malformed video response": () =>
     mockSuccessfulTask([], response("")),
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {

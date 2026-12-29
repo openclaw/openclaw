@@ -5,6 +5,7 @@ import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createStandardCloudProfile } from "../test-helpers/session-placement.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
   captureComposerProof,
   dispatchOpenAiTalkEvent,
   captureMicrophoneLossProof,
@@ -21,9 +22,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI browser Talk",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 const audio = {
@@ -77,6 +76,7 @@ async function completeGoogleSetup(
     )
     .toBe(true);
   await gateway.deliverLatest({ setupComplete: {} });
+  await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
 }
 type TalkWindow = Window & {
   openclawTalkE2eState?: {
