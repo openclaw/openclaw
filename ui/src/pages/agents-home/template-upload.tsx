@@ -7,7 +7,7 @@ import { FloatingHeaderActions } from "../../components/solid/floating-header-ac
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { ShimmerText } from "../../components/solid/shimmer-light.tsx";
+import { ShimmerLight } from "../../components/solid/shimmer-light.tsx";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -267,7 +267,8 @@ export function TemplateUpload() {
       <>
         <Show when={reviewing()}>
           <p role="status" class="text-shimmer">
-            <ShimmerText active text={t("templatesCatalog.reviewingArchive")} />
+            {t("templatesCatalog.reviewingArchive")}
+            <ShimmerLight active text={t("templatesCatalog.reviewingArchive")} />
           </p>
         </Show>
         <openclaw-modal-actions>

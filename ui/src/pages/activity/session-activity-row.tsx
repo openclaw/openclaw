@@ -6,7 +6,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionMachineParts } from "../../components/session-machine.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
-import { ShimmerText } from "../../components/solid/shimmer-light.tsx";
+import { ShimmerLight } from "../../components/solid/shimmer-light.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
@@ -324,7 +324,8 @@ export function SessionLinkView(props: {
             <>
               {summary()?.text ? (
                 <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
-                  <ShimmerText active={updating()} text={summary()?.text} />
+                  {summary()?.text}
+                  <ShimmerLight active={updating()} text={summary()?.text} />
                 </p>
               ) : undefined}
               {updating() && summary()?.text ? (

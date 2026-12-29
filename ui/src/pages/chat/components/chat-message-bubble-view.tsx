@@ -441,7 +441,10 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
       >
         <MarkdownText class={open() ? "" : "chat-thinking--preview"} content={html()} />
         <ShimmerLight active={lit()}>
-          <SanitizedHtml class="chat-thinking--preview" html={html().split("</p>", 1)[0]!} />
+          <SanitizedHtml
+            class="chat-thinking--preview"
+            html={html().split("</p>", 2).join("</p>")}
+          />
         </ShimmerLight>
       </div>
     </div>

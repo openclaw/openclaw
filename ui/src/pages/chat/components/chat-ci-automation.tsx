@@ -4,7 +4,7 @@ import type { CronJob } from "../../../api/types.ts";
 import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuControls } from "../../../components/solid/menu.tsx";
-import { ShimmerLight, ShimmerText } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { Switch } from "../../../components/solid/switch.tsx";
 import { registerChatCiEnglish } from "../../../i18n/locales/en-chat-ci.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -112,7 +112,8 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                         <span
                           class={["chat-ci__automation-label", { "text-shimmer": props.reading }]}
                         >
-                          <ShimmerText active={props.reading} text={t(entry[1])} />
+                          {t(entry[1])}
+                          <ShimmerLight active={props.reading} text={t(entry[1])} />
                         </span>
                       </label>
                     }

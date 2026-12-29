@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Show } from "solid-js";
+import { Show } from "solid-js";
 
 export function ShimmerLight(props: { active?: boolean; text?: string; children?: JSX.Element }) {
   return (
@@ -10,15 +10,5 @@ export function ShimmerLight(props: { active?: boolean; text?: string; children?
         </span>
       </span>
     </Show>
-  );
-}
-
-export function ShimmerText(props: { active?: boolean; text?: string }) {
-  const text = createMemo(() => props.text);
-  return (
-    <>
-      {text()}
-      <ShimmerLight active={props.active} text={text()} />
-    </>
   );
 }
