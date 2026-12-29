@@ -142,6 +142,12 @@ read the outcome with `update.runs.get` after the Gateway restarts.
 
 `wizard.start`, `wizard.next`, `wizard.status`, and `wizard.cancel` run the setup wizard.
 
+When Hello advertises `computer-desktop-setup-v1`, request `computer.status` with `{ "probe": false, "includeDesktop": true }` for [Gateway desktop](/nodes/computer-use#gateway-desktop) details (`operator.read`). Never omit `probe: false` for display. The optional `desktop` result separates the saved selection, approval, availability, permissions and last test. A missing test or unknown permission is not evidence of readiness.
+
+An administrator can start `wizard.start` with `{ "flow": "desktop", "desktopAction": "setup" }`. Use `test` to retest existing approval, `repair` to confirm Mac helper repair and retest, or `off` to revoke. Setup, test and repair require a local connection. Stay on the same connection, display the named host and offered choices, and default to Skip. Send `wizard.next` with `sessionId` and `answer: {stepId, value}`; omit the answer when waiting for progress. Never auto-confirm access.
+
+Stop with `wizard.cancel` and `sessionId`. Terminal `desktopOutcome` can be `unchanged`, `saved`, `off` or `unknown`. Cancellation does not undo a committed grant. After a lost reply, refresh passive status on the same Gateway rather than replaying the action.
+
 ### Reconcile a config write after a lost response
 
 If the connection drops during `config.set`, `config.patch`, or `config.apply`, the write may
