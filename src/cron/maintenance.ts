@@ -3,6 +3,7 @@ import {
   clearPromptCacheKeepWarmState,
   nextPromptCacheKeepWarmDueAtMs,
   notePromptCacheKeepWarmChange,
+  promptCacheKeepWarmState,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
@@ -272,4 +273,7 @@ export async function stopCronMaintenance(): Promise<void> {
   unsubscribeDatabaseLifecycle = undefined;
   scheduleMaintenance = undefined;
   await Promise.all([scope?.stop(), scheduledSweep, promptCacheKeepWarmPass]);
+  await Promise.all(
+    [...promptCacheKeepWarmState.summaries.values()].flatMap(({ idle }) => idle ?? []),
+  );
 }
