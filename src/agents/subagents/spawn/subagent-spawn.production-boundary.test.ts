@@ -1235,14 +1235,18 @@ describe("recursive spawn production boundary", () => {
   });
 
   it.each([
-    { yielded: true, known: true, full: false },
-    { yielded: false, known: true, full: false },
-    { yielded: true, known: false, full: false },
-    { yielded: true, known: true, full: true },
-    { yielded: false, known: true, full: true },
+    { yielded: true, known: true, full: false, waits: false },
+    { yielded: false, known: true, full: false, waits: false },
+    { yielded: true, known: false, full: false, waits: false },
+    { yielded: true, known: true, full: true, waits: false },
+    { yielded: false, known: true, full: true, waits: false },
+    { yielded: true, known: true, full: false, waits: true },
+    { yielded: false, known: true, full: false, waits: true },
+    { yielded: true, known: true, full: true, waits: true },
+    { yielded: false, known: true, full: true, waits: true },
   ])(
-    "preserves a restricted follow-up on its supervised child's completion (yielded=$yielded, known=$known, full=$full)",
-    async ({ yielded, known, full }) => {
+    "preserves a restricted follow-up on its supervised child's completion (yielded=$yielded, known=$known, full=$full, waits=$waits)",
+    async ({ yielded, known, full, waits }) => {
       const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
       const { bindContinuationTurn, prepareLaunchTurn, reserveTaskLaunch } =
         await import("./subagent-launch-budget.js");
@@ -1282,14 +1286,16 @@ describe("recursive spawn production boundary", () => {
       const launch = (turnId: string) =>
         reserveTaskLaunch({ ...requester, entry: read(), limit: 1, turnId, requestId: "helper" });
       const failures: unknown[] = [];
+      let command: Awaited<ReturnType<typeof armCommand>> | undefined;
+      let resumed: Awaited<ReturnType<typeof resumeCommand>> | undefined;
       const peerKey = (name: string) => `agent:main:dashboard:${name}`;
       try {
-        if (full) {
+        if (full || waits) {
           const task = expectDefined(related, "restricted task");
           const other = { ...task, taskId: "other" };
           const updatedAt = Date.now();
           await upsertSessionEntryCore(requester, {
-            subagentLaunchTurns: Array.from({ length: DEDUPE_MAX - 1 }, (_, i) => ({
+            subagentLaunchTurns: Array.from({ length: DEDUPE_MAX - (full ? 1 : 2) }, (_, i) => ({
               runId: "older-" + i,
               origin: other,
               updatedAt,
@@ -1375,6 +1381,49 @@ describe("recursive spawn production boundary", () => {
           expect(continuation).toBeUndefined();
           expect(read()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
           expect(read()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        } else {
+          expect(continuation?.origin).toBeNull();
+          expect(continuation?.restrictedOrigin).toEqual(related);
+        }
+        let source: NonNullable<Parameters<typeof sendFollowup>[3]> = wake;
+        if (waits) {
+          const links = read()?.subagentLaunchTurns;
+          expect(links).toHaveLength(DEDUPE_MAX);
+          expect(subagentRuns.has(wake.runId)).toBe(false);
+          const live = expectDefined(getRpcSource(wake.runId), "live completion");
+          const admitted = await resolvePreparedRunAdmission({
+            runId: wake.runId,
+            runtimeKind: "embedded",
+            admittedRunContext: wake.admittedRunContext,
+            preparedRunAdmission: wake.preparedRunAdmission,
+          });
+          command = await armCommand(bound, requester, wake.runId, admitted);
+          expect.soft(command.waiter()?.restrictedOrigin).toEqual(related);
+          returned.finish();
+          await live.input.settlement.promise;
+          expect(getRpcSource(wake.runId)).toBeUndefined();
+          const first = await resumeCommand(
+            bound,
+            requester,
+            await command.exit(),
+            "completion-first-wake",
+          );
+          command = await nextCommand(bound, requester, first, command);
+          expect.soft(command.waiter()?.restrictedOrigin).toEqual(related);
+          resumed = await resumeCommand(
+            bound,
+            requester,
+            await command.exit(),
+            "completion-final-wake",
+          );
+          source = resumed;
+          expect(subagentRuns.has(first.runId)).toBe(false);
+          expect(subagentRuns.has(resumed.runId)).toBe(false);
+          expect(read()?.subagentLaunchTurns).toEqual(links);
+          expect(read()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(await launch(resumed.runId)).toEqual(denial);
+        }
+        if (full || waits) {
           const attempts = [];
           for (const [name, calls] of [
             ["task", 3],
@@ -1383,7 +1432,7 @@ describe("recursive spawn production boundary", () => {
             const sessionKey = peerKey(name);
             const turnId = "return-to-" + name;
             const recipient = holdModelRun(bound, "peer result");
-            const send = () => sendFollowup(bound, sessionKey, turnId, wake);
+            const send = () => sendFollowup(bound, sessionKey, turnId, source);
             try {
               expect((await send()).details).toMatchObject({ status: "accepted", runId: turnId });
               await waitForEmbeddedRun(bound, turnId, recipient.started, calls);
@@ -1417,9 +1466,14 @@ describe("recursive spawn production boundary", () => {
               restrictedOrigin: related,
             }),
           );
-        } else {
-          expect(continuation?.origin).toBeNull();
-          expect(continuation?.restrictedOrigin).toEqual(related);
+        }
+        if (resumed && command) {
+          resumed.close();
+          await command.settle();
+          expect(hasLiveAgentRunContext(resumed.runId)).toBe(false);
+          expect(getRpcSource(resumed.runId)).toBeUndefined();
+          command = undefined;
+          resumed = undefined;
         }
         expect(read()?.subagentTaskLaunches).toBeUndefined();
         await prepareLaunchTurn({ ...requester, runId: "independent", userTurn: true });
@@ -1429,6 +1483,11 @@ describe("recursive spawn production boundary", () => {
       } finally {
         child.finish();
         returned.finish();
+        await collectFailures(
+          failures,
+          () => resumed?.close(),
+          async () => command?.settle(),
+        );
         failures.push(...(await closeBoundGateway(bound, runtime, followup)));
         throwBoundFailures(failures);
       }
