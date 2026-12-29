@@ -304,6 +304,32 @@ describe("createReasoningTagTextPartitioner", () => {
     ]);
     expect(stream.flush()).toEqual([]);
   });
+  it.each(["internal", "think", "thinking", "mm:reasoning"])(
+    "preserves recovered %s inside a malformed quoted tag at every held boundary",
+    (tag) => {
+      const prefix = '<think data-x="';
+      const suffix = '"<final>Answer</final>';
+      const opening = "<thinking/>";
+      const hidden = `<${tag}>secret</${tag}>`;
+      const source = opening + prefix + hidden + suffix;
+      for (let boundary = 0; boundary <= source.length; boundary++) {
+        const stream = createReasoningTagTextPartitioner({ markBufferedText: true });
+        const deltas = stream.pushVisible(source, boundary);
+        const held = Math.max(0, boundary - opening.length);
+        const expectedHeld =
+          Math.min(held, prefix.length) + Math.max(0, held - prefix.length - hidden.length);
+        expect(collect(deltas), String(boundary)).toEqual({
+          text: prefix + suffix,
+          thinking: tag === "internal" ? "" : "secret",
+        });
+        expect(
+          deltas.reduce((sum, delta) => sum + (delta.bufferedPrefixLength ?? 0), 0),
+          String(boundary),
+        ).toBe(expectedHeld);
+        expect(stream.flush()).toEqual([]);
+      }
+    },
+  );
   it("marks an unclosed tag's recovered text as held until flush", () => {
     const stream = createReasoningTagTextPartitioner({ markBufferedText: true });
     expect(stream.pushVisible("<think>echo")).toEqual([]);

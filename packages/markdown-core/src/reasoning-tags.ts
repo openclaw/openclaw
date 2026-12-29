@@ -135,46 +135,38 @@ export function createReasoningTagTextPartitioner(settings?: {
     merge(output, [{ kind: "text", text }], bufferedBefore - emitted);
   };
 
-  const reduceStream = (
-    output: ReasoningTagTextDelta[],
+  const visibleHeldLength = (
     start: number,
     end: number,
     codeSpans: Array<[number, number]>,
-    tags: ReturnType<typeof scanReasoningTags>["tags"],
-    final: boolean,
-    recoverUnclosed = true,
+    tags?: ReturnType<typeof scanReasoningTags>["tags"],
   ) => {
-    let cursor = start;
-    const reduceThrough = (limit: number) => {
-      if (limit <= cursor) {
-        return;
-      }
-      merge(
-        output,
-        reduceReasoningText(source.slice(0, limit), codeSpans, reduction, {
-          start: cursor,
-          final,
-          recoverUnclosed,
-          mode: strictMode ? "hide" : "visible",
-          scope: "all",
-        }),
-        final ? bufferedBefore : bufferedBefore - cursor,
-      );
-      cursor = limit;
-    };
-    if (start < bufferedBefore && bufferedBefore < end) {
-      const boundary = bufferedBefore - start;
-      const crossing = tags.find(
-        (tag) => tag.index < boundary && tag.index + tag.text.length > boundary,
-      );
-      if (crossing) {
-        reduceThrough(start + crossing.index);
-        reduceThrough(start + crossing.index + crossing.text.length);
-      } else {
-        reduceThrough(bufferedBefore);
-      }
+    if (bufferedBefore <= start) {
+      return 0;
     }
-    reduceThrough(end);
+    if (bufferedBefore >= end) {
+      return bufferedBefore;
+    }
+    const boundary = bufferedBefore - start;
+    let depth = reduction.depth;
+    let cursor = 0;
+    let visible = 0;
+    for (const tag of tags ?? scanReasoningTags(source.slice(start, end), false).tags) {
+      if (tag.index >= boundary) {
+        break;
+      }
+      if (isInsideCode(start + tag.index, codeSpans) || (tag.isClose && depth === 0)) {
+        continue;
+      }
+      if (depth === 0) {
+        visible += tag.index - cursor;
+      }
+      if (!tag.isSelfClosing) {
+        depth += tag.isClose ? -1 : 1;
+      }
+      cursor = tag.index + tag.text.length;
+    }
+    return visible + (depth === 0 ? Math.max(0, boundary - cursor) : 0);
   };
 
   const reduceSafePrefix = (
@@ -185,7 +177,21 @@ export function createReasoningTagTextPartitioner(settings?: {
   ) => {
     const scan = scanReasoningTags(source.slice(start, end), false);
     const reduceEnd = scan.pendingStart === undefined ? end : start + scan.pendingStart;
-    reduceStream(output, start, reduceEnd, [], scan.tags, false);
+    const held = visibleHeldLength(
+      start,
+      reduceEnd,
+      [],
+      scan.pendingStart === undefined ? scan.tags : undefined,
+    );
+    merge(
+      output,
+      reduceReasoningText(source.slice(start, reduceEnd), [], reduction, {
+        final: false,
+        mode: "visible",
+        scope: "all",
+      }),
+      held,
+    );
     emitted = reduceEnd;
     fastPathCheckedThrough = reduceEnd;
     if (scan.pendingStart !== undefined) {
@@ -358,7 +364,18 @@ export function createReasoningTagTextPartitioner(settings?: {
         blockCodeSpans = ownership.codeSpans;
         blockRetainStart = ownership.retainStart;
       }
-      reduceStream(output, start, end, blockCodeSpans, tags, final, recoverUnclosed);
+      const held = visibleHeldLength(start, end, blockCodeSpans, tags);
+      merge(
+        output,
+        reduceReasoningText(block, blockCodeSpans, reduction, {
+          final,
+          recoverUnclosed,
+          mode: strictMode ? "hide" : "visible",
+          scope: "all",
+          start,
+        }),
+        held,
+      );
       emitted = end;
     } else if (emitted < end) {
       const text = source.slice(emitted, end);
