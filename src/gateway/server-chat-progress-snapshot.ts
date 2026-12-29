@@ -268,6 +268,8 @@ export function updateChatRunProgressSnapshot(
     endsFallbackCall ||
     (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
+  const isWakeStart =
+    event.stream === "lifecycle" && phase === "start" && data.continuation !== undefined;
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
     event.stream === "assistant" &&
@@ -332,6 +334,7 @@ export function updateChatRunProgressSnapshot(
     isRetryStatus ||
     isFallbackStatus ||
     isFinishing ||
+    isWakeStart ||
     isCompaction ||
     isAssistant ||
     isNotice;
