@@ -4,7 +4,14 @@ import { conversationCheckpoints } from "./conversation-checkpoints.js";
 const key = "agent:main:sample";
 const through = 1_800_000_000_000;
 const iso = new Date(through).toISOString();
-const other = `${key}:child\t${iso}\t${through + 1}\tother`;
+const original = "00000000-0000-4000-8000-000000000001";
+const different = "00000000-0000-4000-8000-000000000002";
+const verified = "00000000-0000-4000-8000-000000000003";
+const unrelated = "00000000-0000-4000-8000-000000000004";
+const nextReceipt = "00000000-0000-4000-8000-000000000005";
+const unpublished = "00000000-0000-4000-8000-000000000007";
+const receiptId = "00000000-0000-4000-8000-000000000008";
+const otherRow = `${key}:child\t${iso}\t${through + 1}\t00000000-0000-4000-8000-000000000006`;
 const title = "Knowledge scribe checkpoint · Learn from conversations";
 function note(n: number, body: string) {
   return {
@@ -17,9 +24,9 @@ function note(n: number, body: string) {
 }
 const receipts = {
   windowId: (name: string, boundary: number) =>
-    name === key && boundary === through ? "original" : "different",
+    name === key && boundary === through ? original : different,
   confirmsRefresh: (refresh: string, request: string, marker: number) =>
-    refresh === "verified" && request === "original" && marker === through + 5,
+    refresh === verified && request === original && marker === through + 5,
 };
 
 it.each(["", ":", ".", " —"])(
@@ -28,24 +35,27 @@ it.each(["", ":", ".", " —"])(
     for (const delta of [-1000, 0]) {
       for (const size of [0, 10_000, 23_000]) {
         const old = new Date(through + delta).toISOString();
-        const tail = note(2, [other, `- ${key}${separator} ${old}`, "x".repeat(size)].join("\n"));
-        const root = note(1, `${key}\t${iso}\t\toriginal\n${"x".repeat(23_000)}`);
+        const tail = note(
+          2,
+          [otherRow, `- ${key}${separator} ${old}`, "x".repeat(size)].join("\n"),
+        );
+        const root = note(1, `${key}\t${iso}\t\t${original}\n${"x".repeat(23_000)}`);
         const pages = new Map([
           [1, root],
           [2, tail],
         ]);
         const saved = conversationCheckpoints(pages, receipts)(key);
-        expect(saved.cursor).toMatchObject({ through, requestId: "original" });
-        const result = saved.write(through + 1000, through + 2000, "different");
+        expect(saved.cursor).toMatchObject({ through, requestId: original });
+        const result = saved.write(through + 1000, through + 2000, different);
         const dest = size ? 3 : 2;
         expect(result.title).toBe(note(dest, "").title);
         pages.set(dest, note(dest, result.body));
-        expect(pages.get(2)!.body.split("\n")[0]).toBe(other);
+        expect(pages.get(2)!.body.split("\n")[0]).toBe(otherRow);
         const next = conversationCheckpoints(pages, receipts);
         expect(next(key).cursor).toEqual({
           through: through + 1000,
           listedAt: through + 2000,
-          requestId: "different",
+          requestId: different,
         });
         expect(next(key + ":child").cursor?.through).toBe(through);
       }
@@ -55,7 +65,7 @@ it.each(["", ":", ".", " —"])(
 
 it("does not borrow a cursor from a neighboring structured key", () => {
   const neighbor = key + ".";
-  const page = note(1, [neighbor, iso, through + 5, "receipt"].join("\t"));
+  const page = note(1, [neighbor, iso, through + 5, receiptId].join("\t"));
   const find = conversationCheckpoints(new Map([[1, page]]), receipts);
   expect(find(key).cursor).toBeUndefined();
   expect(find(neighbor).cursor?.through).toBe(through);
@@ -68,20 +78,20 @@ it.each([
   ["KEY:", "2 lessons saved", ""],
   ["KEY.", "2 lessons saved", ""],
   ["Chat", "KEY", ""],
-  ["`KEY`", "", "original"],
+  ["`KEY`", "", original],
 ])("reads the legacy tab row %s / %s / %s without replacing it", (label, activity, receipt) => {
   const row = [label.replace("KEY", key), iso, activity.replace("KEY", key), receipt].join("\t");
   const pages = new Map([[1, note(1, row + "\n")]]);
   const saved = conversationCheckpoints(pages, receipts)(key);
   expect(saved.cursor).toEqual({ through, requestId: receipt || undefined, listedAt: undefined });
-  const result = saved.write(through + 1, through + 5, "next");
+  const result = saved.write(through + 1, through + 5, nextReceipt);
   expect(result.body.split("\n")[0]).toBe(row);
   pages.set(1, note(1, result.body));
   expect(conversationCheckpoints(pages, receipts)(key).cursor?.through).toBe(through + 1);
 });
 
 it.each([
-  [key + ".", "", "unrelated"],
+  [key + ".", "", unrelated],
   [key + ":child", key, ""],
 ])(
   "does not use a neighboring row's receipt or remark as evidence for another key",
@@ -92,13 +102,13 @@ it.each([
 );
 
 it("uses a verified observation only for its own window and marker, regardless of part order", () => {
-  for (const [id, marker, refresh, verified] of [
-    ["original", 5, "verified", true],
-    ["original", 6, "verified", false],
-    ["unrelated", 5, "verified", false],
-    ["original", 5, "unpublished", false],
+  for (const [id, marker, refresh, confirmed] of [
+    [original, 5, verified, true],
+    [original, 6, verified, false],
+    [unrelated, 5, verified, false],
+    [original, 5, unpublished, false],
   ] as const) {
-    const legacy = `${key}\t${iso}\t${through + 20}\toriginal`;
+    const legacy = `${key}\t${iso}\t${through + 20}\t${original}`;
     const observation = [key, iso, through + marker, id, refresh].join("\t");
     for (const [root, tail, fallback] of [
       [legacy, observation, marker],
@@ -110,24 +120,101 @@ it("uses a verified observation only for its own window and marker, regardless o
       ]);
       expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
         through,
-        listedAt: through + (verified ? 5 : fallback),
-        requestId: "original",
+        listedAt: through + (confirmed ? 5 : fallback),
+        requestId: original,
       });
     }
   }
 });
 
-it.each(["  through: ", "through:\t", "through: ", "- through: ", "    cursor = "])(
-  "reads the entire skip entry up to the next chat (%j)",
-  (field) => {
-    const skip = `- ${key} — skipped\n  reason: empty\n\n  details: unavailable\n\n`;
-    const resolve = (body: string) =>
-      conversationCheckpoints(new Map([[1, note(1, skip + body + "\n" + other)]]), receipts)(key);
-    expect(() => resolve(field + iso)).toThrow("is ambiguous");
-    expect(resolve("").cursor).toBeUndefined();
-    expect(resolve(field + iso + "\n" + key + "\t" + iso).cursor?.through).toBe(through);
-    expect(() =>
-      resolve(field + iso + "\n" + key + "\t" + new Date(through - 1).toISOString()),
-    ).toThrow("is ambiguous");
+it.each([
+  "  through: ",
+  "through:\t",
+  "through: ",
+  "- through: ",
+  "- timestamp: ",
+  "    cursor = ",
+])("reads the entire skip entry up to the next chat (%j)", (field) => {
+  const skip = `- ${key} — skipped\n  reason: empty\n\n  details: unavailable\n\n`;
+  const resolve = (body: string) =>
+    conversationCheckpoints(new Map([[1, note(1, skip + body + "\n" + otherRow)]]), receipts)(key);
+  expect(() => resolve(field + iso)).toThrow("is ambiguous");
+  expect(resolve("").cursor).toBeUndefined();
+  expect(resolve(field + iso + "\n" + key + "\t" + iso).cursor?.through).toBe(through);
+  expect(() =>
+    resolve(field + iso + "\n" + key + "\t" + new Date(through - 1).toISOString()),
+  ).toThrow("is ambiguous");
+});
+
+it.each(["same page", "rollover"])(
+  "keeps a newer decorated cursor beside an older exact row on %s",
+  (layout) => {
+    const old = `${key}\t${new Date(through - 1000).toISOString()}`;
+    const decorated = `\`${key}\`\t${iso}\t2 lessons`;
+    const pages = new Map([
+      [1, note(1, layout === "same page" ? old + "\n" + decorated : old)],
+      ...(layout === "rollover" ? [[2, note(2, decorated)] as const] : []),
+    ]);
+    const saved = conversationCheckpoints(pages, receipts)(key);
+    expect(saved.cursor?.through).toBe(through);
+    const update = saved.write(through + 1, through + 5, nextReceipt);
+    expect(update.body.split("\n")).toContain(decorated);
+    const part = layout === "same page" ? 1 : 2;
+    pages.set(part, note(part, update.body));
+    expect(conversationCheckpoints(pages, receipts)(key).cursor?.through).toBe(through + 1);
+  },
+);
+
+it.each([
+  ["`KEY`", "2", ""],
+  ["`KEY`", "learned", "Green release"],
+  ["Chat", "KEY", "2 lessons"],
+  ["`KEY`", "2 lessons", original],
+])("keeps a cursor with legacy note columns: %s / %s / %s", (label, activity, receipt) => {
+  const row = [label.replace("KEY", key), iso, activity.replace("KEY", key), receipt].join("\t");
+  const saved = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key);
+  expect(saved.cursor).toEqual({
+    through,
+    requestId: receipt === original ? receipt : undefined,
+    listedAt: undefined,
+  });
+  const result = saved.write(through + 1, through + 5, nextReceipt);
+  expect(result.body.split("\n")).toContain(row);
+});
+
+it.each([",", ";", "|"])("does not credit either key in a legacy %j pair", (separator) => {
+  const pair = key + separator + key + ":child";
+  const resolve = conversationCheckpoints(new Map([[1, note(1, pair + "\t" + iso)]]), receipts);
+  expect(() => resolve(key)).toThrow("is ambiguous");
+  expect(() => resolve(key + ":child")).toThrow("is ambiguous");
+});
+
+it("still reads a canonical tab row for a key without an agent prefix", () => {
+  const page = note(1, ["external-session", iso, through + 5, original].join("\t"));
+  expect(
+    conversationCheckpoints(new Map([[1, page]]), receipts)("external-session").cursor,
+  ).toEqual({
+    through,
+    listedAt: through + 5,
+    requestId: undefined,
+  });
+});
+
+it.each([false, true])(
+  "retains a verified refresh beside an immutable remark with an older exact row: %s",
+  (withOlderExact) => {
+    const row = `\`${key}\`\t${iso}\t2 lessons\t${original}`;
+    const old = `${key}\t${new Date(through - 1000).toISOString()}`;
+    const pages = new Map([[1, note(1, (withOlderExact ? old + "\n" : "") + row)]]);
+    const saved = conversationCheckpoints(pages, receipts)(key);
+    expect(saved.cursor).toMatchObject({ through, requestId: original });
+    const update = saved.write(through, through + 5, original, verified);
+    expect(update.body.split("\n")).toContain(row);
+    pages.set(1, note(1, update.body));
+    expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
+      through,
+      requestId: original,
+      listedAt: through + 5,
+    });
   },
 );

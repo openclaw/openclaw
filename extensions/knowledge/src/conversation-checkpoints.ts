@@ -13,7 +13,7 @@ type Cursor = {
   requestId?: string;
 };
 type Entry = Cursor & { refreshId?: string };
-type Location = { page: Page; rows: number[] };
+type Location = { page: Page; rows: number[]; keepsBoundary?: boolean };
 type Receipts = {
   windowId: (key: string, through: number) => string;
   confirmsRefresh: (refreshId: string, requestId: string, listedAt: number) => boolean;
@@ -49,40 +49,48 @@ function progressLine(line: string) {
   return progressField.test(line.replace(timestamp, "").replace(/[\s|`"'*_:=—–-]/gu, ""));
 }
 
-function tabCursor(line: string) {
-  const [key, stamp, activity, requestId, refreshId] = line.split("\t", 5);
-  const through = Date.parse(stamp ?? "");
-  if (!key || /\s/u.test(key) || !Number.isFinite(through)) {
-    return undefined;
-  }
-  return {
-    key,
-    activity,
-    through,
-    listedAt: activity && Number.isSafeInteger(Number(activity)) ? Number(activity) : undefined,
-    requestId,
-    refreshId,
-  };
-}
-
 function legacyKeys(line: string) {
   return tokens(line)
     .filter(Boolean)
     .flatMap((token) => (/[:.]$/u.test(token) ? [token, token.slice(0, -1)] : [token]));
 }
 
-function tabAliases(tab: NonNullable<ReturnType<typeof tabCursor>>) {
-  if (tab.listedAt !== undefined || tab.refreshId || (tab.requestId && tab.activity)) {
-    return [];
+function tabCursor(line: string) {
+  const [key, stamp, activity, receipt, refresh, ...remarks] = line.split("\t");
+  const through = Date.parse(stamp ?? "");
+  if (!key || !Number.isFinite(through)) {
+    return undefined;
   }
-  const names = legacyKeys(tab.key);
-  if (!tab.requestId && !names.some((name) => name.startsWith("agent:"))) {
-    const [mention, extra] = tokens(tab.activity ?? "").filter(Boolean);
-    if (mention?.startsWith("agent:") && !extra) {
-      names.push(...legacyKeys(mention));
-    }
-  }
-  return names;
+  const first = tokens(key).filter((name) => name.startsWith("agent:"));
+  const third = tokens(activity ?? "").filter(Boolean);
+  const mentions = first.length
+    ? first
+    : third.every((name) => name.startsWith("agent:"))
+      ? third
+      : [];
+  const names = mentions.length ? mentions : /\s/u.test(key) ? [] : [key];
+  const direct = names.length === 1 && names[0] === key;
+  const requestId = Check(requestIdSchema, receipt) ? receipt : undefined;
+  const refreshId = Check(requestIdSchema, refresh) ? refresh : undefined;
+  const listedAt =
+    activity &&
+    (/^\d{13}$/u.test(activity) || (direct && requestId && /^\d+$/u.test(activity))) &&
+    Number.isSafeInteger(Number(activity))
+      ? Number(activity)
+      : undefined;
+  const structured = direct && (listedAt !== undefined || requestId !== undefined);
+  const writable =
+    direct &&
+    (!activity || listedAt !== undefined) &&
+    (!receipt || requestId !== undefined) &&
+    (!refresh || refreshId !== undefined) &&
+    !remarks.some(Boolean);
+  return {
+    names: structured ? [key] : names.flatMap(legacyKeys),
+    competing: new Set(names).size > 1,
+    writable,
+    entry: { through, listedAt, requestId, refreshId: writable ? refreshId : undefined },
+  };
 }
 
 function skipEvidence(lines: string[], index: number, remaining: string) {
@@ -95,7 +103,7 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
       separated = true;
       continue;
     }
-    const explicitContinuation = /^(?:[-*+] )?(?:through|cursor)\s*[:=]/iu.test(next);
+    const explicitContinuation = /^(?:[-*+] )?(?:through|cursor|timestamp)\s*[:=]/iu.test(next);
     if (
       (separated && !/^\s/u.test(next) && !explicitContinuation) ||
       tokens(next).some((t) => t.startsWith("agent:"))
@@ -117,14 +125,9 @@ function skipEvidence(lines: string[], index: number, remaining: string) {
   return { dates, annotated };
 }
 
-function readPage(
-  { lines }: Page,
-  key: string,
-  positions: number[],
-  hasExact: boolean,
-  receipts: Receipts,
-) {
+function readPage({ lines }: Page, key: string, positions: number[]) {
   const entries: Entry[] = [];
+  const legacyTabs: Entry[] = [];
   const rows: number[] = [];
   let uncertain = false;
   let skippedAt = -Infinity;
@@ -132,15 +135,14 @@ function readPage(
     const line = lines[index]!;
     const tab = tabCursor(line);
     if (tab) {
-      if (tab.key === key) {
-        const { through, listedAt, requestId, refreshId } = tab;
-        entries.push({ through, listedAt, requestId, refreshId });
+      if (tab.competing) {
+        throw ambiguous(key);
+      }
+      if (tab.writable && tab.names[0] === key) {
+        entries.push(tab.entry);
         rows.push(index);
-      } else if (
-        !hasExact &&
-        (!tab.requestId || tab.requestId === receipts.windowId(key, tab.through))
-      ) {
-        entries.push({ through: tab.through, requestId: tab.requestId });
+      } else {
+        legacyTabs.push(tab.entry);
       }
       continue;
     }
@@ -185,12 +187,24 @@ function readPage(
       rows.push(index + 1);
     }
   }
-  const through = entries[0]?.through;
-  if ((uncertain && through === undefined) || entries.some((entry) => entry.through !== through)) {
+  const exactThrough = entries[0]?.through;
+  if (entries.some((entry) => entry.through !== exactThrough)) {
     throw ambiguous(key);
   }
-  const legacy = entries.findLast((entry) => Check(requestIdSchema, entry.requestId)) ?? entries[0];
-  return { through, entries, rows, skippedAt, listedAt: legacy?.listedAt };
+  // Hand-written tab rows can prove progress without being safe to replace. A
+  // newer boundary wins, but only rows in the canonical format can be edited.
+  const newest = legacyTabs.reduce(
+    (max, entry) => Math.max(max, entry.through),
+    exactThrough ?? -Infinity,
+  );
+  const through = newest === -Infinity ? undefined : newest;
+  if (uncertain && through === undefined) {
+    throw ambiguous(key);
+  }
+  const current = [...entries, ...legacyTabs].filter((entry) => entry.through === through);
+  const legacy = current.findLast((entry) => entry.requestId) ?? current[0];
+  const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
+  return { through, entries: current, rows, skippedAt, listedAt: legacy?.listedAt, keepsBoundary };
 }
 
 function resolveCursor(
@@ -248,7 +262,6 @@ function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string)
 
 export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receipts: Receipts) {
   const index = new Map<string, Map<Page, number[]>>();
-  const exactKeys = new Set<string>();
   let last: Page | undefined;
   let nextPart = 1;
   for (const [part, note] of [...notes].toSorted(([a], [b]) => b - a)) {
@@ -256,11 +269,8 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
-      const exact = tabCursor(line);
-      if (exact) {
-        exactKeys.add(exact.key);
-      }
-      const keys = new Set(exact ? [exact.key, ...tabAliases(exact)] : legacyKeys(line));
+      const tab = tabCursor(line);
+      const keys = new Set(tab ? tab.names : legacyKeys(line));
       for (const key of keys) {
         const pages = index.get(key) ?? new Map<Page, number[]>();
         const positions = pages.get(page) ?? [];
@@ -277,12 +287,12 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let legacyListedAt: number | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
-      const parsed = readPage(page, key, positions, exactKeys.has(key), receipts);
+      const parsed = readPage(page, key, positions);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.through === undefined) {
         continue;
       }
-      const location = { page, rows: parsed.rows };
+      const location = { page, rows: parsed.rows, keepsBoundary: parsed.keepsBoundary };
       if (page === last) {
         tail = location;
       }
@@ -307,7 +317,10 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         const row = [key, new Date(through).toISOString(), listedAt ?? "", requestId].join("\t");
         const observation = refreshId ? row + "\t" + refreshId : row;
         if (target) {
-          const edit = replaceOrAppend(target, entries.length === 1 ? row : observation);
+          const edit = replaceOrAppend(
+            target,
+            entries.length === 1 && !target.keepsBoundary ? row : observation,
+          );
           if (edit) {
             return edit;
           }
