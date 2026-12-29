@@ -240,6 +240,18 @@ function substituteRequest(params: {
   return { target, headers: output, substituted };
 }
 
+export function dedupeCertificatesByFingerprint(
+  certificates: readonly string[],
+): string[] {
+  const fingerprints = new Set<string>();
+  return certificates.filter((pem) => {
+    const fingerprint = new X509Certificate(pem).fingerprint256;
+    if (fingerprints.has(fingerprint)) return false;
+    fingerprints.add(fingerprint);
+    return true;
+  });
+}
+
 export async function startSecretEgressProxyServer(params: {
   caDir: string;
   allowedHosts?: readonly string[];
@@ -249,14 +261,15 @@ export async function startSecretEgressProxyServer(params: {
 }): Promise<SecretEgressProxyHandle> {
   const certificates = await createSecretEgressCertificates(params.caDir);
   const { caPem } = certificates;
-  const trustedCertificates = [
+  const trustedCertificates = dedupeCertificatesByFingerprint([
     caPem,
-    ...[...new Set([...getCACertificates("bundled"), ...getCACertificates("default")])].filter(
-      (pem) =>
-        new X509Certificate(pem).fingerprint256 !==
-        "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
-    ),
-  ];
+    ...getCACertificates("bundled"),
+    ...getCACertificates("default"),
+  ]).filter(
+    (pem) =>
+      new X509Certificate(pem).fingerprint256 !==
+      "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
+  );
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
   fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });
   const upstreamTlsOptions = {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
@@ -25,6 +26,7 @@ import {
   SECRET_SENTINEL_PREFIX,
 } from "../sentinel.js";
 import {
+  dedupeCertificatesByFingerprint,
   startSecretEgressProxyServer,
   type SecretEgressProxyAuditEvent,
   type SecretEgressProxyHandle,
@@ -316,6 +318,34 @@ describe("secret egress proxy", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
     vi.unstubAllEnvs();
+  });
+
+  it("deduplicates differently wrapped certificates by DER fingerprint", () => {
+    const original = originLeaf.cert.toString("utf8");
+    const body = original
+      .replace("-----BEGIN CERTIFICATE-----", "")
+      .replace("-----END CERTIFICATE-----", "")
+      .replace(/\s+/gu, "");
+    const rewrapped = [
+      "-----BEGIN CERTIFICATE-----",
+      body.match(/.{1,72}/gu)?.join("\n"),
+      "-----END CERTIFICATE-----",
+      "",
+    ].join("\n");
+    expect(new X509Certificate(original).fingerprint256).toBe(
+      new X509Certificate(rewrapped).fingerprint256,
+    );
+    expect(rewrapped).not.toBe(original);
+    expect(dedupeCertificatesByFingerprint([original, rewrapped])).toEqual([
+      original,
+    ]);
+    expect(
+      dedupeCertificatesByFingerprint([
+        original,
+        rewrapped,
+        fs.readFileSync(proxy.caCertPath, "utf8"),
+      ]),
+    ).toHaveLength(2);
   });
 
   it("serves through an origin whose port probe was won by an unclaimed listener", async () => {
