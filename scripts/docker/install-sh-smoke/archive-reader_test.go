@@ -85,6 +85,7 @@ func TestFinalExtensionNeedsMember(t *testing.T) {
 		last tar.Header
 	}{
 		{"local PAX", tar.TypeXHeader, tar.Header{Name: "root/" + long, Format: tar.FormatPAX}},
+		{"global PAX", tar.TypeXGlobalHeader, tar.Header{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "revision"}}},
 		{"GNU name", tar.TypeGNULongName, tar.Header{Name: "root/" + long, Format: tar.FormatGNU}},
 		{"GNU link", tar.TypeGNULongLink, tar.Header{Name: "root/link", Typeflag: tar.TypeSymlink, Linkname: long, Format: tar.FormatGNU}},
 	} {
@@ -104,7 +105,13 @@ func TestFinalExtensionNeedsMember(t *testing.T) {
 			if err := w.WriteHeader(&tc.last); err != nil {
 				t.Fatal(err)
 			}
-			// The writer emitted the extension and the empty final member's header.
+			// A global record stands on its own. Local records are emitted when
+			// the writer encodes the real member they describe.
+			if tc.flag == tar.TypeXGlobalHeader {
+				if err := w.WriteHeader(&tar.Header{Name: "root/final"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			end := raw.Len() - tarBlockSize
 			if end <= start || raw.Bytes()[start+156] != tc.flag {
 				t.Fatalf("writer did not emit the requested extension")

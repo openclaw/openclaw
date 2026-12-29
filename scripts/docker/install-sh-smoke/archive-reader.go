@@ -4,6 +4,7 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 
 const maxSelectedSize = 16 << 20
 const tarBlockSize = 512
+
+var zeroTarBlock [tarBlockSize]byte
 
 type memberInput struct {
 	source    io.Reader
@@ -41,23 +44,18 @@ func (r *memberInput) Seek(n int64, whence int) (int64, error) {
 	return r.offset, nil
 }
 
-func nextMember(source *bufio.Reader, pending *bool) (*tar.Header, error) {
-	// Only inspect the type at a member boundary. A local extension can span a
-	// global header, and archive/tar hides it even if the next file never arrived.
+func nextMember(source *bufio.Reader, afterGlobal bool) (*tar.Header, error) {
+	// At a known member boundary, clean EOF has only zero end blocks. Go hides
+	// local extensions inside Next and returns global records as separate headers.
 	block, err := source.Peek(tarBlockSize)
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
-	if len(block) == tarBlockSize {
-		switch block[156] {
-		case tar.TypeXHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
-			*pending = true
-		}
-	}
+	startsMember := len(block) == tarBlockSize && !bytes.Equal(block, zeroTarBlock[:])
 	input := &memberInput{source: source}
 	reader := tar.NewReader(input)
 	h, err := reader.Next()
-	if err == io.EOF && *pending {
+	if err == io.EOF && (startsMember || afterGlobal) {
 		return nil, fmt.Errorf("incomplete final tar member metadata: %w", io.ErrUnexpectedEOF)
 	}
 	if err != nil && err != tar.ErrInsecurePath {
@@ -65,9 +63,6 @@ func nextMember(source *bufio.Reader, pending *bool) (*tar.Header, error) {
 	}
 	if err := checkFormat(h); err != nil {
 		return nil, err
-	}
-	if h.Typeflag != tar.TypeXGlobalHeader {
-		*pending = false
 	}
 
 	// Next discards the unread physical body and alignment padding before it
@@ -138,7 +133,7 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 	}
 	defer compressed.Close()
 	stream := bufio.NewReader(compressed)
-	var pending bool
+	var afterGlobal bool
 	var root string
 	last := -1
 	var selected *tar.Header
@@ -147,7 +142,7 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 		UnpackedSize int64 `json:"unpackedSize"`
 	}
 	for i := 0; ; i++ {
-		h, err := nextMember(stream, &pending)
+		h, err := nextMember(stream, afterGlobal)
 		if err == io.EOF {
 			break
 		}
@@ -155,7 +150,8 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if h.Typeflag == tar.TypeXGlobalHeader {
+		afterGlobal = h.Typeflag == tar.TypeXGlobalHeader
+		if afterGlobal {
 			continue
 		}
 		if mode == "package-metadata" {
