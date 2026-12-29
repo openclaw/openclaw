@@ -215,7 +215,9 @@ fixture.describe("Control UI shimmer", () => {
                 .getAnimations({ subtree: true })
                 .filter((mark) => (mark as CSSAnimation).animationName === "text-shimmer")
                 .length === 2,
-              getComputedStyle(element).webkitTextFillColor !== getComputedStyle(element).color,
+              [...element.querySelectorAll(".shimmer-light")].some(
+                (sweep) => getComputedStyle(sweep).display !== "none",
+              ),
               element.getBoundingClientRect().width,
               element.getBoundingClientRect().height,
             ]),
@@ -231,7 +233,7 @@ fixture.describe("Control UI shimmer", () => {
         true,
         false,
       ]);
-      expect(active.map(([, dimmed]) => dimmed)).toEqual(active.map(([shimmer]) => shimmer));
+      expect(active.map(([, lit]) => lit)).toEqual(active.map(([shimmer]) => shimmer));
       const dimensions = active.map((state) => state.slice(2));
       expect(dimensions.filter((_, index) => index % 2 === 0)).toEqual(
         dimensions.filter((_, index) => index % 2 === 1),
@@ -242,7 +244,7 @@ fixture.describe("Control UI shimmer", () => {
       ] as const) {
         await page.emulateMedia(media);
         const quiet = await read();
-        expect(quiet.some(([shimmer, dimmed]) => shimmer || dimmed)).toBe(false);
+        expect(quiet.some(([shimmer, lit]) => shimmer || lit)).toBe(false);
       }
     });
   });
