@@ -32,7 +32,7 @@ function readExecEnvironmentRows(
   return withMissingSecretStoreFallback(() => {
     const query = getNodeSqliteKysely<SecretStoreDatabase>(sqlite)
       .selectFrom("secret_store_entries")
-      .select(["name", "value", "kind", "allowed_hosts", "injection"])
+      .selectAll()
       .where("scope_kind", "=", "team")
       .where("scope_id", "=", "")
       .where("deleted_at_ms", "is", null)

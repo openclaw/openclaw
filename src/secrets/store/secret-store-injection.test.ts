@@ -146,6 +146,16 @@ it("puts only always-injected entries in the default exec environment", async ()
   expect(JSON.stringify(environment)).not.toContain("named_key-value");
 });
 
+it("reads a store that lacks the column as always injected", async () => {
+  await write("REGION");
+  openOpenClawStateDatabase().db.exec("ALTER TABLE secret_store_entries DROP COLUMN injection");
+  const environment = await readSecretStoreExecEnvironment({
+    includeSecretSentinels: false,
+    current: true,
+  });
+  expect(environment.env).toEqual({ REGION: "region-value" });
+});
+
 describe("on-request state", () => {
   it("tracks whether deliverable entries are on request", async () => {
     await refreshSecretStoreOnRequestState();
@@ -229,6 +239,23 @@ describe("on-request state", () => {
       watch.stop();
     }
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("repeats a watcher read that failed before the next run is built", async () => {
+    await refreshSecretStoreOnRequestState();
+    await write("REGION");
+    const errors = vi.fn();
+    const reads = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+    reads.mockRejectedValueOnce(new Error("locked"));
+    const watch = watchSecretStoreOnRequestState(errors);
+    try {
+      await ensureSecretStoreOnRequestState(errors);
+      expect(readSecretStoreOnRequestState().env).toBe(true);
+    } finally {
+      watch.stop();
+      reads.mockRestore();
+    }
+    expect(errors).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes after a store change until stopped", async () => {

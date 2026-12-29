@@ -106,7 +106,7 @@ Schemes, paths, ports, and wildcards are rejected.
 
 ### Choose which commands get an entry
 
-A new entry is injected `on-request`: a command gets it only when its exec call names it in `secrets`. Set `always` to give it to every Gateway-host command. Changing the setting does not change the value, and `store import --inject` applies it to everything imported. See [Choose what each command receives](/gateway/secrets/secret-store-and-egress#choose-what-each-command-receives).
+A new entry is injected `on-request`: a command gets it only when its exec call names it in `secrets`. Set `always` to give it to every Gateway-host command. Changing the setting does not change the value: for an existing entry, a value piped on stdin is not read unless you also pass `--value-file -`. `store import --inject` applies the setting to everything imported. See [Choose what each command receives](/gateway/secrets/secret-store-and-egress#choose-what-each-command-receives).
 
 ```bash
 openclaw secrets store set LOG_LEVEL --inject always

@@ -7,7 +7,7 @@ type OnRequestState = {
   started: number;
   applied: number;
   watchers: number;
-  latest?: Promise<void>;
+  latest?: Promise<boolean>;
 };
 
 const state = resolveGlobalSingleton<OnRequestState>(
@@ -40,18 +40,20 @@ async function applyStoreRead(read: number): Promise<void> {
 
 export function refreshSecretStoreOnRequestState(): Promise<void> {
   const refresh = applyStoreRead(++state.started);
-  state.latest = refresh.catch(() => undefined);
+  state.latest = refresh.then(
+    () => false,
+    () => true,
+  );
   return refresh;
 }
 
 export async function ensureSecretStoreOnRequestState(
   onError: (error: unknown) => void,
 ): Promise<void> {
-  if (state.watchers === 0) {
-    await refreshSecretStoreOnRequestState().catch(onError);
+  if (state.watchers > 0 && !(await state.latest)) {
     return;
   }
-  await state.latest;
+  await refreshSecretStoreOnRequestState().catch(onError);
 }
 
 export function watchSecretStoreOnRequestState(onError: (error: unknown) => void) {

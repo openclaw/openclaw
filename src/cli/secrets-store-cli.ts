@@ -332,8 +332,8 @@ export function registerSecretStoreCli(secrets: Command): void {
           if (injection !== undefined) {
             defaultRuntime.log(
               injection === "always"
-                ? terminalText`Every Gateway command now gets ${name}.`
-                : terminalText`Commands now get ${name} only when they name it.`,
+                ? terminalText`Every Gateway command now gets ${name}. Its value is unchanged.`
+                : terminalText`Commands now get ${name} only when they name it. Its value is unchanged.`,
             );
           }
           return;

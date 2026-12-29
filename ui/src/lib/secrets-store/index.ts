@@ -202,9 +202,14 @@ export function updateSecretsStoreInjection(
   state: SecretsStoreState,
   params: SecretsStoreInjectionParams,
 ): Promise<SecretsStoreMutationResult | null> {
-  return mutateAndReload(state, (client) =>
-    client.request<SecretsStoreMutationResult>("secrets.store.injection", params, requestDeadline),
-  );
+  return mutateAndReload(state, (client) => {
+    state.ownerId = undefined;
+    return client.request<SecretsStoreMutationResult>(
+      "secrets.store.injection",
+      params,
+      requestDeadline,
+    );
+  });
 }
 
 export function deleteSecretsStoreEntry(

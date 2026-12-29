@@ -72,7 +72,7 @@ it("creates entries on request and says how to inject them everywhere", async ()
   ]);
   expect((await entry("SERVICE_MODE"))?.injection).toBe("on-request");
   expect(await run("set", "SERVICE_MODE", "--inject", "always")).toEqual([
-    "Every Gateway command now gets SERVICE_MODE.",
+    "Every Gateway command now gets SERVICE_MODE. Its value is unchanged.",
   ]);
   expect(await run("set", "SERVICE_MODE", "--value", "b")).toEqual(["Stored SERVICE_MODE (env)."]);
   expect(await entry("SERVICE_MODE")).toMatchObject({ injection: "always", valuePreview: "b" });
@@ -86,7 +86,7 @@ it("changes hosts and injection of a secret without reading a value", async () =
     await run("set", "SERVICE_API_KEY", "--allow-host", "api.example.test", "--inject", "always"),
   ).toEqual([
     "Allowed SERVICE_API_KEY for api.example.test.",
-    "Every Gateway command now gets SERVICE_API_KEY.",
+    "Every Gateway command now gets SERVICE_API_KEY. Its value is unchanged.",
   ]);
   expect(await entry("SERVICE_API_KEY")).toMatchObject({
     injection: "always",
@@ -94,7 +94,7 @@ it("changes hosts and injection of a secret without reading a value", async () =
   });
   expect(hostsOnlyWrite).not.toHaveBeenCalled();
   expect(await run("set", "SERVICE_API_KEY", "--inject", "on-request")).toEqual([
-    "Commands now get SERVICE_API_KEY only when they name it.",
+    "Commands now get SERVICE_API_KEY only when they name it. Its value is unchanged.",
   ]);
 });
 

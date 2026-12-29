@@ -206,4 +206,19 @@ describe("secrets store injection", () => {
     ]);
     expect(request.mock.calls.map(([method]) => method)).toContain("secrets.store.injection");
   });
+
+  it("drops the owner it edited with when a setting change and its reload fail", async () => {
+    const { state, request } = storeWithSnapshots([]);
+    state.loaded = true;
+    state.ownerId = "owner";
+    request
+      .mockRejectedValueOnce(new Error("Owner changed"))
+      .mockRejectedValueOnce(new Error("Inventory unavailable"));
+    await updateSecretsStoreInjection(state, {
+      name: "SERVICE_URL",
+      injection: "always",
+      expectedOwnerId: "owner",
+    });
+    expect(state.ownerId).toBeUndefined();
+  });
 });
