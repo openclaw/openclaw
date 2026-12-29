@@ -5067,6 +5067,37 @@ it.each(
       exact: false,
     },
     {
+      name: "second copy of earlier input",
+      chunks: ["A", "AxB"],
+      rules: [
+        { from: /A(?=xB$)/u, to: "$`" },
+        { from: "B", to: "$`" },
+        { from: "AAxA", to: "" },
+      ],
+      expected: "Ax!",
+      exact: false,
+    },
+    {
+      name: "disjoint prefix copies removed",
+      chunks: ["H", "A"],
+      rules: [
+        { from: /A$/u, to: "$`$&$`" },
+        { from: /H/gu, to: "" },
+      ],
+      expected: "A!",
+      exact: true,
+    },
+    {
+      name: "nonadjacent captured copies removed",
+      chunks: ["H", "A"],
+      rules: [
+        { from: /(?<=(H))(A)$/u, to: "$1$2$1" },
+        { from: /H/gu, to: "" },
+      ],
+      expected: "A!",
+      exact: true,
+    },
+    {
       name: "same text from retained path",
       chunks: ["src", "/src"],
       tail: ".ts",
@@ -5146,6 +5177,66 @@ it.each(
     );
   },
 );
+
+it.each(
+  [true, false].flatMap((held) =>
+    [true, false].flatMap((traced) =>
+      [
+        { from: /^H(answer)/u, to: "$1!" },
+        { from: /^H(?<body>answer)/u, to: "$<body>!" },
+        { from: /^H(ans)(wer)/u, to: "$1$2!" },
+      ].map(({ from, to }) => ({ from, to, held, traced })),
+    ),
+  ),
+)("captured delivery: $to held=$held traced=$traced", async ({ from, to, held, traced }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const transform = wrapStreamFnTextTransforms({ streamFn: () => source, output: [{ from, to }] });
+  const invoke = traced
+    ? wrapStreamFnWithDiagnosticModelCallEvents(transform, {
+        runId: "capture",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "capture",
+      })
+    : transform;
+  const stream = await invoke(model, { messages: [] });
+  for (const [ms, delta, buffered] of [
+    [20, "H", !held],
+    [40, "answer", held],
+  ] as const) {
+    clock.mockReturnValue(start + ms);
+    source.push({
+      type: "text_delta",
+      contentIndex: 0,
+      delta,
+      ...(buffered ? { buffered: true } : {}),
+    });
+  }
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text: "Hanswer" }];
+  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  expect(seen).toEqual([["answer!", held]]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer!" }]);
+  if (traced) {
+    expect(await exportedTiming()).toEqual(
+      held
+        ? { first: undefined, bound: 40, generation: undefined }
+        : { first: 40, bound: undefined, generation: 60 },
+    );
+  }
+});
 
 it.each(["H", "a longer header"])(
   "forwarded single arrival after rewriting header to %s",

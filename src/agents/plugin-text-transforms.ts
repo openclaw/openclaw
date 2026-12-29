@@ -50,13 +50,16 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
   }
 }
 
+type ProjectCopy = (start: number, end: number, output: number) => void;
+
 function replacementWidth(
   spans: RegExpIndicesArray,
   prefixSpans: RegExpIndicesArray,
   text: string,
   length: number,
   to: string,
-  sourceStart = 0,
+  projectCopy?: ProjectCopy,
+  output = 0,
 ) {
   const whole = spans[0]!;
   const [start, end] = whole;
@@ -77,8 +80,6 @@ function replacementWidth(
   };
   let capture: [number, number] | undefined;
   let prefixEnd = 0;
-  let pendingStart: number | undefined;
-  let pendingEnd = 0;
   let suffixStart: number | undefined;
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
@@ -126,16 +127,15 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
-      if (span[0] >= start && span[1] <= end) {
-        if (retained === 0) {
-          capture = span;
-        } else if (capture && capture[1] === span[0]) {
-          capture = [capture[0], span[1]];
+      if (span[1] > span[0]) {
+        projectCopy?.(span[0], span[1], output + retained);
+        if (span[0] >= start && span[1] <= end) {
+          if (retained === 0) {
+            capture = span;
+          } else if (capture && capture[1] === span[0] && capture[1] - capture[0] === retained) {
+            capture = [capture[0], span[1]];
+          }
         }
-      }
-      if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
-        pendingStart ??= retained;
-        pendingEnd = retained + Math.min(sourceStart, span[1]) - span[0];
       }
       if (span[0] < start && prefixEnd === retained) {
         prefixEnd = retained + Math.min(start, span[1]) - span[0];
@@ -161,9 +161,7 @@ function replacementWidth(
     prefixEnd,
     suffixStart,
     copied,
-    pendingStart,
-    pendingEnd,
-    capture: capture && capture[1] - capture[0] === retained ? capture : undefined,
+    capture,
   };
 }
 
@@ -209,10 +207,10 @@ function rewrittenPrefixLength(
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
     const width = replacementWidth(spans, prefixSpans, text, length, to);
-    retained += width.retained;
     if (width.partial) {
-      return retained;
+      return reconstructed ? retained : retained + width.retained;
     }
+    retained += width.retained;
     if (end > length || prefixSpans[0]?.[1] !== end) {
       return retained;
     }
@@ -222,7 +220,7 @@ function rewrittenPrefixLength(
 
 type SourceRange = {
   sourceStart?: number;
-  pending?: [number, number];
+  pending?: [number, number][];
 };
 
 type QueuedPrefix = SourceRange & {
@@ -244,16 +242,36 @@ function mapSourceRange(
     return;
   }
   const start = range.sourceStart ?? 0;
-  const bounds = [start, start, ...(range.pending ?? []), text.length];
-  const copied = mapSnapshotRanges(text, bounds, from, to, start);
-  range.sourceStart = bounds[side];
-  if (range.pending && bounds[2]! < bounds[3]!) {
-    range.pending = copied
-      ? [Math.min(bounds[2]!, copied[0]), Math.max(bounds[3]!, copied[1])]
-      : [bounds[2]!, bounds[3]!];
-  } else {
-    range.pending = copied;
-  }
+  const bounds = [start, start, text.length];
+  const pending: [number, number][] = [];
+  const earlier: [number, number][] = [[0, start], ...(range.pending ?? [])];
+  const projectCopy: ProjectCopy = (left, right, output) => {
+    for (const [fromOffset, toOffset] of earlier) {
+      if (fromOffset >= right) {
+        break;
+      }
+      const begin = Math.max(left, fromOffset);
+      const end = Math.min(right, toOffset);
+      if (begin < end) {
+        const previous = pending.at(-1);
+        const offset = output - left;
+        if (previous && previous[1] >= begin + offset) {
+          previous[1] = Math.max(previous[1], end + offset);
+        } else {
+          pending.push([begin + offset, end + offset]);
+        }
+      }
+    }
+  };
+  mapSnapshotRanges(
+    text,
+    bounds,
+    from,
+    to,
+    range.pending || to.includes("$") ? projectCopy : undefined,
+  );
+  range.sourceStart = bounds[side]!;
+  range.pending = pending.length ? pending.filter(([, end]) => end > bounds[side]!) : undefined;
 }
 
 export function applyPluginTextReplacements(
@@ -454,8 +472,9 @@ function transformAssistantEventText(
                     proven.length = 0;
                     break;
                   }
-                  if (range?.pending && range.pending[1] > outputStart) {
-                    proven.length = Math.min(proven.length, range.pending[0]);
+                  const earlier = range?.pending?.find(([, end]) => end > outputStart);
+                  if (earlier) {
+                    proven.length = Math.min(proven.length, earlier[0]);
                   }
                 }
               }
@@ -554,13 +573,12 @@ function mapSnapshotRanges(
   ends: number[],
   from: string | RegExp,
   to: string,
-  sourceStart = 0,
-): [number, number] | undefined {
+  projectCopy?: ProjectCopy,
+) {
   const lengthIndex = ends.length - 1;
   const cursors = [0, 1];
   const substitution = to.includes("$");
-  let pendingStart: number | undefined;
-  let pendingEnd = 0;
+  let cursor = 0;
   let shift = 0;
   for (const spans of replacementOffsets(text, from)) {
     const match = spans[0];
@@ -568,13 +586,13 @@ function mapSnapshotRanges(
       continue;
     }
     const [start, end] = match;
-    const replacement = substitution
-      ? replacementWidth(spans, spans, text, text.length, to, sourceStart)
-      : undefined;
-    if (replacement?.pendingStart !== undefined) {
-      pendingStart ??= start + shift + replacement.pendingStart;
-      pendingEnd = start + shift + replacement.pendingEnd;
+    if (start > cursor) {
+      projectCopy?.(cursor, start, cursor + shift);
     }
+    cursor = end;
+    const replacement = substitution
+      ? replacementWidth(spans, spans, text, text.length, to, projectCopy, start + shift)
+      : undefined;
     const width = replacement?.retained ?? to.length;
     for (const side of [0, 1]) {
       let index = cursors[side]!;
@@ -597,7 +615,11 @@ function mapSnapshotRanges(
           ends[index] = start + shift + replacement.suffixStart;
         } else if (position === start) {
           ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
-        } else if (replacement?.capture) {
+        } else if (
+          replacement?.capture &&
+          (position <= replacement.capture[1] ||
+            replacement.capture[1] - replacement.capture[0] === width)
+        ) {
           ends[index] =
             start + shift + Math.min(width, Math.max(0, position - replacement.capture[0]));
         } else if (to.startsWith("$&")) {
@@ -617,7 +639,9 @@ function mapSnapshotRanges(
     }
   }
   ends[lengthIndex] = text.length + shift;
-  return pendingStart === undefined ? undefined : [pendingStart, pendingEnd];
+  if (cursor < text.length) {
+    projectCopy?.(cursor, text.length, cursor + shift);
+  }
 }
 
 function projectSnapshotText(
