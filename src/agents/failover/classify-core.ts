@@ -288,8 +288,15 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
         : { code: raw.status, rest: raw.message ?? "" };
   const body = status?.rest ?? text;
   const wrapper = typeof raw === "string" ? readDiagnostic(body) : raw;
-  // A clipped JSON envelope can still contain a superseded attempt.
-  if (!wrapper && (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))) {
+  // A clipped array can contain a superseded attempt. A closed text label
+  // such as [Maintenance] is prose and keeps its independent HTTP status.
+  const start = body.trimStart();
+  if (
+    !wrapper &&
+    (start.startsWith("{") ||
+      (start.startsWith("[") &&
+        !/^\[\s*(?!(?:true|false|null)\s*\])[\p{L}_][\p{L}\p{N} _./:-]*\]/u.test(start)))
+  ) {
     return null;
   }
   const info = wrapper ? apiErrorInfo(wrapper, status?.code, "independent") : undefined;

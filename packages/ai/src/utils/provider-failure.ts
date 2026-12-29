@@ -146,6 +146,15 @@ export function withoutRejectedInput(
   ) {
     return raw;
   }
+  const bound = Boolean(param?.trim()) || matchesSelectedMessage(raw, filter.selected);
+  const canOmit = (label: string, tail: string) =>
+    bound || namesRejectedField(label) || OFFER.test(tail);
+  const recordOmission = (text: string) => {
+    if (param?.trim()) {
+      filter.onRejectedParam?.();
+    }
+    rejected?.push(text);
+  };
   let fragment = nextDiagnosticFragment(raw, 0);
   const text = raw.replace(
     QUOTED_INPUT,
@@ -156,18 +165,10 @@ export function withoutRejectedInput(
       if (fragment && fragment.startIndex <= index) {
         return match;
       }
-      if (
-        !param?.trim() &&
-        !matchesSelectedMessage(raw, filter.selected) &&
-        !namesRejectedField(label) &&
-        !OFFER.test(raw.slice(index + match.length))
-      ) {
+      if (!canOmit(label, raw.slice(index + match.length))) {
         return match;
       }
-      if (param?.trim()) {
-        filter.onRejectedParam?.();
-      }
-      rejected?.push(match);
+      recordOmission(match);
       return label + "(omitted)";
     },
   );
@@ -184,22 +185,22 @@ export function withoutRejectedInput(
     }
     const prefix = text.slice(offset, startIndex);
     const label = REJECTED_INPUT.exec(prefix)?.[0];
-    const named = Boolean(label && namesRejectedField(label));
-    let value = json;
-    if (label && (named || OFFER.test(text.slice(endIndex + 1)))) {
+    let value: string | undefined;
+    if (label && canOmit(label, text.slice(endIndex + 1))) {
+      // A matching parameter binds a value, but a separate error envelope
+      // still describes a failure unless the message explicitly names the field.
+      const named = namesRejectedField(label);
       const data = safeParseJson(json);
       if (
         Array.isArray(data)
           ? named || !data.some(isFailureEnvelope)
           : asOptionalRecord(data) && (named || !isFailureEnvelope(data))
       ) {
-        rejected?.push(label + json);
+        recordOmission(label + json);
         value = "(omitted)";
       }
-    } else {
-      value = cleanDiagnostic(json, depth, filter);
     }
-    filtered += prefix + value;
+    filtered += prefix + (value ?? cleanDiagnostic(json, depth, filter));
     offset = endIndex + 1;
   }
   return filtered + text.slice(offset);

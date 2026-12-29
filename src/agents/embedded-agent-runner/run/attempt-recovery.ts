@@ -29,6 +29,7 @@ import {
   readErrorRetrySignal,
   resolveRetryAfterMs,
 } from "../../failover/retry-evidence.js";
+import { classificationSignal } from "../../failover/signal-details.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
@@ -691,7 +692,13 @@ export async function recoverEmbeddedRunAttempt(input: {
     attempt.itemLifecycle.activeCount === 0;
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
-  const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
+  // Keep the original error for reporting. Quota decisions need the same
+  // parameter binding as classification, before the signal becomes plain text.
+  const retrySignal =
+    !promptError && recoveryReason === "rate_limit" && assistantSignal
+      ? classificationSignal(assistantSignal).signal
+      : assistantSignal;
+  const retryMessage = promptError ? formatErrorMessage(promptError) : retrySignal?.message;
   const rejectedWithoutOutput =
     canResumeStep &&
     !outputLimitFailure &&
@@ -917,9 +924,9 @@ export async function recoverEmbeddedRunAttempt(input: {
       canFallback &&
       failureReason === "rate_limit" &&
       rejectedWithoutOutput &&
-      assistantSignal?.errorType === "usage_limit_reached" &&
-      !hasSharedRateLimitEvidence(assistantSignal.message) &&
-      !assistantSignal.details?.some(hasSharedRateLimitEvidence) &&
+      retrySignal?.errorType === "usage_limit_reached" &&
+      !hasSharedRateLimitEvidence(retrySignal.message) &&
+      !retrySignal.details?.some(hasSharedRateLimitEvidence) &&
       !failoverRetryController.rateLimitProfileRotationExhausted();
     if (
       (failureReason !== "rate_limit" || Boolean(promptError) || rotateProfile) &&

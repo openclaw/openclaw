@@ -717,6 +717,11 @@ describe("recoverEmbeddedRunAttempt", () => {
   );
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
+  const shortWait = { "retry-after": "2" };
+  const rejectedWindow = 'Invalid value for mode: "daily request limit"';
+  const projectedWindow = (error: Error): TransportDropScenario => ({
+    assistant: buildEmbeddedRunnerAssistant({ ...projectProviderError(error), content: [] }),
+  });
   it.each<[number, TransportDropScenario, boolean?]>([
     [
       3_600_000,
@@ -740,6 +745,23 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
       true,
     ]),
+    [2000, promptError(providerError(shortWait, rejectedWindow))],
+    [2000, projectedWindow(providerError(shortWait, rejectedWindow))],
+    [
+      2000,
+      projectedWindow(
+        new APIError(
+          429,
+          {
+            type: "invalid_request_error",
+            param: "mode",
+            message: 'Invalid value: {"sample":"daily request limit"}',
+          },
+          undefined,
+          new Headers(shortWait),
+        ),
+      ),
+    ],
     [8500, promptError(providerError(new Headers(retryHeaders("8500"))))],
     [
       7000,

@@ -10,6 +10,7 @@ import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core
 import {
   PROVIDER_TRUNCATION_SUFFIX,
   retryTimingText,
+  withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import {
   formatZonedTimestamp,
@@ -226,7 +227,10 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
   return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
-export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
+export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {
+  // The controller also receives raw prompt errors. A rejected value must
+  // neither create a quota window nor cancel a genuine long-window limit.
+  const message = raw && withoutRejectedInput(raw);
   return Boolean(
     message &&
     (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&
@@ -237,11 +241,13 @@ export function hasLongWindowRateLimitEvidence(message: string | undefined): boo
 const ORGANIZATION_MINUTE_LIMIT =
   /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
 
-export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
+export function hasOrganizationTpmRateLimitEvidence(raw: string | undefined): boolean {
+  const message = raw && withoutRejectedInput(raw);
   return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
 }
 
-export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
+  const message = raw && withoutRejectedInput(raw);
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
@@ -258,10 +264,11 @@ export function classifyRateLimitWindow(
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const raw = (typeof message === "object" ? message.message : message)?.trim();
-  if (!raw) {
+  const text = (typeof message === "object" ? message.message : message)?.trim();
+  if (!text) {
     return { kind: "unknown" };
   }
+  const raw = withoutRejectedInput(text);
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterSeconds = retryTextSeconds(raw, nowMs);
 

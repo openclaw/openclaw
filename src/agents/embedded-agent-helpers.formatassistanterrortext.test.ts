@@ -722,6 +722,11 @@ describe("formatAssistantErrorText", () => {
       for (const [detail, reason] of [
         [{ error: { code: "server_error", message: "Dependency incident." } }, "server_error"],
         [{ error: { code: "upstream_error", message: "Dependency incident." } }, "server_error"],
+        ["HTTP 503: [Maintenance] Dependency unavailable", "server_error"],
+        ["HTTP 503: [Service Unavailable]", "overloaded"],
+        ["HTTP 422: [Maintenance] Dependency unavailable", "format"],
+        ['HTTP 503: [{"attempts":[{"status":503},', "format"],
+        ['HTTP 503: [{"status":503},{"status":400}]', "format"],
         [{ error: { message: "Dependency incident." } }, "format"],
         ['HTTP 422: {"error":{"code":"server_error","message":"Dependency incident."}}', "format"],
         [
@@ -798,32 +803,56 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it("binds an unnamed quoted value only to the matching parameter diagnostic", () => {
-    const message = 'Invalid value: "too many requests"';
+  it("binds an unnamed value only to the matching parameter diagnostic", () => {
+    for (const message of [
+      'Invalid value: "too many requests"',
+      'Invalid value: {"sample":"too many requests"}',
+      'Invalid value: [{"sample":"too many requests"}]',
+    ]) {
+      for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {
+        const diagnostic = { type: "invalid_request_error", param: "mode", message, padding };
+        const error = new APIError(400, diagnostic, undefined, new Headers());
+        const projected = projectProviderError(error);
+        for (const copy of padding ? [projected] : [projected, structuredClone(projected)]) {
+          const assistant = makeAssistantMessageFixture(copy);
+          expect(assistant.errorMessage).toContain(message);
+          expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+          expect(isRateLimitAssistantError(assistant)).toBe(false);
+          expect(isRetryableAssistantError(assistant)).toBe(false);
+        }
+        for (const body of [
+          { message },
+          { error: { ...diagnostic, message: "Another failure" } },
+        ]) {
+          const assistant = makeAssistantMessageFixture(
+            projectProviderError({ status: 400, message, body }),
+          );
+          expect(classifyAssistantFailoverReason(assistant)).toBe("rate_limit");
+          expect(isRetryableAssistantError(assistant)).toBe(true);
+        }
+      }
+    }
+    for (const message of [
+      'Invalid value: {"error":{"message":"too many requests"}}',
+      'Invalid value: [{"error":{"message":"too many requests"}}]',
+    ]) {
+      const error = new APIError(400, { param: "mode", message }, undefined, new Headers());
+      expect(
+        isRetryableAssistantError(makeAssistantMessageFixture(projectProviderError(error))),
+      ).toBe(true);
+    }
     for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {
-      const diagnostic = { type: "invalid_request_error", param: "mode", message, padding };
-      const error = new APIError(400, diagnostic, undefined, new Headers());
-      const projected = projectProviderError(error);
-      for (const copy of padding ? [projected] : [projected, structuredClone(projected)]) {
-        const assistant = makeAssistantMessageFixture(copy);
-        expect(assistant.errorMessage).toContain(message);
-        expect(classifyAssistantFailoverReason(assistant)).toBe("format");
-        expect(isRateLimitAssistantError(assistant)).toBe(false);
-        expect(isRetryableAssistantError(assistant)).toBe(false);
-      }
-      for (const body of [{ message }, { error: { ...diagnostic, message: "Another failure" } }]) {
-        const assistant = makeAssistantMessageFixture(
-          projectProviderError({ status: 400, message, body }),
+      for (const message of [
+        'Invalid value: "retry after 75 seconds"',
+        'Invalid value: {"sample":"retry after 75 seconds"}',
+      ]) {
+        const advice = { type: "invalid_request_error", param: "mode", message, padding };
+        const limited = new APIError(429, advice, undefined, new Headers({ "retry-after": "2" }));
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(limited)),
         );
-        expect(classifyAssistantFailoverReason(assistant)).toBe("rate_limit");
-        expect(isRetryableAssistantError(assistant)).toBe(true);
+        expect(signal.retryAfterMs).toBe(2000);
       }
-      const advice = { ...diagnostic, message: 'Invalid value: "retry after 75 seconds"' };
-      const limited = new APIError(429, advice, undefined, new Headers({ "retry-after": "2" }));
-      const signal = buildAssistantFailoverSignal(
-        makeAssistantMessageFixture(projectProviderError(limited)),
-      );
-      expect(signal.retryAfterMs).toBe(2000);
     }
   });
 
