@@ -93,9 +93,9 @@ import {
   resolveGatewayCredentialsForUrlEdit,
 } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
-import { retryControlUiImport } from "./stale-chunk-reload.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
 import { bindUpdateConfigWriteInterlock } from "./update-config-interlock.ts";
+import { bindUpdateToast } from "./update-toast.tsx";
 import { openUpdateFailureTriage } from "./update-triage.ts";
 import { seedUserPreferences } from "./user-prefs-cache.ts";
 import { createWebPushCapability } from "./web-push.ts";
@@ -340,31 +340,7 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
-  let loadingUpdateToast = false;
-  async function startUpdateToast() {
-    const { bindUpdateToast } = await retryControlUiImport(
-      () => import("./update-toast.tsx"),
-      startupLifecycle.signal,
-    );
-    startupLifecycle.signal.throwIfAborted();
-    const stop = bindUpdateToast(gateway, overlays, startsApplicationRouter);
-    stopUpdateToast();
-    return stop;
-  }
-  const stopUpdateToast = overlays.subscribe(({ updateRun, updateRunAcknowledged }) => {
-    if (
-      !loadingUpdateToast &&
-      !updateRunAcknowledged &&
-      updateRun?.origin.noticeSurface === "app" &&
-      updateRun.status !== "succeeded"
-    ) {
-      loadingUpdateToast = true;
-      startupLifecycle.trackDisposer(startUpdateToast(), (error) => {
-        loadingUpdateToast = false;
-        console.error("[openclaw] update notice unavailable", error);
-      });
-    }
-  });
+  const stopUpdateToast = bindUpdateToast(gateway, overlays, startsApplicationRouter);
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;

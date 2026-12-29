@@ -445,7 +445,12 @@ export function ApplicationShell(props: {
           <SidebarDivider />
         </Show>
         <MobileUpdate
-          enabled={!view().mergedChatChrome || (view().sessionRoute && !view().workbenchRoute)}
+          enabled={
+            !view().mergedChatChrome ||
+            (view().sessionRoute
+              ? !props.host.routeState.renderedSessionKey
+              : props.host.routeState.routeId !== "new-session")
+          }
         />
         <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
