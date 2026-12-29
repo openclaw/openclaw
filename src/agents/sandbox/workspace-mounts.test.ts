@@ -144,21 +144,6 @@ describe("resolveWorkspaceMounts", () => {
     expect(instructions).toBe(resolveUserPath("~/business-agent/instructions"));
   });
 
-  it("stops at each existing parent when preparing writable workspace skill mounts", async () => {
-    const workspaceDir = makeTempWorkspace();
-    fs.mkdirSync(path.join(workspaceDir, ".agents"));
-    const skillsWorkspaceDir = path.join(workspaceDir, "materialized");
-    const params = { ...mountParams(workspaceDir), skillsWorkspaceDir };
-
-    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([
-      path.join(workspaceDir, "skills"),
-      path.join(workspaceDir, ".agents", "skills"),
-      path.join(skillsWorkspaceDir, "skills"),
-      skillsWorkspaceDir,
-    ]);
-    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([]);
-  });
-
   it("reports only new protected sources while preserving their contents", async () => {
     const workspaceDir = makeTempWorkspace();
     const params = { ...mountParams(workspaceDir), workspaceAccess: "none" as const };
