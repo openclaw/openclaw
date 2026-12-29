@@ -9,7 +9,7 @@ import type {
 } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { startComputerHostProcess } from "./computer-process.js";
+import { checkNativeGatewayDesktop, startComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError, type ComputerHostInput } from "./computer-protocol.js";
 import {
   computerCapabilities,
@@ -289,6 +289,48 @@ describe("Gateway computer process", () => {
       });
     } finally {
       vi.useRealTimers();
+      platform.mockRestore();
+    }
+  });
+  it.each([
+    ["accessibility", "accessibility"],
+    ["screenRecording", "screenRecording"],
+    ["eventPosting", "eventPosting"],
+    ["console", undefined],
+    ["/fixture/diagnostic", undefined],
+    [undefined, undefined],
+  ])("retains only Mac permission reasons through setup close (%s)", async (reason, expected) => {
+    const platform = mockProcessPlatform("darwin");
+    vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", undefined);
+    try {
+      const failure = new Error("fixture diagnostic");
+      if (reason) {
+        Object.assign(failure, { reason });
+      }
+      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockRejectedValue(failure);
+      const cleanup = vi.fn(async () => {});
+      using scope = vi
+        .spyOn(processSupervisor.getProcessSupervisor(), "acquireScopeCleanup")
+        .mockReturnValue(cleanup);
+      const check = () =>
+        checkNativeGatewayDesktop({
+          signal: new AbortController().signal,
+          assertCurrent: vi.fn(),
+          update: vi.fn(),
+        });
+      const error = await check().catch((caught: unknown) => caught);
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(scope).toHaveBeenCalledOnce();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(error).toBeInstanceOf(ComputerHostFinalizationError);
+      expect(error instanceof Error && "reason" in error ? error.reason : undefined).toBe(expected);
+      if (reason === "accessibility") {
+        const blocked = new Error("cleanup incomplete");
+        cleanup.mockRejectedValueOnce(blocked);
+        await expect(check()).rejects.toBe(blocked);
+      }
+    } finally {
+      vi.unstubAllEnvs();
       platform.mockRestore();
     }
   });

@@ -175,7 +175,24 @@ export function startComputerHostProcess(params: {
         );
       }
       if (failure) {
-        throw new ComputerHostFinalizationError(failure);
+        const error = new ComputerHostFinalizationError(failure);
+        if (
+          params.check &&
+          process.platform === "darwin" &&
+          !desktop &&
+          !run &&
+          "reason" in failure
+        ) {
+          const { reason } = failure;
+          if (
+            reason === "accessibility" ||
+            reason === "screenRecording" ||
+            reason === "eventPosting"
+          ) {
+            Object.assign(error, { reason });
+          }
+        }
+        throw error;
       }
     })();
     void closing.catch((error: unknown) => {
