@@ -160,7 +160,7 @@ if (result.status === "refused") {
 
 - `tools` accepts tools the plugin uniquely registered, plus `read`, `ls`, and `exec` (as `subagent.run({ toolsAlsoAllow })`). Pass `[]` for a tool-free fork. `contracts.tools` can claim a core id only when the catalog marks it plugin-built, such as `browser` or `skill_workshop`.
 - The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. `read`, `ls`, and `exec` are never added to that policy; the session must already allow them.
-- `exec` also requires the `operator.admin` scope at fork start. Forks never ask for approval; commands that need approval are denied.
+- `exec` also requires the `operator.admin` scope at fork start. Forks never ask a person for approval. In [`auto` mode](/tools/exec#modes), the reviewer can allow an eligible command once; commands that still need a person are denied.
 - From a Gateway method that declares [`sessionAccess`](/plugins/sdk-runtime/gateway-and-nodes#session-resource-methods), `operator.sessions.write` is enough and `sessionKey` must name that session. Otherwise the caller needs permission to run the agent.
 - `through.sessionId` must be the current session id. `outcome.source` reports the `sessionId` and `lifecycleRevision` the fork read.
 - The fork uses the anchored turn's model; another `provider`/`model` follows the subagent override policy. Forks of one plugin run one at a time on the `plugin:<id>` lane.

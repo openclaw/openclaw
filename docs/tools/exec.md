@@ -252,6 +252,7 @@ In `auto` mode, a reviewer model decides on each command that the allowlist does
 - `allow` runs a low- or medium-risk command once.
 - `deny` gives the agent a reason. It must choose something safer or ask you.
 - `ask` asks a human. This also happens when the reviewer fails or times out.
+  Sessions that can't ask, such as collector subagents and plugin forks, deny the command instead.
 
 The reviewer sees the command and the names of environment variables, but not their values and not the conversation. Some commands always go to
 a human, such as `bash -lc ...`, `env` with assignments, and Codex app-server commands. See

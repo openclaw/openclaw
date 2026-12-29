@@ -608,7 +608,13 @@ it.each([
     expect(result.details).toMatchObject(
       status === "completed"
         ? { status, aggregated: "node-policy-proof" }
-        : { status, failureKind: "approval_required" },
+        : {
+            status,
+            failureKind: "approval_required",
+            aggregated: expect.stringContaining(
+              "this session can't ask for approval, so the command didn't run.",
+            ),
+          },
     );
     expect(calledRpc("exec.approval.waitDecision")).toBe(false);
     expect(calledRpc("exec.approval.request")).toBe(decision === "allow-once");

@@ -22,6 +22,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
   formatExecApprovalContinuationSourceOutput,
@@ -183,7 +184,7 @@ async function reviewNodeHostCommand(
   }
   const denyNonInteractiveApproval = () =>
     buildExecApprovalDeniedToolResult(
-      `Exec denied (approval_required): ${params.command}`,
+      buildNonInteractiveApprovalDeniedText(params.command),
       prepared.cwd,
       "approval_required",
     );
