@@ -324,21 +324,20 @@ export async function maybeMigrateModelCatalogCredentials(params: {
   const env = params.env ?? process.env;
   const stateDir = resolveStateDir(env);
   const mainAgentDir = resolveSharedMainAuthAgentDir(env);
-  const isRetained = createRetainedAgentDatabaseMatcher(
-    env,
-    () =>
-      listAgentIds(params.cfg).map((agentId) => ({
-        agentId,
-        path: resolveAgentDir(params.cfg, agentId, env),
-      })),
-    {
-      kind: "agent-directory",
-      readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
-    },
-  );
+  const active = listAgentIds(params.cfg).map((agentId) => ({
+    agentId,
+    path: resolveAgentDir(params.cfg, agentId, env),
+  }));
+  const isRetained = createRetainedAgentDatabaseMatcher(env, () => active, {
+    kind: "agent-directory",
+    readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
+  });
   const agentDirs = listAgentModelsJsonPaths(params.cfg, stateDir, env)
     .map((modelsPath) => path.dirname(modelsPath))
-    .filter((agentDir) => !isRetained(agentDir) && !isLeftoverFolder(path.dirname(agentDir)));
+    .filter(
+      (dir) => active.some((agent) => agent.path === dir) || !isLeftoverFolder(path.dirname(dir)),
+    )
+    .filter((agentDir) => !isRetained(agentDir));
   const mainStore = loadPersistedSharedAuthProfileStore(env) ?? emptyStore();
   const catalogs = agentDirs.map((agentDir) => collectAgentCatalogs(agentDir, warnings, findings));
   const childStores = catalogs

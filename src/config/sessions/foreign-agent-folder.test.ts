@@ -11,6 +11,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { discoverDatabases } from "../../state/state-upgrade-databases.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { explainMovedFolder, restoreMovedFolder } from "./foreign-agent-folder.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
@@ -204,6 +205,16 @@ it.each<{
     }),
   },
   {
+    reason: "a workspace reaches into it through a link",
+    prepare: (dir) => {
+      fs.mkdirSync(path.join(dir, "former", "work"));
+      fs.symlinkSync(path.join(dir, "former", "work"), path.join(dir, "..", "current"));
+    },
+    cfg: (dir) => ({
+      agents: { entries: { main: {}, scribe: { workspace: path.join(dir, "..", "current") } } },
+    }),
+  },
+  {
     reason: "a custom session store is set",
     cfg: (dir) => ({
       agents: { entries: { main: {}, scribe: {} } },
@@ -294,4 +305,11 @@ it("skips the folder although it holds logins and model settings", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   expect(listOrphanAgentDirs(cfg, stateDir)).toEqual([]);
   vi.unstubAllEnvs();
+});
+
+it("upgrades an unused folder under its registered owner", async () => {
+  const { env, stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
+  const { targets } = await discoverDatabases(stateDir, cfg, env);
+  expect(targets.find((target) => target.path === database)?.agentId).toBe("ext");
 });

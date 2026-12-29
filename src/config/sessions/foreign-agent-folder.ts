@@ -65,17 +65,19 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   }
   const { agentId, db, folder } = moved;
   const { createConfigIO } = await import("../io.js");
-  const io = createConfigIO({ env, observe: false });
-  const { config: cfg, valid } = await io.readConfigFileSnapshot();
+  const { config, valid } = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   const name = path.basename(folder);
   const leases = await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env });
   if (
     !valid ||
-    cfg.session?.store ||
-    !listAgentIds(cfg).includes(agentId) ||
-    listGatewayOwnedAgentIds(cfg).includes(normalizeAgentId(name)) ||
-    resolveEffectiveAgentDir(cfg, agentId, { env }) !== dirOf(agentId) ||
-    new RegExp(`agents[\\\\/]+${escapeRegExp(name)}(?![\\w-])`, "iu").test(JSON.stringify(cfg)) ||
+    config.session?.store ||
+    !listAgentIds(config).includes(agentId) ||
+    listGatewayOwnedAgentIds(config).includes(normalizeAgentId(name)) ||
+    resolveEffectiveAgentDir(config, agentId, { env }) !== dirOf(agentId) ||
+    new RegExp(`agents[\\\\/]+${escapeRegExp(name)}(?![\\w-])`, "iu").test(
+      JSON.stringify(config),
+    ) ||
+    fs.readdirSync(folder).some((it) => !/^(agent|sessions|qmd|session-.+|\..+)$/u.test(it)) ||
     readRetainedAgentDeletionIds(state).includes(agentId) ||
     leases.some((lease) => lease.agent_id === agentId) ||
     rows.some((row) => (row.agentId === agentId) !== (row.path === db) && fs.existsSync(row.path))

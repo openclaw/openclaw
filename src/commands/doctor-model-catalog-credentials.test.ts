@@ -447,4 +447,21 @@ describe("doctor model catalog credential migration", () => {
       key: "child-secret",
     });
   });
+
+  it("checks a second agent folder only while agentDir names it", async () => {
+    const state = createState();
+    const dirOf = (folder: string) => path.join(state.stateDir, "agents", folder, "agent");
+    for (const folder of ["ext", "formerext"]) {
+      const database = path.join(dirOf(folder), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "ext", env: state.env, path: database });
+    }
+    await closeOpenClawAgentDatabasesAsync();
+    writeCatalog(dirOf("formerext"), "second-folder-key");
+
+    const inUse = await state.migrate({ agents: agentConfig(state, "ext", dirOf("formerext")) });
+    const unused = await state.migrate({ agents: agentConfig(state, "ext", dirOf("ext")) });
+
+    expect(inUse.detected).toBe(1);
+    expect(unused).toEqual(migrationResult());
+  });
 });
