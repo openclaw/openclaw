@@ -405,7 +405,7 @@ describe("models.authLogin ownership", () => {
         // Only the newest account counts, so a refusal never falls back to the older one.
         profiles: {
           "fixture:setup-0": account,
-          "fixture:setup-1": { ...account, displayName: "Work" },
+          "fixture:setup-1": { ...account, displayName: "Fixture user_1" },
         },
         usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
       });
@@ -431,7 +431,7 @@ describe("models.authLogin ownership", () => {
         expect(step).toMatchObject({
           type: "select",
           initialValue: "saved",
-          options: [{ value: "saved", label: "Check Work again" }, { value: "new" }],
+          options: [{ value: "saved", label: "Reuse my existing account" }, { value: "new" }],
         });
         expect(hooks.activate).not.toHaveBeenCalled();
         await h.session().answer(step!.id, answer);
@@ -523,11 +523,10 @@ describe("models.authLogin ownership", () => {
         latencyMs: 1,
         lines: [],
       });
-      const account = (displayName: string) => ({
+      const account = (owner: string) => ({
         type: "api_key",
         provider: "fixture",
-        key: `fixture-${displayName}`,
-        displayName,
+        key: `fixture-${owner}`,
         setup: {
           replacement: false,
           modelRef: "fixture/free",
@@ -538,12 +537,12 @@ describe("models.authLogin ownership", () => {
       });
       await state.writeAuthProfiles({
         version: 1,
-        profiles: { "fixture:setup-main": account("Main") },
+        profiles: { "fixture:setup-main": account("main") },
       });
       await state.writeAuthProfiles(
         {
           version: 1,
-          profiles: { "fixture:setup-ops": account("Ops") },
+          profiles: { "fixture:setup-ops": account("ops") },
           usageStats: refused ? { "fixture:setup-ops": { signInRejected: true } } : {},
         },
         "ops",
@@ -556,7 +555,7 @@ describe("models.authLogin ownership", () => {
       });
       if (!refused) {
         const { step } = await h.next();
-        expect(step?.options?.[0]).toMatchObject({ value: "saved", label: "Check Ops again" });
+        expect(step).toMatchObject({ type: "select", initialValue: "saved" });
         await h.session().answer(step!.id, "saved");
       }
       expect(await h.next()).toMatchObject({ done: true, status: "done" });

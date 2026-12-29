@@ -1,6 +1,5 @@
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
-import { resolveAuthProfileMetadata } from "../../agents/auth-profiles/identity.js";
 import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -48,14 +47,8 @@ export async function askForSavedFreeStart(
   if (!newest || hasRejectedSetupSignIn(store, newest)) {
     return undefined;
   }
-  const { displayName, email } = resolveAuthProfileMetadata({
-    cfg: config,
-    store,
-    profileId: newest,
-  });
   const checkSaved = await promptCheckSavedFreeSignIn(prompter, {
     provider: choice.groupLabel ?? choice.choiceLabel,
-    account: displayName ?? email,
   });
   return checkSaved ? toSavedAuthSetupKind(newest) : undefined;
 }
