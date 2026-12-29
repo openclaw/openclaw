@@ -173,8 +173,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             const meta = displaced && getPluginToolMeta(displaced);
             if (
               !meta ||
-              (!deferredBySelector?.({ source: "openclaw", name }) &&
-                (meta.alwaysLoadedRank === undefined || !rawClients?.has(name)))
+              (displaced?.name === name && !rawClients?.has(name)) ||
+              (meta.alwaysLoadedRank === undefined &&
+                !deferredBySelector?.({ source: "openclaw", name }))
             ) {
               names.add(name);
             } else if (displaced) {
