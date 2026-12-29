@@ -206,6 +206,22 @@ const chat = createChatFixture("background-compaction", {
       }
       return undefined;
     }
+    if ((JSON.parse(body) as { max_tokens: number }).max_tokens === 0) {
+      requests.push("ping");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: `msg_${randomUUID()}`,
+          type: "message",
+          role: "assistant",
+          model: "background-model",
+          content: [],
+          stop_reason: "max_tokens",
+          usage: { input_tokens: 10, cache_read_input_tokens: 119_990, output_tokens: 0 },
+        }),
+      );
+      return undefined;
+    }
     requests.push("answer");
     answers.push(body);
     if (overflows > 0) {
@@ -1466,20 +1482,31 @@ const inFlightIdleSummary = async (key: string) => {
   contextWindow = 400_000;
   await start("memory");
   await fill(key, 250_000);
-  await fill(`${key}-other`, 120_000);
-  requests.length = 0;
   const { idle } = await runIdleSummary(key);
   await until(() => expect(held).toHaveLength(1));
   return { idle };
 };
 
 it("stops an idle summary when the chat starts over, then pings the next chat", async () => {
+  contextWindow = 400_000;
+  await start("memory");
   const key = "agent:main:idle-reset";
-  const { idle } = await inFlightIdleSummary(key);
+  const other = "agent:main:idle-reset-other";
+  await fill(other, 120_000);
+  const waiting = promptCacheKeepWarmState.candidates.get(`main\0${other}`)!;
+  waiting.dueAtMs = Infinity;
+  await fill(key, 250_000);
+  requests.length = 0;
+  const { idle } = await runIdleSummary(key);
+  await until(() => expect(held).toHaveLength(1));
+  waiting.dueAtMs = 0;
+  const ping = runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
+  waiting.dueAtMs = Infinity;
+  await sleep(1_000);
   expect(requests).toEqual(["summary"]);
   await chat.client.request("sessions.reset", { key });
-  await until(() => expect(requests).toEqual(["summary", "answer"]));
-  await idle;
+  await until(() => expect(requests).toEqual(["summary", "ping"]));
+  await Promise.all([idle, ping]);
   expect(held).toHaveLength(1);
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
   expect(stored(key)?.idleSummary).toBeUndefined();
