@@ -2,6 +2,7 @@ import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
@@ -373,10 +374,14 @@ describe("agent stream approval through the automation tool", () => {
             await updateJob(created.id, { enabled: false });
           }
           if (owner) {
-            await cron.update(created.id, { ownerProfileId: owner });
+            await cron.update(
+              created.id,
+              { ownerProfileId: owner },
+              { saver: { profileId: owner } },
+            );
           }
           const stored = expectDefined((await read())[0], "paused stream");
-          expect(stored.ownerProfileId).toBe(owner ?? CREATOR.id);
+          expect(stored.ownerProfileId).toBe(owner ?? GATEWAY_OWNER_PROFILE_ID);
           await setPolicy("full", "always");
           const patch =
             change !== "replace source"

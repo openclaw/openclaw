@@ -41,7 +41,7 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -170,6 +170,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (error instanceof CronPermissionRefusal) {
         respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
+        return;
+      }
+      if (error instanceof AutomationEditError) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
         return;
       }
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
@@ -785,8 +789,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         callerScope.currentJobId !== jobId &&
         isAnotherPersonsCronJob(
           job,
-          callerScope.personalProfileId ??
-            client?.internal?.operatorRunAuthority?.profileId,
+          callerScope.personalProfileId ?? client?.internal?.operatorRunAuthority?.profileId,
         )
       ) {
         respond(
