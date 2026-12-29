@@ -6,13 +6,18 @@ import type { StoredComposerSession } from "./outbox-store-codec.ts";
 const MIRROR_KEY_PREFIX = "openclaw.control.chatOutbox.v1:";
 const mirrored = new Map<string, { payload: string; saved: Promise<boolean> }>();
 
+const listMirrorKeys = (storage: Storage) =>
+  Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "").filter((key) =>
+    key.startsWith(MIRROR_KEY_PREFIX),
+  );
+
 export function listOutboxMirrors(
   storage: Storage,
   targetKey: string,
 ): Array<{ key: string; tabId: string }> {
   const suffix = `:${targetKey}`;
-  return Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "")
-    .filter((key) => key.startsWith(MIRROR_KEY_PREFIX) && key.endsWith(suffix))
+  return listMirrorKeys(storage)
+    .filter((key) => key.endsWith(suffix))
     .map((key) => ({ key, tabId: key.slice(MIRROR_KEY_PREFIX.length, -suffix.length) }));
 }
 
@@ -73,12 +78,14 @@ export function retireMirroredSession(targetKey: string, sessionKey: string, bef
   }
 }
 
-export function clearOutboxMirrors(gatewayScope: string, recoveryScope: string): void {
+export function clearOutboxMirrors(gatewayScope: string, recoveryScope?: string): void {
   const storage = getSafeLocalStorage();
-  const account = `account:${encodeURIComponent(recoveryScope)}`;
-  for (const { key, tabId } of storage ? listOutboxMirrors(storage, account) : []) {
-    const gatewayUrl = decodeURIComponent(tabId.slice(tabId.lastIndexOf(":") + 1));
-    if (gatewayCredentialScope(gatewayUrl) === gatewayScope) {
+  for (const key of storage ? listMirrorKeys(storage) : []) {
+    const [, , , gatewayUrl = "", , account] = key.split(":");
+    if (
+      gatewayCredentialScope(decodeURIComponent(gatewayUrl)) === gatewayScope &&
+      (recoveryScope === undefined || account === encodeURIComponent(recoveryScope))
+    ) {
       storage?.removeItem(key);
     }
   }

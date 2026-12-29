@@ -74,6 +74,11 @@ describe("createApplicationGateway stored device credential", () => {
       seedIdentity();
       seedToken(gatewayUrl, "current-gateway-token");
       seedToken(otherUrl, "other-gateway-token");
+      const queues = [gatewayUrl, otherUrl].map(
+        (url) =>
+          `openclaw.control.chatOutbox.v1:tab:openclaw.control.chatComposer.v4:${encodeURIComponent(url)}:account:a`,
+      );
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
       if (alias) {
         const key = Array.from({ length: localStorage.length }, (_, index) =>
           localStorage.key(index),
@@ -98,6 +103,7 @@ describe("createApplicationGateway stored device credential", () => {
 
       expect(loadDeviceAuthToken(credential(gatewayUrl))).toBeNull();
       expect(loadDeviceAuthToken(credential(otherUrl))?.token).toBe("other-gateway-token");
+      expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]);
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);

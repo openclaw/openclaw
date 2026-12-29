@@ -532,6 +532,16 @@ describe("createApplicationGateway authentication diagnostics", () => {
       pagination: { hasMore: false, completeSnapshot: true },
     });
     await snapshots.flush();
+    const queues = ["account-a", "account-b"].map(
+      (scope) =>
+        `openclaw.control.chatOutbox.v1:tab:openclaw.control.chatComposer.v4:${encodeURIComponent("ws://control.test")}:account:${scope}`,
+    );
+    const saved = () => queues.map((queue) => localStorage.getItem(queue));
+    const confirmAccount = (scope: string) => {
+      vi.spyOn(current(), "recoveryScope", "get").mockReturnValue(scope);
+      accept(hello(scope));
+      current().testOptions.onRecoveryScopeChange?.();
+    };
     const settings = { ...loadSettings(), gatewayUrl: "ws://control.test", token: "old-token" };
     const peerRecord: BootRecord = {
       version: 2,
@@ -560,6 +570,24 @@ describe("createApplicationGateway authentication diagnostics", () => {
         "peer transcript",
       ]);
       expect(localStorage.getItem(peerBootKey)).toBe(JSON.stringify(peerRecord));
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
+      confirmAccount("account-a");
+      gateway.connect({ token: "new-token" });
+      expect(saved()).toEqual(["{}", "{}"]);
+      confirmAccount("account-b");
+      expect(saved()).toEqual([null, "{}"]);
+      current().testOptions.onClose?.({
+        code: 1008,
+        reason: "unauthorized",
+        willRetry: false,
+        error: new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "unauthorized",
+          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
+        }),
+      });
+      confirmAccount("account-a");
+      expect(saved()).toEqual([null, "{}"]);
     } finally {
       await clearStoredChatSnapshots();
     }

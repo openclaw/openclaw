@@ -4,6 +4,7 @@ import type {
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "../api/gateway.ts";
+import { clearOutboxMirrors } from "../lib/chat/outbox-mirror.ts";
 import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import {
   bootRecordOwner,
@@ -49,6 +50,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let outboxOwner: { gatewayScope: string; recoveryScope: string } | undefined;
   let hasReceivedHello = false;
   return {
     get hasWarmBoot() {
@@ -64,6 +66,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
+        outboxOwner ??= boot.recoveryScope
+          ? { gatewayScope: scope, recoveryScope: boot.recoveryScope }
+          : undefined;
         selectBootRecordSignIn(boot.authMethod);
       }
       return {
@@ -104,6 +109,15 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
     },
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
+      const gatewayScope = gatewayCredentialScope(gatewayUrl);
+      if (
+        recoveryScope &&
+        outboxOwner?.gatewayScope === gatewayScope &&
+        outboxOwner.recoveryScope !== recoveryScope
+      ) {
+        clearOutboxMirrors(gatewayScope, outboxOwner.recoveryScope);
+      }
+      outboxOwner = recoveryScope ? { gatewayScope, recoveryScope } : undefined;
     },
     retire(clearCaches: boolean): void {
       const gatewayScope = scope;
@@ -113,6 +127,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       }
       capturedOwner = undefined;
       liveOwner = undefined;
+      if (!clearCaches) {
+        outboxOwner = undefined;
+      }
       if (!gatewayScope) {
         return;
       }

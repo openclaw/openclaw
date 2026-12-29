@@ -135,6 +135,9 @@ This needs HTTPS or localhost. Closing the tab discards them over plain HTTP, in
 OpenClaw incognito chat, when the browser's storage is full, or after you switch
 accounts or choose **Forget this browser**.
 
+If the Gateway rejects your sign-in, the queued messages wait until you sign in to
+the same account again.
+
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |

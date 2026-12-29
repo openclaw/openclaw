@@ -6,11 +6,7 @@ import {
   removeOutboxPayloads,
   transferOutboxPayloads,
 } from "./outbox-payload-store.runtime.ts";
-import {
-  MAX_RETAINED_QUEUE_ITEMS,
-  MAX_STORED_SESSIONS,
-  normalizeStoredSession,
-} from "./outbox-store-codec.ts";
+import { normalizeStoredSession } from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import {
   notifyStoredChatOutboxChanges,
@@ -49,9 +45,13 @@ async function adoptMirror(
       ),
     ),
   );
-  const merge = () => {
+  await transferOutboxPayloads([...payloads.keys()], mirror.tabId, tabId);
+  const unused = new Map(payloads);
+  try {
+    if (local.getItem(mirror.key) !== raw) {
+      throw new Error("Closed tab outbox changed");
+    }
     const store = readStoredOutboxStore(session, target);
-    const unused = new Map(payloads);
     for (const { key, row, queue } of closed) {
       const current = store.sessions[key];
       const known = new Set(current?.queue?.map((item) => item.id));
@@ -68,22 +68,6 @@ async function adoptMirror(
         }),
       };
     }
-    return { store, unused };
-  };
-  const queues = Object.values(merge().store.sessions).filter((row) => row.queue?.length);
-  if (
-    queues.length > MAX_STORED_SESSIONS ||
-    queues.some((row) => (row.queue?.length ?? 0) > MAX_RETAINED_QUEUE_ITEMS)
-  ) {
-    return;
-  }
-  await transferOutboxPayloads([...payloads.keys()], mirror.tabId, tabId);
-  if (local.getItem(mirror.key) !== raw) {
-    await transferOutboxPayloads([...payloads.keys()], tabId, mirror.tabId);
-    return;
-  }
-  const { store, unused } = merge();
-  try {
     writeStoredOutboxStore(session, target, store);
   } catch (error) {
     await transferOutboxPayloads([...payloads.keys()], tabId, mirror.tabId);
