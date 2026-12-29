@@ -38,14 +38,15 @@ function settingsFiles(cwd: string): string[] {
   const home = process.env.GEMINI_CLI_HOME || os.homedir();
   const system = systemSettingsPath();
   const extensions = path.join(home, ".gemini", "extensions");
-  let extensionHooks: string[] = [];
-  try {
-    extensionHooks = fs
-      .readdirSync(extensions)
-      .map((name) => path.join(extensions, name, "hooks", "hooks.json"));
-  } catch {
-    extensionHooks = [];
-  }
+  const extensionHooks = (() => {
+    try {
+      return fs
+        .readdirSync(extensions)
+        .map((name) => path.join(extensions, name, "hooks", "hooks.json"));
+    } catch {
+      return [];
+    }
+  })();
   return [
     path.join(home, ".gemini", "settings.json"),
     system,
