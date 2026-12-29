@@ -194,7 +194,7 @@ export function readSessionRowInputs(params: {
   });
 
   const contextWindowProfile = resolveModelContextWindowProfile({
-    catalogEntry,
+    catalogEntry: thinkingProjection.acpMeta ? undefined : catalogEntry,
     selected: entry?.contextWindow,
   });
   const modelContext = (params.runtimeResolution?.context ?? resolveModelContextTokenProjection)({
