@@ -234,7 +234,7 @@ suite.define(() => {
   );
 
   it("projects a split column when only one pane opens a panel", async () => {
-    const keys = ["agent:main:left", "agent:main:right"];
+    const keys = ["agent:main:left", "agent:main:right"] as const;
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1900, height: 950 } },
       async ({ page }) => {
