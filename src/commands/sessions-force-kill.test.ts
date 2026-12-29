@@ -47,6 +47,8 @@ describe("sessionsForceKillCommand", () => {
     {},
     { ok: true },
     { ok: false, found: true, sessionKey: "agent:main:main" },
+    { ...receipt(), found: false },
+    { ...receipt(), storeUnanswered: "yes" },
     { ...receipt(), sessionKey: 7 },
     { ...receipt(), failures: "none" },
     { ...receipt(), failures: [1] },

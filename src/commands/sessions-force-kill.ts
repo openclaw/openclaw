@@ -25,7 +25,9 @@ function assertForceKillReceipt(result: unknown): asserts result is ForceKillRes
   if (
     !isRecord(result) ||
     result.ok !== true ||
+    result.found !== true ||
     typeof result.sessionKey !== "string" ||
+    (result.storeUnanswered !== undefined && result.storeUnanswered !== true) ||
     !isStringArray(result.failures) ||
     !FORCE_KILL_RECEIPT_COUNTS.every((field) => typeof result[field] === "number")
   ) {
