@@ -212,10 +212,11 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
           modelConfig: Object.getOwnPropertyDescriptor(runtime, "modelConfig")!,
         };
         expect(descriptors.nodes.get?.()).toBe(nodes);
-        for (const [key, facade] of [
+        const modelFacades = [
           ["modelAuth", modelAuth],
           ["modelConfig", modelConfig],
-        ] as const) {
+        ] as const;
+        for (const [key, facade] of modelFacades) {
           expect(runtime[key]).toBe(facade);
           expect(descriptors[key].get?.()).toBe(facade);
           expect(descriptors[key]).toEqual({
@@ -225,11 +226,12 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
             set: undefined,
           });
         }
-        for (const [key, prepared] of [
+        const preparedApis = [
           ["config", configApi],
           ["state", state],
           ["system", system],
-        ] as const) {
+        ] as const;
+        for (const [key, prepared] of preparedApis) {
           expect(descriptors[key].get?.()).toBe(prepared);
         }
         expect(resolveRuntime).not.toHaveBeenCalled();
@@ -262,10 +264,7 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
         expect(drainSystemEvents("agent:main:prepared-runtime-system")).toEqual(["materialized"]);
         expect(runtime.hooks).toBe(hooks);
         expect(runtime.nodes).toBe(nodes);
-        for (const [key, facade] of [
-          ["modelAuth", modelAuth],
-          ["modelConfig", modelConfig],
-        ] as const) {
+        for (const [key, facade] of modelFacades) {
           expect(runtime[key]).toBe(facade);
           expect(descriptors[key].get?.()).toBe(facade);
           expect(Object.getOwnPropertyDescriptor(runtime, key)).toEqual({
@@ -326,11 +325,7 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
           expect(descriptor).toMatchObject({ get: expect.any(Function), set: undefined });
           expect(Reflect.set(runtime, key, {})).toBe(false);
         }
-        for (const [key, prepared] of [
-          ["config", configApi],
-          ["state", state],
-          ["system", system],
-        ] as const) {
+        for (const [key, prepared] of preparedApis) {
           const descriptor = descriptors[key];
           const replacement = { ...prepared };
           expect(Reflect.set(runtime, key, replacement)).toBe(true);
@@ -445,12 +440,9 @@ describe("cached plugin load failures", () => {
     expect(getActivePluginRegistry()).toBe(activates ? cached : active);
   });
 
-  it("reports only newly failed replacements while retaining the complete diagnostic registry", () => {
+  function createReplacementFixture(startup: { id: string; body: string }) {
     useNoBundledPlugins();
-    const broken = writePlugin({
-      id: "startup-broken",
-      body: 'throw new Error("retained startup failure");',
-    });
+    const broken = writePlugin(startup);
     const healthy = writePlugin({
       id: "healthy-replacement",
       body: "module.exports = { register() {} };",
@@ -465,6 +457,14 @@ describe("cached plugin load failures", () => {
       },
       cache: false,
     };
+    return { broken, healthy, options };
+  }
+
+  it("reports only newly failed replacements while retaining the complete diagnostic registry", () => {
+    const { broken, healthy, options } = createReplacementFixture({
+      id: "startup-broken",
+      body: 'throw new Error("retained startup failure");',
+    });
     const previous = loadPluginRegistryHandle(options);
     const retained = previous.plugins.find((entry) => entry.id === broken.id);
     expect(retained).toMatchObject({ status: "error" });
@@ -498,25 +498,10 @@ describe("cached plugin load failures", () => {
   });
 
   it("does not reject an unrelated replacement for a re-evaluated startup quarantine", () => {
-    useNoBundledPlugins();
-    const broken = writePlugin({
+    const { broken, healthy, options } = createReplacementFixture({
       id: "startup-quarantined",
       body: 'throw new Error("quarantined plugin must not execute");',
     });
-    const healthy = writePlugin({
-      id: "healthy-replacement",
-      body: "module.exports = { register() {} };",
-    });
-    const options = {
-      config: {
-        plugins: {
-          allow: [broken.id, healthy.id],
-          load: { paths: [broken.file, healthy.file] },
-          slots: { memory: "none" },
-        },
-      },
-      cache: false,
-    };
     setActiveDegradedPlugins([
       {
         pluginId: broken.id,
