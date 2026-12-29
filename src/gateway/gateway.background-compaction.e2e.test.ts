@@ -401,7 +401,8 @@ afterEach(async () => {
   chats.clear();
   const shiftedClock = vi.isFakeTimers();
   vi.useRealTimers();
-  if (plugins || shiftedClock) {
+  // The shared test setup clears the runtime that helpers start from after every case.
+  if (plugins || shiftedClock || helpers > 0) {
     await stop();
   }
 }, 120_000);
@@ -515,6 +516,27 @@ it.each([
   },
   180_000,
 );
+
+it("summarizes behind a turn once when that summary fails, and the helper still reports back", async () => {
+  helpers = 1;
+  summaries = "fail";
+  await start();
+  const key = "agent:main:waits-while-summary-fails";
+  await send(key, "First question", 1_000);
+  await send(key, "Second question", 1_000);
+  requests.length = 0;
+  await send(key, DELEGATE, ABOVE_EARLY_MARK);
+  await until(() => expect(helperReplies.size).toBe(1));
+  await until(() => expect(requests).toEqual(["summary"]));
+  await settled();
+  expect(requests).toEqual(["summary"]);
+
+  helperReplies.get(1)!();
+  helperReplies.delete(1);
+  await until(() => expect(answers.at(-1)).toContain(JSON.stringify(helperResult(1)).slice(1, -1)));
+  expect(answers.at(-1)).toContain("First question");
+  expect(compactions(key)).toBe(0);
+}, 180_000);
 
 it.each([
   ["tagged", "while it was written"],
