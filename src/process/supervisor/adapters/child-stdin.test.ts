@@ -19,7 +19,7 @@ it("delivers remote EOF once when shutdown callers overlap", () => {
   }
 });
 
-it("reports a closed write separately from the queued stream failure", async () => {
+it("reports a closed write without synthesizing a stream failure when no write failed", async () => {
   const stream = new Writable({
     write(_chunk, _encoding, callback) {
       callback();
@@ -37,9 +37,7 @@ it("reports a closed write separately from the queued stream failure", async () 
   await closed;
 
   expect(onWrite).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "EPIPE" }));
-  expect(onError).toHaveBeenCalledTimes(2);
-  expect(onError.mock.calls[0]?.[0]).toBe(onWrite.mock.calls[0]?.[0]);
-  expect(onError).toHaveBeenNthCalledWith(2, expect.objectContaining({ code: "EPIPE" }));
+  expect(onError).toHaveBeenCalledExactlyOnceWith(onWrite.mock.calls[0]?.[0]);
 });
 
 it.each(["ECANCELED", "ERR_STREAM_DESTROYED", "EIO"])(
