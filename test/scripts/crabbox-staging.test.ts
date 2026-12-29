@@ -1434,11 +1434,13 @@ for(const name of ['one','two','three']){
       const slots = () =>
         readdirSync(join(f.staging, "mirrors")).filter((name) => name !== ".allocation.lock");
       const limited = await f.program(
-        trim,
-        `const rename=fs.renameSync,now=performance.now.bind(performance);let late=0;performance.now=()=>now()+late;
+        `${trim}console.log(JSON.stringify({lateReceipts}));`,
+        `const rename=fs.renameSync,open=fs.openSync,now=performance.now.bind(performance);let late=0,lateReceipts=0;performance.now=()=>now()+late;
+fs.openSync=(path,...args)=>{if(late&&typeof path==='string'&&basename(path)==='staging.json')lateReceipts++;return open(path,...args);};
 fs.renameSync=(from,to)=>{rename(from,to);if(basename(to)==='staging.json')late=6000;};`,
       );
       expect(limited.status, limited.stderr).toBe(0);
+      expect(JSON.parse(limited.stdout)).toEqual({ lateReceipts: 0 });
       expect(slots()).toHaveLength(2);
       const resumed = await f.program(trim);
       expect(resumed.status, resumed.stderr).toBe(0);

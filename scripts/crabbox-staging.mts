@@ -1341,7 +1341,7 @@ export async function trimMirrorStaging(
     const candidates = slots
       .flatMap((key) => {
         try {
-          if (!/^[a-f0-9]{64}$/u.test(key)) {
+          if (performance.now() >= deadline || !/^[a-f0-9]{64}$/u.test(key)) {
             return [];
           }
           const current = mirrorSlot(syncRoot, key);
