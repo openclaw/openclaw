@@ -1,3 +1,4 @@
+import { TOOL_REPEAT_LIMIT_CODE } from "@openclaw/llm-core/types";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
 import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
@@ -10,7 +11,7 @@ import type {
   ToolRepeatable,
 } from "./types.js";
 
-export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
+export { TOOL_REPEAT_LIMIT_CODE };
 export const TOOL_REPEAT_NOTE_AT = 3;
 export const TOOL_REPEAT_STOP_AT = 20;
 

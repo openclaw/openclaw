@@ -295,72 +295,95 @@ afterEach(() => {
 });
 
 describe("prepareEmbeddedAttemptAgentSession", () => {
-  it.each(["replay", "internal"])("keeps a spent recovery after compaction (%s)", async (mode) => {
-    const executed: string[] = [];
-    const tools = [makeTool("read", executed)];
-    const work = {};
-    const prepare = async (resumed: boolean) => {
-      const { input } = createInput();
-      const preparedAttempt = {
-        ...input.attempt,
-        config: {
-          tools: { loopDetection: { recoveryAttempts: 2 } },
-          agents: { entries: { "agent-1": { tools: { loopDetection: { recoveryAttempts: 1 } } } } },
-        },
-        toolRepeatScope: work,
-        replayCurrentTranscript: resumed && mode === "replay" ? (true as const) : undefined,
-        skipPreparedUserTurnMessage: resumed && mode === "internal",
+  it.each(["replay", "internal", "followUp"])(
+    "preserves the input boundary after compaction (%s)",
+    async (mode) => {
+      const executed: string[] = [];
+      const tools = [makeTool("read", executed)];
+      const work = {};
+      const prepare = async (resumed: boolean) => {
+        const { input } = createInput();
+        const preparedAttempt = {
+          ...input.attempt,
+          config: {
+            tools: { loopDetection: { recoveryAttempts: 2 } },
+            agents: {
+              entries: { "agent-1": { tools: { loopDetection: { recoveryAttempts: 1 } } } },
+            },
+          },
+          toolRepeatScope: work,
+          replayCurrentTranscript: resumed && mode !== "internal" ? (true as const) : undefined,
+          skipPreparedUserTurnMessage: resumed && mode === "internal",
+        };
+        await prepareEmbeddedAttemptAgentSession({ ...input, attempt: preparedAttempt });
+        return hoisted.createAgentSession.mock.lastCall?.[0].toolRepeatPolicy;
       };
-      await prepareEmbeddedAttemptAgentSession({ ...input, attempt: preparedAttempt });
-      return hoisted.createAgentSession.mock.lastCall?.[0].toolRepeatPolicy;
-    };
-    const first = captureAgent(tools, {
-      streamFn: createTurnSequenceStream(
-        Array.from({ length: 20 }, (_, i) => [makeCall("read", "read-" + i)]),
-        [],
-        (_, n) => {
-          if (n === 21) {
-            throw new RequestBoundaryCompactedSignal();
-          }
-        },
-      ),
-    });
-    setInternalToolRepeatPolicy(first.agent, await prepare(false));
-    await first.agent.prompt("read the file");
-    expect(first.requests).toHaveLength(21);
-    expect(first.requests.at(-1)?.at(-1)).toMatchObject({
-      operatorMessage: { turnScoped: true },
-      content: expect.stringContaining("different approach"),
-    });
-    expect(executed).toHaveLength(19);
+      const first = captureAgent(tools, {
+        streamFn: createTurnSequenceStream(
+          Array.from({ length: 20 }, (_, i) => [makeCall("read", "read-" + i)]),
+          [],
+          (_, n) => {
+            if (n === 21) {
+              throw new RequestBoundaryCompactedSignal();
+            }
+          },
+        ),
+      });
+      setInternalToolRepeatPolicy(first.agent, await prepare(false));
+      await first.agent.prompt("read the file");
+      expect(first.requests).toHaveLength(21);
+      expect(first.requests.at(-1)?.at(-1)).toMatchObject({
+        operatorMessage: { turnScoped: true },
+        content: expect.stringContaining("different approach"),
+      });
+      expect(executed).toHaveLength(19);
 
-    const resumed = captureAgent(tools, {}, [
-      [makeCall("read", "retry")],
-      [makeCall("read", "fresh")],
-      [{ type: "text", text: "done" }],
-    ]);
-    setInternalToolRepeatPolicy(resumed.agent, await prepare(true));
-    if (mode === "replay") {
-      resumed.agent.state.messages = first.agent.state.messages.slice(0, -1);
-      await resumed.agent.prompt([]);
-    } else {
-      await resumed.agent.prompt("Continue the current task from the existing transcript.");
-    }
-    expect(executed).toHaveLength(19);
-    expect(resumed.requests).toHaveLength(1);
-    expect(JSON.stringify(resumed.requests[0]).match(/different approach/gu)).toHaveLength(1);
-    expect(resumed.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
+      const resumed = captureAgent(tools, {}, [
+        [makeCall("read", "retry")],
+        [makeCall("read", "fresh")],
+        [{ type: "text", text: "done" }],
+      ]);
+      setInternalToolRepeatPolicy(resumed.agent, await prepare(true));
+      if (mode === "followUp") {
+        resumed.agent.state.messages = first.agent.state.messages.slice(0, -1);
+        expect(resumed.agent.state.messages.at(-1)).toMatchObject({
+          role: "custom",
+          display: false,
+        });
+        resumed.agent.followUp({ role: "user", content: "Read it again", timestamp: 2 });
+        await resumed.agent.continue();
+        expect(resumed.requests[0]?.at(-1)).toMatchObject({
+          role: "user",
+          content: "Read it again",
+        });
+        expect(executed).toHaveLength(21);
+        expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
+        return;
+      }
+      if (mode === "replay") {
+        resumed.agent.state.messages = first.agent.state.messages.slice(0, -1);
+        await resumed.agent.prompt([]);
+      } else {
+        await resumed.agent.prompt("Continue the current task from the existing transcript.");
+      }
+      expect(executed).toHaveLength(19);
+      expect(resumed.requests).toHaveLength(1);
+      expect(JSON.stringify(resumed.requests[0]).match(/different approach/gu)).toHaveLength(1);
+      expect(resumed.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
 
-    await resumed.agent.prompt("new input");
-    expect(executed).toHaveLength(20);
-    expect(resumed.requests[1]?.slice(0, resumed.requests[0]?.length)).toEqual(resumed.requests[0]);
-    expect(resumed.requests[1]?.at(-1)).toMatchObject({
-      role: "user",
-      content: [{ type: "text", text: "new input" }],
-    });
-    expect(JSON.stringify(resumed.requests[1]).match(/different approach/gu)).toHaveLength(1);
-    expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
-  });
+      await resumed.agent.prompt("new input");
+      expect(executed).toHaveLength(20);
+      expect(resumed.requests[1]?.slice(0, resumed.requests[0]?.length)).toEqual(
+        resumed.requests[0],
+      );
+      expect(resumed.requests[1]?.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: "new input" }],
+      });
+      expect(JSON.stringify(resumed.requests[1]).match(/different approach/gu)).toHaveLength(1);
+      expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
+    },
+  );
 
   it("recovers a native hidden write through exec without executing or exposing it directly", async () => {
     const harness = createCodeModeHarness();

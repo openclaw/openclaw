@@ -1,6 +1,7 @@
 import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
+  TOOL_REPEAT_LIMIT_CODE,
   type Api,
   type AssistantHistoryMessage,
   type Context,
@@ -183,12 +184,19 @@ function orderResponsesTurnResults(source: Context["messages"], model: Model): C
         const splitAnswer =
           end > index &&
           message.stopReason === "toolUse" &&
-          message.model === model.id &&
           message.api === model.api &&
           message.provider === model.provider &&
           tail?.role === "assistant" &&
           tail.stopReason === "stop" &&
-          source.slice(index + 1, end).every((item) => item.role === "toolResult");
+          source
+            .slice(index + 1, end)
+            .every(
+              (item) =>
+                item.role === "toolResult" &&
+                item.isError &&
+                isRecord(item.details) &&
+                item.details.deniedReason === TOOL_REPEAT_LIMIT_CODE,
+            );
         for (const block of message.content) {
           if (block.type === "toolCall" && (block.async || splitAnswer)) {
             owners.set(block.id, key);

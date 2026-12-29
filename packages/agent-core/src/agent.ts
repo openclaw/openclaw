@@ -339,7 +339,13 @@ export class Agent {
       throw new Error("No messages to continue from");
     }
 
-    if (lastMessage.role === "assistant" || lastMessage.role === "toolResult") {
+    const pendingRecovery = (this.toolRepeatState ?? getInternalToolRepeatPolicy(this)?.state)
+      ?.recovery?.pendingGuidance;
+    if (
+      lastMessage.role === "assistant" ||
+      lastMessage.role === "toolResult" ||
+      (pendingRecovery && isOpenClawSystemUpdateMessage(lastMessage))
+    ) {
       const queuedSteering = this.steeringQueue.drain();
       if (queuedSteering.length > 0) {
         await this.runPromptMessages(queuedSteering, "steer");
