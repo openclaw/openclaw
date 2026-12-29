@@ -41,6 +41,8 @@ export function registerModelAuthSetApiKeyTests({
       config,
       provider: "openrouter",
       apiKey: "test-key",
+      agentSelector: "Writer",
+      tokenPasteSurface: "gateway-rpc",
       agentId: "writer",
       agentDir: "/tmp/agent-writer",
       assertCurrent: expect.any(Function),

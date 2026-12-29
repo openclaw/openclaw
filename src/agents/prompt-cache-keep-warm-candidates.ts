@@ -23,6 +23,7 @@ export type PromptCacheKeepWarmCandidate = {
   storePath: string;
   dueAtMs: number;
   forgetAtMs?: number;
+  waitsWith?: string;
 };
 
 type SummarizedPrefix = {
@@ -321,7 +322,14 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
   }),
 );
 
+export function cancelSummaries(): void {
+  for (const summary of promptCacheKeepWarmState.summaries.values()) {
+    summary.cancel();
+  }
+}
+
 export function clearPromptCacheKeepWarmState(): void {
+  cancelSummaries();
   for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
     if (candidate.dueAtMs !== Infinity) {
       promptCacheKeepWarmState.candidates.delete(key);
