@@ -78,6 +78,11 @@ describe("queued assistant text appends", () => {
         observed ? "call-read" : undefined,
         "call-write",
       ]);
+      if (!observed) {
+        const first = copies[0];
+        assert.isDefined(first);
+        expect(getAssistantEventTimes(first)?.toolPreview).toBeNull();
+      }
       expect(getAssistantEventTimes(done)?.toolPreview).toBeUndefined();
       expect(copies.map((event) => getAssistantEventTimes(event)?.first)).toEqual([100, 100]);
     },

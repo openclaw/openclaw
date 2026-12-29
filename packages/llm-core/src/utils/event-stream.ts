@@ -592,12 +592,14 @@ export class AssistantMessageEventStream
         });
       }
     }
-    if (interested) {
+    if (toolEvent) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {
         assistantEventTimes.set(event, {
           ...observed,
-          toolPreview: captureToolPreview(event, typeof observed.pendingOutput === "object"),
+          toolPreview: interested
+            ? captureToolPreview(event, typeof observed.pendingOutput === "object")
+            : null,
         });
       }
     }
