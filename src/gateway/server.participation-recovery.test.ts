@@ -116,7 +116,7 @@ it("readmits persisted participant work after restart without substituting the c
         source: { agentId: "main" },
       });
       const declare = () =>
-        sender.request<Record<string, unknown>>(
+        sender.request(
           "cron.add",
           {
             declarationKey: "status",
@@ -135,7 +135,7 @@ it("readmits persisted participant work after restart without substituting the c
       expect(await declare()).toEqual({
         created: false,
         updated: false,
-        existing: { runBy: expect.any(String) },
+        existing: expect.objectContaining({ ownedByCaller: false }),
         message: expect.stringContaining("already set up in this conversation"),
       });
       expect((await loadCronJobsStore()).jobs).toEqual([job]);

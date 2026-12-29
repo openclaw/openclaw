@@ -23,7 +23,7 @@ import {
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
-import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
+import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   mintAgentRuntimeIdentityToken,
@@ -423,24 +423,25 @@ it("edits the requester’s personal automations from any conversation without b
   const savedResult = (result: unknown) =>
     JSON.parse(expectDefined(extractFirstTextBlock(result), "automation result"));
   for (const scopes of [undefined, admin]) {
-    let saved: unknown;
+    let bobSave: unknown;
     await turn(
       bob,
       byAlice,
       async (tools) => {
-        saved = savedResult(await addJob(tools, "Bob's declaration", bobsDeclaration));
+        bobSave = savedResult(await addJob(tools, "Bob's declaration", bobsDeclaration));
       },
       "embedded",
       false,
       { scopes },
     );
-    expect(saved).toMatchObject({
+    expect(bobSave).toMatchObject({
       created: false,
       updated: false,
-      existing: { runBy: expect.any(String) },
+      existing: { ownedByCaller: false },
       message: expect.stringContaining("already set up in this conversation"),
     });
-    expect(saved).not.toHaveProperty("job");
+    expect(bobSave).not.toHaveProperty("job");
+
     expect(
       (await fixture.read()).filter((job) => job.declarationKey === declared.declarationKey),
     ).toEqual([aliceDeclared]);
@@ -544,18 +545,19 @@ it("edits the requester’s personal automations from any conversation without b
     alice,
     byAlice,
     async (tools) => {
-      const saved = savedResult(
+      const aliceSave = savedResult(
         await addJob(tools, "Auto-fix CI from chat", {
           declarationKey: ciAutoFixKey,
           payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
         }),
       );
-      expect(saved).toMatchObject({
+      expect(aliceSave).toMatchObject({
         created: false,
         updated: false,
+        existing: { ownedByCaller: true },
         message: expect.stringContaining("you run it"),
       });
-      expect(saved).not.toHaveProperty("job");
+      expect(aliceSave).not.toHaveProperty("job");
     },
     "embedded",
     false,
@@ -569,6 +571,7 @@ it("edits the requester’s personal automations from any conversation without b
       {
         name: "Colliding declaration",
         declarationKey: ciAutoFixKey,
+        wakeMode: "now",
         agentId: "main",
         sessionKey: byAlice.sessionKey,
         owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "default" },
@@ -586,6 +589,27 @@ it("edits the requester’s personal automations from any conversation without b
       },
     ),
   ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: autoFix[0]!.id } });
+  await expect(
+    cronService.add(
+      {
+        name: "Auto-fix CI from another channel account",
+        declarationKey: ciAutoFixKey,
+        agentId: "main",
+        sessionKey: byAlice.sessionKey,
+        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "work" },
+        enabled: true,
+        schedule: { kind: "every", everyMs: 300_000 },
+        sessionTarget: `session:${byAlice.sessionKey}`,
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Fix CI from another account" },
+        delivery: { mode: "none" },
+      },
+      { matchesExisting: () => false },
+    ),
+  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: autoFix[0]!.id } });
+  expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
+    autoFix,
+  );
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
@@ -667,6 +691,28 @@ it("edits the requester’s personal automations from any conversation without b
   const cliJobs = await fixture.read();
   expect(cliJobs.find((j) => j.id === original.id)?.description).toBe("Updated through CLI");
   expect(cliJobs.find((j) => j.name === "CLI watch")?.ownerProfileId).toBe(alice);
+  const taskDeclaration = { ...declared, declarationKey: "bob-task-declared" };
+  await turn(bob, taskByBob, async (tools) => {
+    await addJob(tools, "Bob's task declaration", taskDeclaration);
+  });
+  const bobTaskJobs = (await fixture.read()).filter(
+    (job) => job.declarationKey === taskDeclaration.declarationKey,
+  );
+  expect(bobTaskJobs).toMatchObject([{ ownerProfileId: bob }]);
+  setDisplayName(bob, "Bob Example");
+  let personalSave: unknown;
+  await turn(alice, taskByBob, async (tools) => {
+    personalSave = savedResult(await addJob(tools, "Alice's task declaration", taskDeclaration));
+  });
+  expect(personalSave).toEqual({
+    created: false,
+    updated: false,
+    existing: { ownedByCaller: false },
+    message: "This automation is already set up in this conversation, so nothing was changed.",
+  });
+  expect(
+    (await fixture.read()).filter((job) => job.declarationKey === taskDeclaration.declarationKey),
+  ).toEqual(bobTaskJobs);
   const privateChat = { ...byBob, sessionKey: "agent:main:incognito:owner-editor" };
   await turn(
     alice,

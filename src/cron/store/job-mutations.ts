@@ -8,7 +8,7 @@ import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { cronDeclarationOwnedBy } from "../declaration-owner.js";
+import { cronDeclarationInSession, cronDeclarationOwnedBy } from "../declaration-owner.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronDeliveryFields,
@@ -279,8 +279,8 @@ export function planCronJobMutation(
           ? previous.jobs.find(
               (job) =>
                 job.declarationKey === key &&
-                cronDeclarationOwnedBy(job, {
-                  ...mutation.input.owner,
+                cronDeclarationInSession(job, {
+                  agentId: mutation.input.owner?.agentId,
                   sessionKey: ownerSessionKey,
                 }),
             )

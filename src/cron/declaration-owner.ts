@@ -2,14 +2,23 @@ import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { CronJob } from "./types.js";
 
+export function cronDeclarationInSession(
+  job: Pick<CronJob, "owner">,
+  owner: { agentId?: string; sessionKey: string },
+): boolean {
+  return (
+    job.owner?.sessionKey === owner.sessionKey &&
+    (ownerAgentId(owner) === undefined || ownerAgentId(job.owner) === ownerAgentId(owner))
+  );
+}
+
 export function cronDeclarationOwnedBy(
   job: Pick<CronJob, "owner">,
   owner: { agentId?: string; sessionKey: string; accountId?: string },
 ): boolean {
   return (
-    job.owner?.sessionKey === owner.sessionKey &&
-    (ownerAgentId(owner) === undefined || ownerAgentId(job.owner) === ownerAgentId(owner)) &&
-    (job.owner.accountId ?? DEFAULT_ACCOUNT_ID) === (owner.accountId ?? DEFAULT_ACCOUNT_ID)
+    cronDeclarationInSession(job, owner) &&
+    (job.owner?.accountId ?? DEFAULT_ACCOUNT_ID) === (owner.accountId ?? DEFAULT_ACCOUNT_ID)
   );
 }
 
