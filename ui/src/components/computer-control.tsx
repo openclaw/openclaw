@@ -87,6 +87,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       status?.selection === "on" &&
       status.approval === "valid" &&
       status.target === "interactive" &&
+      status.lastTest?.outcome === "passed" &&
       status.availability !== "unavailable"
     ) {
       return status.availability === "unknown"
@@ -145,6 +146,9 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 }
               >
                 <div class="muted">
+                  <Show when={pendingApplication() && status().target === "interactive"}>
+                    {t("connection.computer.pendingAccess")}{" "}
+                  </Show>
                   {pendingApplication()
                     ? t("connection.computer.savedPending")
                     : status().selection === "unset" && status().target !== "none"

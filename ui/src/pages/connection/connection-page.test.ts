@@ -218,6 +218,30 @@ it("keeps pending desktop guidance on reopening Settings until runtime catches u
   expect(status).toHaveBeenCalledTimes(2);
 });
 
+it("warns about effective access while a provider disablement is pending", async () => {
+  const current = source(
+    createTestGatewayClient(async (method: string) =>
+      method === "computer.status"
+        ? {
+            desktop: {
+              ...pendingDesktop,
+              lastTest: null,
+              availability: "available",
+              actions: ["setup", "off"],
+            },
+          }
+        : deviceSystemInfo,
+    ),
+  );
+  publish(current, { hello: desktopHello("operator.admin") });
+  const { page } = await mount(current.gateway);
+  await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
+  expect(page.textContent).toContain("may still be active");
+  expect(page.textContent).toContain("restart the Gateway");
+  expect(page.textContent).not.toContain("Unavailable");
+  expect(page.textContent).not.toContain("Ask an agent");
+});
+
 const receiptStates = [
   "stale",
   "failed",
@@ -229,6 +253,8 @@ const receiptStates = [
   "interrupted",
   "remote-off",
   "pending-replacement",
+  "untested",
+  "refused",
   "idle",
   "unavailable",
   "missing",
@@ -257,6 +283,16 @@ it.each(receiptStates)(
           availability: state === "idle" ? "unknown" : "unavailable",
           actions: state === "missing" ? ["setup", "off"] : ["test", "off"],
           lastTest: { outcome: "passed", atMs: 1000 },
+        },
+      });
+    }
+    if (state === "untested" || state === "refused") {
+      readStatus.mockResolvedValueOnce({
+        desktop: {
+          ...pendingDesktop,
+          pendingApplication: undefined,
+          lastTest: state === "untested" ? null : { outcome: "failed", step: "policy", atMs: 1000 },
+          actions: state === "untested" ? ["test", "off"] : ["off"],
         },
       });
     }
@@ -354,6 +390,15 @@ it.each(receiptStates)(
     expect(button(revoke)?.disabled).toBe(false);
     expect(page.textContent).not.toContain("Not set up");
     const off = button(revoke)!;
+    if (state === "untested" || state === "refused") {
+      await waitForPage(() =>
+        expect(page.textContent).toContain(
+          state === "untested" ? "No test result available" : "Failed",
+        ),
+      );
+      expect(page.textContent).not.toContain("Ask an agent");
+      expect(page.textContent).not.toContain("restart the Gateway");
+    }
     if (state === "pending-replacement") {
       await waitForPage(() => expect(page.textContent).toContain("Passed"));
       expect(page.textContent).toContain("restart the Gateway");

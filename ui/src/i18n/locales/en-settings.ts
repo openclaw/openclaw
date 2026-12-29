@@ -993,6 +993,7 @@ const enSettings = {
         "To set up or test access, open Settings → Gateway → Computer Control on the Gateway computer.",
       refresh: "Refresh Computer Control",
       working: "Waiting for the Gateway…",
+      pendingAccess: "The current desktop access may still be active.",
       savedPending:
         "Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.",
       savedIdle:
