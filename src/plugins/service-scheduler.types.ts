@@ -10,6 +10,8 @@ export type PluginServiceSchedulerV1 = {
       run: () => void | Promise<unknown>;
     } & ({ atMs: number } | { delayMs: number }),
   ) => {
+    /** Aborts if the owner rejects a one-shot job before its callback starts. */
+    readonly dispatchFailure?: AbortSignal;
     cancel: () => void;
     stop: () => Promise<void>;
   };

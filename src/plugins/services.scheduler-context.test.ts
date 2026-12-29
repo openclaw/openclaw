@@ -151,12 +151,14 @@ it.each([undefined, false])(
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);
     let ticks = 0;
+    let owner: PluginServiceSchedulerV1 | undefined;
     registry.services.push(
       createServiceRegistration(
         {
           apiVersion: 2,
           id: record.id,
           start({ scheduler: serviceScheduler }) {
+            owner = serviceScheduler;
             serviceScheduler.schedule({
               id: "ordinary-tick",
               delayMs: 1,
@@ -175,8 +177,24 @@ it.each([undefined, false])(
       await clock.advanceBy(1);
       expect(ticks).toBe(1);
       instance.quiesce();
+      assert.ok(owner);
+      let entered = false;
+      const job = owner.schedule({
+        id: "refused-delivery",
+        delayMs: 0,
+        run: () => {
+          entered = true;
+        },
+      });
       await clock.advanceBy(1);
       expect(ticks).toBe(1);
+      expect(entered).toBe(false);
+      expect(job.dispatchFailure?.aborted).toBe(true);
+      expect(owner.signal.aborted).toBe(false);
+      instance.resume();
+      await clock.advanceBy(1);
+      expect(ticks).toBe(2);
+      expect(entered).toBe(false);
     } finally {
       await services.stop();
       await scheduler.stop();
@@ -371,9 +389,9 @@ it("keeps standalone scheduled services free of an unbound Gateway resolver", as
           id: "legacy-resource",
           delayMs: 1,
           run: () => {
-            serviceSnapshot = AsyncLocalStorage.snapshot();
             expect(getBoundLegacyPluginSdkResourceHost()).toBe(resourceHost);
             createAuthRateLimiter().dispose();
+            serviceSnapshot = AsyncLocalStorage.snapshot();
           },
         });
       },
@@ -388,7 +406,8 @@ it("keeps standalone scheduled services free of an unbound Gateway resolver", as
   await readers.close();
   try {
     await clock.advanceBy(1);
-    await serviceSnapshot!(() => enqueueCommandInLane("service", async () => {}));
+    assert.ok(serviceSnapshot);
+    await serviceSnapshot(() => enqueueCommandInLane("service", async () => {}));
   } finally {
     await services.stop();
     await scheduler.stop();

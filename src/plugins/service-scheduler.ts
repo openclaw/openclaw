@@ -9,9 +9,30 @@ export type PluginServiceSchedulerOwner = {
   close: () => Promise<void> | undefined;
 };
 
+type ServiceRunner = (run: () => void | Promise<unknown>) => void | Promise<unknown>;
+
+async function dispatchOnce(
+  runOwned: ServiceRunner,
+  run: () => void | Promise<unknown>,
+  failure: AbortController,
+) {
+  let entered = false;
+  try {
+    await runOwned(() => {
+      entered = true;
+      return run();
+    });
+  } catch (error) {
+    if (!entered) {
+      failure.abort(error);
+    }
+    throw error;
+  }
+}
+
 export function createPluginServiceScheduler(
   scheduler: GatewayScheduler,
-  initialRun?: (run: () => void | Promise<unknown>) => void | Promise<unknown>,
+  initialRun?: ServiceRunner,
 ): PluginServiceSchedulerOwner {
   let runOwned = initialRun;
   const createScope = (parent?: Set<PluginServiceSchedulerOwner>): PluginServiceSchedulerOwner => {
@@ -56,16 +77,22 @@ export function createPluginServiceScheduler(
       now: owner.now,
       schedule: (params) => {
         assertOpen();
+        const failure =
+          runOwned && params.everyMs === undefined ? new AbortController() : undefined;
         const schedule = () =>
           owner.schedule({
             ...params,
             id: `${prefix}${params.id}`,
             run: () =>
-              withPluginServiceScheduler(scope, () =>
-                runOwned ? runOwned(params.run) : params.run(),
-              ),
+              withPluginServiceScheduler(scope, () => {
+                if (!runOwned) {
+                  return params.run();
+                }
+                return failure ? dispatchOnce(runOwned, params.run, failure) : runOwned(params.run);
+              }),
           });
-        return runOwned ? runInDetachedAsyncContext(schedule) : schedule();
+        const job = runOwned ? runInDetachedAsyncContext(schedule) : schedule();
+        return failure ? { ...job, dispatchFailure: failure.signal } : job;
       },
       scope: () => {
         assertOpen();

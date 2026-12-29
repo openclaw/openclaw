@@ -7,15 +7,19 @@ export function scheduleServiceDelivery<T>(
   run: () => T,
 ): Promise<Awaited<T>> {
   return new Promise((resolve, reject) => {
-    const onAbort = () =>
-      reject(scheduler.signal.reason ?? new Error("Voice Call service stopped"));
+    let failure: AbortSignal | undefined;
+    const onAbort = () => {
+      failure?.removeEventListener("abort", onAbort);
+      scheduler.signal.removeEventListener("abort", onAbort);
+      reject(failure?.reason ?? scheduler.signal.reason ?? new Error("Voice Call service stopped"));
+    };
     if (scheduler.signal.aborted) {
       onAbort();
       return;
     }
     scheduler.signal.addEventListener("abort", onAbort, { once: true });
     try {
-      scheduler.schedule({
+      const job = scheduler.schedule({
         id: `voicecall-delivery:${randomUUID()}`,
         delayMs: 0,
         run: async () => {
@@ -24,10 +28,17 @@ export function scheduleServiceDelivery<T>(
           } catch (error) {
             reject(error);
           } finally {
+            failure?.removeEventListener("abort", onAbort);
             scheduler.signal.removeEventListener("abort", onAbort);
           }
         },
       });
+      failure = job.dispatchFailure;
+      if (failure?.aborted || scheduler.signal.aborted) {
+        onAbort();
+      } else {
+        failure?.addEventListener("abort", onAbort, { once: true });
+      }
     } catch (error) {
       scheduler.signal.removeEventListener("abort", onAbort);
       reject(error);

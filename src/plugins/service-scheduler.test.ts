@@ -119,3 +119,37 @@ describe("plugin service scheduling", () => {
     await owner.stop();
   });
 });
+
+it("does not report a started callback failure as a dispatch refusal", async () => {
+  const { time, owner, gateway } = fixture((run) => run());
+  const run = vi.fn(async () => {
+    throw new Error("callback failed");
+  });
+  try {
+    const job = owner.schedule({ id: "callback", delayMs: 1, run });
+    await time.advanceBy(1);
+    expect(run).toHaveBeenCalledOnce();
+    expect(job.dispatchFailure?.aborted).toBe(false);
+  } finally {
+    await owner.stop();
+    await gateway.stop();
+  }
+});
+
+it("signals a synchronous owner refusal without running the callback", async () => {
+  const refusal = new Error("owner unavailable");
+  const { time, owner, gateway } = fixture(() => {
+    throw refusal;
+  });
+  const run = vi.fn();
+  try {
+    const job = owner.schedule({ id: "refused", delayMs: 1, run });
+    await time.advanceBy(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(job.dispatchFailure?.reason).toBe(refusal);
+    expect(owner.signal.aborted).toBe(false);
+  } finally {
+    await owner.stop();
+    await gateway.stop();
+  }
+});
