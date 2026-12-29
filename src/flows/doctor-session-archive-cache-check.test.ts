@@ -269,3 +269,16 @@ it.each(["persistent", "restored"])(
     }
   },
 );
+
+it.each([
+  ["profile", { OPENCLAW_PROFILE: "work" }, "`openclaw --profile work doctor --fix`"],
+  ["container", { OPENCLAW_CONTAINER_HINT: "demo" }, "`openclaw --container demo doctor --fix`"],
+  ["plain", {}, "`openclaw doctor --fix`"],
+])("keeps the active CLI context in the repair hint for %s", async (kind, env, expected) => {
+  const findings = await check.detect({
+    ...ctx,
+    mode: "lint",
+    env: kind === "profile" ? { ...env, OPENCLAW_STATE_DIR: root } : env,
+  });
+  expect(findings).toMatchObject([{ fixHint: expect.stringContaining(expected) }]);
+});

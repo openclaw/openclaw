@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { sameFsObject } from "../infra/path-case.js";
@@ -84,8 +85,7 @@ export const sessionArchiveCacheCheck: HealthCheck = {
               severity: "warning",
               path: cache.directory,
               message: `Legacy archive read-cache remains: ${cache.bytes} bytes in ${cache.remaining} entries at ${cache.directory}.`,
-              fixHint:
-                "Run `openclaw doctor --fix` to remove recognized cache files; unrelated entries are preserved.",
+              fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to remove recognized cache files; unrelated entries are preserved.`,
             } satisfies HealthFinding,
           ]
         : [];
