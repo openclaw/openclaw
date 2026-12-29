@@ -5,7 +5,10 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
+import type {
+  CronAddResult,
+  CronDeclarationExistsResult,
+} from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
@@ -479,9 +482,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       }
       result = { saved: true, jobId: editingJob.id };
     } else {
-      let response: CronAddResult;
+      let response: Exclude<CronAddResult, CronDeclarationExistsResult>;
       try {
-        response = await client.request<CronAddResult>("cron.add", job);
+        response = await client.request<Exclude<CronAddResult, CronDeclarationExistsResult>>(
+          "cron.add",
+          job,
+        );
       } catch (error) {
         if (!isCurrent()) {
           return;
@@ -497,11 +503,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       if (state.cronForm === form && state.cronEditingJob === editingJob) {
         resetCronFormToDefaults(state, agentId);
         state.cronCreateOpen = false;
-      }
-      if ("existing" in response) {
-        reportFeedback(response.message, "cronNotice");
-        await reloadCronJobsSnapshot(state);
-        return;
       }
       const savedJob = "job" in response ? response.job : response;
       result = { saved: true, jobId: savedJob.id };

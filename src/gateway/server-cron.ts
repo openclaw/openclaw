@@ -767,6 +767,9 @@ export function buildGatewayCronService(params: {
   const addCron = cron.add.bind(cron);
   cron.add = async (input, options) => {
     const result = await addCron(input, options);
+    if ("declaredElsewhere" in result && result.declaredElsewhere) {
+      return result;
+    }
     const addedJob = "job" in result ? result.job : result;
     if (options?.enabledExplicit && !input.enabled) {
       cancelDisabledExitWatcher(addedJob);

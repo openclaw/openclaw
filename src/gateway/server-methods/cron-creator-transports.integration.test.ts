@@ -529,7 +529,7 @@ it("edits the requester’s personal automations from any conversation without b
       name: "Auto-fix CI",
       agentId: "main",
       sessionKey: byAlice.sessionKey,
-      owner: { agentId: "main", sessionKey: byAlice.sessionKey },
+      owner: { sessionKey: byAlice.sessionKey },
       schedule: { kind: "every", everyMs: 300_000 },
       sessionTarget: `session:${byAlice.sessionKey}`,
       payload: { ...timedPayload, message: "Fix CI" },
@@ -538,7 +538,8 @@ it("edits the requester’s personal automations from any conversation without b
     { client: alicePage, context: fixture.context },
   );
   const autoFix = (await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey);
-  expect(autoFix).toHaveLength(1);
+  expect(autoFix).toMatchObject([{ owner: { sessionKey: byAlice.sessionKey } }]);
+  expect(autoFix[0]?.owner).not.toHaveProperty("agentId");
   await turn(
     alice,
     byAlice,
@@ -563,6 +564,28 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
     autoFix,
   );
+  await expect(
+    cronService.add(
+      {
+        name: "Colliding declaration",
+        declarationKey: ciAutoFixKey,
+        agentId: "main",
+        sessionKey: byAlice.sessionKey,
+        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "default" },
+        enabled: true,
+        schedule: { kind: "every", everyMs: 300_000 },
+        sessionTarget: `session:${byAlice.sessionKey}`,
+        payload: { kind: "agentTurn", message: "Colliding instructions" },
+        delivery: { mode: "none" },
+      },
+      {
+        matchesExisting: () => false,
+        validateJob: () => {
+          throw new Error("validated a job this save does not write");
+        },
+      },
+    ),
+  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: autoFix[0]!.id } });
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },

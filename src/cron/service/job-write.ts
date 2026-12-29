@@ -172,7 +172,7 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
     if (facts?.expected && plan.job?.id !== facts.expected.id) {
       throw new CronJobsStoreChangedError(source.storeKey);
     }
-    if (!checks.size) {
+    if (!checks.size && !plan.declaredElsewhere) {
       validateCronJobWrite(state, mutation, plan);
       if (plan.job) {
         write.validateJob?.(plan.job);
