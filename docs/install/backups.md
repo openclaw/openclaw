@@ -42,11 +42,11 @@ corrupt.
 | Continuous replication                            | [Litestream](#continuous-replication-with-litestream)                  | Database rows only                |
 | Incremental pull over SSH                         | [`sqlite3_rsync`](#pull-replication-with-sqlite3_rsync)                | Database rows only                |
 
-Only full archives include config, credential files, and workspaces. A shared SQLite
-database restored on another machine needs the credential files of the installation it came
-from, or the Gateway does not start. If you use Git backups or SQLite snapshots, keep a full
-archive too. `openclaw backup git verify` and `openclaw backup sqlite verify` check only the
-database, not that a Gateway can start from it.
+Only full archives include config, credential files, and workspaces. Since version
+2026.11.5, a shared SQLite database restored on another machine needs the credential files
+of the installation it came from, or the Gateway does not start. If you use Git backups or
+SQLite snapshots, keep a full archive too. `openclaw backup git verify` and `openclaw backup
+sqlite verify` check only the database, not that a Gateway can start from it.
 
 If you store data in PostgreSQL, use `openclaw backup create` or the Git backup. Both work
 while the Gateway runs. Restoring needs the Gateway stopped. See
@@ -324,13 +324,14 @@ an update, see [Rollback](/install/updating#rollback).
 
 Extract single files by hand only if a full restore cannot fit. Verify the archive first
 and stop the Gateway. Take the config, shared database, and agent databases from the same archive, and
-never combine them with other `-wal`, `-shm`, or `-journal` files.
+never combine them with other `-wal`, `-shm`, or `-journal` files. To put a newer database
+backup on top of a complete archive, see [Restore a database](#restore-a-database).
 
 ### Restore a database
 
-On another machine, a shared SQLite database also needs a full archive from the same
-installation. Keep the Gateway stopped until both are in place, so that it does not run
-automations from the older archive:
+On another machine, a shared SQLite database from version 2026.11.5 or later also needs a
+full archive from the same installation. Keep the Gateway stopped until both are in place,
+so that it does not run automations from the older archive:
 
 - Follow steps 1 to 5 of [Restore a full archive](#restore-a-full-archive).
 - Put the newer databases in place with steps 1 to 4 below.

@@ -19,7 +19,7 @@ import {
 } from "../snapshot/git-backup.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomePath } from "../utils.js";
-import { formatFullArchiveNote } from "./backup-full-archive-note.js";
+import { logVerifiedSharedDatabaseNote } from "./backup-full-archive-note.js";
 import {
   recordBackupOutcomeBestEffort,
   resolveBackupAgentRoot,
@@ -241,7 +241,7 @@ export async function backupGitVerifyCommand(
     }
     runtime.log(terminalText`Git backup verified: ${result.commit}`);
     if (options.global === true && result.manifest.schemaVersion === 1) {
-      runtime.log(formatFullArchiveNote("This check covers only the database."));
+      logVerifiedSharedDatabaseNote(runtime, result.manifest.userVersion);
     }
   }
   return result;

@@ -69,27 +69,33 @@ async function pushReadyRepository(): Promise<string> {
 }
 
 describe("scheduled backups", () => {
-  it("escapes terminal controls in the acknowledgement while preserving scheduled argv", async () => {
-    gatewayRpc.call.mockResolvedValue({ created: true, job: { id: "backup-job" } });
-    const runtime = createTestRuntime();
-    const repository = "/tmp/café\u001b[31m\nforged\tend\rrow\u0007";
-    await backupEnableCommand(runtime, { repository, every: "6h" });
-    expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
-      "Scheduled Git backups enabled: every 6h to /tmp/café\\nforged\\tend\\rrow",
-      expect.stringContaining("you also need a full archive"),
-    ]);
-    expect(gatewayRpc.call).toHaveBeenCalledWith(
-      "cron.add",
-      expect.anything(),
-      expect.objectContaining({
-        payload: {
-          kind: "command",
-          argv: ["openclaw", "backup", "git", "create", "--repository", repository, "--all"],
-          timeoutSeconds: 86_400,
-        },
-      }),
-    );
-  });
+  it.each([
+    { globalOnly: false, scope: "--all" },
+    { globalOnly: true, scope: "--global" },
+  ])(
+    "escapes terminal controls in the acknowledgement while preserving scheduled argv ($scope)",
+    async ({ globalOnly, scope }) => {
+      gatewayRpc.call.mockResolvedValue({ created: true, job: { id: "backup-job" } });
+      const runtime = createTestRuntime();
+      const repository = "/tmp/café\u001b[31m\nforged\tend\rrow\u0007";
+      await backupEnableCommand(runtime, { repository, every: "6h", globalOnly });
+      expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
+        "Scheduled Git backups enabled: every 6h to /tmp/café\\nforged\\tend\\rrow",
+        expect.stringContaining("you also need a full archive"),
+      ]);
+      expect(gatewayRpc.call).toHaveBeenCalledWith(
+        "cron.add",
+        expect.anything(),
+        expect.objectContaining({
+          payload: {
+            kind: "command",
+            argv: ["openclaw", "backup", "git", "create", "--repository", repository, scope],
+            timeoutSeconds: 86_400,
+          },
+        }),
+      );
+    },
+  );
 
   beforeEach(() => {
     gatewayRpc.call.mockReset();

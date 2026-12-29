@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -170,6 +171,47 @@ describe("SQLite backup commands", () => {
       } finally {
         restoredDatabase.close();
       }
+    },
+  );
+
+  it.each([
+    { userVersion: 28, noted: false },
+    { userVersion: 29, noted: true },
+  ])(
+    "asks for a full archive only when credentials live outside the database: $userVersion",
+    async ({ userVersion, noted }) => {
+      const databasePath = resolveOpenClawStateSqlitePath();
+      await fs.mkdir(path.dirname(databasePath), { recursive: true });
+      createGlobalDatabase(databasePath);
+      const runtime = createRuntime();
+      const created = await backupSqliteCreateCommand(runtime, {
+        global: true,
+        repository: state.path("snapshots"),
+      });
+      const artifactPath = path.join(created.snapshotPath, created.manifest.artifact.path);
+      const database = new (requireNodeSqlite().DatabaseSync)(artifactPath);
+      database.exec(`UPDATE schema_meta SET schema_version = ${userVersion}`);
+      database.exec(`PRAGMA user_version = ${userVersion}`);
+      database.close();
+      const artifact = await fs.readFile(artifactPath);
+      await fs.writeFile(
+        path.join(created.snapshotPath, "manifest.json"),
+        JSON.stringify({
+          ...created.manifest,
+          database: { ...created.manifest.database, userVersion },
+          artifact: {
+            ...created.manifest.artifact,
+            sha256: createHash("sha256").update(artifact).digest("hex"),
+            sizeBytes: artifact.byteLength,
+          },
+        }),
+      );
+      runtime.log.mockClear();
+      await backupSqliteVerifyCommand(runtime, created.snapshotPath, {});
+      expect(runtime.log.mock.calls.flat()).toEqual([
+        expect.stringContaining("SQLite snapshot verified:"),
+        ...(noted ? [expect.stringContaining("This check covers only the database.")] : []),
+      ]);
     },
   );
 

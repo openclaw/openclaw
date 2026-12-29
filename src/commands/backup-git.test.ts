@@ -111,7 +111,7 @@ describe("Git backup command agent selection", () => {
     mocks.verifyGitBackupRef.mockReset().mockResolvedValue({
       commit: "backup-commit",
       tables: [],
-      manifest: { schemaVersion: 1 },
+      manifest: { schemaVersion: 1, userVersion: 29 },
     });
     vi.spyOn(fs, "realpath").mockImplementation(async (value) => path.resolve(String(value)));
   });
@@ -185,9 +185,10 @@ describe("Git backup command agent selection", () => {
   });
 
   it.each([
-    { scope: { global: true }, manifest: { schemaVersion: 1 }, noted: true },
-    { scope: { global: true }, manifest: { schemaVersion: 2, postgresSource: {} }, noted: false },
-    { scope: { agent: "main" }, manifest: { schemaVersion: 1 }, noted: false },
+    { scope: { global: true }, manifest: { schemaVersion: 1, userVersion: 29 }, noted: true },
+    { scope: { global: true }, manifest: { schemaVersion: 1, userVersion: 28 }, noted: false },
+    { scope: { global: true }, manifest: { schemaVersion: 2, userVersion: 29 }, noted: false },
+    { scope: { agent: "main" }, manifest: { schemaVersion: 1, userVersion: 29 }, noted: false },
   ])(
     "says when a verified backup needs a full archive: $scope $manifest",
     async ({ scope, manifest, noted }) => {

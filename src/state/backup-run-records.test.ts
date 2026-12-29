@@ -416,7 +416,7 @@ describe("backup run records", () => {
 
     await checkHint(
       env,
-      /more than 14 days old.*you also need a full archive/su,
+      /more than 14 days old.*Schedule full archives with.*you also need a full archive/su,
       1 + 15 * 24 * 3_600_000,
     );
 
