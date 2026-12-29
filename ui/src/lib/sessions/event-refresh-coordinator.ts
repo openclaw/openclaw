@@ -22,6 +22,7 @@ export function createSessionEventRefreshCoordinator({
   let active = initialActive;
   let timer: ReturnType<typeof setTimeout> | 0 = 0;
   let nextAllowed = 0;
+  let nextFirstWork = 0;
   let pending: object | null = null;
   let revision = 0;
   let queued = false;
@@ -52,7 +53,7 @@ export function createSessionEventRefreshCoordinator({
     );
   };
 
-  const start = () => {
+  const start = (firstWork = false) => {
     clearTimer();
     if (!active || pending || !needsRefresh()) {
       return;
@@ -79,6 +80,9 @@ export function createSessionEventRefreshCoordinator({
         pending = null;
         const elapsed = monotonicNow() - started;
         nextAllowed = monotonicDeadlineAfter(Math.min(15_000, Math.max(5_000, 3 * elapsed)));
+        if (firstWork) {
+          nextFirstWork = nextAllowed;
+        }
         arm();
       });
   };
@@ -131,6 +135,7 @@ export function createSessionEventRefreshCoordinator({
     windowRead = undefined;
     pending = null;
     nextAllowed = 0;
+    nextFirstWork = 0;
   };
 
   return {
@@ -185,9 +190,18 @@ export function createSessionEventRefreshCoordinator({
       clearTimer();
       arm(false);
     },
-    schedule() {
+    schedule(firstWork = false) {
       queued = true;
-      arm();
+      if (
+        firstWork &&
+        retryAt === null &&
+        !windowWake?.retryAt &&
+        monotonicNow() >= nextFirstWork
+      ) {
+        start(true);
+      } else {
+        arm();
+      }
     },
     setActive(next: boolean, markDirty = false) {
       active = next;

@@ -754,6 +754,11 @@ describe("session roster event traffic", () => {
       parentSessionKey: parent.key,
       childOwnerSessionKeys: [parent.key],
     });
+    const listed = makeRow("subagent:listed", 5, {
+      parentSessionKey: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      status: "queued",
+    });
     let retired = false;
     const reads: Record<string, number> = {};
     const harness = fixture(async (method, params) => {
@@ -762,6 +767,9 @@ describe("session roster event traffic", () => {
       const owner = typeof value === "string" ? value : undefined;
       reads[owner ?? "primary"] = (reads[owner ?? "primary"] ?? 0) + 1;
       const rows = !owner ? [parent, child] : owner === parent.key && !retired ? [child] : [];
+      if (Reflect.get(params ?? {}, "subagentView")) {
+        return sessionsResult(retired ? [] : [listed], 5);
+      }
       return { ...sessionsResult(rows, 1), hasMore: false, totalCount: rows.length };
     });
     const { sessions, watch, listRows } = harness;
@@ -789,6 +797,22 @@ describe("session roster event traffic", () => {
     expect(reads[parent.key]).toBe(2);
     expect(reads[child.key]).toBe(1);
     expect(listRows(children)).toEqual([]);
+
+    const working = { ...children, subagentView: "working" } as const;
+    watch(working);
+    await sessions.refreshList(working);
+    harness.emit(snapshot(parent));
+    await advance(5_000);
+    expect(listRows(working)).toEqual([]);
+    const beforeSpawn = reads[parent.key]!;
+    retired = false;
+    for (let n = 0; n < 10; n++) {
+      const worker = { ...listed, key: `agent:main:subagent:${n}`, sessionId: `worker-${n}` };
+      harness.emit(snapshot(worker, { ancestorSessions: [parent] }));
+      await advance(50);
+    }
+    expect(reads[parent.key]).toBe(beforeSpawn + 1);
+    expect(listRows(working)).toMatchObject([{ key: listed.key, status: "queued" }]);
   });
   it("refreshes whole-roster owner counts when an unseen session changes below the sampled page", async () => {
     const sampled = makeRow("sampled", 100, { label: "Latest conversation" });
