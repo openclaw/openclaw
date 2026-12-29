@@ -459,7 +459,19 @@ export function createKnowledgeService(
                 .slice(0, remainingSlots)
             : [];
         const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
-        return call("planConversations")({ sources }, context);
+        const requiredAfterBinding =
+          context.tool.toolBindings?.knowledge_conversation_required_after;
+        const requiredAfter: unknown =
+          typeof requiredAfterBinding === "function" ? requiredAfterBinding() : undefined;
+        return call("planConversations")(
+          {
+            sources,
+            ...(typeof requiredAfter === "number" && Number.isSafeInteger(requiredAfter)
+              ? { requiredAfter }
+              : {}),
+          },
+          context,
+        );
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {
@@ -467,7 +479,9 @@ export function createKnowledgeService(
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, input.partial === true)
+            : undefined;
         const observedObject =
           observed !== null && typeof observed === "object" ? observed : undefined;
         const listedAt =
@@ -484,18 +498,33 @@ export function createKnowledgeService(
           typeof observedObject.truncatedCount === "number"
             ? observedObject.truncatedCount
             : undefined;
+        const partialBefore =
+          observedObject &&
+          "partialBefore" in observedObject &&
+          typeof observedObject.partialBefore === "number"
+            ? observedObject.partialBefore
+            : undefined;
+        const coveredFrom =
+          observedObject &&
+          "coveredFrom" in observedObject &&
+          typeof observedObject.coveredFrom === "number"
+            ? observedObject.coveredFrom
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
               ...(listedAt !== undefined ? { listedAt } : {}),
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
               recoverOnly: observed === "covered",
             },
             context,
           )),
           sessionKey: input.sessionKey,
           through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },
       memory_import_progress: async (input, context) => {
