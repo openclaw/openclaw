@@ -8,16 +8,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import {
-  type ProjectCheckoutAcquisition,
-  withProjectCheckoutLifecycle,
-} from "./project-checkout.js";
+import { withProjectCheckoutLifecycle } from "./project-checkout.js";
 import { parseProjectGitUrl } from "./project-git-url.js";
 import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
 import type {
+  ProjectCheckoutAcquisition,
   ProjectRegistryIdentity,
   ProjectRegistryInsert,
   ProjectRegistryRecord,

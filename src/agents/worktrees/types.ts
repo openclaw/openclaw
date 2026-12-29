@@ -6,7 +6,7 @@ import type {
   WorktreesRetireSnapshotParams,
 } from "../../../packages/gateway-protocol/src/schema/worktrees.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import type { ProjectCheckoutAcquisition } from "../../projects/project-checkout.js";
+import type { ProjectCheckoutAcquisition } from "../../projects/project-registry.types.js";
 import type { OpenClawStateAsyncLeaseContext } from "../../state/openclaw-state-lease-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { SandboxStateOwnerPath } from "../sandbox/state-owner-path.js";

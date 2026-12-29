@@ -7,6 +7,7 @@ import {
   withOpenClawStateLeaseAsync,
 } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { ProjectCheckoutAcquisition } from "./project-registry.types.js";
 
 const PROJECT_CHECKOUT_LEASE_MS = 30_000;
 const PROJECT_CHECKOUT_WAIT_MS = 30_000;
@@ -20,8 +21,6 @@ export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
     super(cause.message, { code: cause.code, cause });
   }
 }
-
-export type ProjectCheckoutAcquisition = { waitMs?: number; maxWaitMs?: number };
 
 export async function withProjectCheckoutLifecycle<T>(
   repoRoot: string,

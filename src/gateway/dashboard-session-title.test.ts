@@ -1462,6 +1462,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     "settles the native opening at expiry (opening: %s, reply: %s, current: %s)",
     async (opening, reply, state) => {
       vi.useFakeTimers();
+      const waiting = createDeferredCore();
       const validation = createDeferredCore<SessionEntry>();
       const lateReply = createDeferredCore<string>();
       const row = {
@@ -1472,7 +1473,10 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const params = titleParams();
       mocks.load.mockReturnValueOnce(baseEntry);
       if (reply !== "late" && (opening || reply)) {
-        mocks.load.mockReturnValueOnce(validation.promise);
+        mocks.load.mockImplementationOnce(() => {
+          waiting.resolve();
+          return validation.promise;
+        });
       }
       mockSessionUpdate(row);
       const request = maybeGenerateDashboardSessionTitle({
@@ -1482,9 +1486,25 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         openingReply: reply === "late" ? lateReply.promise : Promise.resolve(reply),
         cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
       });
+      if (reply === "late") {
+        const then = lateReply.promise.then.bind(lateReply.promise);
+        vi.spyOn(lateReply.promise, "then").mockImplementation((onFulfilled, onRejected) => {
+          waiting.resolve();
+          return then(onFulfilled, onRejected);
+        });
+      }
       const eligible = Boolean(opening || (reply && reply !== "late"));
       const names = eligible && state === "untitled";
       try {
+        if (eligible || reply === "late") {
+          await awaitGateBeforeSettlement(
+            waiting.promise,
+            request,
+            "opening did not reach its wait",
+          );
+        } else {
+          await request;
+        }
         await vi.advanceTimersByTimeAsync(999);
         expect(mocks.patch).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
