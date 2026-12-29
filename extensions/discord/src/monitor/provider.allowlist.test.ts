@@ -150,9 +150,7 @@ it.each(["general", "246", undefined])(
     expect(users.resolveDiscordUserAllowlist).not.toHaveBeenCalled();
     if (channelKey) {
       expect(resolved.guildEntries?.["145"]?.channels?.["246"]?.users).toEqual(["Carol"]);
-      expect(getDiscordChannelPolicyBinding("default", "ops", channelKey)).toBe(
-        channelKey === "246" ? undefined : "246",
-      );
+      expect(getDiscordChannelPolicyBinding("default", "ops", channelKey)).toBe("246");
       expect(getDiscordChannelPolicyBinding("work", "ops", channelKey)).toBeUndefined();
     }
     const admit = (id: string) =>

@@ -92,6 +92,9 @@ const channelRevocations = {
   "DM name": direct({ toolsBySender: { "name:Alice": denyExec } }),
   guild: { discord: { guilds: { [GUILD]: { tools: denyExec } } } },
   "guild channel": { discord: { guilds: { [GUILD]: { channels: { ops: { tools: denyExec } } } } } },
+  "channel with a long numeric name": {
+    discord: { guilds: { [GUILD]: { channels: { "300000000000000001": { tools: denyExec } } } } },
+  },
   "channel named like the thread": {
     discord: { guilds: { [GUILD]: { channels: { build: { tools: denyExec } } } } },
   },
@@ -292,6 +295,13 @@ const rows: Array<{
     requester: OWNER,
     on: "thread",
     revoke: "guild channel",
+    outcome: "gated",
+  },
+  {
+    label: "thread's parent has no known name and the server has an entry by a long numeric name",
+    requester: OWNER,
+    on: "thread",
+    revoke: "channel with a long numeric name",
     outcome: "gated",
   },
   {

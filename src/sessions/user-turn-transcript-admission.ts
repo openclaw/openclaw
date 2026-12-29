@@ -1,5 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
-import type { RequesterOrigin } from "../agents/requester-origin.js";
+import { toStoredRequesterOrigin, type RequesterOrigin } from "../agents/requester-origin.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
 import type { SessionPendingInputReceipt } from "../config/sessions/session-pending-input-receipt.types.js";
 import type { SessionReactionWrite } from "../config/sessions/session-reaction-store.types.js";
@@ -266,7 +266,7 @@ export function projectUserTurnRequesterOrigin<T extends PersistedUserTurnMessag
   }
   const { requesterOrigin: _previousOrigin, ...metadata } = candidate["__openclaw"] ?? {};
   if (requesterOrigin) {
-    metadata.requesterOrigin = requesterOrigin;
+    metadata.requesterOrigin = toStoredRequesterOrigin(requesterOrigin);
   }
   const next = { ...candidate };
   delete next["__openclaw"];

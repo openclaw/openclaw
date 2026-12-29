@@ -3,7 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
-import { captureRequesterOrigin } from "../agents/requester-origin.js";
+import { captureRequesterOrigin, toStoredRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
@@ -79,9 +79,7 @@ export function buildPersistedUserTurnMetadata(
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
   const requesterOrigin = input.requesterOrigin
-    ? captureRequesterOrigin({
-        requesterOrigin: { ...input.requesterOrigin, senderNamesAtStart: undefined },
-      })
+    ? toStoredRequesterOrigin(input.requesterOrigin)
     : undefined;
   return {
     ...(requesterOrigin ? { requesterOrigin } : {}),

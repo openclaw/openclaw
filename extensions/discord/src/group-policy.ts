@@ -71,8 +71,14 @@ function resolveDiscordGuild(params: ChannelGroupContext) {
 }
 
 export function listDiscordChannelNameKeys(params: ChannelGroupContext): string[] {
-  const channels = resolveDiscordGuild(params)?.guild.channels ?? {};
-  return Object.keys(channels).filter((key) => !/^\d{17,}$/.test(key));
+  const match = resolveDiscordGuild(params);
+  if (!match) {
+    return [];
+  }
+  // A key bound to a channel applies by ID only. An unbound numeric key can still be a name.
+  return Object.keys(match.guild.channels ?? {}).filter(
+    (key) => getDiscordChannelPolicyBinding(params.accountId, match.guildKey, key) === undefined,
+  );
 }
 
 function resolveDiscordPolicyScope(params: ChannelGroupContext): {

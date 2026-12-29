@@ -269,6 +269,40 @@ describe("user turn transcript persistence", () => {
       }
     });
 
+    it.each(["staged", "written directly"])(
+      "keeps a requester's names from launch out of input that is %s",
+      async (route) => {
+        const target = makeTarget();
+        await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+        const stored = {
+          sessionKey: "agent:main:discord:channel:1",
+          messageProvider: "discord",
+          senderId: "bob",
+        };
+        const requesterOrigin = { ...stored, senderNamesAtStart: { senderUsername: "bob-name" } };
+        const recorder = createUserTurnTranscriptRecorder({
+          input: { text: "continue", idempotencyKey: "names-from-launch:user", requesterOrigin },
+          target,
+        });
+        expect(readUserTurnRequesterOrigin(recorder)).toEqual(requesterOrigin);
+        try {
+          if (route === "staged") {
+            const options = { runId: "names-from-launch", assertCurrent: () => {} };
+            expect(await recorder.stageApproved!(options)).toBe(true);
+            expect(recorder.getPendingInputMessage?.()?.["__openclaw"]?.requesterOrigin).toEqual(
+              stored,
+            );
+          }
+          await recorder.persistApproved();
+          const [message] = await readTranscriptMessages(target);
+          expect(message).toHaveProperty("__openclaw.requesterOrigin", stored);
+        } finally {
+          recorder.finishPendingInput?.("cancelled", "failed");
+          await recorder.waitForPendingInputSettlement?.();
+        }
+      },
+    );
+
     it("normalizes synthetic owner facts after asynchronous input resolution", async () => {
       const provenance = { kind: "inter_session" as const, sourceTool: "sessions_send" };
       const sender = { id: "author", identity: { type: "profile" as const, id: "author" } };

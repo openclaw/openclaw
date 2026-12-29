@@ -130,6 +130,11 @@ export function captureRequesterOrigin(
   return Object.freeze(origin);
 }
 
+/** The origin as stored. Names from launch only serve the live turn and are never written. */
+export function toStoredRequesterOrigin(origin: RequesterOrigin): RequesterOrigin | undefined {
+  return captureRequesterOrigin({ requesterOrigin: { ...origin, senderNamesAtStart: undefined } });
+}
+
 export function requesterCreatorProfileId(origin: RequesterOrigin | undefined): string | undefined {
   return origin?.delegatedCreatorProfileId !== undefined
     ? (origin.delegatedCreatorProfileId ?? undefined)

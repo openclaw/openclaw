@@ -213,7 +213,7 @@ export async function resolveDiscordAllowlistConfig(params: {
             );
             continue;
           }
-          if (source.channelKey && entry.channelId && source.channelKey !== entry.channelId) {
+          if (source.channelKey && entry.channelId) {
             channelPolicyBindings.push({
               guildKey: source.guildKey,
               channelKey: source.channelKey,

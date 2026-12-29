@@ -16,6 +16,7 @@ import {
   beginDiscordActiveTurnThreadRoute,
   notifyDiscordActiveTurnThreadCreated,
 } from "./active-turn-thread-route.js";
+import { setDiscordPolicyBindings } from "./channel-policy-state.js";
 import * as discordClient from "./client.js";
 import * as directoryLive from "./directory-live.js";
 import { GatewayPlugin } from "./internal/gateway.js";
@@ -975,6 +976,10 @@ describe("discordPlugin groups", () => {
     const work = { cfg, accountId: "work", groupSpace: "200000000000000001" };
     const possibleNames = discordPlugin.groups?.resolvePossibleChannelNames;
     const unknown = [undefined, "2026", "ops"];
+    const channelId = "300000000000000001";
+    setDiscordPolicyBindings("work", [
+      { guildKey: "200000000000000001", channelKey: channelId, channelId },
+    ]);
     registerGateway("work", gateway);
     try {
       expect(possibleNames?.({ ...work, conversationId: "1" })).toEqual(["name-of-1"]);
@@ -984,13 +989,16 @@ describe("discordPlugin groups", () => {
       expect(possibleNames?.({ ...work, conversationId: "1", parentConversationId: "3" })).toEqual(
         unknown,
       );
-      expect(possibleNames?.({ ...work, accountId: undefined, conversationId: "1" })).toEqual(
-        unknown,
-      );
+      expect(possibleNames?.({ ...work, accountId: undefined, conversationId: "1" })).toEqual([
+        ...unknown,
+        channelId,
+      ]);
+      unregisterGateway("work");
+      expect(possibleNames?.({ ...work, conversationId: "1" })).toEqual(unknown);
     } finally {
       unregisterGateway("work");
+      setDiscordPolicyBindings("work", []);
     }
-    expect(possibleNames?.({ ...work, conversationId: "1" })).toEqual(unknown);
     expect(possibleNames?.({ cfg: createCfg(), conversationId: "1" })).toEqual([undefined]);
   });
 
