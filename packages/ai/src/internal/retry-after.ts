@@ -455,7 +455,6 @@ const HTTP_DIAGNOSTIC_FIELDS = [
   "error_description",
 ] as const;
 
-// A selected attempt can add a wrapper, an attempt and its details at each level.
 const MAX_HTTP_DIAGNOSTIC_DEPTH = 16;
 
 type HttpResponseClassification = {
@@ -476,9 +475,10 @@ function selectHttpMessage(
   }
   const hasProse = (value: unknown) =>
     normalizeOptionalString(value) !== undefined || asOptionalRecord(value) !== undefined;
+  const hasMessage = hasProse(active.message);
   const namedError = hasHttpDiagnosticLabels(active);
   for (const field of ["message", "error_description"] as const) {
-    if (hasProse(active[field]) || (namedError && asOptionalRecord(record[field]))) {
+    if (hasMessage || hasProse(active[field]) || (namedError && asOptionalRecord(record[field]))) {
       delete record[field];
     }
   }

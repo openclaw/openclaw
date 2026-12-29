@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import "openclaw/plugin-sdk/provider-transport-runtime";
+import { resolveHttpResponseRetryAdvice } from "openclaw/plugin-sdk/retry-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
@@ -26,6 +27,16 @@ vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal)
       return runtime.consumeGoogleGenerateContentStream(params);
     },
   };
+});
+
+it("exposes only the SDK retry advice fields for a selected attempt", () => {
+  expect(
+    resolveHttpResponseRetryAdvice({
+      status: 503,
+      headers: { "retry-after": "2" },
+      bodyText: JSON.stringify({ attempts: [{ error: { code: "service_unavailable" } }] }),
+    }),
+  ).toEqual({ floorSeconds: 2, parameterRejected: false });
 });
 
 const terminal = {
@@ -497,6 +508,15 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
               },
             ],
           },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          error_description: "Retry after 75s",
+          error: { message: "Retry after 2s" },
         },
         status: 503,
         header: "2",

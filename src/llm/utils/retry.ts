@@ -13,7 +13,8 @@ import {
   extractFailoverHttpStatus,
   shouldRetryFailoverSignal,
 } from "../../agents/failover/retry-evidence.js";
-import { extractFailoverSignalDetails } from "../../agents/failover/signal-details.js";
+import { extractFailoverClassificationDetails } from "../../agents/failover/signal-details.js";
+import type { FailoverSignal } from "../../agents/failover/signal.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "../../agents/sessions/transcript-turn-error.js";
 import { isLocalStorageOutcomeError } from "../../infra/sqlite-error-diagnostics.js";
 import { PROVIDER_CYBER_POLICY_ERROR_CODE } from "../../shared/assistant-error-format.js";
@@ -79,17 +80,23 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
   if (resolveResponsesOutputIdentityRetry(message) === "retry") {
     return true;
   }
-  const errorMessage = message.errorMessage.trim();
-  const status = extractFailoverHttpStatus(errorMessage);
+  const signal = buildAssistantRetrySignal(message);
+  const classification = classifyFailoverSignal(signal);
+  return shouldRetryFailoverSignal({ classification, signal });
+}
+
+export function buildAssistantRetrySignal(message: AssistantHistoryMessage): FailoverSignal {
+  const text = message.errorMessage?.trim();
+  const status = extractFailoverHttpStatus(text);
   const signal = {
-    message: errorMessage,
+    message: text,
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
-    details: extractFailoverSignalDetails(message.errorBody),
+    retryAfterMs: message.retryAfterMs === null ? Infinity : message.retryAfterMs,
+    ...extractFailoverClassificationDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };
   copyProviderFailure(signal, message);
-  const classification = classifyFailoverSignal(signal);
-  return shouldRetryFailoverSignal({ classification, signal });
+  return signal;
 }

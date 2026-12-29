@@ -1,3 +1,5 @@
+import { resolveHttpResponseRetryAdvice as resolveHttpRetryAdvice } from "../infra/retry-after.js";
+
 const PRE_CONNECT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   "EAI_AGAIN",
   "ECONNREFUSED",
@@ -47,7 +49,13 @@ export {
 export { createRateLimitRetryRunner } from "../infra/retry-policy.js";
 export {
   parseRetryAfterHeaderSeconds,
-  resolveHttpResponseRetryAdvice,
   resolveHttpResponseRetryFloorSeconds,
 } from "../infra/retry-after.js";
+export function resolveHttpResponseRetryAdvice(
+  params: Parameters<typeof resolveHttpRetryAdvice>[0],
+) {
+  const { floorSeconds, parameterRejected } = resolveHttpRetryAdvice(params);
+  return { floorSeconds, parameterRejected };
+}
+
 export { isStateDatabaseAdmissionClosedError } from "../infra/sqlite-error-diagnostics.js";

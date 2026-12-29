@@ -285,13 +285,15 @@ export function classifyRateLimitWindow(
   if (!text) {
     return { kind: "unknown" };
   }
-  const raw = withoutRejectedInput(text);
+  const failure = signal && readProviderFailure(signal, text);
+  const raw = withoutRejectedInput(text, { selected: failure?.rejection });
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
-  const resolved = signal && readProviderFailure(signal, text)?.retryTimingResolved;
+  const resolved = failure?.retryTimingResolved;
+  const retryAfterMs = signal?.retryAfterMs;
   const retryAfterSeconds = resolved
-    ? signal.retryAfterMs === undefined
+    ? retryAfterMs === undefined
       ? undefined
-      : signal.retryAfterMs / 1000
+      : retryAfterMs / 1000
     : retryTextSeconds(raw, nowMs);
 
   if (retryAfterSeconds !== undefined) {
@@ -313,7 +315,10 @@ export function classifyRateLimitWindow(
 
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
+  signal: Pick<
+    FailoverSignal,
+    "code" | "message" | "status" | "details" | "errorType" | "retryAfterMs" | "retryDetails"
+  >;
 }): boolean {
   const { signal } = classificationSignal(params.signal);
   const reason =
@@ -335,7 +340,7 @@ export function shouldRetryFailoverSignal(params: {
   ) {
     return false;
   }
-  const hasLongLimitWindow = classifyRateLimitWindow(signal).kind === "long";
+  const hasLongLimitWindow = classifyRateLimitWindow(params.signal).kind === "long";
   return !(
     hasLongLimitWindow &&
     (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(signal))

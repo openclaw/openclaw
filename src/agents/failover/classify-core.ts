@@ -72,12 +72,11 @@ import {
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
 import { classificationSignal } from "./signal-details.js";
-import {
-  isTemporaryProviderFailure,
-  type FailoverClassification,
-  type FailoverReason,
-  type FailoverSignal,
-  type ProviderFailoverReason,
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
 } from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
@@ -542,15 +541,9 @@ export function classifyFailoverSignalCore(
       return result;
     }
     const reason = typeof result === "string" ? result : result.reason;
-    if (
-      reason !== "rate_limit" &&
-      reason !== "context_overflow" &&
-      !isTemporaryProviderFailure(reason)
-    ) {
+    if (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) {
       return result;
     }
-    // A match from rejected input cannot supply a retry schedule or stop the
-    // search for an independent diagnostic. Keep a corroborated reason alone.
     if (
       failoverReasonFromClassification(messageOrDetailClassification) === reason ||
       hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
@@ -563,10 +556,12 @@ export function classifyFailoverSignalCore(
     return null;
   };
   const filteredMessage = input.message !== signal.message;
-  let providerPluginReason =
-    responseErrorCode === undefined
-      ? null
-      : classifyHookCandidate({ ...context, responseErrorCode }, filteredMessage);
+  const primaryContextOverflow =
+    responseErrorCode !== undefined &&
+    classifyProviderError?.({ ...context, responseErrorCode }) === "context_overflow";
+  let providerPluginReason: ProviderFailoverReason | null = primaryContextOverflow
+    ? "context_overflow"
+    : null;
   if (!providerPluginReason && shouldConsultProviderPlugin) {
     providerPluginReason = classifyHookCandidate(context, filteredMessage);
     if (!providerPluginReason) {

@@ -789,6 +789,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       2000,
     ],
     [
+      "nested message overrides the outer error description",
+      JSON.stringify({
+        error_description: "Retry after 75s",
+        error: { message: "Retry after 2s" },
+      }),
+      true,
+    ],
+    [
       "only body wait in the outer message",
       JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
       true,

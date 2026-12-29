@@ -6,6 +6,7 @@ import {
   makeCall,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { ImageContent, Model, SimpleStreamOptions } from "../../llm/types.js";
@@ -631,6 +632,37 @@ it("uses a short server Retry-After as the auto-retry delay floor", async () => 
     vi.useRealTimers();
   }
 });
+it.each([12, 75])("uses the selected %ss wait for automatic session retry", async (seconds) => {
+  vi.useFakeTimers();
+  const { session } = await createRetrySession({ baseDelayMs: 2_000, maxRetries: 1 });
+  let retry: Promise<boolean> | undefined;
+  try {
+    const text =
+      seconds === 12 ? "HTTP 429: rate limited; Retry-After: 75 seconds" : "HTTP 429: rate limited";
+    const message = {
+      ...createAssistantError(text),
+      ...projectProviderError(new Error(text), undefined, seconds * 1000),
+    };
+    expect(session["isRetryableError"](message)).toBe(seconds === 12);
+    if (seconds === 12) {
+      let ready = false;
+      retry = session["prepareRetry"](message).then((allowed) => {
+        ready = true;
+        return allowed;
+      });
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(ready).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(retry).resolves.toBe(true);
+    }
+  } finally {
+    session.abortRetry();
+    await retry;
+    session.dispose();
+    vi.useRealTimers();
+  }
+});
+
 afterEach(resetSecretRedactionRegistryForTest);
 
 it.each([false, true])(

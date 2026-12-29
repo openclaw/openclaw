@@ -3,7 +3,7 @@ import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { setInternalBeforeRequest } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
-import { isRetryableAssistantError } from "../../llm/utils/retry.js";
+import { buildAssistantRetrySignal, isRetryableAssistantError } from "../../llm/utils/retry.js";
 import { sleep } from "../../utils/sleep.js";
 import { classifyRateLimitWindow } from "../failover/retry-evidence.js";
 import { AgentSessionCompaction } from "./agent-session-compaction.js";
@@ -354,7 +354,7 @@ export class AgentSession extends AgentSessionCompaction {
     }
 
     const backoffDelayMs = settings.baseDelayMs * 2 ** (this.retryCount - 1);
-    const rateLimitWindow = classifyRateLimitWindow(message.errorMessage);
+    const rateLimitWindow = classifyRateLimitWindow(buildAssistantRetrySignal(message));
     const retryAfterDelayMs =
       rateLimitWindow.kind === "short" && rateLimitWindow.retryAfterSeconds !== undefined
         ? Math.ceil(rateLimitWindow.retryAfterSeconds * 1000)

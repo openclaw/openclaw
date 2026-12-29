@@ -774,6 +774,35 @@ describe("formatAssistantErrorText", () => {
     expect(result).toMatchObject({ reason: "format" });
   });
 
+  it("preserves the registered provider's primary context error beside a quoted rejection", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("zai")).register(api);
+    const provider = requireRegisteredProvider(providers, "zai");
+    const assistant = makeAssistantMessageFixture({
+      provider: "zai",
+      stopReason: "error",
+      errorCode: "400",
+      errorMessage:
+        "400 " +
+        JSON.stringify({
+          error: { code: 1261, message: 'Invalid value for mode: "too many requests"' },
+        }),
+    });
+    const codes: string[] = [];
+    expect(
+      classifyAssistantFailoverReason(assistant, {
+        providerOwner: {
+          ...provider,
+          matchesPrimaryResponseContextOverflow(code) {
+            codes.push(code);
+            return provider.matchesPrimaryResponseContextOverflow?.(code) ?? false;
+          },
+        },
+      }),
+    ).toBe("context_overflow");
+    expect(codes).toEqual(["1261"]);
+  });
+
   it("matches a clipped preview to the selected proxy detail under a generic headline", () => {
     const message =
       'Invalid value for mode: "too many concurrent requests ' + "x".repeat(900) + '"';
