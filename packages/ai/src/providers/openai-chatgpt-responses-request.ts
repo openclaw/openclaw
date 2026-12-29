@@ -4,7 +4,7 @@ import { PROVIDER_MODEL_INPUT, type ProviderContext } from "../provider-types.js
 import { resolveCodexEndpointPolicy } from "../transports/openai-completions-compat.js";
 import {
   resolveResponsesAudioHandoff,
-  resolveResponsesInstructionRole,
+  resolveCodexInstructionsField,
 } from "../transports/openai-responses-replay-messages-internal.js";
 import { inlineOpenAIResponsesAudio } from "../transports/openai-transport-shared.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
@@ -38,10 +38,10 @@ function buildRequestBody(
   allowedToolCallProviders: ReadonlySet<string>,
   options?: OpenAICodexResponsesOptions,
 ): RequestBody {
-  const usesInstructionsField =
-    model.compat?.cachesInstructions !== false ||
-    (resolveCodexEndpointPolicy(model.baseUrl).native &&
-      resolveResponsesInstructionRole(model) === "system");
+  const usesInstructionsField = resolveCodexInstructionsField(
+    model,
+    !model.baseUrl?.trim() || resolveCodexEndpointPolicy(model.baseUrl).native,
+  );
   const messages = convertResponsesMessages(model, context, allowedToolCallProviders, {
     providerInput: options?.[PROVIDER_MODEL_INPUT],
     includeSystemPrompt: !usesInstructionsField,

@@ -241,6 +241,13 @@ describe("OpenAI dynamic model capabilities", () => {
       maxTokensSource: "configured",
       compat: { supportsDeveloperRole: false },
     } satisfies ProviderRuntimeModel;
+    const alias = provider.resolveDynamicModel?.({
+      provider: model.provider,
+      modelId: model.id,
+      providerConfig: { api: model.api, baseUrl: "https://chatgpt.com/backend-api", models: [] },
+      modelRegistry: modelRegistry([model]),
+    });
+    expect(alias?.baseUrl).toBe(model.baseUrl);
     const normalize = (row: ProviderRuntimeModel) =>
       provider.normalizeResolvedModel?.({ provider: row.provider, modelId: row.id, model: row }) ??
       row;
