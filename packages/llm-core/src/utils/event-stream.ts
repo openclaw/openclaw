@@ -329,6 +329,7 @@ export function updateAssistantTextPrefix(
     standalone?: string,
     reconstructed?: boolean,
   ) => TextProjection,
+  sourceOrder?: number[],
 ) {
   const times = assistantEventTimes.get(event);
   if (!times) {
@@ -342,10 +343,13 @@ export function updateAssistantTextPrefix(
     return;
   }
   if (times.textAppends && liveRange) {
-    const arrivals: TextAppend[] = [];
+    const originals: TextAppend[] = [];
     for (let next: TextAppend | undefined = times.textAppends; next; next = next.previous) {
-      arrivals.push(next);
+      originals.push(next);
     }
+    const arrivals = sourceOrder?.length
+      ? sourceOrder.toReversed().map((index) => originals[originals.length - 1 - index])
+      : originals;
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
@@ -427,7 +431,9 @@ export function updateAssistantTextPrefix(
       assistantEventTimes.set(event, {
         ...unverifiedArrival(times),
         last: times.last,
-        pendingOutput: arrivals.every((part) => part.pendingOutput === "text") ? "text" : undefined,
+        pendingOutput: arrivals.every((part) => part?.pendingOutput === "text")
+          ? "text"
+          : undefined,
       });
     } else {
       if (length === 0 && first) {
