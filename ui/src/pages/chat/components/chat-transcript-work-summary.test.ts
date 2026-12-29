@@ -369,6 +369,72 @@ it.each([
   expect(container.textContent).not.toContain("Capturing the screen.");
 });
 
+it("keeps permission and connect requests visible beside collapsed work", async () => {
+  const provider = { provider: "openrouter", model: "qwen/qwen4-35b-a3b" };
+  const permissionMissing = {
+    nodeId: "example-mac",
+    nodeName: "Example Mac",
+    command: "screen.capture",
+    capabilities: ["screenRecording"],
+    state: "denied",
+  };
+  const container = await renderTallTranscript(
+    "requests-beside-work",
+    [
+      { role: "user", content: "Check the release checklist.", timestamp: 1_000 },
+      {
+        role: "assistant",
+        ...provider,
+        stopReason: "toolUse",
+        timestamp: 1_500,
+        content: [{ type: "thinking", thinking: "Inspecting the checklist." }],
+        ...run("work-run"),
+      },
+      {
+        role: "assistant",
+        ...provider,
+        stopReason: "toolUse",
+        timestamp: 1_750,
+        content: [
+          { type: "toolCall", id: "read", name: "read", arguments: { path: "checklist.md" } },
+        ],
+        ...run("work-run"),
+      },
+      toolResult("read", "read", "checklist.md loaded", 2_000, run("work-run")),
+      toolResult("capture", "nodes", "Permission is missing.", 2_500, {
+        ...run("requests"),
+        isError: true,
+        details: { permissionMissing },
+      }),
+      toolResult("connect", "fieldnotes__list_items", "Sign-in required.", 2_600, {
+        ...run("requests"),
+        isError: true,
+        details: {
+          mcpConnect: {
+            serverName: "Fieldnotes",
+            authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
+          },
+        },
+      }),
+      {
+        role: "assistant",
+        ...provider,
+        content: "Grant access and sign in to continue.",
+        timestamp: 3_000,
+        stopReason: "stop",
+        ...run("requests"),
+      },
+    ],
+    1,
+  );
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-permission-card")).toHaveLength(2),
+  );
+  expect(container.textContent).toContain("Grant access and sign in to continue.");
+  expect(container.querySelector(".chat-work-group .chat-permission-card")).toBeNull();
+  expect(container.querySelector('[aria-label="Sign in to Fieldnotes"]')).not.toBeNull();
+});
+
 it("shows every run's reply below completed work when completions arrive without user input", async () => {
   const container = await renderTallTranscript("work-runs", [
     { role: "user", content: "Start two subagents", timestamp: 1_000 },

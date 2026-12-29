@@ -142,6 +142,7 @@ function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
     item.messages.some(
       ({ message }) =>
         isProviderVoiceTranscript(message) ||
+        messageSubagentCompletions(message).length > 0 ||
         extractToolCardsCached(message).some(toolCardNeedsUserAction),
     )
   ) {
@@ -228,8 +229,6 @@ function splitReasoningContent(
   if (reasoningBlocks.length === 0) {
     return null;
   }
-  // Opaque reasoning can persist as an empty thinking block. Only split when the reasoning
-  // renderer has nonblank text to show, or Worked would open to nothing.
   if (extractThinkingCached(record) === null) {
     return null;
   }

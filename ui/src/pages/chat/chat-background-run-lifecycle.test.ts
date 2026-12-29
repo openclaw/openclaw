@@ -494,10 +494,15 @@ describe("self-woken continuation projection", () => {
     expect(blocks(answeredNext, "Command finished.")).toEqual(settled);
   });
 
-  it("opens an agent turn for a completion that arrives after the answer", () => {
+  it.each([
+    { name: "providerless", author: {} },
+    { name: "non-OpenAI", author: { provider: "openrouter", model: "qwen/qwen4-35b-a3b" } },
+  ])("opens an agent turn for a completion that arrives after the $name answer", ({ author }) => {
     const completion = { runId: "child", sessionKey: "agent:main:subagent:w", label: "W" };
+    const answered = answeredTurn();
     const messages = [
-      ...answeredTurn(),
+      answered[0]!,
+      { ...answered[1]!, ...author },
       row("receipt", 3, "announce", {
         phase: "commentary",
         content: [{ type: "subagent_completion" }],
@@ -507,28 +512,21 @@ describe("self-woken continuation projection", () => {
     ];
     for (const visible of [messages.slice(0, 3), messages]) {
       const sessionKey = `agent:main:dashboard:late-receipt-${visible.length}`;
-      const expected =
-        visible.length === 3
-          ? [
-              [
-                "ask",
-                [visible[2], visible[1]].map((message) => readSessionMessageIdentity(message)?.id),
-              ],
-            ]
-          : [
-              ["ask", [readSessionMessageIdentity(visible[1])?.id]],
-              ["announce", [readSessionMessageIdentity(visible[3])?.id]],
-            ];
-      expect(
-        historyFrames(sessionKey, visible).map((frame) => [
-          frame.runId,
-          frame.parts
-            .flatMap(chatItemGroups)
-            .flatMap((group) =>
-              group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
-            ),
-        ]),
-      ).toEqual(expected);
+      const frames = historyFrames(sessionKey, visible).map((frame) => [
+        frame.runId,
+        frame.parts
+          .flatMap(chatItemGroups)
+          .flatMap((group) =>
+            group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
+          ),
+      ]);
+      expect(frames).toEqual([
+        ["ask", [readSessionMessageIdentity(visible[1])?.id]],
+        [
+          "announce",
+          visible.slice(2).map((message) => readSessionMessageIdentity(message)?.id),
+        ],
+      ]);
     }
   });
 });

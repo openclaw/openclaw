@@ -598,4 +598,341 @@ suite.define(() => {
         .toBe(true);
       await captureProof(page, "failed-follow-up");
     }));
+
+  it.each([{ phase: "pending" }, { phase: "replied" }] as const)(
+    "keeps a late subagent receipt in the announce frame when $phase",
+    ({ phase }) =>
+      suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+        const sessionKey = `agent:main:dashboard:worked-fold-late-receipt-${phase}`;
+        const now = Date.now();
+        const started = now - 10_000;
+        const messages = [
+          {
+            role: "user",
+            content: "Review the change.",
+            timestamp: started,
+            __openclaw: { id: "late-ask", seq: 1 },
+          },
+          {
+            role: "assistant",
+            ...provider,
+            content: [{ type: "thinking", thinking: "Reviewing the change." }],
+            timestamp: started + 500,
+            stopReason: "toolUse",
+            runId: "ask",
+            __openclaw: { id: "late-reasoning", seq: 2, runId: "ask" },
+          },
+          {
+            role: "assistant",
+            ...provider,
+            content: [
+              { type: "toolCall", id: "read-change", name: "read", arguments: { path: "change.diff" } },
+            ],
+            timestamp: started + 750,
+            stopReason: "toolUse",
+            runId: "ask",
+            __openclaw: { id: "late-read", seq: 3, runId: "ask" },
+          },
+          {
+            role: "toolResult",
+            content: [{ type: "text", text: "change.diff loaded" }],
+            toolCallId: "read-change",
+            toolName: "read",
+            isError: false,
+            timestamp: started + 900,
+            runId: "ask",
+            __openclaw: { id: "late-read-result", seq: 4, runId: "ask" },
+          },
+          {
+            role: "assistant",
+            ...provider,
+            content: "Long final answer.",
+            timestamp: started + 1_000,
+            stopReason: "stop",
+            runId: "ask",
+            __openclaw: { id: "late-answer", seq: 5, runId: "ask" },
+          },
+          {
+            role: "assistant",
+            ...provider,
+            content: [{ type: "subagent_completion" }],
+            phase: "commentary",
+            timestamp: started + 2_000,
+            runId: "announce",
+            subagentCompletions: [
+              { runId: "child", sessionKey: "agent:main:subagent:w", label: "Reviewer" },
+            ],
+            __openclaw: { id: "late-receipt", seq: 6, runId: "announce" },
+          },
+          ...(phase === "replied"
+            ? [
+                {
+                  role: "assistant",
+                  ...provider,
+                  content: "The review is complete.",
+                  timestamp: started + 3_000,
+                  stopReason: "stop",
+                  runId: "announce",
+                  __openclaw: { id: "late-reported", seq: 7, runId: "announce" },
+                },
+              ]
+            : []),
+        ];
+        await installMockGateway(page, {
+          sessionKey,
+          sessionInfo: { reasoningLevel: "on" },
+          sessions: [
+            {
+              key: sessionKey,
+              sessionId: `worked-fold-late-receipt-${phase}`,
+              label: "Late receipt",
+              kind: "direct",
+              status: "done",
+              hasActiveRun: false,
+              contextTokens: 40000,
+              totalTokens: 12000,
+              updatedAt: now,
+              model: provider.model,
+              modelProvider: provider.provider,
+              reasoningLevel: "on",
+            },
+          ],
+          methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const thread = page.locator(".chat-thread");
+        await thread.getByText("Long final answer.", { exact: true }).waitFor();
+        for (const reload of [false, true]) {
+          if (reload) {
+            await page.reload();
+            await thread.getByText("Long final answer.", { exact: true }).waitFor();
+          }
+          const worked = thread.locator(".chat-work-group > button");
+          await expect.poll(() => worked.count()).toBe(1);
+          await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+          const receipt = thread.locator(".chat-tool-row--subagent");
+          await expect.poll(() => receipt.count()).toBe(1);
+          await expect.poll(() => receipt.first().isVisible()).toBe(true);
+          await expect
+            .poll(() => thread.locator(".chat-work-group .chat-tool-row--subagent").count())
+            .toBe(0);
+          if (phase === "replied") {
+            const reported = thread.getByText("The review is complete.", { exact: true });
+            await expect.poll(() => reported.count()).toBe(1);
+            const receiptBox = (await receipt.first().boundingBox())!;
+            const reportedBox = (await reported.boundingBox())!;
+            expect(receiptBox.y).toBeLessThan(reportedBox.y);
+          }
+        }
+        await captureProof(page, `late-receipt-${phase}`);
+      }),
+  );
+
+  it("keeps permission and connect requests visible beside a closed Worked fold", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-requests";
+      const now = Date.now();
+      const started = now - 12_000;
+      let seq = 0;
+      const workRun = "work-run";
+      const runId = "requests-run";
+      const row = (
+        role: string,
+        content: unknown,
+        extra: Record<string, unknown> & { __openclaw?: Record<string, unknown> } = {},
+      ) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra;
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + seq * 1_000,
+          __openclaw: { id: `worked-fold-request-${seq}`, seq, ...metadata },
+        };
+      };
+      const messages = [
+        row("user", "Check the release checklist."),
+        row("assistant", [{ type: "thinking", thinking: "Inspecting the checklist files." }], {
+          ...provider,
+          runId: workRun,
+          stopReason: "toolUse",
+          __openclaw: { runId: workRun },
+        }),
+        row(
+          "assistant",
+          [
+            {
+              type: "toolCall",
+              id: "read-checklist",
+              name: "read",
+              arguments: { path: "checklist.md" },
+            },
+          ],
+          { ...provider, runId: workRun, stopReason: "toolUse", __openclaw: { runId: workRun } },
+        ),
+        row("toolResult", [{ type: "text", text: "checklist.md loaded" }], {
+          toolCallId: "read-checklist",
+          toolName: "read",
+          isError: false,
+          runId: workRun,
+          __openclaw: { runId: workRun },
+        }),
+        row("toolResult", [{ type: "text", text: "Screen Recording permission is missing." }], {
+          toolCallId: "capture",
+          toolName: "nodes",
+          isError: true,
+          details: {
+            permissionMissing: {
+              nodeId: "example-mac",
+              nodeName: "Example Mac",
+              command: "screen.capture",
+              capabilities: ["screenRecording"],
+              state: "denied",
+            },
+          },
+          runId,
+          __openclaw: { runId },
+        }),
+        row("toolResult", [{ type: "text", text: "Sign-in required." }], {
+          toolCallId: "fieldnotes",
+          toolName: "fieldnotes__list_items",
+          isError: true,
+          details: {
+            mcpConnect: {
+              serverName: "Fieldnotes",
+              authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
+            },
+          },
+          runId,
+          __openclaw: { runId },
+        }),
+        row("assistant", [{ type: "text", text: "Grant access and sign in to continue." }], {
+          ...provider,
+          runId,
+          stopReason: "stop",
+          __openclaw: { runId },
+        }),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-requests",
+            label: "Permission and connect requests",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Grant access and sign in to continue.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      const permission = thread.locator(".chat-permission-card", { hasText: "Screen Recording" });
+      const connect = thread.getByRole("region", { name: "Sign in to Fieldnotes" });
+      const assertRequestsBesideClosedWork = async () => {
+        await expect.poll(() => worked.count()).toBe(1);
+        await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+        await expect.poll(() => permission.count()).toBe(1);
+        await expect.poll(() => permission.first().isVisible()).toBe(true);
+        await expect.poll(() => connect.count()).toBe(1);
+        await expect.poll(() => connect.first().isVisible()).toBe(true);
+        await expect
+          .poll(() => thread.locator(".chat-work-group .chat-permission-card").count())
+          .toBe(0);
+      };
+      await assertRequestsBesideClosedWork();
+      await captureProof(page, "requests-collapsed");
+      await worked.first().click();
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("true");
+      await expect.poll(() => permission.first().isVisible()).toBe(true);
+      await expect.poll(() => connect.first().isVisible()).toBe(true);
+      await captureProof(page, "requests-expanded");
+      await page.reload();
+      await thread.getByText("Grant access and sign in to continue.", { exact: true }).waitFor();
+      await assertRequestsBesideClosedWork();
+      await captureProof(page, "requests-reloaded");
+    }));
+
+  it("draws no Worked disclosure for hidden-only tools on a non-OpenAI turn", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-hidden-only";
+      const now = Date.now();
+      const hiddenActivity = {
+        itemId: "progress",
+        toolCallId: "progress",
+        kind: "tool" as const,
+        name: "progress_card",
+        phase: "end" as const,
+        status: "completed" as const,
+        title: "Progress",
+        hideFromChannelProgress: true,
+      };
+      const messages = [
+        {
+          role: "user",
+          content: "Check the build.",
+          timestamp: now - 4_000,
+          __openclaw: { id: "hidden-ask", seq: 1 },
+        },
+        {
+          role: "toolResult",
+          toolCallId: "progress",
+          toolName: "progress_card",
+          content: "ok",
+          timestamp: now - 3_000,
+          activity: [hiddenActivity],
+          __openclaw: { id: "hidden-tool", seq: 2, runId: "hidden-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: "The build passed.",
+          timestamp: now - 2_000,
+          stopReason: "stop",
+          __openclaw: { id: "hidden-answer", seq: 3, runId: "hidden-run" },
+        },
+      ];
+      const history = prepareChatHistoryFixture(messages);
+      history.activity = [{ messageId: "hidden-tool", items: [hiddenActivity] }];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-hidden-only",
+            label: "Hidden-only tools",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": history },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("The build passed.", { exact: true }).waitFor();
+      await expect.poll(() => thread.locator(".chat-work-group").count()).toBe(0);
+      await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(0);
+      expect((await thread.textContent()) ?? "").not.toContain("Worked");
+      await captureProof(page, "hidden-only-tools");
+    }));
 });

@@ -750,7 +750,8 @@ extension OpenClawChatMessage {
     public var isCompletedReply: Bool {
         self.presentationCompletedReply != false &&
             self.role.lowercased() == "assistant" && !self.isForwardedTurnBoundary &&
-            self.hasWorkReplyContent && self.workPhase != "commentary" && !self.hasUnresolvedWork
+            self.hasWorkReplyContent && self.workPhase != "commentary" && !self.hasUnresolvedWork &&
+            !self.endsRunInFailure
     }
 
     fileprivate var isCollapsibleWork: Bool {

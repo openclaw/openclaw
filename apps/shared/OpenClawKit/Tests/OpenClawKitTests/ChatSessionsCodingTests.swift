@@ -655,6 +655,70 @@ struct ChatSessionsCodingTests {
         #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
     }
 
+    @MainActor @Test func `ios nested work folds only for a completed non-OpenAI reply and stays inline when stopped or failed`() async throws {
+        let cases: [(name: String, stop: String, aborted: Bool, phase: String?, folded: Bool)] = [
+            ("completed non-OpenAI", "stop", false, "final_answer", true),
+            ("stopped partial with abort marker", "stop", true, nil, false),
+            ("failed partial", "error", false, nil, false),
+        ]
+        for testCase in cases {
+            let prefix: [[String: Any]] = [
+                [
+                    "role": "user", "content": "Check the file", "timestamp": 0,
+                    "__openclaw": ["id": "question", "runId": "nested-run"],
+                ],
+                [
+                    "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                    "timestamp": 1, "stopReason": "toolUse",
+                    "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                    "content": [[
+                        "type": "toolCall",
+                        "id": "outer",
+                        "name": "exec",
+                        "arguments": ["command": "printf checked"],
+                    ]],
+                ],
+                [
+                    "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                    "content": "Checked", "timestamp": 2,
+                    "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+                ],
+            ]
+            var nested = Self.nestedEnvelope
+            nested["timestamp"] = 3
+            var partial: [String: Any] = [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "content": testCase.phase == nil ? "I started checking the file." : "The file is checked.",
+                "timestamp": 4, "stopReason": testCase.stop,
+                "__openclaw": ["id": "partial", "runId": "nested-run"],
+            ]
+            if let phase = testCase.phase { partial["phase"] = phase }
+            if testCase.aborted { partial["openclawAbort"] = ["aborted": true] }
+            let decoded = try await OpenClawChatViewModel.decodeMessages(
+                (prefix + [nested, partial]).map(Self.nestedRaw))
+            let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+            let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+            let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+                if case let .completedWork(work) = row { return work }
+                return nil
+            }
+            if testCase.folded {
+                let folded = try #require(works.first { !$0.isActivityRun })
+                #expect(folded.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+            } else {
+                #expect(works.allSatisfy(\.isActivityRun), "\(testCase.name)")
+                let visiblePartial = settled.contains { row -> Bool in
+                    guard case let .message(message) = row else { return false }
+                    return message.transcriptMessageID == "partial"
+                }
+                #expect(visiblePartial, "\(testCase.name)")
+                #expect(works.allSatisfy { work in
+                    !work.messages.contains { $0.transcriptMessageID == "partial" }
+                }, "\(testCase.name)")
+            }
+        }
+    }
+
     @Test(arguments: [
         "same", "foreign", "missing-source", "missing-turn", "unowned", "input-only", "final-only", "reply-only",
         "steer-local", "steer-foreign",

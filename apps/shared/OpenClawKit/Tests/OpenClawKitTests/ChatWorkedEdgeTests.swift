@@ -67,6 +67,38 @@ struct ChatWorkedEdgeTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(rows, runWorking: false) == rows)
     }
 
+    @Test func `stopped and failed partials stay inline without completing their reply`() throws {
+        for (stopReason, aborted) in [("stop", true), ("error", false)] {
+            let abortField = aborted ? ",\"openclawAbort\":{\"aborted\":true}" : ""
+            let json = """
+            {"role":"assistant","provider":"openrouter","model":"qwen/qwen4-35b-a3b",
+             "timestamp":4,"stopReason":"\(stopReason)","content":"I started checking the file."\(abortField),
+             "__openclaw":{"id":"partial","runId":"partial-run"}}
+            """
+            let partial = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+            #expect(partial.isOwnerAborted == aborted)
+            #expect(!partial.isCompletedReply)
+            let source = [
+                Self.text(role: "user", text: "Check the layout.", at: 1),
+                Self.call("read", at: 2, run: "partial-run"),
+                partial,
+            ]
+            let rows = ChatTranscriptRow.collapseCompletedWork(
+                ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: source)),
+                runWorking: false)
+            let works = rows.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+                if case let .completedWork(work) = row { return work }
+                return nil
+            }
+            #expect(works.isEmpty)
+            let visible = try Self.json(rows.compactMap { row -> OpenClawChatMessage? in
+                if case let .message(message) = row { return message }
+                return nil
+            })
+            #expect(visible.contains("I started checking the file."))
+        }
+    }
+
     private static func text(
         role: String,
         text: String,
