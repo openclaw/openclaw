@@ -978,6 +978,30 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("keeps the shared history probe alive for later watchdogs after the first read succeeds", async () => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.gateway.first-reply" ? 40_000 : undefined)),
+    );
+    const client = createClient({ clientName: "openclaw-control-ui" });
+    const ws = await connect(client);
+    await vi.advanceTimersByTimeAsync(100);
+    const first = client.request("chat.history", { sessionKey: "main" }, { timeoutMs: 40_000 });
+    const firstId = JSON.parse(ws.sent.at(-1)!).id;
+    await vi.advanceTimersByTimeAsync(400);
+    const second = client
+      .request("chat.history", { sessionKey: "other" }, { timeoutMs: 30_000 })
+      .catch((error: unknown) => error);
+    await advanceWithTicks(ws, 25_500);
+    expect(probes(ws)).toHaveLength(1);
+    ws.emitMessage(gatewaySuccessFrame(firstId, { messages: [] }));
+    await first;
+    await advanceWithTicks(ws, 14_300);
+    expect(await second).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    ws.emitMessage(gatewaySuccessFrame(probes(ws)[0]!.id, {}));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.lastClose).toBeNull();
+  });
+
   it.each(["responsive", "one-way", "hidden", "retry stalls"])(
     "checks a stalled history read without dropping live chat (%s)",
     async (connection) => {

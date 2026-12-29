@@ -763,7 +763,7 @@ export class GatewayBrowserClient {
       return;
     }
     let history: string[] | undefined;
-    let timeoutMs = HISTORY_PROBE_WINDOW_MS;
+    let timeoutMs = 0;
     for (const [id, pending] of this.#awaitingReply) {
       if (pending.timer === undefined) {
         this.forceReconnect("gateway first reply timeout");
@@ -773,7 +773,7 @@ export class GatewayBrowserClient {
         const remaining = pending.historyDeadline - now.monotonic;
         if (remaining > 0 && remaining <= HISTORY_PROBE_WINDOW_MS) {
           pending.historyDeadline = undefined;
-          timeoutMs = Math.min(timeoutMs, remaining);
+          timeoutMs = Math.max(timeoutMs, remaining);
           (history ??= []).push(id);
         }
       }
