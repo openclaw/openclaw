@@ -12,6 +12,7 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
+import { extractProjectedAssistantPhaseText } from "../shared/chat-message-content.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -962,7 +963,9 @@ it.each(["before", "after"] as const)("restores a split answer with commentary %
   const blocks = order === "before" ? [note, unmarked] : [unmarked, note];
   const source = assistant(blocks, { stopReason: "stop", openclawSplitAnswer: true });
   const expected = { ...source, content: [unmarked] };
-  expect(projectStable([source])).toEqual([expected]);
+  const reloaded = projectStable([source]);
+  expect(reloaded).toEqual([expected]);
+  expect(extractProjectedAssistantPhaseText(reloaded[0])).toBe("Use counter B.");
   expect(projectChatDisplayMessage(source)).toEqual(expected);
   expect(projectStable([source], { includeCommentaryFallbacks: true })).toMatchObject([
     {

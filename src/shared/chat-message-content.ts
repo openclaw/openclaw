@@ -114,7 +114,9 @@ export function assistantBlockPhase(
   return typeof block.text === "string" && block.text.trim() ? "final_answer" : undefined;
 }
 
-export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {
+export function resolveProjectedAssistantMessagePhase(
+  message: unknown,
+): AssistantPhase | undefined {
   const entry = asOptionalObjectRecord(message);
   if (!entry) {
     return undefined;
@@ -126,14 +128,13 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   if (!Array.isArray(entry.content)) {
     return undefined;
   }
-  const inferFinal = inferSplitAnswerPhase(entry);
   let explicitPhase: AssistantPhase | undefined;
   for (const block of entry.content) {
     const record = asOptionalObjectRecord(block);
     if (!record || !isAssistantTextContentBlockType(record.type)) {
       continue;
     }
-    const phase = assistantBlockPhase(inferFinal, record);
+    const phase = parseAssistantTextSignature(record)?.phase;
     if (phase) {
       if (explicitPhase && explicitPhase !== phase) {
         return undefined;
@@ -144,21 +145,7 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   return explicitPhase;
 }
 
-export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {
-  const record = asOptionalObjectRecord(data);
-  if (!record) {
-    return undefined;
-  }
-  return (
-    normalizeAssistantPhase(record.phase) ??
-    resolveAssistantMessagePhase(record.message) ??
-    resolveAssistantMessagePhase(record.partial) ??
-    resolveAssistantMessagePhase(record.item) ??
-    resolveAssistantMessagePhase(record)
-  );
-}
-
-export function readAssistantTextBlocksForPhase(
+function readProjectedAssistantTextBlocksForPhase(
   message: unknown,
   phase?: AssistantPhase,
 ): AssistantTextBlock[] {
@@ -166,13 +153,12 @@ export function readAssistantTextBlocksForPhase(
   if (!Array.isArray(entry?.content)) {
     return [];
   }
-  const inferFinal = inferSplitAnswerPhase(entry);
   const hasExplicitPhases = entry.content.some((value) => {
     const block = asOptionalRecord(value);
     return Boolean(
       block &&
       isAssistantTextContentBlockType(block.type) &&
-      assistantBlockPhase(inferFinal, block),
+      parseAssistantTextSignature(block)?.phase,
     );
   });
   if (!phase && hasExplicitPhases) {
@@ -185,12 +171,12 @@ export function readAssistantTextBlocksForPhase(
       block &&
       isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
-      (assistantBlockPhase(inferFinal, block) ?? messagePhase) === phase,
+      (parseAssistantTextSignature(block)?.phase ?? messagePhase) === phase,
     );
   });
 }
 
-export function extractAssistantTextForPhase(
+export function extractProjectedAssistantTextForPhase(
   message: unknown,
   options?: { phase?: AssistantPhase },
 ): string | undefined {
@@ -207,7 +193,7 @@ export function extractAssistantTextForPhase(
   }
 
   const parts: string[] = [];
-  for (const block of readAssistantTextBlocksForPhase(message, phase)) {
+  for (const block of readProjectedAssistantTextBlocksForPhase(message, phase)) {
     if (block.text.trim()) {
       parts.push(block.text);
     }
@@ -215,10 +201,106 @@ export function extractAssistantTextForPhase(
   return parts.length ? parts.join("\n") : undefined;
 }
 
-export function extractAssistantPhaseText(message: unknown): string | undefined {
+export function extractProjectedAssistantPhaseText(message: unknown): string | undefined {
   return (
-    extractAssistantTextForPhase(message, { phase: "final_answer" }) ??
-    extractAssistantTextForPhase(message)
+    extractProjectedAssistantTextForPhase(message, { phase: "final_answer" }) ??
+    extractProjectedAssistantTextForPhase(message)
+  );
+}
+
+function isAssistantTextBlock(value: unknown): value is AssistantTextBlock {
+  const block = asOptionalRecord(value);
+  return (
+    block !== undefined &&
+    isAssistantTextContentBlockType(block.type) &&
+    typeof block.text === "string"
+  );
+}
+
+function inferredAnswerBlocks(message: unknown) {
+  const entry = asOptionalRecord(message);
+  if (
+    entry?.openclawSplitAnswer !== true ||
+    !Array.isArray(entry.content) ||
+    !inferSplitAnswerPhase(entry)
+  ) {
+    return undefined;
+  }
+  const blocks: Record<AssistantPhase, AssistantTextBlock[]> = { commentary: [], final_answer: [] };
+  for (const block of entry.content) {
+    if (!isAssistantTextBlock(block)) {
+      continue;
+    }
+    const phase = assistantBlockPhase(true, block);
+    if (phase) {
+      blocks[phase].push(block);
+    }
+  }
+  return blocks;
+}
+
+export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {
+  const blocks = inferredAnswerBlocks(message);
+  if (!blocks) {
+    return resolveProjectedAssistantMessagePhase(message);
+  }
+  const direct = normalizeAssistantPhase(asOptionalRecord(message)?.phase);
+  if (direct || Boolean(blocks.commentary.length) === Boolean(blocks.final_answer.length)) {
+    return direct;
+  }
+  return blocks.commentary.length ? "commentary" : "final_answer";
+}
+
+export function readAssistantTextBlocksForPhase(
+  message: unknown,
+  phase?: AssistantPhase,
+): AssistantTextBlock[] {
+  const blocks = inferredAnswerBlocks(message);
+  if (!blocks) {
+    return readProjectedAssistantTextBlocksForPhase(message, phase);
+  }
+  return phase ? blocks[phase] : [];
+}
+
+function inferredText(message: unknown, phase: AssistantPhase | undefined) {
+  const blocks = inferredAnswerBlocks(message);
+  if (!blocks || typeof asOptionalRecord(message)?.text === "string") {
+    return null;
+  }
+  return phase
+    ? blocks[phase]
+        .map((block) => block.text)
+        .filter((text) => text.trim())
+        .join("\n")
+    : "";
+}
+
+export function extractAssistantTextForPhase(
+  message: unknown,
+  options?: { phase?: AssistantPhase },
+): string | undefined {
+  const text = inferredText(message, options?.phase);
+  return text === null
+    ? extractProjectedAssistantTextForPhase(message, options)
+    : text || undefined;
+}
+
+export function extractAssistantPhaseText(message: unknown): string | undefined {
+  const text = inferredText(message, "final_answer");
+  return text === null ? extractProjectedAssistantPhaseText(message) : text || undefined;
+}
+
+export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {
+  const record = asOptionalObjectRecord(data);
+  if (!record) {
+    return undefined;
+  }
+  return (
+    normalizeAssistantPhase(record.phase) ??
+    resolveAssistantMessagePhase(record.message) ??
+    resolveAssistantMessagePhase(record.partial) ??
+    resolveAssistantMessagePhase(record.item) ??
+    resolveAssistantMessagePhase(record)
   );
 }
 

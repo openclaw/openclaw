@@ -1,6 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAssistantMessagePhase } from "../../../../../src/shared/chat-message-content.js";
+import { resolveProjectedAssistantMessagePhase } from "../../../../../src/shared/chat-message-content.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
@@ -42,7 +42,7 @@ registerChatSessionEnglish();
 function terminalOutcome(message: unknown): "successful" | "settled" | null {
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);
-  const phase = resolveAssistantMessagePhase(message);
+  const phase = resolveProjectedAssistantMessagePhase(message);
   const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
   if (
     record?.role !== "assistant" ||

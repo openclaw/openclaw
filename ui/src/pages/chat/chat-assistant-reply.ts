@@ -1,8 +1,8 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSessionProjectionToolContinuation } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
-  extractAssistantTextForPhase,
-  resolveAssistantMessagePhase,
+  extractProjectedAssistantTextForPhase,
+  resolveProjectedAssistantMessagePhase,
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
@@ -46,10 +46,10 @@ export function resolveAssistantReplyPhase(message: unknown) {
   if (isKeyedAssistantStreamFallbackMessage(message)) {
     return "commentary";
   }
-  if (extractAssistantTextForPhase(message, { phase: "final_answer" })) {
+  if (extractProjectedAssistantTextForPhase(message, { phase: "final_answer" })) {
     return "final_answer";
   }
-  const phase = resolveAssistantMessagePhase(message);
+  const phase = resolveProjectedAssistantMessagePhase(message);
   if (phase) {
     return phase;
   }

@@ -1,6 +1,6 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import { extractAssistantPhaseText } from "../../../src/shared/chat-message-content.js";
+import { extractProjectedAssistantPhaseText } from "../../../src/shared/chat-message-content.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { stripAssistantMessageText } from "../lib/chat/assistant-message-text.ts";
@@ -85,7 +85,11 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
     }
     const deltaText = typeof record.deltaText === "string" ? record.deltaText : "";
     const messageText = message
-      ? stripAssistantMessageText(message, extractAssistantPhaseText(message) ?? "", "narration")
+      ? stripAssistantMessageText(
+          message,
+          extractProjectedAssistantPhaseText(message) ?? "",
+          "narration",
+        )
       : null;
     const consumed = streams.get(key)?.consumedLength ?? 0;
     const replacement = record.replace === true;
