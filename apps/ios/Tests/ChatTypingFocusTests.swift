@@ -484,30 +484,34 @@ final class ChatTypingFocusTests: XCTestCase {
         let cards = model.visibleQuestionCards
         let firstCard = try XCTUnwrap(cards.first { $0.id == first.id })
         var presentations = ChatDesktopPresentations()
-        let automatic = try XCTUnwrap(presentations.automatic(model.pendingDesktopHandoffs))
+        let automatic = try XCTUnwrap(presentations.automatic(in: model))
         XCTAssertEqual(automatic.requestID, first.id)
         presentations.record(automatic, cards: cards)
-        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertNil(presentations.automatic(in: model))
 
-        // Open the second card manually and return. Submitting the first card
-        // changes the pending order without removing either active handoff.
+        let secondCard = try XCTUnwrap(cards.first { $0.id == second.id })
         let manual = try XCTUnwrap(model.pendingDesktopHandoffs.first { $0.requestID == second.id })
-        presentations.record(manual, cards: cards)
         XCTAssertTrue(firstCard.beginSkip())
+        XCTAssertTrue(secondCard.beginSkip())
+        XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
+        secondCard.failSubmission("Try again")
         XCTAssertEqual(model.activeDesktopHandoffs, [automatic, manual])
         XCTAssertEqual(model.pendingDesktopHandoffs, [manual])
-        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertNil(presentations.automatic(in: model))
+
+        // The second question is available to open by hand while the first is submitting.
+        presentations.record(manual, cards: cards)
         firstCard.failSubmission("Try again")
-        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertNil(presentations.automatic(in: model))
 
         model.suspendDesktopHandoffs()
         model.upsertQuestion(second)
         XCTAssertEqual(model.pendingDesktopHandoffs, [manual])
-        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertNil(presentations.automatic(in: model))
         presentations.interrupt(manual)
-        XCTAssertEqual(presentations.automatic(model.pendingDesktopHandoffs), manual)
+        XCTAssertEqual(presentations.automatic(in: model), manual)
         model.upsertQuestion(first)
-        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertNil(presentations.automatic(in: model))
     }
 
     func testFirstConnectionNotifiesTheRetainedChatOwner() throws {

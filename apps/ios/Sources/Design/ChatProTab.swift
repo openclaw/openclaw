@@ -45,9 +45,12 @@ private struct ChatUncoveredAction: ViewModifier {
 struct ChatDesktopPresentations {
     private var shown = Set<OpenClawQuestionDesktopHandoff>()
 
-    func automatic(_ pending: [OpenClawQuestionDesktopHandoff]) -> OpenClawQuestionDesktopHandoff? {
-        // Back stays on the current card. Don't advance to the next desktop behind it.
-        guard let first = pending.first, !self.shown.contains(first) else { return nil }
+    func automatic(in model: OpenClawChatViewModel) -> OpenClawQuestionDesktopHandoff? {
+        // A submitting card is still active. A later card can become pending
+        // again on failure, but it must not jump the queue after Back.
+        guard let first = model.activeDesktopHandoffs.first,
+              first == model.pendingDesktopHandoffs.first, !self.shown.contains(first)
+        else { return nil }
         return first
     }
 
@@ -274,9 +277,7 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        // Active handoffs advance the queue. Starting a submission changes only the
-        // pending list and must not open the next desktop after Back.
-        .modifier(ChatUncoveredAction(isReady: !self.eligibleDesktopHandoffs.isEmpty) {
+        .modifier(ChatUncoveredAction(isReady: self.automaticDesktopHandoff != nil) {
             self.presentPendingDesktopIfNeeded()
         })
         .task {
@@ -308,11 +309,16 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
     }
 
-    private var eligibleDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        guard self.isReadyForQuestionDesktop, let handoffs = self.viewModel?.pendingDesktopHandoffs,
-              !handoffs.isEmpty, self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
-        else { return [] }
-        return handoffs
+    private var eligibleDesktopModel: OpenClawChatViewModel? {
+        guard self.isReadyForQuestionDesktop, let model = self.viewModel,
+              self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+        else { return nil }
+        return model
+    }
+
+    private var automaticDesktopHandoff: OpenClawQuestionDesktopHandoff? {
+        guard let model = self.eligibleDesktopModel else { return nil }
+        return self.desktopPresentations.automatic(in: model)
     }
 
     private var canPresentQuestionDesktop: Bool {
@@ -337,13 +343,15 @@ struct ChatProTab: View {
 
     private func presentPendingDesktopIfNeeded() {
         guard !self.isChatObscured, !self.isQuestionDesktopVisible,
-              let handoff = self.desktopPresentations.automatic(self.eligibleDesktopHandoffs)
+              let handoff = self.automaticDesktopHandoff
         else { return }
         self.showQuestionDesktop(handoff)
     }
 
     private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
-        guard !self.isChatObscured, self.eligibleDesktopHandoffs.contains(handoff) else { return }
+        guard !self.isChatObscured,
+              self.eligibleDesktopModel?.pendingDesktopHandoffs.contains(handoff) == true
+        else { return }
         self.showQuestionDesktop(handoff)
     }
 
