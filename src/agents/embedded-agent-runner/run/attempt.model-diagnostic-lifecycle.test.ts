@@ -2291,6 +2291,67 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["standalone", "endpoint", "timing"])(
+    "Responses argument timing interest: %s",
+    async (mode) => {
+      const requestObservation: ProviderRequestObservation | undefined =
+        mode === "standalone"
+          ? undefined
+          : { observeOutputTiming: mode === "timing", onEndpoint: vi.fn() };
+      const whitespace = " \t  ";
+      const tool = {
+        id: "fc",
+        call_id: "c",
+        type: "function_call",
+        name: "read",
+        arguments: "{}",
+        status: "completed",
+      };
+      let scans = 0;
+      async function* wire() {
+        yield {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...tool, arguments: "", status: "in_progress" },
+        };
+        const event = {
+          type: "response.function_call_arguments.delta",
+          item_id: "fc",
+          output_index: 0,
+        };
+        yield { ...event, delta: "{" };
+        const trim = vi.spyOn(String.prototype, "trim");
+        try {
+          yield { ...event, delta: whitespace };
+          scans = trim.mock.contexts.filter((value) => String(value) === whitespace).length;
+        } finally {
+          trim.mockRestore();
+        }
+        yield { ...event, delta: "}" };
+        yield { type: "response.output_item.done", output_index: 0, item: tool };
+        yield {
+          type: "response.completed",
+          response: { id: "resp", status: "completed", output: [tool] },
+        };
+      }
+      const source = createAssistantMessageEventStream();
+      const message = makeAssistantMessageFixture({ content: [], stopReason: "toolUse" });
+      await processResponsesStream(wire(), message, source, responsesModel(), {
+        requestObservation,
+      });
+      source.end(message);
+      const args = [];
+      for await (const event of source) {
+        if (event.type === "toolcall_delta") {
+          args.push(event.delta);
+        }
+      }
+      expect(args.join("")).toBe("{" + whitespace + "}");
+      expect(message.content).toMatchObject([{ type: "toolCall", name: "read", arguments: {} }]);
+      expect(scans).toBe(mode === "timing" ? 1 : 0);
+    },
+  );
+
   it("leaves standalone SDK streams unobserved before, during and after request settlement", async () => {
     const reads = vi.fn(() => [
       { type: "toolCall" as const, id: "call", name: "read", arguments: {} },

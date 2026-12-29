@@ -1150,12 +1150,21 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   },
 );
 
-it.each(["item", "response"])("unprojected compacted Responses: %s", async (boundary) => {
+it.each(
+  ["item", "response"].flatMap((boundary) =>
+    [[], ["footer"], ["extra", "footer"]].map((added) => ({ boundary, added })),
+  ),
+)("unprojected compacted Responses: $boundary added=$added", async ({ boundary, added }) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const { model, source, stream, requestObservation } = await observeInterruptedResponses();
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-  const item = { id: "text", type: "message", role: "assistant", content: [block("answer")] };
+  const item = {
+    id: "text",
+    type: "message",
+    role: "assistant",
+    content: [block("answer"), ...added.map(block)],
+  };
   const thought = {
     id: "reason",
     type: "reasoning",
@@ -1211,7 +1220,7 @@ it.each(["item", "response"])("unprojected compacted Responses: %s", async (boun
   }
   expect(deltas).toEqual(["live"]);
   expect((await stream.result()).content).toMatchObject([
-    { type: "text", text: "answer" },
+    { type: "text", text: "answer" + added.join("") },
     { type: "thinking", thinking: "live" },
   ]);
   expect(await exportedTiming()).toEqual({ bound: 40, first: undefined, generation: undefined });

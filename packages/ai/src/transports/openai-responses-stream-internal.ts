@@ -662,14 +662,17 @@ export async function processResponsesStream<TApi extends Api>(
         }
         if (delta !== undefined) {
           const buffered = event.type === "response.function_call_arguments.done";
-          const provisionalOnly = buffered || !delta.trim();
-          if (options?.requestObservation && delta) {
-            if (provisionalOnly) {
-              toolCall.bufferedTiming ??= {};
-            } else if (toolCall.argumentTiming) {
-              toolCall.argumentTiming.live = toolCall.block.partialJson;
+          let decision: ArgumentTiming["decision"] | undefined;
+          if (observeTiming && delta) {
+            if (buffered || !delta.trim()) {
+              decision = toolCall.bufferedTiming ??= {};
             } else {
-              toolCall.argumentTiming = { live: toolCall.block.partialJson, decision: {} };
+              if (toolCall.argumentTiming) {
+                toolCall.argumentTiming.live = toolCall.block.partialJson;
+              } else {
+                toolCall.argumentTiming = { live: toolCall.block.partialJson, decision: {} };
+              }
+              decision = toolCall.argumentTiming.decision;
             }
           }
           stream.push(
@@ -681,7 +684,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             },
             undefined,
-            provisionalOnly ? toolCall.bufferedTiming : toolCall.argumentTiming?.decision,
+            decision,
           );
         }
       } else if (event.type === "response.output_item.done") {

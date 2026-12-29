@@ -1047,9 +1047,7 @@ export function createResponsesOutputTracker(
         !reasoning &&
         "content" in item &&
         Array.isArray(item.content) &&
-        (project ||
-          item.content.length > parts.length ||
-          entries.some(({ part }) => part && part.index >= parts.length))
+        (project || item.content.length > 1 || entries.some(({ part }) => part && part.index > 0))
           ? sourceParts(item.content, history, parts.length)
           : undefined;
       const alignment = original
