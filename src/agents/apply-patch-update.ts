@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getCandidateHint } from "./sessions/tools/edit-diff.js";
 import { ToolInputError } from "./tool-input-error.js";
@@ -14,6 +15,15 @@ export type UpdateFileChunk = {
   contextOldIndexes: Array<number | undefined>;
   isEndOfFile: boolean;
 };
+
+const PATCH_ERROR_QUOTE_LIMIT = 800;
+
+function quotePatchLines(lines: string[]): string {
+  const text = lines.join("\n");
+  return text.length <= PATCH_ERROR_QUOTE_LIMIT
+    ? text
+    : `${truncateUtf16Safe(text, PATCH_ERROR_QUOTE_LIMIT)}\n... (truncated)`;
+}
 
 type LineEnding = "\r\n" | "\r" | "\n" | "";
 
@@ -118,7 +128,7 @@ function computeReplacements(
 
     if (search.kind === "ambiguous") {
       throw new ToolInputError(
-        `Found ${search.occurrences} occurrences of these lines in ${filePath} ${describeLines(search)}. The lines must be unique; include more surrounding lines in the hunk or add an @@ context line:\n${chunk.oldLines.join("\n")}`,
+        `Found ${search.occurrences} occurrences of these lines in ${filePath} ${describeLines(search)}. The lines must be unique; include more surrounding lines in the hunk or add an @@ context line:\n${quotePatchLines(chunk.oldLines)}`,
       );
     }
     if (search.kind === "missing") {
@@ -138,7 +148,7 @@ function computeReplacements(
               hintStart + 1,
             );
       throw new ToolInputError(
-        `Failed to find expected lines in ${filePath}:\n${chunk.oldLines.join("\n")}${hint}`,
+        `Failed to find expected lines in ${filePath}:\n${quotePatchLines(chunk.oldLines)}${hint}`,
       );
     }
     const found = search.index;

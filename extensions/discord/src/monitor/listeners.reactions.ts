@@ -254,9 +254,6 @@ async function runDiscordReactionHandler(params: {
     const parentId = isThreadChannel ? channelContext.threadParentId : channelContext.parentId;
     const parentName = isThreadChannel ? channelContext.threadParentName : undefined;
     const parentSlug = isThreadChannel ? channelContext.threadParentSlug : "";
-    if (isThreadChannel && reactionMode === "off") {
-      return;
-    }
     let message: DiscordFetchedReactionMessage = null;
     if (isThreadChannel && reactionMode === "own") {
       message = await data.message.fetch().catch(() => null);

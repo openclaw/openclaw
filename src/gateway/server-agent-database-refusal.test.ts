@@ -48,9 +48,9 @@ async function closeDatabases() {
   await closeStateDatabaseForTest();
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
-  async (trial) => {
+  async (trial, { signal }) => {
     const env = { ...process.env };
     const agentDir = path.join(resolveStateDir(env), "agents", "b");
     testState.agentsConfig = {
@@ -166,21 +166,25 @@ it.each([false, true])(
         await rpcReq(started.ws, "sessions.create", { key: sessionKey, agentId: "main" }),
       ).toMatchObject({ ok: true });
       gatewayReplyMock.mockResolvedValueOnce({ text: "main is healthy" });
-      const final = onceMessage(
+      const reply = onceMessage(
         started.ws,
         (event) =>
           event.event === "chat" &&
           event.payload?.state === "final" &&
           event.payload?.runId === "agent-store-healthy-main",
+        signal,
       );
-      expect(
-        await rpcReq(started.ws, "chat.send", {
-          sessionKey,
-          message: "Can main answer?",
-          idempotencyKey: "agent-store-healthy-main",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(extractFirstTextBlock((await final).payload?.message)).toBe("main is healthy");
+      const [final] = await Promise.all([
+        reply,
+        expect(
+          rpcReq(started.ws, "chat.send", {
+            sessionKey,
+            message: "Can main answer?",
+            idempotencyKey: "agent-store-healthy-main",
+          }),
+        ).resolves.toMatchObject({ ok: true }),
+      ]);
+      expect(extractFirstTextBlock(final.payload?.message)).toBe("main is healthy");
     } finally {
       started.ws.close();
       await started.server.close();

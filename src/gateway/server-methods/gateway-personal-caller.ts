@@ -25,14 +25,23 @@ export function isAttendedSessionCreator(client: GatewayClient | null): boolean 
   );
 }
 
-export function resolveAuthenticatedGatewayOperatorProfileId(
+/** The person signed in on a connection, also while a tool call is publishing to it. */
+export function resolveAuthenticatedConnectionProfileId(
   client: GatewayClient | null,
 ): string | undefined {
   return client?.internal?.authenticatedOperator === true &&
     client.connect.role === "operator" &&
-    !isSyntheticGatewayCaller(client)
+    !isSyntheticGatewayConnection(client)
     ? client.authenticatedUserProfile?.profileId
     : undefined;
+}
+
+export function resolveAuthenticatedGatewayOperatorProfileId(
+  client: GatewayClient | null,
+): string | undefined {
+  return getGatewayToolCallerIdentity()
+    ? undefined
+    : resolveAuthenticatedConnectionProfileId(client);
 }
 
 export function resolveAuthenticatedPersonalGatewayProfileId(

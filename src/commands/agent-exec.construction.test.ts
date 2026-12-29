@@ -15,7 +15,7 @@ import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import * as processSupervisor from "../process/supervisor/index.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
-import { agentExecCommand } from "./agent-exec.js";
+import { agentExecCommand } from "./agent-exec.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);

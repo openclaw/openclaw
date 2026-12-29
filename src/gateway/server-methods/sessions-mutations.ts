@@ -190,6 +190,7 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -216,6 +217,7 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        options.onSessionLabelCommitted?.();
         if (archive.caller) {
           assertCurrent();
           archive.caller.assertCurrent();
@@ -281,6 +283,7 @@ function createSessionPatchHandler(
       archive.caller?.assertCurrent();
       const result = projectSessionPatchResult({
         ...prepared,
+        operatorPolicy: executed.operatorPolicy,
         cfg: executed.cfg,
         preparedAcpMeta: acpMeta ?? null,
         entry: {

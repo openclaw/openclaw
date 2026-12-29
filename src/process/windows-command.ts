@@ -12,6 +12,7 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { resolveRuntimeDependencyEntrypointUrlFromDirectory } from "../infra/runtime-process-dependency-url.js";
 import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 
+const WINDOWS_PACKAGE_MANAGER_SHIMS = ["npm", "pnpm", "yarn", "npx"] as const;
 const WINDOWS_UNSAFE_CMD_CHARS_RE = /[&|<>%\r\n]/;
 
 function resolveNpmArgvForWindows(argv: string[]): string[] | null {
@@ -189,7 +190,16 @@ export function resolveTrustedWindowsCmdExe(platform: NodeJS.Platform = process.
   return getWindowsCmdExePath();
 }
 
-export function resolveWindowsCommandShim(params: {
+export function resolveWindowsChildCommand(
+  command: string,
+  candidate: { resolution: string; command: string },
+): string {
+  return candidate.resolution === "direct" && candidate.command === command
+    ? resolveWindowsCommandShim({ command, cmdCommands: WINDOWS_PACKAGE_MANAGER_SHIMS })
+    : candidate.command;
+}
+
+function resolveWindowsCommandShim(params: {
   command: string;
   cmdCommands: readonly string[];
 }): string {

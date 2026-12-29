@@ -120,7 +120,7 @@ function createWorktreesPage(request?: Request, initial: ModelState = {}) {
       return element.querySelector<HTMLButtonElement>(`button[aria-label="Delete: ${name}"]`)!;
     },
     repository() {
-      return element.querySelector(".session-row__fact:nth-child(2)");
+      return element.querySelector(".session-row__fact:not(.session-row__fact--mono)");
     },
     button(label: string) {
       return [...element.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -251,7 +251,7 @@ describe("WorktreesPage lifecycle", () => {
     const request = listRequest([active]);
     const page = await createWorktreesPage(request).ready();
     const labels = () =>
-      [...page.element.querySelectorAll(".session-row__fact:nth-child(2)")].map(
+      [...page.element.querySelectorAll(".session-row__fact:not(.session-row__fact--mono)")].map(
         (fact) => fact.textContent,
       );
     expect(labels()).toEqual(["project"]);
@@ -280,7 +280,7 @@ describe("WorktreesPage lifecycle", () => {
       for (const [i, [root, label]] of cases.entries()) {
         const name = page.query(`.worktree-row__name[title="${prefix}-${i}"]`);
         const row = name?.closest(".worktree-row");
-        const fact = row?.querySelector(".session-row__fact:nth-child(2)");
+        const fact = row?.querySelector(".session-row__fact:not(.session-row__fact--mono)");
         expect(fact?.getAttribute("title")).toBe(root);
         expect(fact?.textContent).toBe(label);
       }

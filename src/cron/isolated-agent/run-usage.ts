@@ -7,7 +7,11 @@ import {
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
-import { deriveContextPromptTokens, hasBillableUsage } from "../../agents/usage.js";
+import {
+  deriveContextPromptTokens,
+  hasBillableUsage,
+  resolveUsageTotalTokens,
+} from "../../agents/usage.js";
 import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
@@ -33,11 +37,12 @@ export function resolveCronRunUsage(runs: readonly CronCompletedPromptRun[]) {
     if (!usage) {
       continue;
     }
-    const bucketTotal =
-      (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
     mergeUsageIntoAccumulator(accumulated, {
       ...usage,
-      total: Math.max(bucketTotal, asNonNegativeFiniteNumber(usage.total) ?? 0),
+      total: resolveUsageTotalTokens({
+        ...usage,
+        total: asNonNegativeFiniteNumber(usage.total),
+      }),
     });
   }
   return toNormalizedUsage(accumulated);

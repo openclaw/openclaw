@@ -176,7 +176,7 @@ The result reports referenced, matched, missing, unsupported, and failed groups.
 ## Security notes
 
 - Access groups are allowlist aliases, not roles. They do not create owners, approve pairing requests, or grant tool permissions by themselves.
-- `dmPolicy: "open"` still requires `"*"` in the effective DM allowlist. Referencing an access group is not the same as public access.
+- `dmPolicy: "open"` admits everyone with `"*"` in the effective DM allowlist. See [Pairing](/channels/pairing) for how entries match. An access group there admits only its members.
 - Missing group names grant no access.
 - Keep channel ids stable. Prefer numeric/user ids over display names when the channel supports both.
 

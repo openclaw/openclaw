@@ -43,3 +43,7 @@ export function projectMentions(source: MentionsCapability) {
 export function projectSidebarAttention(source: SidebarAttentionStore) {
   return projectOwner(source, (attention) => attention.entries);
 }
+
+export function projectSidebarAttentionSeen(source: SidebarAttentionStore) {
+  return projectOwner(source, (attention) => attention.seen);
+}

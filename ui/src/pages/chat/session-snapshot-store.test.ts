@@ -3,6 +3,7 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { clearWarmBootState } from "../../app/warm-boot-retirement.ts";
 import { parseSidebarSnapshot } from "../../components/sidebar-snapshot-data.ts";
 import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import {
@@ -13,6 +14,7 @@ import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -438,16 +440,53 @@ describe("persistent chat session snapshots", () => {
       ...snapshotHost,
       client: { recoveryScope: "account-b", recoveryScopeReady: true },
     };
-    for (const host of [snapshotHost, other, second]) {
-      cacheChatSessionSnapshot(memory, host, target, snapshot(host.settings.gatewayUrl));
-    }
+    cacheChatSessionSnapshot(memory, snapshotHost, target, snapshot("First account"));
+    cacheChatSessionSnapshot(memory, other, target, snapshot("Other Gateway"));
+    cacheChatSessionSnapshot(memory, second, target, snapshot("Second account"));
     await store.flush();
     const firstKey = resolveChatSnapshotKey(snapshotHost, target);
-    await clearStoredChatSnapshots(firstKey.slice(0, firstKey.indexOf("\u0000") + 1));
+    const otherKey = resolveChatSnapshotKey(other, target);
+    const secondKey = resolveChatSnapshotKey(second, target);
+    const warmed = await store.warm(secondKey);
+    expect(warmed).toEqual(snapshot("Second account"));
+    expect(store.readReady(firstKey)).toBeUndefined();
+    expect(store.readReady(otherKey)).toBeUndefined();
+    await prewarmChatSnapshot(firstKey);
+    const pending = store.read(firstKey);
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(await pending).toBeNull();
+    expect(store.readReady(firstKey)).toBeUndefined();
     expect(memory.has(firstKey)).toBe(false);
     expect(await store.read(firstKey)).toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(other, target))).not.toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(second, target))).not.toBeNull();
+    expect(store.readReady(secondKey)).toBe(warmed);
+    expect(await store.read(secondKey)).toEqual(snapshot("Second account"));
+    expect(await store.read(otherKey)).toEqual(snapshot("Other Gateway"));
+  });
+
+  it("retires a warmed chat even after other reads evict its hydration entry", async () => {
+    const reader = makeStore(undefined, true);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1);
+    await seed(snapshot("Retired conversation"));
+    expect(await reader.warm(sessionKey)).toEqual(snapshot("Retired conversation"));
+
+    now.mockReturnValue(2);
+    const newer = Array.from({ length: MAX_CACHED_CHAT_SESSIONS }, (_, index) =>
+      key(`agent:main:newer-${index}`),
+    );
+    for (const cacheKey of newer) {
+      writeSnapshotFixture(writer, cacheKey, snapshot("Newer conversation"));
+    }
+    await writer.flush();
+    const reads = await Promise.all(newer.map((cacheKey) => reader.read(cacheKey)));
+    expect(reads.every((value) => value !== null)).toBe(true);
+    expect(await readRawRecord(sessionKey)).toBeUndefined();
+    for (const cacheKey of newer) {
+      expect(reader.readReady(cacheKey)).toBeUndefined();
+    }
+
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    expect(await reader.read(sessionKey)).toBeNull();
   });
 
   it("isolates account-less snapshots by client or host identity", () => {

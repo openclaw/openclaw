@@ -324,19 +324,24 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Host shutdown can cut the Gateway's five-minute drain short, because it also stops
-`user@<uid>.service` (Ubuntu 24.04 allows it five seconds). Doctor and Gateway
-status warn when that timeout is below 90 seconds. Check it with
-`systemctl show user@$(id -u).service -p TimeoutStopUSec`, and raise it in
-`/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`:
+Doctor and Gateway status flag `user@<uid>.service` stop timeouts under 90 seconds.
+On Ubuntu 24.04, the timeout can be 5 seconds. `openclaw update status` also
+warns when it can inspect the local Gateway user service. It skips this check
+in Nix mode.
 
-```ini
-[Service]
-TimeoutStopSec=90
+To check directly, run this on the host as the user who runs the Gateway:
+
+```bash
+systemctl show user@$(id -u).service -p TimeoutStopUSec
 ```
 
-Use `330` for the full drain at the cost of slower shutdowns. Then run
-`sudo systemctl daemon-reload`.
+In `/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`,
+set `TimeoutStopSec=90` under `[Service]`. Use `330` for a 5-minute
+drain (slower shutdown). Run `sudo systemctl daemon-reload`.
+
+WSL 2.6.2+, `/etc/wsl.conf`, `[boot]`: `systemd=true` and
+`initTimeout=90000` (default 10000ms; 330000 for 330s). Restart WSL.
+Windows may stop the VM early.
 
 ### distrobox and Toolbx
 
@@ -353,11 +358,16 @@ On systemd 254+ with cgroup v2, managed services keep agent commands separate fr
 Gateway. No setting is needed. If this is not available, OpenClaw runs without it and
 logs the reason at startup.
 
-| Limit         | `agent-exec` value                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------ |
-| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                      |
-| `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection)                          |
-| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM |
+| Limit         | `agent-exec` value                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                                          |
+| `memory.high` | Memory left after the Gateway's reserve, at least the [shared host-exec RAM allowance](/tools/exec#host-memory-protection) |
+| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM                     |
+
+The Gateway's reserve is one eighth of memory, or 1.5 times the Gateway's own memory
+use if that is larger. Files that commands leave in a tmpfs such as `/tmp` or `/dev/shm`
+count toward `memory.high` until they are deleted. If commands slow down in every
+session without a `memory-limit` result, delete large leftover files there.
 
 Disk IO is not capped when the state directory is on ZFS, tmpfs, overlayfs, or NFS,
 which includes default Proxmox LXC containers. The Gateway then logs an

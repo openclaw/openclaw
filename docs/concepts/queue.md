@@ -24,6 +24,13 @@ them.
 - `collect`: combine compatible queued messages into one turn after the debounce window. Messages must share routing, permissions, and execution settings. Messages from Discord, Telegram, and other channels with durable intake stay separate turns, so `collect` acts like `followup` there.
 - `interrupt`: abort the active run, then run the newest message. A Gateway restart does not resume the aborted run.
 
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting entry that can start gets the next turn.
+
+A `/followup` message keeps its place in the queue, so a normal message you send later
+can run before it.
+
 Slack DMs default to `followup`, so a second message gets its own turn. Slack's
 [inbound debounce](/concepts/messages#inbound-debouncing) can still combine messages
 before they reach the queue.
@@ -93,7 +100,8 @@ the channel plugin's default, then 500 ms. `cap` and `drop` have no per-channel 
 
 `/followup <message>` runs one message as a new turn without changing the queue
 mode. It waits behind active and queued work, stays out of collect batches, and does
-not answer a pending question. In an idle session it starts at once.
+not answer a pending question. It does not move ahead of waiting background results.
+In an idle session it starts at once.
 
 You get an acknowledgment when the message is queued. If it was refused, for
 example because `drop: "new"` hit the cap, the reply says that it was not queued.
@@ -121,7 +129,7 @@ is accepted. Use `/queue interrupt` to abort the current run on a new message.
 
 ## Cancel queued messages
 
-- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept.
+- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept. Messages queued before a restart are also kept while the interrupted turn waits for an access check; see [Restart recovery](/gateway/restart-recovery).
 - `chat.abort` with a `runId` cancels only that queued message or run.
 - Removing a queued message in the Control UI also hides it and its attachments. It does not come back after a reconnect.
 - You can cancel your own queued message from another device while you still have access to the conversation. Another person's message stays under their control.
@@ -145,6 +153,7 @@ takes them.
 After a restart or crash:
 
 - An interrupted turn gets one resume message. Queued messages then run in order, if their senders still have access.
+- Messages from people and automation follow-ups do not wait for older command results. Those results arrive one at a time.
 - A message already in the transcript does not run twice, even when it is sent again with the same key.
 - Stopped, reset, deleted, and dropped messages do not come back.
 - A message whose original source cannot be recovered ends with the cause `restart-unrecoverable`. Send it again.
@@ -207,8 +216,10 @@ The `session.*` states appear when diagnostics are enabled.
 
 When a stalled turn is stopped before it replied, OpenClaw makes one attempt to
 continue the request from the saved transcript. A next queued message from the same
-sender and route takes over that work. If the attempt also fails, you get the
-"stopped making progress" notice. Send the request again.
+sender and route takes over that work. If the attempt also stalls, you get the
+"stopped making progress" notice. Send the request again. If the attempt runs out
+of time, the notice says the request took too long. Check the conversation for
+completed work before you try again.
 
 If a session stays blocked, continue in another session, or
 [restart the Gateway](/gateway/restart-recovery).

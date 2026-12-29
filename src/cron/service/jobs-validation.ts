@@ -106,7 +106,9 @@ function assertCronScriptSyntax(
 }
 
 export function assertSupportedJobSpec(
-  job: Pick<CronJob, "sessionTarget"> & { payload: Pick<CronJob["payload"], "kind"> },
+  job: Pick<CronJob, "sessionTarget"> & {
+    payload: Pick<CronJob["payload"], "kind"> & { tokenBudget?: number };
+  },
 ) {
   if (typeof job.sessionTarget !== "string") {
     throw new Error(
@@ -140,6 +142,11 @@ export function assertSupportedJobSpec(
   if (isConversationTarget && job.payload.kind !== "agentTurn" && job.payload.kind !== "command") {
     throw new Error(
       `cron sessionTarget "${job.sessionTarget}" cannot run ${job.payload.kind}: systemEvent only runs in the main session; for sessionTarget "${job.sessionTarget}" use payload {kind:"agentTurn",message}`,
+    );
+  }
+  if (job.payload.tokenBudget !== undefined && job.sessionTarget !== "isolated") {
+    throw new Error(
+      `cron sessionTarget "${job.sessionTarget}" cannot use tokenBudget: token budgets apply only to agent tasks that run in their own session (sessionTarget "isolated"); remove tokenBudget or use sessionTarget "isolated"`,
     );
   }
   if (

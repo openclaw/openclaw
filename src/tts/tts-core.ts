@@ -148,6 +148,7 @@ export async function summarizeText(
             ],
           },
           cfg,
+          agentId,
           options: {
             maxTokens: Math.ceil(targetLength / 2),
             temperature: 0.3,

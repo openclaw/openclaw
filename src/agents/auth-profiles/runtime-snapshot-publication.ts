@@ -9,6 +9,7 @@ import {
 import {
   clearRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   setRuntimeAuthProfileStoreSnapshotAtDatabasePath,
+  type RuntimeSnapshotRenewal,
 } from "./runtime-snapshots.js";
 import type { AuthProfileDatabase } from "./sqlite.js";
 import type { AuthProfileStore, AuthProfileStoreOwner } from "./types.js";
@@ -21,9 +22,10 @@ export function publishPreparedRuntimeAuthProfileStoreSnapshot(
   options: {
     predecessor?: AuthProfileStore;
     candidates?: OwnedRuntimeAuthProfileStoreSnapshotEntry["legacyCandidates"];
+    renewal?: RuntimeSnapshotRenewal;
   } = {},
 ): void {
-  const { predecessor, candidates } = options;
+  const { predecessor, candidates, renewal } = options;
   let rebuilt = refreshed;
   if (runtimeAuthProfileSnapshotSharesOwner(existing.owner, owner)) {
     const currentMaterialized = preserveResolvedSecretBackedCredentials({
@@ -47,6 +49,7 @@ export function publishPreparedRuntimeAuthProfileStoreSnapshot(
     agentDir,
     owner,
     candidates,
+    renewal,
   );
 }
 

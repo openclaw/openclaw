@@ -541,35 +541,45 @@ const later = "./later.js";
   });
 
   it.each([
-    ["installResolver", "openclaw-plugin-sdk-alias"],
-    ["installCapturedPluginModuleResolver", "openclaw-plugin-source-capture"],
-  ])("keeps %s hook results inside the image for embedded SDK modules", (owner, name) => {
-    const source = `function ${owner}() {
+    [
+      "installResolver",
+      "openclaw-plugin-sdk-alias",
+      "({ path: t }) => t ? { path: t, namespace: `file` } : undefined",
+    ],
+    [
+      "installCapturedPluginModuleResolver",
+      "openclaw-plugin-source-capture",
+      "({path:t})=>{if(t)return{path:t,namespace:`file`}}",
+    ],
+  ])(
+    "keeps %s hook results inside the image for embedded SDK modules",
+    (owner, name, onResolve) => {
+      const source = `function ${owner}() {
       Bun.plugin({ name: \`${name}\`, setup(builder) {
-        builder.onResolve({ filter: /.*/ }, ({ path: t }) =>
-          t ? { path: t, namespace: \`file\` } : undefined);
+        builder.onResolve({ filter: /.*/ }, ${onResolve});
       }});
     }
     ${owner}();`;
-    let resolve: (args: { path: string }) => { path: string; namespace: string };
-    const sdk = "/relocated-app/runtime/dist/plugin-sdk/plugin-entry.js";
-    const image = "/$bunfs/root/runtime/dist/plugin-sdk/plugin-entry.js";
-    vm.runInNewContext(rewrite(source), {
-      Bun: {
-        plugin: ({ setup }: { setup: (builder: unknown) => void }) =>
-          setup({
-            onResolve: (_options: unknown, callback: typeof resolve) => (resolve = callback),
-          }),
-      },
-      __openclawStandaloneExternalModuleResolution: (target: string) =>
-        target === sdk
-          ? { path: image, namespace: "openclaw-image" }
-          : { path: target, namespace: "file" },
-    });
-    expect(resolve!({ path: sdk })).toEqual({ path: image, namespace: "openclaw-image" });
-    const installed = "/profile/plugins/matrix/entry.js";
-    expect(resolve!({ path: installed })).toEqual({ path: installed, namespace: "file" });
-  });
+      let resolve: (args: { path: string }) => { path: string; namespace: string };
+      const sdk = "/relocated-app/runtime/dist/plugin-sdk/plugin-entry.js";
+      const image = "/$bunfs/root/runtime/dist/plugin-sdk/plugin-entry.js";
+      vm.runInNewContext(rewrite(source), {
+        Bun: {
+          plugin: ({ setup }: { setup: (builder: unknown) => void }) =>
+            setup({
+              onResolve: (_options: unknown, callback: typeof resolve) => (resolve = callback),
+            }),
+        },
+        __openclawStandaloneExternalModuleResolution: (target: string) =>
+          target === sdk
+            ? { path: image, namespace: "openclaw-image" }
+            : { path: target, namespace: "file" },
+      });
+      expect(resolve!({ path: sdk })).toEqual({ path: image, namespace: "openclaw-image" });
+      const installed = "/profile/plugins/matrix/entry.js";
+      expect(resolve!({ path: installed })).toEqual({ path: installed, namespace: "file" });
+    },
+  );
 
   it("rejects a changed native plugin resolver contract", () => {
     expect(() =>

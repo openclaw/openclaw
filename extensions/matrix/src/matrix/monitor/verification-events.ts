@@ -226,14 +226,10 @@ export function createMatrixVerificationEventRouter(params: {
     const live = params.resolveLiveAuthorization
       ? await params.resolveLiveAuthorization().catch(() => null)
       : null;
-    const storeAllowFrom =
-      params.dmPolicy !== "allowlist" && params.dmPolicy !== "open"
-        ? await params.readStoreAllowFrom()
-        : [];
     const accessState = await resolveMatrixMonitorAccessState({
       ...((live?.cfg ?? params.cfg) ? { cfg: live?.cfg ?? params.cfg } : {}),
       allowFrom: live?.allowFrom ?? params.allowFrom,
-      storeAllowFrom,
+      readStoreAllowFrom: params.readStoreAllowFrom,
       dmPolicy: params.dmPolicy,
       groupPolicy: "open",
       groupAllowFrom: [],

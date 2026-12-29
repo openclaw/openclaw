@@ -1,7 +1,9 @@
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
+  setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -222,7 +224,18 @@ export async function maybeApplyTtsToPayloadCore(
           );
           textForAudio = `${truncateUtf16Safe(textForAudio, config.maxTextLength - 3)}...`;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentHarnessModelRequestPolicyError) {
+          logVerbose("TTS: a policy blocked this text; skipping audio.");
+          const fallback = applyExplicitSpeechVisibleFallback(
+            nextPayload,
+            params.channel,
+            explicitTtsText,
+          );
+          return fallback === nextPayload
+            ? nextPayload
+            : setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
+        }
         logVerbose("TTS: summarization failed, truncating instead.");
         textForAudio = `${truncateUtf16Safe(textForAudio, maxLength - 3)}...`;
       }

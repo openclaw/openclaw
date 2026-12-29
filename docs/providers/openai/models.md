@@ -91,6 +91,10 @@ OpenClaw does not replace them for you. Follow
 [Daybreak alias migration](/cli/doctor/running#daybreak-alias-migration) to choose a
 specific model and program.
 
+`openai/gpt-6.2-cyber` needs an API key from a project with Daybreak Red and OpenAI's
+approval for the model. A ChatGPT sign-in cannot run it. Turn on Daybreak in the chat, or
+set `params.accessPrograms.cyber` to `daybreak_red` for the model.
+
 If you have not chosen an access level and OpenAI refuses a request for cyber reasons,
 OpenClaw can retry once with Blue access, if your account has it. An explicit choice,
 including Standard, is never raised. See

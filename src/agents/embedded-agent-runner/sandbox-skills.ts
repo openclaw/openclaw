@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
+import {
+  MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
+  resolveAgentWorkdirSandboxSkillsRoot,
+} from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
@@ -21,6 +24,7 @@ type SandboxSkillRuntimeContext = Pick<SandboxContext, "enabled"> &
   Partial<
     Pick<
       SandboxContext,
+      | "backendId"
       | "skillsEligibility"
       | "skillsWorkspaceDir"
       | "containerWorkdir"
@@ -117,7 +121,14 @@ export function resolveSandboxSkillRuntimeInputs(params: {
             params.sandbox.containerWorkdir,
             ...MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
           )
-        : (params.sandbox.containerWorkdir ?? skillsWorkspaceDir);
+        : ((params.sandbox.backendId === "docker" || params.sandbox.backendId === "podman"
+            ? resolveAgentWorkdirSandboxSkillsRoot({
+                workspaceAccess: params.sandbox.workspaceAccess,
+                workdir: params.sandbox.containerWorkdir,
+              })
+            : undefined) ??
+          params.sandbox.containerWorkdir ??
+          skillsWorkspaceDir);
     const delivered = resolveSessionSkillResourceCatalog(params.sandbox.readOnlyResourceMounts);
     if (delivered) {
       return {

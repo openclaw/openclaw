@@ -1,6 +1,9 @@
 {
   "id": "kimi",
   "categories": ["models"],
+  "homepage": "https://www.kimi.ai/code",
+  "privacyPolicyUrl": "https://www.kimi.ai/user/agreement/userPrivacy?version=v2",
+  "termsOfServiceUrl": "https://www.kimi.ai/user/agreement/modelUse?version=v2",
   "activation": {
     "onStartup": false
   },

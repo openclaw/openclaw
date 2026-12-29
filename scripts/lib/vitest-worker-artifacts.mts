@@ -138,7 +138,11 @@ export function resolveVitestWorkerDeclaration(id: string, directory: string): s
   const entry = declarations.get(nativeModulePath(id));
   if (entry) {
     const compiled = path.join(directory, "dist", `${entry}.js`);
-    fs.accessSync(compiled);
+    if (!fs.existsSync(compiled)) {
+      throw new Error(
+        `Compiled worker ${entry} is missing from this build. Import it directly in the test or its test-support helper: ${compiled}`,
+      );
+    }
     return compiled.replaceAll("\\", "/");
   }
   return undefined;

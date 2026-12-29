@@ -101,10 +101,12 @@ async function collectTriageBundle(
   }
   try {
     const rpc = { timeout: "3000", json: true };
-    const [{ writeDiagnosticSupportExport }, { gatherDaemonStatus }] = await Promise.all([
-      import("../logging/diagnostic-support-export.js"),
-      import("../cli/daemon-cli/status.gather.js"),
-    ]);
+    const [{ writeDiagnosticSupportExport }, { gatherDaemonStatus }, { maskStatusCommandLines }] =
+      await Promise.all([
+        import("../logging/diagnostic-support-export.js"),
+        import("../cli/daemon-cli/status.gather.js"),
+        import("../cli/daemon-cli/status.port-format.js"),
+      ]);
     const result = await writeDiagnosticSupportExport({
       readHealthSnapshot: async () =>
         await callGatewayFromCliWithTransport("health", rpc, undefined, {
@@ -117,7 +119,10 @@ async function collectTriageBundle(
           sharedStateMode: "read-only",
         }),
       readStatusSnapshot: isDefaultInstallIdentity(redaction.env)
-        ? async () => await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false })
+        ? async () =>
+            maskStatusCommandLines(
+              await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+            )
         : undefined,
     });
     return { kind: "available", path: result.path };

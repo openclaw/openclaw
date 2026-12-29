@@ -10,6 +10,7 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { inheritOptionFromParent } from "../command-options.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import { collectOption } from "./helpers.js";
 
@@ -60,6 +61,14 @@ function addMigrationOptions(command: Command): Command {
 }
 
 function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Command) {
+  const readSelection = (name: "skill" | "plugin" | "item") => {
+    const raw = readMigrationOption(command, name, opts[name]);
+    const selected = normalizeOptionalTrimmedStringList(raw);
+    if (raw !== undefined && !selected) {
+      throwExpectedCliError(`--${name} must not be blank`);
+    }
+    return selected;
+  };
   const agent = readMigrationOption(command, "agent", opts.agent);
   return {
     source: readMigrationOption(command, "from", opts.from as string | undefined),
@@ -74,11 +83,9 @@ function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Com
       opts.authCredentials as boolean | undefined,
     ),
     overwrite: Boolean(readMigrationOption(command, "overwrite", opts.overwrite)),
-    skills: normalizeOptionalTrimmedStringList(readMigrationOption(command, "skill", opts.skill)),
-    plugins: normalizeOptionalTrimmedStringList(
-      readMigrationOption(command, "plugin", opts.plugin),
-    ),
-    itemIds: normalizeOptionalTrimmedStringList(readMigrationOption(command, "item", opts.item)),
+    skills: readSelection("skill"),
+    plugins: readSelection("plugin"),
+    itemIds: readSelection("item"),
     verifyPluginApps:
       readMigrationOption(command, "verifyPluginApps", opts.verifyPluginApps) === true,
     json: Boolean(readMigrationOption(command, "json", opts.json)),

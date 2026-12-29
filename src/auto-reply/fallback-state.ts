@@ -1,6 +1,7 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import { hasLongWindowRateLimitEvidence } from "../agents/failover/retry-evidence.js";
 import {
   isProviderRefusalFallbackAttempt,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
@@ -86,6 +87,15 @@ function formatFallbackAttemptReason(
     return attempt.authProfileReason === "expired"
       ? `${attempt.provider} sign-in expired`
       : "sign-in failed";
+  }
+  if (attempt.reason === "rate_limit" && attempt.errorIsProviderDiagnostic) {
+    if (!includeErrorDetails) {
+      return "rate limit";
+    }
+    const reason = hasLongWindowRateLimitEvidence(attempt.error)
+      ? "usage limit reached"
+      : "rate limit reached";
+    return attempt.status === 429 ? `HTTP 429 · ${reason}` : reason;
   }
   const errorPreview = includeErrorDetails ? formatFallbackAttemptErrorPreview(attempt) : undefined;
   if (errorPreview) {

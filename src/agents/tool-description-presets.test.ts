@@ -76,8 +76,10 @@ it("distinguishes sessions_send local context selection from exact external addr
   expect(description).toContain("not an external address");
   expect(description).toContain("Continue with another sessions_send");
   expect(description).toContain("post to channels with message");
-  expect(description).toContain('`targetDisposition: "queued"` or `"steered"`');
-  expect(description).toContain("neither proves target completion");
+  expect(description).toContain('only on `status: "accepted"` with `targetDisposition: "queued"`');
+  expect(description).toContain("A runId alone can accompany an error");
+  expect(description).toContain('`"steered"` joins a run');
+  expect(description).toContain("tracks reply delivery, not completion");
   expect(description).toContain("A timeoutSeconds:0 send to a busy session joins its active run");
   expect(description).toContain("An idle recipient or a default self-send starts a new turn");
   expect(description).toContain(

@@ -33,7 +33,7 @@ const INDEX_LINE = /^\[m:(\d+) (User|Inter-session input)\] ?(.*)$/;
 const PREVIOUS_CHECKPOINT = /<previous-checkpoint>\n([\s\S]*?)\n<\/previous-checkpoint>/;
 const SENTINEL = /QA-CKPT-END-[A-Za-z0-9]+-\d+/g;
 
-export type CheckpointSummaryReply = "valid" | "empty" | "length";
+export type CheckpointSummaryReply = "valid" | "empty" | "length" | "rate-limited";
 export type CheckpointRoute = "responses" | "anthropic-messages";
 
 export type CheckpointProviderRequest = {
@@ -418,6 +418,12 @@ export async function startCheckpointProofProvider(
         record.outcome = outcome;
         if (outcome === "empty") {
           reply("");
+          return;
+        }
+        if (outcome === "rate-limited") {
+          writeJson(response, 429, {
+            error: { code: "rate_limit_exceeded", message: "Rate limit reached for requests" },
+          });
           return;
         }
         if (outcome === "length") {
