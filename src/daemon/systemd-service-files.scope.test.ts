@@ -136,6 +136,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("system-scope effective command", () => {
   it("limits account discovery to the remaining service time", async () => {
     state.serviceUser = "other";
+    vi.spyOn(performance, "now").mockReturnValue(0);
     const run = vi.spyOn(native, "execFileUtf8").mockResolvedValue(nativeExit("", "not found", 1));
     await readSystemdServiceExecStart(env, { systemdReadTarget: target, checkDeadline: () => 30 });
     expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], { timeout: 30 });

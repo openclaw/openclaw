@@ -42,6 +42,7 @@ export type ConfirmedVisibleMessageParams = {
   signal?: AbortSignal;
   expectedGeneration?: { sessionKey?: string };
   provenance?: BackgroundSessionResultProvenance;
+  displayOnly?: true;
   assertCurrent?: () => void;
   assertDirectAdapterHandoff?: () => void;
   stateDir?: string;
@@ -139,6 +140,7 @@ export async function commitConfirmedVisibleMessage(
       agentId,
       sessionKey: destinationKey,
       payloads: [params.payload],
+      displayOnly: params.displayOnly,
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
       provenance:
         params.provenance ??

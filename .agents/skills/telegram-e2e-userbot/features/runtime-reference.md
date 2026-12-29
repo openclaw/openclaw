@@ -284,6 +284,19 @@ stops cleanup; a matching numeric projection cannot override that failure.
 
 ## Manual driver operation
 
+The Mantis trusted harness checks TDLib before taking a lease. Install the
+copied skill's locked native packages once. The offline probe then runs from
+any working directory.
+
+```sh
+(cd "$TELEGRAM_E2E_SKILL_DIR/runtime" && npm ci --include=optional --ignore-scripts --no-audit --no-fund)
+node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
+```
+
+The probe prints the selected library path and its runtime version. The trusted
+harness passes that path to the user driver and checks the reported version
+before running the proof.
+
 The routine runner supplies all state through one Convex lease. Use low-level
 commands only inside runner-owned credential state:
 
@@ -308,6 +321,11 @@ the virtual-environment launcher's `realpath` access to shared temporary
 ancestors under filesystem confinement. Keep the confinement policy intact.
 Prepare TDLib before leasing and select that read-only binary with
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
+
+Without an explicit library path, the Python driver checks the host's pinned
+TDLib cache for its own platform. Downloads use the run's private cache. An
+offline cache check proves path selection. Verify authorization and delivery
+with a separate leased Test Server session.
 
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
 `login --qr` is an owner-repair action for a session that cannot be restored; it
@@ -414,7 +432,7 @@ not the model.
 - Uploaded QA artifacts are not private. Retain raw identities only in memory; export run-local labels and measured relationships. Export bounded, metadata-free trees only for marker-correlated synthetic fixtures, and counts/types only for unmatched observations.
 - Serve-mode observations stay within the selected chat and fetch incomplete content with `getFullRichMessage` using the observing account's chat/message pair before emitting a complete snapshot. Intervening updates remain queued; the response has no revision token, so this is not a revision-perfect historical snapshot. Raw recording and transcript normalization preserve the original partial content instead of fetching or relabeling it.
 - TDLib replays cached updates after connect; judge only events after the run's sent action.
-- The driver pins `@prebuilt-tdlib` `0.1008071.0`, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
+- The copied skill’s `runtime/package-lock.json` pins `@prebuilt-tdlib` `0.1008071.0` for the pre-lease probe and the driver's archive cache, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
 - TDLib 1.8.6 and later take the existing base64 database key in `setTdlibParameters`; re-encoding changes the key.
 - Credential readiness calls `https://api.telegram.org/bot<TOKEN>/test/<method>` directly; the standalone doctor never starts a local adapter. The full SUT still uses the loopback adapter because OpenClaw does not expose grammY's Test Server option. That adapter also owns scenario hold/reject controls; Gateway health checks and the mock provider still need local HTTP access. Do not bypass host egress policy to run them.
 - Broker calls time out after 15 seconds. A failed heartbeat fences the runner before later actions and stops an active probe.

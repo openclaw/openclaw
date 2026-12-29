@@ -130,9 +130,6 @@ export function resolveSlackUserAllowListForTeam(params: {
   const allowList = normalizeStringEntriesLower(params.allowList);
   const teamId = normalizeOptionalLowercaseString(params.teamId);
   return allowList.flatMap((entry) => {
-    if (entry === "*") {
-      return [entry];
-    }
     if (!entry.startsWith("team:")) {
       return [entry];
     }

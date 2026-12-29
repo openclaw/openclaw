@@ -30,9 +30,9 @@ describe("Matrix retirement queue", () => {
         async (matrixClient, baseUrl, seen) => {
           const fetchFn = createMatrixGuardedFetch({ ssrfPolicy: { allowPrivateNetwork: true } });
           const guards = new MatrixMessageWireDispatchGuards();
-          const scheduler = new MatrixSendScheduler((event) =>
-            guards.wasCurrentnessRejected(event.getTxnId()),
-          );
+          const scheduler = new MatrixSendScheduler(matrixClient, guards);
+          const started: string[] = [];
+          const prepared: string[] = [];
           const holding = createDeferred<void>();
           const release = createDeferred<void>();
           const sendUrl = (txnId: string) =>
@@ -42,10 +42,14 @@ describe("Matrix retirement queue", () => {
             if (!txnId) {
               throw new Error("queued event has no transaction id");
             }
+            started.push(txnId);
             if (txnId === "txn-a") {
               holding.resolve();
               await release.promise;
             }
+            // A key request can start after asynchronous preparation, before the timeline PUT.
+            captureMatrixSendCurrentness(matrixClient)?.();
+            prepared.push(txnId);
             guards.captureCurrentness(sendUrl(txnId), { method: "PUT" }, undefined)?.();
             const response = await fetchFn(sendUrl(txnId), { method: "PUT", body: "{}" });
             if (!response.ok) {
@@ -82,6 +86,8 @@ describe("Matrix retirement queue", () => {
           (retired === "owner" ? owner : sibling).close();
           release.resolve();
           await Promise.allSettled([ownerSend, siblingSend]);
+          expect(started).toEqual(retired === "owner" ? ["txn-a", "txn-b"] : ["txn-a"]);
+          expect(prepared).toEqual([retired === "owner" ? "txn-b" : "txn-a"]);
           expect(seen.some((line) => line.includes("txn-b"))).toBe(retired === "owner");
           expect(seen.some((line) => line.includes("txn-a"))).toBe(retired === "sibling");
           owner.close();

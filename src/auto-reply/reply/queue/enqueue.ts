@@ -124,7 +124,6 @@ export function enqueueFollowupRun(
   if (
     input.phase === "consumed" ||
     input.claim ||
-    input.withdrawalHolds ||
     input.retirementRequested ||
     input.abortSignal.aborted
   ) {
@@ -139,17 +138,20 @@ export function enqueueFollowupRun(
       return false;
     }
     const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
-    const supersededGoals = isAutomatic(run)
-      ? []
-      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
+    const supersededGoals =
+      isAutomatic(run) || input.withdrawalHolds
+        ? []
+        : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
+    const skipOverflow = deferOverflow || input.withdrawalHolds > 0;
+    const exempt = limitExemptItems(queue);
     if (
-      !deferOverflow &&
+      !skipOverflow &&
       queue.dropPolicy === "new" &&
       queue.cap > 0 &&
-      countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= queue.cap &&
+      countPendingQueueItems(queue.items, exempt) - supersededGoals.length >= queue.cap &&
       (isDiscardableRoomEvent(run) ||
-        !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)))
+        !queue.items.some((item) => !exempt.has(item) && isDiscardableRoomEvent(item)))
     ) {
       if (isDiscardableRoomEvent(run)) {
         discardOverflowRoomEvent(run, queue);
@@ -173,7 +175,7 @@ export function enqueueFollowupRun(
       displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
-    if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
+    if (!skipOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
     const front =
@@ -348,27 +350,31 @@ function discardOverflowRoomEvent(
   );
 }
 
+function limitExemptItems(queue: ReturnType<typeof getFollowupQueue>): ReadonlySet<FollowupRun> {
+  const held = queue.items.filter((item) => item.controllerInput?.withdrawalHolds);
+  return new Set([...queue.inFlight, ...held]);
+}
+
 function applyFollowupQueueOverflow(
   queue: ReturnType<typeof getFollowupQueue>,
   run: FollowupRun,
 ): boolean {
-  const pendingCount = countPendingQueueItems(queue.items, queue.inFlight);
+  const exempt = limitExemptItems(queue);
+  const pendingCount = countPendingQueueItems(queue.items, exempt);
   if (queue.cap > 0 && pendingCount >= queue.cap) {
     const needed = pendingCount - queue.cap + 1;
     const ambient = queue.items
-      .filter((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item))
+      .filter((item) => !exempt.has(item) && isDiscardableRoomEvent(item))
       .slice(0, needed);
     if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
       discardOverflowRoomEvent(
         run,
         queue,
-        queue.items.filter((item) => !queue.inFlight.has(item)),
+        queue.items.filter((item) => !exempt.has(item)),
       );
       return false;
     }
-    const survivors = queue.items.filter(
-      (item) => !queue.inFlight.has(item) && !ambient.includes(item),
-    );
+    const survivors = queue.items.filter((item) => !exempt.has(item) && !ambient.includes(item));
     for (const item of ambient) {
       discardOverflowRoomEvent(item, queue, [...survivors, run], run);
     }
@@ -376,7 +382,7 @@ function applyFollowupQueueOverflow(
   const survivors: InternalFollowupRun[] = queue.items;
   const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
     queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
-    inFlight: queue.inFlight,
+    inFlight: exempt,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
         for (const source of dropped) {
@@ -391,7 +397,7 @@ function applyFollowupQueueOverflow(
       for (let i = dropped.length - 1; i >= 0; i--) {
         const item = dropped[i]!;
         if (item.pendingGroupHistory) {
-          carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !exempt.has(s)), run]);
         }
       }
       for (const item of dropped) {
@@ -493,22 +499,23 @@ export function claimNextQueuedFollowupRequestFrom(
 }
 
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
+  const exempt = limitExemptItems(queue);
   if (
     queue.entries.some((item) => item.injection) ||
-    countPendingQueueItems(queue.items, queue.inFlight) <= queue.cap
+    countPendingQueueItems(queue.items, exempt) <= queue.cap
   ) {
     return;
   }
   const items = queue.items;
   for (const item of items) {
-    if (item.controllerInput && !queue.inFlight.has(item)) {
+    if (item.controllerInput && !exempt.has(item)) {
       item.controllerInput.payload = "unbound";
     }
   }
   for (const item of items) {
-    if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
+    if (exempt.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
-        if (!queue.inFlight.has(item)) {
+        if (!exempt.has(item)) {
           void capturePendingGroupHistory(item);
         }
         item.controllerInput.payload = "ready";
@@ -543,8 +550,11 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    settleSessionControllerSourceInjectionOrder(input, false);
     retainQueuedHistory(run);
-    reapplyDeferredOverflow(queue);
+    if (!input.withdrawalHolds) {
+      reapplyDeferredOverflow(queue);
+    }
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;

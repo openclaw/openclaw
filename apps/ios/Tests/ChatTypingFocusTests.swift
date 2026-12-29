@@ -13,7 +13,11 @@ private enum ChatTypingMainRunLoop {
     /// Checks readiness at the test's own stack base, without requiring the run loop to idle.
     /// An awaited continuation can instead resume inside UIKit's nested keyboard run loop, mid-SwiftUI
     /// update, where a retired composer is still attached and cleared but not yet replaced.
-    static func settle(until isSettled: @escaping @MainActor () -> Bool) {
+    static func settle(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        until isSettled: @escaping @MainActor () -> Bool)
+    {
         let runLoop = CFRunLoopGetMain()
         let deadline = Date(timeIntervalSinceNow: 5)
         var depth = 0
@@ -37,7 +41,11 @@ private enum ChatTypingMainRunLoop {
             // A busy source can suppress beforeWaiting. Return after handling it, outside nested UIKit loops.
             CFRunLoopRunInMode(.defaultMode, max(0, deadline.timeIntervalSinceNow), true)
         } while !isSettled() && deadline.timeIntervalSinceNow > 0
-        XCTAssertTrue(isSettled(), "Main run loop did not reach the expected state at the test's stack base")
+        XCTAssertTrue(
+            isSettled(),
+            "Main run loop did not reach the expected state at the test's stack base",
+            file: file,
+            line: line)
     }
 }
 
@@ -81,6 +89,17 @@ private struct ChatTypingRenderBoundary: UIViewRepresentable {
     }
 }
 
+/// RootSidebarObscuredEnvironment publishes its cover in onChange. Observe the value
+/// ChatProTab actually receives before sending a command or toggling the cover again.
+private struct ChatTypingCoverBoundary: View {
+    @OpenClawChatObscured private var isObscured
+    let probe: ChatTypingRenderProbe
+
+    var body: some View {
+        ChatTypingRenderBoundary(phase: self.isObscured ? 1 : 0, probe: self.probe)
+    }
+}
+
 private struct ChatTypingRenderedOwner: View {
     var rootCover = RootSidebarPresentation(isPresented: false)
     let sidebar = RootSidebarPresentation(isPresented: false)
@@ -90,7 +109,7 @@ private struct ChatTypingRenderedOwner: View {
         NavigationStack {
             ChatProTab(headerSidebarAction: nil, startFirstGatewaySetup: nil)
         }
-        .background(ChatTypingRenderBoundary(phase: self.rootCover.isPresented ? 1 : 0, probe: self.coverProbe))
+        .background(ChatTypingCoverBoundary(probe: self.coverProbe))
         .modifier(RootSidebarObscuredEnvironment(
             presentation: self.sidebar, isDrawerLayout: false, isRootCovered: self.rootCover.isPresented))
     }
@@ -458,10 +477,15 @@ final class ChatTypingFocusTests: XCTestCase {
             previousKeyWindow?.makeKeyAndVisible()
         }
         controller.view.layoutIfNeeded()
-        ChatTypingMainRunLoop.settle { Self.composer(in: controller.view) != nil }
+        ChatTypingMainRunLoop.settle {
+            renderedOwner.coverProbe.renderedPhase == 0 && Self.composer(in: controller.view) != nil
+        }
 
         app.pendingDesktopCommand = .init(
-            sourceID: "desktop-a", open: true, sessionKey: model.sessionKey, agentID: "main",
+            sourceID: "desktop-a",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
             authorityGeneration: app.operatorAuthorityGeneration)
         ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
         // The embedded Back action targets the Gateway root. Use the mounted delegate
@@ -474,14 +498,20 @@ final class ChatTypingFocusTests: XCTestCase {
         let commandDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
         if reconnect {
             app.pendingDesktopCommand = .init(
-                sourceID: nil, open: false, sessionKey: model.sessionKey, agentID: "main",
+                sourceID: nil,
+                open: false,
+                sessionKey: model.sessionKey,
+                agentID: "main",
                 authorityGeneration: app.operatorAuthorityGeneration)
         } else {
             try embeddedBack(commandDesktop)
         }
         ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
         app.pendingDesktopCommand = .init(
-            sourceID: "desktop-a", open: true, sessionKey: model.sessionKey, agentID: "main",
+            sourceID: "desktop-a",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
             authorityGeneration: app.operatorAuthorityGeneration)
         ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
         let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
@@ -514,7 +544,10 @@ final class ChatTypingFocusTests: XCTestCase {
         ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 1 }
         model.upsertQuestion(record)
         app.pendingDesktopCommand = .init(
-            sourceID: "covered", open: true, sessionKey: model.sessionKey, agentID: "main",
+            sourceID: "covered",
+            open: true,
+            sessionKey: model.sessionKey,
+            agentID: "main",
             authorityGeneration: app.operatorAuthorityGeneration)
         ChatTypingMainRunLoop.settle { app.pendingDesktopCommand == nil }
         XCTAssertNil(Self.desktopWebView(in: controller.view))
@@ -524,9 +557,9 @@ final class ChatTypingFocusTests: XCTestCase {
             guard let desktop = Self.desktopWebView(in: controller.view) else { return false }
             return desktop !== originalDesktop
         }
-        func confirmAfterReconnect() {
+        func confirmAfterReconnect(file: StaticString = #filePath, line: UInt = #line) {
             app.apply(.dropped, to: .operator, route: nil)
-            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+            ChatTypingMainRunLoop.settle(file: file, line: line) { Self.desktopWebView(in: controller.view) == nil }
             app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
             XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
             model.upsertQuestion(record)

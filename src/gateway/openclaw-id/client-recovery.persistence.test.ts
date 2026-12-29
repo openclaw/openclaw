@@ -3812,10 +3812,15 @@ async function checkMemberAndNodeGrants(
       );
       const closeConnections = vi.fn();
       const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      // A command that never stops must not hold up the removal or the membership changes after it.
+      const stopRemovedMember = vi.fn(
+        (_profileId: string, _active: ReadonlySet<string>) => new Promise<void>(() => {}),
+      );
       service.bindEffects(async () => ({
         captureConnections,
         closeConnections,
         cancelRuns,
+        stopRemovedMember,
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
       await service.reconcileRuntimePolicy();
@@ -3850,6 +3855,13 @@ async function checkMemberAndNodeGrants(
       expect(session.isCurrent()).toBe(false);
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
+      if (action === "endMember") {
+        await vi.waitFor(() => expect(stopRemovedMember).toHaveBeenCalledOnce());
+        const active = stopRemovedMember.mock.calls[0]![1];
+        expect(active.size).toBeGreaterThan(0);
+        expect(active.has(member.result.grantId)).toBe(false);
+        await vi.waitFor(() => membership.list(owner, guard));
+      }
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",
@@ -4114,4 +4126,28 @@ it("refuses a new browser whose connection key another account took first", asyn
   asMember();
   expect(await recovery.complete(connection, late.pending.operationId, late.proof)).toBe(false);
   expect(authority.current()!.client_trust).toEqual(settled);
+});
+
+it("publishes membership changes after a clock that ran ahead is set back", async ({ state }) => {
+  state.applyEnv();
+  const { discovery, publication, publish } = discoveryStub();
+  const { authority } = await setup(undefined, publication);
+  await publish(authority);
+  const signal = new AbortController().signal;
+  const ahead = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+  try {
+    discovery.revision++;
+    await authority.clientRecovery.publish(signal);
+  } finally {
+    clock.mockRestore();
+  }
+  discovery.revision++;
+  await expect(authority.clientRecovery.publish(signal)).resolves.toMatchObject({
+    state: "published",
+    snapshotSeq: discovery.revision,
+  });
+  expect(authority.current()!.client_trust!.delivery!.accepted!.checkpoint.issuedAtMs).toBe(
+    ahead + 1,
+  );
 });
