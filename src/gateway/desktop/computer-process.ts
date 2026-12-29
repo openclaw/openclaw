@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { DesktopPermissionId } from "../../../packages/gateway-protocol/src/schema/computer.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -32,7 +33,7 @@ export type ComputerHostProcess = ReturnType<typeof startComputerHostProcess>;
 export async function checkNativeGatewayDesktop(options: {
   signal: AbortSignal;
   assertCurrent(): void;
-  update(message: string): void;
+  update(message: string, permission?: DesktopPermissionId): void;
 }) {
   const child = startComputerHostProcess({
     env: process.env,
@@ -57,7 +58,7 @@ export function startComputerHostProcess(params: {
   pluginIds: string[];
   native?: boolean;
   onLoginBound?(check: NonNullable<PreparedComputerLaunch["assertLogin"]>): void;
-  check?: { signal: AbortSignal; update(message: string): void };
+  check?: { signal: AbortSignal; update(message: string, permission?: DesktopPermissionId): void };
   assertCurrent(): void;
 }) {
   const supervisor = getProcessSupervisor();
@@ -300,7 +301,8 @@ export function startComputerHostProcess(params: {
               interactive: Boolean(params.check),
               signal,
               assertCurrent: assertActive,
-              onStep: (_, message) => params.check?.update(message),
+              onStep: (step, message) =>
+                params.check?.update(message, step === "console" ? undefined : step),
               onStop: () => close(),
             });
             command.env = desktop.env;

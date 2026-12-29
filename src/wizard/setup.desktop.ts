@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import type {
   DesktopAction,
+  DesktopPermissionId,
   DesktopTestResult,
 } from "../../packages/gateway-protocol/src/schema/computer.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -25,6 +26,14 @@ export type DesktopSetupScope = {
     enabled: boolean,
     recovery: string,
   ) => void;
+};
+const permissionGuidance: Record<DesktopPermissionId, string> = {
+  accessibility:
+    "On the Gateway Mac, open System Settings → Privacy & Security → Accessibility and turn on OpenClaw Gateway Desktop.",
+  eventPosting:
+    "On the Gateway Mac, open System Settings → Privacy & Security → Accessibility and give OpenClaw Gateway Desktop full access for mouse and keyboard control (Event Posting).",
+  screenRecording:
+    "On the Gateway Mac, open System Settings → Privacy & Security → Screen & System Audio Recording (Screen Recording on older Macs) and turn on OpenClaw Gateway Desktop.",
 };
 const checkGuidance = new Map([
   ["provider", "Check that the bundled computer provider is installed and available."],
@@ -254,7 +263,7 @@ export async function setupGatewayDesktop(params: {
   const host = terminalText`${hostname()}`;
   const title = `Gateway desktop: ${host}`;
   const resume = params.action
-    ? "Gateway desktop settings"
+    ? "Settings → Gateway → Computer Control"
     : await formatUserCliCommand("configure --section desktop");
   if (config.gateway?.mode === "remote") {
     if (manage) {
@@ -291,7 +300,7 @@ export async function setupGatewayDesktop(params: {
         `Agents with the computer tool can see private content on ${host}, open apps, click and type, even from chat on another device.`,
         "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and enter text in a temporary test window.",
         params.action
-          ? "You can retry or turn off access in Gateway desktop settings."
+          ? "You can retry or turn off access in Settings → Gateway → Computer Control."
           : `To retry or turn this off later, run ${resume} on ${host}.`,
       ].join("\n"),
       title,
@@ -536,9 +545,13 @@ export async function setupGatewayDesktop(params: {
       effects.assertCurrent();
       checked = await checkNativeGatewayDesktop({
         ...effects,
-        update: (step) =>
+        update: (step, permission) =>
           progress.update(
-            params.action ? `Checking desktop access on ${host}…` : terminalText`${host}: ${step}`,
+            params.action
+              ? permission
+                ? permissionGuidance[permission]
+                : `Checking desktop access on ${host}…`
+              : terminalText`${host}: ${step}`,
           ),
       });
     } catch (error) {
@@ -556,9 +569,11 @@ export async function setupGatewayDesktop(params: {
       });
       effects.assertCurrent();
       failure =
+        (params.action && permission && permissionGuidance[permission]) ||
         (params.action &&
-          permission &&
-          `Review ${permission === "accessibility" ? "Accessibility" : permission === "screenRecording" ? "Screen Recording" : "Event Posting"} for OpenClaw Gateway Desktop on the Gateway Mac.`) ||
+          process.platform === "linux" &&
+          (step === "window" || step === "capture" || !step) &&
+          "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
         (step && checkGuidance.get(step)) ||
         (!params.action &&
           message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
@@ -601,7 +616,9 @@ export async function setupGatewayDesktop(params: {
       const message = [
         `Desktop test passed on ${host}.`,
         process.platform === "linux"
-          ? "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
+          ? params.action
+            ? "OpenClaw saw the test window, clicked it and used accessibility tools to enter and read text. This did not test physical keystrokes."
+            : "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
           : undefined,
         confirmed
           ? undefined
