@@ -797,6 +797,13 @@ describe("recoverEmbeddedRunAttempt", () => {
       true,
     ],
     [
+      "retry prose in a single detail object",
+      JSON.stringify({ error: { details: { message: "Retry after 12 seconds" } } }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "only body wait in the outer message",
       JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
       true,

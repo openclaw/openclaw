@@ -582,8 +582,11 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       hasPayloadLabels ? undefined : attemptError,
       selectedAttempt,
     ];
-    const active = labels.find(hasHttpDiagnosticLabels);
-    const code = normalizeOptionalString(active?.code);
+    const active = labels.find(
+      (record) =>
+        hasHttpDiagnosticLabels(record) || normalizeOptionalString(record?.status) !== undefined,
+    );
+    const code = normalizeOptionalString(active?.code) ?? normalizeOptionalString(active?.status);
     const type = normalizeOptionalString(active?.type);
     const parameterRejected =
       normalizeLowercaseStringOrEmpty(code) === "unknown_parameter" ||
@@ -613,8 +616,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     nestedRetryInfoSeconds(records),
     ...records.map((record) => {
       const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key]));
-      if (Array.isArray(record.details)) {
-        for (const value of record.details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
+      if (record.details !== undefined) {
+        const details = Array.isArray(record.details) ? record.details : [record.details];
+        for (const value of details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
           const decodedDetail = timingDetails(value);
           const detail = normalizeHttpRetryRecord(decodedDetail, 1);
           delays.push(

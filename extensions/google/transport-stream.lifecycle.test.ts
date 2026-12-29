@@ -7,6 +7,7 @@ import { resolveHttpResponseRetryAdvice } from "openclaw/plugin-sdk/retry-runtim
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
+import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 import { createGoogleVertexTransportStreamFn } from "./transport-stream.js";
 
@@ -366,6 +367,37 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     }
   });
 
+  it("retains the selected Google status for the provider classifier", async () => {
+    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+    const error = { status: "UNAVAILABLE", message: "Request failed" };
+    guardedFetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { ...error, attempts: [{ status: 503, details: { error } }] } },
+        { status: 503, headers: { "retry-after": "2" } },
+      ),
+    );
+    const stream = await createGoogleVertexTransportStreamFn()(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      { apiKey: "fixture-key", openclawProviderRetryManaged: true },
+    );
+    const reply = await stream.result();
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(reply).toMatchObject({
+      stopReason: "error",
+      errorCode: "UNAVAILABLE",
+      retryAfterMs: 2_000,
+    });
+    expect(
+      GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason({
+        provider: "google-vertex",
+        code: reply.errorCode,
+        errorMessage: reply.errorMessage ?? "",
+      }),
+    ).toBe("overloaded");
+  });
+
   const attempt = (retryDelay: string) => ({
     details: {
       error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] },
@@ -521,6 +553,12 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         status: 503,
         header: "2",
         expected: 2000,
+      },
+      {
+        body: { error: { details: { message: "Retry after 75 seconds" } } },
+        status: 503,
+        header: "2",
+        expected: 75000,
       },
       {
         body: rawRejection,
