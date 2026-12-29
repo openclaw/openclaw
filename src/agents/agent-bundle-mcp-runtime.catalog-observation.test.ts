@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
@@ -164,6 +165,66 @@ it("invalidates only the matching requester's cached refusal after a committed r
   expect(list.mock.calls).toEqual([["first"], ["second"], ["first"]]);
   expect(listen).toHaveBeenCalledTimes(3);
   expect(subscriptionObservation).not.toHaveBeenCalled();
+});
+
+it("waits for the new tool listing after a warm catalog's refused credential is replaced", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.spyOn(performance, "now").mockReturnValue(1000);
+  const { runtime, identity, credentials } = createRuntime("warm-replacement");
+  const subscription = Promise.withResolvers<void>();
+  const refusalReady = Promise.withResolvers<void>();
+  const nextPage = Promise.withResolvers<typeof catalogPage>();
+  const refusal = new McpOAuthScopeLimitError("Synthetic listing refusal");
+  const replacementPage = { tools: [{ name: "search", inputSchema: { type: "object" } }] };
+  credentials.prepareRead()({ authorizationId: "initial-listing" });
+  listen.mockResolvedValueOnce({ closed: subscription.promise }).mockResolvedValue(undefined);
+  list
+    .mockResolvedValueOnce(catalogPage)
+    .mockImplementationOnce(async () => {
+      await refusalReady.promise;
+      observeMcpOAuthStartupAuthorization(identity, admission, refusal, "scopeRefused");
+      throw refusal;
+    })
+    .mockReturnValueOnce(nextPage.promise);
+
+  try {
+    const warm = await runtime.getCatalog();
+    expect(warm.tools.map((tool) => tool.toolName)).toEqual(["read"]);
+    subscription.resolve();
+    await subscription.promise;
+    expect(await runtime.getCatalog()).toBe(warm);
+
+    refusalReady.resolve();
+    const diagnostic = expect.objectContaining({ serverName: "docs", message: refusal.message });
+    await vi.waitFor(() => expect(runtime.peekCatalog()?.diagnostics).toEqual([diagnostic]));
+    const refused = await runtime.getCatalog();
+    expect(refused.diagnostics).toEqual([diagnostic]);
+    expect(refused.tools.map((tool) => tool.toolName)).toEqual(["read"]);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    credentials.fence()(true, { authorizationId: "replacement-listing" });
+    const received = vi.fn<(catalog: McpToolCatalog) => void>();
+    const callers = Promise.all([
+      runtime.getCatalog().then(received),
+      runtime.getCatalog().then(received),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(received).not.toHaveBeenCalled();
+
+    nextPage.resolve(replacementPage);
+    await callers;
+    expect(received).toHaveBeenCalledTimes(2);
+    for (const [catalog] of received.mock.calls) {
+      expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["search"]);
+      expect(catalog.diagnostics).toBeUndefined();
+    }
+    expect(list).toHaveBeenCalledTimes(3);
+  } finally {
+    refusalReady.resolve();
+    nextPage.resolve(replacementPage);
+    vi.useRealTimers();
+  }
 });
 
 it("recovers a native catalog after its requester's subscription refusal and credential replacement", async () => {

@@ -503,7 +503,7 @@ it.each(["browser return", "--code"] as const)(
           readMcpOAuthCredentialsStatus(
             operatorMcpOAuthIdentity("fixture", `${fixture.issuer}/mcp`),
           ),
-        ).resolves.toMatchObject({ state: "pending-authorization" });
+        ).resolves.toMatchObject({ state: "unauthenticated" });
         const { tokenVerifier } = fixture.exchange();
         expect(tokenVerifier).toEqual(expect.any(String));
         const log = await capture.logs();

@@ -133,6 +133,7 @@ function createServerMcpRuntime(
   const followsShared = () =>
     !hasSessionDemand() && !currentSession && startsOnFirstUse && !catalog?.diagnostics?.length;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
+  let catalogRecovery: Promise<McpToolCatalog> | undefined;
   let processStart: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
@@ -692,6 +693,7 @@ function createServerMcpRuntime(
       return nextCatalog;
     } finally {
       catalogInFlight = undefined;
+      catalogRecovery = undefined;
       processStart = undefined;
       retireUnclaimedStdioSession();
     }
@@ -699,8 +701,12 @@ function createServerMcpRuntime(
 
   const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
     failIfDisposed();
+    if (catalogRecovery) {
+      return catalogRecovery;
+    }
+    const replacedCatalogRefusal = !catalogInFlight && startup.clearReplacedCatalogRefusal();
     if (
-      (!catalogInFlight && startup.clearReplacedCatalogRefusal()) ||
+      replacedCatalogRefusal ||
       startupFailure?.scopeRefusalIsCurrent?.() === false ||
       (startupFailure?.retryAfterMs === Infinity && !startup.get())
     ) {
@@ -718,6 +724,9 @@ function createServerMcpRuntime(
         startupFailure = backoff;
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
+    }
+    if (replacedCatalogRefusal && !catalog) {
+      return (catalogRecovery = loadCatalog(discoveryContext));
     }
     if (listedCatalogs && followsShared()) {
       const shared = await listedCatalogs.discover(catalogIdentity, () =>
