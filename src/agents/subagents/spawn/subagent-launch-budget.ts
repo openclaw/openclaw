@@ -38,9 +38,17 @@ function markUntrackedTurn(entry: InternalSessionEntry) {
     : { subagentLaunchHistoryPruned: "untracked-turn" as const };
 }
 
+type LaunchScope = { agentId: string; sessionKey: string; storePath?: string };
+type LaunchSession = LaunchScope & { sessionId: string };
+
+function activeTurn(runId: string, target: LaunchSession) {
+  return hasLiveAgentRunContext(runId) || hasOwnedExecYieldWait(runId, target);
+}
+
 function retainReplayable<T extends { updatedAt: number }>(
   rows: T[],
   runId: (row: T) => string,
+  target: LaunchSession,
   retained?: (id: string) => boolean,
 ) {
   const cutoff = Date.now() - DEDUPE_TTL_MS;
@@ -48,7 +56,7 @@ function retainReplayable<T extends { updatedAt: number }>(
     (row, index) =>
       index >= rows.length - RECENT_TASKS + 1 ||
       row.updatedAt >= cutoff ||
-      hasLiveAgentRunContext(runId(row)) ||
+      activeTurn(runId(row), target) ||
       retained?.(runId(row)),
   );
 }
@@ -63,8 +71,6 @@ type LaunchTurn = {
   runId: string;
   storePath?: string;
 };
-
-type LaunchScope = { agentId: string; sessionKey: string; storePath?: string };
 
 async function launchScope(
   input: Pick<LaunchTurn, "agentId" | "sessionKey" | "storePath">,
@@ -110,14 +116,21 @@ function scopedOrigin(origin: SubagentLaunchOrigin, scope: LaunchScope) {
   return storeId && !origin.storeId ? { ...origin, storeId } : origin;
 }
 
-function patchLaunchEntry(scope: LaunchScope, update: SessionEntryUpdater) {
+function patchLaunchEntry(
+  scope: LaunchScope,
+  update: (entry: InternalSessionEntry, target: LaunchSession) => ReturnType<SessionEntryUpdater>,
+) {
+  const patch = (selected: LaunchScope) =>
+    patchSessionEntryCore(
+      selected,
+      (entry) => update(entry, { ...selected, sessionId: entry.sessionId }),
+      writeOptions,
+    );
   if (!isIncognitoSessionKey(scope.sessionKey)) {
-    return patchSessionEntryCore(scope, update, writeOptions);
+    return patch(scope);
   }
   return withSubagentSessionSource(scope, async (memory) =>
-    memory
-      ? patchSessionEntryCore({ ...scope, storePath: memory.path }, update, writeOptions)
-      : null,
+    memory ? patch({ ...scope, storePath: memory.path }) : null,
   );
 }
 
@@ -142,10 +155,10 @@ function restrictedBinding(origin?: SubagentLaunchOrigin): LaunchBinding {
 
 function inheritedBinding(
   entry: LaunchEntry,
-  agentId: string,
-  sessionKey: string,
+  target: LaunchSession,
   runId: string,
 ): LaunchBinding | undefined {
+  const { agentId, sessionKey } = target;
   const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId);
   if (saved) {
     return saved;
@@ -159,9 +172,7 @@ function inheritedBinding(
       : undefined;
   if (entry.subagentLaunchHistoryPruned === "untracked-turn") {
     const restriction =
-      registered?.restrictedLaunchOrigin ??
-      getOwnedExecYieldWait(runId, { agentId, sessionKey, sessionId: entry.sessionId })
-        ?.restrictedOrigin;
+      registered?.restrictedLaunchOrigin ?? getOwnedExecYieldWait(runId, target)?.restrictedOrigin;
     return restriction && !entry.subagentTaskLaunches?.some((row) => row.taskId === runId)
       ? restrictedBinding(restriction)
       : undefined;
@@ -169,7 +180,11 @@ function inheritedBinding(
   return registered?.launchOrigin ? { origin: registered.launchOrigin } : undefined;
 }
 
-function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin) {
+function activeTaskIds(
+  entry: InternalSessionEntry,
+  owner: SubagentLaunchOrigin,
+  target: LaunchSession,
+) {
   const active = new Set<string>();
   const belongs = (origin: SubagentLaunchOrigin) =>
     origin.agentId === owner.agentId &&
@@ -177,7 +192,7 @@ function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin)
     origin.sessionId === owner.sessionId &&
     (!owner.storeId || !origin.storeId || owner.storeId === origin.storeId);
   for (const turn of entry.subagentLaunchTurns ?? []) {
-    if (turn.origin && belongs(turn.origin) && hasLiveAgentRunContext(turn.runId)) {
+    if (turn.origin && belongs(turn.origin) && activeTurn(turn.runId, target)) {
       active.add(turn.origin.taskId);
     }
   }
@@ -206,6 +221,7 @@ function taskHistoryPatch(
   entry: InternalSessionEntry,
   owner: SubagentLaunchOrigin,
   requests: string[],
+  target: LaunchSession,
 ) {
   const taskId = owner.taskId;
   const others = (entry.subagentTaskLaunches ?? []).filter((row) => row.taskId !== taskId);
@@ -213,7 +229,8 @@ function taskHistoryPatch(
   const next = retainReplayable(
     others,
     (row) => row.taskId,
-    (id) => (active ??= activeTaskIds(entry, owner)).has(id) || hasOwnedExecYieldWait(id, owner),
+    target,
+    (id) => (active ??= activeTaskIds(entry, owner, target)).has(id),
   );
   if (next.length >= DEDUPE_MAX) {
     return null;
@@ -236,9 +253,8 @@ function resolveLaunchTask(entry: LaunchEntry, turn: PreparedLaunchTurn, predece
     (!run.agentId || run.agentId === agentId)
       ? run.resumesRunId
       : undefined);
-  const binding = inheritedBinding(entry, agentId, sessionKey, runId);
-  const source =
-    binding ?? (resumes ? inheritedBinding(entry, agentId, sessionKey, resumes) : undefined);
+  const binding = inheritedBinding(entry, turn, runId);
+  const source = binding ?? (resumes ? inheritedBinding(entry, turn, resumes) : undefined);
   const inherited = source?.origin;
   const origin = inherited ?? { agentId, sessionKey, sessionId, taskId: resumes ?? runId };
   const known =
@@ -262,12 +278,17 @@ function canInitializeTask(
   return !task.inherited && (!task.needsBinding || !entry.subagentLaunchHistoryPruned);
 }
 
-function appendLaunchBinding(entry: InternalSessionEntry, runId: string, binding: LaunchBinding) {
+function appendLaunchBinding(
+  entry: InternalSessionEntry,
+  runId: string,
+  binding: LaunchBinding,
+  target: LaunchSession,
+) {
   const turns = entry.subagentLaunchTurns ?? [];
   if (!binding.origin && entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
     return null;
   }
-  const next = retainReplayable(turns, (row) => row.runId);
+  const next = retainReplayable(turns, (row) => row.runId, target);
   if (next.length >= DEDUPE_MAX) {
     return "full" as const;
   }
@@ -373,11 +394,11 @@ export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resume
     admittedTarget.sessionKey === sessionKey
       ? { agentId, sessionKey, storePath: admittedTarget.physicalStorePath }
       : await launchScope(turn);
-  await patchLaunchEntry(scope, (entry) => {
+  await patchLaunchEntry(scope, (entry, target) => {
     if (entry.sessionId !== turn.sessionId || entry.swarmCollector) {
       return null;
     }
-    const task = resolveLaunchTask(entry, turn, resumesRunId);
+    const task = resolveLaunchTask(entry, { ...turn, ...target }, resumesRunId);
     const origin = scopedOrigin(task.origin, scope);
     if (!origin) {
       return null;
@@ -404,7 +425,9 @@ export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resume
     }
     const sender = task.untracked ? restrictedBinding(related) : { origin };
     owner = restrictedPeer ? restrictedBinding(related) : sender;
-    const binding = task.needsBinding ? appendLaunchBinding(entry, turn.runId, sender) : null;
+    const binding = task.needsBinding
+      ? appendLaunchBinding(entry, turn.runId, sender, target)
+      : null;
     if (binding === "full") {
       owner = restrictedBinding(related);
       return markUntrackedTurn(entry);
@@ -412,7 +435,7 @@ export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resume
     if (!owner.origin || task.known || !canInitializeTask(entry, task)) {
       return binding;
     }
-    const history = taskHistoryPatch(entry, owner.origin, []);
+    const history = taskHistoryPatch(entry, owner.origin, [], target);
     return binding ? { ...binding, ...history } : history;
   });
   return owner;
@@ -442,7 +465,7 @@ async function writeTurnBinding(
   }
   const boundOrigin = origin && scoped;
   let bound: boolean | undefined;
-  await patchLaunchEntry(scope, (entry) => {
+  await patchLaunchEntry(scope, (entry, target) => {
     if (entry.sessionId !== turn.sessionId) {
       return null;
     }
@@ -479,6 +502,7 @@ async function writeTurnBinding(
       entry,
       turn.runId,
       boundOrigin ? { origin: boundOrigin } : restrictedBinding(scoped ?? undefined),
+      target,
     );
     if (patch === "full") {
       if (purpose === "launch") {
@@ -553,7 +577,7 @@ export async function reserveTaskLaunch(params: {
   }
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
   let denial: string | undefined = missingTask;
-  const written = await patchLaunchEntry(scope, (current) => {
+  const written = await patchLaunchEntry(scope, (current, target) => {
     const tasks = current.subagentTaskLaunches ?? [];
     const task = tasks.find((row) => row.taskId === origin.taskId);
     if (current.sessionId !== origin.sessionId) {
@@ -572,7 +596,7 @@ export async function reserveTaskLaunch(params: {
       denial = admission.error;
       return null;
     }
-    const patch = taskHistoryPatch(current, origin, [...requests, request]);
+    const patch = taskHistoryPatch(current, origin, [...requests, request], target);
     denial = patch ? undefined : historyFull;
     return patch;
   });

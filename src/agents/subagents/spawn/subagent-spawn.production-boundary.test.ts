@@ -994,8 +994,15 @@ describe("recursive spawn production boundary", () => {
   ) {
     const { createProcessSessionFixture } =
       await import("../../bash-process-registry.test-helpers.js");
-    const { addSession, deleteSession, listOwnedYieldWaits, settleNotifyOnExit } =
-      await import("../../bash-process-registry.js");
+    const {
+      addSession,
+      deleteSession,
+      getOwnedExecYieldWait,
+      listOwnedYieldWaits,
+      settleNotifyOnExit,
+    } = await import("../../bash-process-registry.js");
+    const { preparePhysicalSessionStorePath } =
+      await import("../../../config/sessions/session-store-path.js");
     const { prepareExecExitNotification, maybeNotifyOnExit } =
       await import("../../bash-tools.exec-notify.js");
     const { settleExecProcessExit } = await import("../../bash-tools.exec-settlement.js");
@@ -1011,7 +1018,7 @@ describe("recursive spawn production boundary", () => {
     const finish = () =>
       settled.resolve({ status: "completed", executionStarted: true, delivered: true });
     const child = owner.sessionKey !== bound.parentSessionKey;
-    const proc = createProcessSessionFixture({ id: "wait-" + owner.sessionId, backgrounded: true });
+    const proc = createProcessSessionFixture({ id: "wait-" + runId, backgrounded: true });
     Object.assign(proc, {
       agentId: owner.agentId,
       sessionKey: owner.sessionKey,
@@ -1054,10 +1061,21 @@ describe("recursive spawn production boundary", () => {
         }),
     );
     expect(waits()).toContain(proc);
+    const storePath = await preparePhysicalSessionStorePath({
+      ...owner,
+      storePath: bound.storePath,
+    });
+    const target = { ...owner, storePath };
+    const waiter = () => getOwnedExecYieldWait(runId, target);
+    expect(waiter()).toMatchObject(target);
+    for (const field of ["agentId", "sessionKey", "sessionId", "storePath"] as const) {
+      expect(getOwnedExecYieldWait(runId, { ...target, [field]: "other" })).toBeUndefined();
+    }
     return {
+      waiter,
       async exit() {
         using enqueue = vi.spyOn(handoff, "enqueueSessionEventForHost").mockReturnValue({
-          id: "command-wake",
+          id: "wake-" + runId,
           cancel: () => true,
           accepted: Promise.resolve({ ok: true }),
           settled: settled.promise,
@@ -1088,13 +1106,29 @@ describe("recursive spawn production boundary", () => {
         });
         expect(proc.notifySessionTarget).toBeUndefined();
         expect(waits()).toContain(proc);
+        expect(waiter()).toMatchObject(target);
         return expectDefined(wake.resumesRunId, "wake owner");
       },
       async settle() {
         finish();
         await vi.waitFor(() => expect(waits()).toHaveLength(0), { timeout: 5000 });
+        expect(waiter()).toBeUndefined();
       },
     };
+  }
+
+  async function nextCommand(
+    bound: BoundParent,
+    owner: LaunchTarget,
+    wake: Awaited<ReturnType<typeof resumeCommand>>,
+    prior: Awaited<ReturnType<typeof armCommand>>,
+  ) {
+    const next = await armCommand(bound, owner, wake.runId, wake.admittedRunContext);
+    wake.close();
+    await prior.settle();
+    expect(hasLiveAgentRunContext(wake.runId)).toBe(false);
+    expect(getRpcSource(wake.runId)).toBeUndefined();
+    return next;
   }
 
   it("retains an unspent task only while a command owes its exec wake", async () => {
@@ -1113,7 +1147,9 @@ describe("recursive spawn production boundary", () => {
     const fresh = (runId: string) => prepareLaunchTurn({ ...root, runId, userTurn: true });
     const pressure = async (batch: number) => {
       for (let i = 0; i < 32; i++) {
-        await fresh(`later-${batch}-${i}`);
+        const runId = `later-${batch}-${i}`;
+        await fresh(runId);
+        await prepareLaunchTurn({ ...root, runId: `resume-${runId}` }, runId);
       }
     };
     const failures: unknown[] = [];
@@ -1134,7 +1170,18 @@ describe("recursive spawn production boundary", () => {
       const previous = await cmd.exit();
       await fresh("pending-handoff");
       expect(receipt()?.requests).toEqual([]);
-      const wake = await resumeCommand(bound, root, previous, "resumed-root");
+      const resumed = await resumeCommand(bound, root, previous, "resumed-root");
+      const next = await nextCommand(bound, root, resumed, cmd);
+      clock.mockImplementation(() => now() + 720_000);
+      await pressure(2);
+      expect.soft(receipt()?.requests).toEqual([]);
+      expect(read()?.subagentLaunchTurns).toContainEqual(
+        expect.objectContaining({ runId: resumed.runId, origin: original }),
+      );
+      const predecessor = await next.exit();
+      await fresh("second-handoff");
+      expect.soft(receipt()?.requests).toEqual([]);
+      const wake = await resumeCommand(bound, root, predecessor, "final-root");
       const launch = (requestId: string) =>
         reserveTaskLaunch({ ...root, entry: read(), turnId: wake.runId, limit: 1, requestId });
       const first = await launch("first");
@@ -1149,11 +1196,23 @@ describe("recursive spawn production boundary", () => {
       expect(receipt()?.requests).toHaveLength(1);
       wake.close();
       expect(hasLiveAgentRunContext(wake.runId)).toBe(false);
-      await cmd.settle();
-      clock.mockImplementation(() => now() + 720_000);
-      await pressure(2);
+      await next.settle();
+      clock.mockImplementation(() => now() + 1_080_000);
+      await pressure(3);
       expect(receipt()).toBeUndefined();
       expect(rows()).toHaveLength(32);
+      expect(read()?.subagentLaunchTurns).toHaveLength(32);
+      const newTurn = "next-user-turn";
+      await fresh(newTurn);
+      expect(
+        await reserveTaskLaunch({
+          ...root,
+          entry: read(),
+          turnId: newTurn,
+          limit: 1,
+          requestId: "new",
+        }),
+      ).toMatchObject({ origin: { ...original, taskId: newTurn } });
     } catch (error) {
       failures.push(error);
     } finally {
@@ -1392,12 +1451,17 @@ describe("recursive spawn production boundary", () => {
           admittedRunContext: params.admittedRunContext,
           preparedRunAdmission: params.preparedRunAdmission,
         });
-        const cmd = await armCommand(bound, child, followup, admitted);
+        let cmd = await armCommand(bound, child, followup, admitted);
         held.finish();
         await live.input.settlement.promise;
         expect(getRpcSource(followup)).toBeUndefined();
-        const previous = await cmd.exit();
-        const source = await resumeCommand(bound, child, previous, "pinned-exec-resume");
+        let source = await resumeCommand(bound, child, await cmd.exit(), "pinned-exec-resume");
+        for (const id of ["second-exec-resume", "third-exec-resume"]) {
+          expect(subagentRuns.has(source.runId)).toBe(false);
+          cmd = await nextCommand(bound, child, source, cmd);
+          expect(cmd.waiter()?.restrictedOrigin).toEqual(first.origin);
+          source = await resumeCommand(bound, child, await cmd.exit(), id);
+        }
         expect(subagentRuns.has(source.runId)).toBe(false);
         expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };

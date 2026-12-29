@@ -186,7 +186,10 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-type YieldWaitTarget = Pick<SessionEventTarget, "agentId" | "sessionKey" | "sessionId"> & {
+type YieldWaitTarget = Pick<
+  SessionEventTarget,
+  "agentId" | "sessionKey" | "sessionId" | "storePath"
+> & {
   restrictedOrigin?: SubagentLaunchOrigin;
 };
 const yieldWaiters = new Map<string, Map<ProcessSession, YieldWaitTarget | undefined>>();
@@ -427,7 +430,7 @@ function detachYieldWaiter(session: ProcessSession) {
 export function markProcessAwaitedByYield(
   session: ProcessSession,
   runId?: string,
-  restrictedOrigin?: SubagentLaunchOrigin,
+  launch?: Pick<YieldWaitTarget, "storePath" | "restrictedOrigin">,
 ) {
   detachYieldWaiter(session);
   if (runId) {
@@ -440,7 +443,8 @@ export function markProcessAwaitedByYield(
         agentId: target.agentId,
         sessionKey: target.sessionKey,
         sessionId: target.sessionId,
-        restrictedOrigin,
+        storePath: launch?.storePath,
+        restrictedOrigin: launch?.restrictedOrigin,
       },
     );
     yieldWaiters.set(runId, waiters);
@@ -467,18 +471,21 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
   );
 }
 
-export function getOwnedExecYieldWait(runId: string, owner: ExecChat & { sessionId: string }) {
+type YieldWaitOwner = ExecChat & { sessionId: string; storePath?: string };
+
+export function getOwnedExecYieldWait(runId: string, owner: YieldWaitOwner) {
   const waiters = yieldWaiters.get(runId);
   if (!waiters) {
     return undefined;
   }
-  for (const session of listOwnedYieldWaits(runId)) {
-    const target = waiters.get(session);
+  for (const [session, target] of waiters) {
     if (
+      !session.independentService &&
       session.resumeOwnerRunId === runId &&
       target?.agentId === owner.agentId &&
       target.sessionKey === owner.sessionKey &&
-      target.sessionId === owner.sessionId
+      target.sessionId === owner.sessionId &&
+      target.storePath === owner.storePath
     ) {
       return target;
     }
@@ -486,10 +493,7 @@ export function getOwnedExecYieldWait(runId: string, owner: ExecChat & { session
   return undefined;
 }
 
-export function hasOwnedExecYieldWait(
-  runId: string,
-  owner: ExecChat & { sessionId: string },
-): boolean {
+export function hasOwnedExecYieldWait(runId: string, owner: YieldWaitOwner): boolean {
   return getOwnedExecYieldWait(runId, owner) !== undefined;
 }
 
