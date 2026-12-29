@@ -52,12 +52,7 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
-  // A resume can follow the receipt of a call we issued. An unrelated
-  // receipt before a resume instead closes an older turn.
-  let beforeUnanchoredReceipt =
-    origin !== undefined &&
-    isResponsesToolCallOutput(origin) &&
-    (originIndex > lastUser || boundary?.currentTaskReceipt === true);
+  let beforeUnanchoredReceipt = origin !== undefined && isResponsesToolCallOutput(origin);
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && item !== origin && isResponsesToolCallOutput(item)) {
@@ -70,7 +65,12 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
         // A later resume can follow the authored turn that replaced a tool.
         // Without an origin, don't turn historical prompts into fresh tasks.
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex,
-        beforeUnanchoredReceipt,
+        // Only an active receipt can link an earlier authored turn across a
+        // resume. An unrelated read can survive in either order in history.
+        beforeUnanchoredReceipt:
+          beforeUnanchoredReceipt &&
+          index < originIndex &&
+          (index === lastUser || boundary?.currentTaskReceipt === true),
         item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };

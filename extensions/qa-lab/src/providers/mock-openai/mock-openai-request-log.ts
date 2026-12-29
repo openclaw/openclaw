@@ -75,11 +75,27 @@ export function createMockOpenAiRequestLog() {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
+          const matchedWait = waits[0];
+          // A redelivered exec has no poll ancestors. The first poll we issued
+          // still binds its target while the root is in the bounded log.
+          if (!matchedWait && request.plannedWireToolName === "exec") {
+            const firstWait = plans.find(
+              (poll) =>
+                poll.cursor > request.cursor &&
+                poll.outcome === "success" &&
+                poll.plannedToolName === "wait" &&
+                poll.toolOutputCallId &&
+                matchesCall(request, poll.toolOutputCallId),
+            );
+            if (firstWait) {
+              waits.push(firstWait);
+            }
+          }
           // Only the original snapshot carries the issuing task's identity.
           // A late receipt can still be inspected, but must not restart its poll.
           return {
             ...request,
-            matchedWait: waits[0],
+            matchedWait,
             waits,
             retired: task && !task.issued.has(request),
           };
