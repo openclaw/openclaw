@@ -193,6 +193,7 @@ const receiptStates = [
   "replacement",
   "off",
   "interrupted",
+  "remote-off",
 ];
 it.each(receiptStates)(
   "keeps saved access revocable only on the original authorized connection: %s",
@@ -207,6 +208,20 @@ it.each(receiptStates)(
     }
     if (state === "pending") {
       readStatus.mockReturnValueOnce(pending.promise);
+    }
+    if (state === "remote-off") {
+      readStatus
+        .mockResolvedValueOnce({
+          desktop: {
+            ...desktopStatus.desktop,
+            selection: "on",
+            approval: "valid",
+            availability: "unknown",
+            actions: ["test", "off"],
+            lastTest: { outcome: "passed", atMs: 1000 },
+          },
+        })
+        .mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
     }
     if (state === "off") {
       readStatus.mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
@@ -285,6 +300,21 @@ it.each(receiptStates)(
     expect(button(revoke)?.disabled).toBe(false);
     expect(page.textContent).not.toContain("Not set up");
     const off = button(revoke)!;
+    if (state === "remote-off") {
+      await waitForPage(() => expect(page.textContent).toContain("Passed"));
+      expect(page.textContent).toContain("restart the Gateway");
+      expect(button("Cancel")).toBeUndefined();
+      button("Refresh Computer Control")!.click();
+      await waitForPage(() =>
+        expect(page.textContent).toContain("Gateway desktop control is off."),
+      );
+      expect(page.textContent).not.toContain("Access saved.");
+      expect(button(revoke)).toBeUndefined();
+      off.click();
+      expect(start).toHaveBeenCalledOnce();
+      expect(next).toHaveBeenCalledOnce();
+      return;
+    }
     if (state === "revoked" || state === "replacement") {
       publish(
         current,

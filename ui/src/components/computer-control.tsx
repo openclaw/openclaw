@@ -209,7 +209,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </>
         )}
       </Show>
-      <Show when={!running() && !desktop()}>
+      <Show when={!running() && !desktop() && message() !== "saved"}>
         <div class="state-stack">
           <InlineAlert
             tone="danger"
@@ -233,6 +233,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         {(key) => (
           <div class="muted" role="status">
             {t(`connection.computer.result.${key()}`)}
+            <Show when={key() === "saved"}> {t("connection.computer.savedNext")}</Show>
           </div>
         )}
       </Show>
@@ -295,10 +296,10 @@ export function ComputerControl(props: { onContinue?: () => void }) {
             </Show>
             <Show
               when={
-                (!props.onContinue && !saved()) ||
-                (saved() && message() !== "saved") ||
+                !props.onContinue ||
+                saved() ||
                 offState() ||
-                (current() && !desktop() && (saved() || !current()?.reading))
+                (current() && !desktop() && !current()?.reading)
               }
             >
               <button
