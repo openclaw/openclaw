@@ -193,9 +193,29 @@ read set. SQL schemas are executable inputs too: the generator passes them to
 SQLite. To renew an audit, trace the root/workspace hooks and allowed dependency
 builds, update the read set, then set `auditSha256` to SHA-256 of the selected
 `git ls-tree -r -z <revision>` rows (without the final NUL).
-The audit records Darwin arm64 and a Node ABI. Reuse requires both the recorded
-runtime and input digest to match. Other runtime combinations retain full-tree
-isolation until their dependency builds are audited.
+The audit records Darwin arm64 and a Node ABI. Other runtime combinations retain
+full-tree isolation until their dependency builds are audited.
+
+Changing a manifest always changes the installation key. Some edits leave the
+set of files read during installation unchanged. For example, after editing an
+existing test command, the first PR operation can build a new installation.
+Later source-only revisions can reuse it. Recovery still compares the original
+Git entries and refuses a plan sealed against a different manifest.
+
+`manifestMetadata` lists the exact manifest paths and Git blobs checked during
+the audit. Only those paths qualify. `testCommands` covers the string values of
+existing `test` and `test:*` commands. `staticAssets` covers the
+`openclaw.build.staticAssets` list of source and output string pairs used during
+packaging. The wrapper checks the original audit digest with the pinned blobs,
+then verifies both versions of each changed manifest locally. The comparison
+requires both blobs to be available, at most 1 MiB each and formatted as
+canonical JSON. Changed script names, other field changes and changed modes
+keep full-tree isolation.
+
+When renewing the audit, refresh each pin from the traced revision. Retain a
+field only if the package manager, lifecycle scripts and generators still select
+the same files regardless of its value. A hook that starts running tests or
+copying plugin assets during installation requires a new trace and review.
 
 When a frozen installation must be created, its existing install message names
 the key scope. `audited-inputs` permits reuse across source-only revisions.

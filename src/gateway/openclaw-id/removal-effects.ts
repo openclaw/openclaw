@@ -7,6 +7,7 @@ import {
 import { onBackgroundProcessesChanged } from "../../agents/bash-process-registry.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { deleteWebPushSubscriptionsOfPeers } from "../../infra/push-web.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntries,
@@ -251,6 +252,12 @@ export function createOpenClawIdRemovalEffects(params: {
           invalidateGatewayPolicyClient(client, policy);
         }
       }
+    },
+
+    async deletePushSubscriptions(peerKeys) {
+      await deleteWebPushSubscriptionsOfPeers(peerKeys).catch(() =>
+        params.log.warn("openclaw-id: could not delete a removed device's notifications"),
+      );
     },
 
     async revokeDeviceTokens(tokens) {

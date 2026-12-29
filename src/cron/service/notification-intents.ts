@@ -137,6 +137,8 @@ export function resolveCronFailureAlertSessionRoute(
   return { sessionKey };
 }
 
+export type FailureAlertTargetMatches = Record<string, "conversation" | "recipient" | null>;
+
 export type ResolvedFailureAlert = CronFailureAlertRoute & {
   after: number;
   cooldownMs: number;
