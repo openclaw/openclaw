@@ -1609,6 +1609,9 @@ describe("formatAssistantErrorText", () => {
       [{ ...error, body: { detail: info } }, 75000],
       [{ ...error, errorBody: "", body: status }, 75000],
       [{ ...error, errorBody: { message }, error: { message, ...status } }, 75000],
+      [{ ...error, body: message, error: { message, ...status } }, 75000],
+      [{ ...error, body: JSON.stringify({ message }), error: { message, ...status } }, 75000],
+      [{ ...error, body: "Another request", error: { message, ...status } }, 2000],
       [{ ...error, errorBody: { message }, body: status }, 2000],
     ] as const) {
       expect(projectProviderError(failure).retryAfterMs).toBe(expected);
