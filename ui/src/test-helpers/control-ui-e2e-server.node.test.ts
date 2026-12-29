@@ -5,7 +5,10 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 import { expect, it } from "vitest";
 import { startBuiltControlUiE2eServer } from "./control-ui-e2e.ts";
 
-it("serves raw preview assets with immutable caching without caching documents or missing assets", async () => {
+it.each([
+  { mode: "default", encoding: undefined, expected: "gzip" },
+  { mode: "browser fixture", encoding: "identity", expected: null },
+] as const)("serves immutable assets ($mode preview)", async ({ encoding, expected }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "control-ui-cache-"));
   let server: Awaited<ReturnType<typeof startBuiltControlUiE2eServer>> | undefined;
   try {
@@ -19,14 +22,14 @@ it("serves raw preview assets with immutable caching without caching documents o
     ] as const) {
       await writeFile(path.join(root, "assets", `entry-abcdefgh.js.${extension}`), body);
     }
-    server = await startBuiltControlUiE2eServer(root);
+    server = await startBuiltControlUiE2eServer(root, undefined, undefined, encoding);
     for (const pathname of ["/assets/entry-abcdefgh.js", "/chat/assets/entry-abcdefgh.js"]) {
       const response = await fetch(new URL(pathname, server.baseUrl), {
         headers: { "accept-encoding": "gzip, br" },
       });
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-      expect(response.headers.get("content-encoding")).toBeNull();
+      expect(response.headers.get("content-encoding")).toBe(expected);
       expect(await response.text()).toBe(source);
     }
     const document = await fetch(new URL("/", server.baseUrl));
