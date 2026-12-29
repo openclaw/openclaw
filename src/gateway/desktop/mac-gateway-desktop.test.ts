@@ -1,7 +1,12 @@
 import { EventEmitter } from "node:events";
+import fixtureFs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as memory from "../../infra/host-memory.js";
+import * as exchange from "../../infra/path-exchange.js";
 import * as queue from "../../process/command-queue.js";
 import { tryBeginGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -16,7 +21,12 @@ import * as consent from "./computer-consent.js";
 import { createComputerRegistry } from "./computer-registry.test-support.js";
 import { createGatewayComputerService } from "./computer-service.js";
 import { computerCapabilities } from "./computer.test-support.js";
-import { acquireMacGatewayDesktop, provisionMacGatewayDesktop } from "./mac-gateway-desktop.js";
+import {
+  acquireMacGatewayDesktop,
+  inspectMacGatewayDesktop,
+  repairMacGatewayDesktop,
+  provisionMacGatewayDesktop,
+} from "./mac-gateway-desktop.js";
 import { scheduleMacGatewayMaintenance } from "./mac-gateway-maintenance.js";
 
 const mac = vi.hoisted(() => ({
@@ -986,6 +996,148 @@ it.each(["identity", "version", "notarization"])(
     expect(mac.cleanup).toHaveBeenCalledOnce();
   },
 );
+it("refuses repair while a helper is leased", async () => {
+  const { options } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  try {
+    mac.run.mockRejectedValueOnce(new Error("unverified"));
+    await expect(
+      repairMacGatewayDesktop({ ...options, repairConfirmed: true, requireConsent: vi.fn() }),
+    ).rejects.toMatchObject({ reason: "cleanup" });
+    expect(lease.isCurrent()).toBe(true);
+    expect(mac.fetch).not.toHaveBeenCalled();
+  } finally {
+    await lease.release();
+  }
+});
+
+const repairHomes = useAutoCleanupTempDirTracker(afterEach);
+
+it.each([
+  "invalid",
+  "cancelled",
+  "revoked",
+  "busy",
+  "unavailable",
+  "repaired",
+  "archive",
+  "winner",
+])("keeps the original helper across explicit repair: %s", async (mode) => {
+  const disk = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const home = await disk.realpath(repairHomes.make("mac-repair-"));
+  const parent = path.join(home, "Library/Application Support/OpenClaw/GatewayDesktop", VERSION);
+  const app = path.join(parent, path.basename(bundled));
+  const older = path.join(parent, "../2026.12.19", path.basename(bundled));
+  for (const target of [app, older]) {
+    await disk.mkdir(target, { recursive: true });
+    await disk.writeFile(path.join(target, "original"), "preserved");
+  }
+  vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
+  vi.spyOn(fixtureFs, "lstat").mockImplementation(disk.lstat);
+  vi.spyOn(fixtureFs, "mkdtemp").mockImplementation(disk.mkdtemp);
+  vi.spyOn(fixtureFs, "realpath").mockImplementation(async (file) =>
+    String(file).startsWith("/Applications/")
+      ? mode === "archive"
+        ? Promise.reject(new Error("not installed"))
+        : String(file)
+      : disk.realpath(file),
+  );
+  const { options, controller } = fixture();
+  if (mode === "archive") {
+    releaseFixture();
+    mac.verify.mockResolvedValueOnce(true);
+  }
+  let staged = "";
+  mac.run.mockImplementation(async (cmd, args) => {
+    if (cmd === "/usr/bin/ditto" || cmd === "/usr/bin/tar") {
+      staged = cmd === "/usr/bin/ditto" ? args[1] : path.join(args[3], args[4]);
+      await disk.mkdir(path.join(staged, "Contents/MacOS"), { recursive: true });
+      await disk.mkdir(path.join(staged, "Contents/Resources"));
+      await disk.writeFile(path.join(staged, "Contents/MacOS/OpenClaw"), "new");
+      await disk.writeFile(path.join(staged, "Contents/Resources/cua-driver"), "new");
+    }
+    if (cmd === "/usr/sbin/spctl" && args.at(-1) === staged) {
+      if (mode === "winner") {
+        await disk.cp(staged, app, { recursive: true });
+      }
+      if (mode === "invalid") {
+        throw new Error("rejected");
+      }
+      if (mode === "cancelled") {
+        controller.abort();
+      }
+    }
+    if (cmd === "/usr/bin/pgrep" && mode !== "busy") {
+      throw Object.assign(new Error("not found"), { code: 1 });
+    }
+    return { stdout: VERSION };
+  });
+  const swap = vi.spyOn(exchange, "exchangePaths").mockImplementation(async (copy, current) => {
+    if (mode === "unavailable" && swap.mock.calls.length === 1) {
+      return { status: "unavailable", reason: "fixture" };
+    }
+    await disk.rename(copy, copy + ".new");
+    await disk.rename(current, copy);
+    await disk.rename(copy + ".new", current);
+    return { status: "exchanged", route: "fixture" };
+  });
+  const repair = () =>
+    repairMacGatewayDesktop({
+      ...options,
+      repairConfirmed: true,
+      requireConsent: async () => {
+        if (mode === "revoked" && staged) {
+          throw new Error("revoked");
+        }
+      },
+    });
+  expect(await inspectMacGatewayDesktop(options)).toBe("unverified");
+  await expect(
+    provisionMacGatewayDesktop({
+      signal: options.signal,
+      assertCurrent: options.assertCurrent,
+      setupConfirmed: true,
+      requireConsent: vi.fn(),
+    }),
+  ).rejects.toMatchObject({ reason: "install" });
+  expect(staged).toBe("");
+  if (mode === "winner") {
+    await repair();
+    expect(swap).not.toHaveBeenCalled();
+    expect(await inspectMacGatewayDesktop(options)).toBe("verified");
+  } else if (mode === "repaired" || mode === "archive") {
+    await repair();
+    expect(await inspectMacGatewayDesktop(options)).toBe("verified");
+    await repair();
+    expect(swap).toHaveBeenCalledExactlyOnceWith(staged, app);
+    expect(await disk.readFile(path.join(staged, "original"), "utf8")).toBe("preserved");
+  } else {
+    await expect(repair()).rejects.toMatchObject(
+      mode === "cancelled"
+        ? { name: "AbortError" }
+        : { reason: mode === "busy" ? "cleanup" : "install" },
+    );
+    expect(staged).toContain(parent + "/.repair-");
+    expect(swap).toHaveBeenCalledTimes(Number(mode === "unavailable"));
+    expect(await disk.readdir(parent)).toEqual([path.basename(app)]);
+    expect(await disk.readFile(path.join(app, "original"), "utf8")).toBe("preserved");
+    if (mode === "unavailable") {
+      await repair();
+      expect(await inspectMacGatewayDesktop(options)).toBe("verified");
+      expect(await disk.readFile(path.join(staged, "original"), "utf8")).toBe("preserved");
+    }
+  }
+  expect(await disk.readFile(path.join(older, "original"), "utf8")).toBe("preserved");
+  expect(mac.spawn).not.toHaveBeenCalled();
+  expect(mac.fetch).toHaveBeenCalledTimes(mode === "archive" ? 2 : 0);
+  if (mode === "archive") {
+    expect(mac.verify).toHaveBeenCalledOnce();
+    expect(await disk.readdir(parent, { recursive: true })).not.toContainEqual(
+      expect.stringContaining("release.zip"),
+    );
+  }
+});
+
 it("guides recovery without starting or replacing an unverifiable installed helper", async () => {
   const { options } = fixture(JSON.stringify(endpoint), JSON.stringify(endpoint));
   const app = endpoint.binaryPath.split("/Contents/")[0]!;

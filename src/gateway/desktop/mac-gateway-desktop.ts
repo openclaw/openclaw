@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { exchangePaths } from "../../infra/path-exchange.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
 import {
@@ -116,24 +117,53 @@ async function verify(app: string, signal: AbortSignal) {
   }
 }
 
-async function install(options: Options | ProvisionOptions, home: string, allowInstall: boolean) {
+async function inspectInstallation(home: string, signal: AbortSignal) {
   if (!/^\d+\.\d+\.\d+[a-zA-Z0-9.+-]*$/.test(VERSION)) {
     throw new Error("Invalid Gateway desktop version");
   }
   const parent = path.join(home, "Library", helperFolder, VERSION);
   const app = path.join(parent, appName);
+  const installed = await fs.lstat(app, { bigint: true }).catch((error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+    return undefined;
+  });
+  if (!installed) {
+    return { parent, app, status: "missing" as const };
+  }
+  try {
+    await verify(app, signal);
+    return { parent, app, status: "verified" as const };
+  } catch (error) {
+    signal.throwIfAborted();
+    return { parent, app, status: "unverified" as const, installed, error };
+  }
+}
+
+type RepairOptions = Guard & { repairConfirmed: true; requireConsent(): Promise<void> };
+type InstallMode = "existing" | "install" | "repair";
+
+async function install(
+  options: Options | ProvisionOptions | RepairOptions,
+  home: string,
+  mode: InstallMode,
+) {
   const { signal } = options;
-  const exists = await fs.lstat(app).then(
-    () => true,
-    (error: unknown) => {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
-        throw error;
+  const found = await inspectInstallation(home, signal);
+  const { parent, app } = found;
+  check(options);
+  if (found.status !== "verified") {
+    if (found.status === "unverified") {
+      if (mode !== "repair" || !found.installed.isDirectory()) {
+        if ("interactive" in options && options.interactive) {
+          throw new MacGatewayDesktopError("cached");
+        }
+        throw found.error;
       }
-      return false;
-    },
-  );
-  if (!exists) {
-    if (!allowInstall) {
+      assertRepairIdle();
+    }
+    if (mode === "existing") {
       throw new Error("Run desktop setup to install the matching signed helper");
     }
     const requireConsent = "requireConsent" in options ? options.requireConsent : undefined;
@@ -144,7 +174,10 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
       throw new Error("Unexpected Gateway desktop install link");
     }
     check(options);
-    const stage = await fs.mkdtemp(path.join(parent, ".install-"));
+    const stage = await fs.mkdtemp(
+      path.join(parent, found.status === "unverified" ? ".repair-" : ".install-"),
+    );
+    let retain = false;
     try {
       const archive = path.join(stage, "release.zip");
       const member = "OpenClaw.app/Contents/Helpers/" + appName;
@@ -173,6 +206,39 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
         await run("/usr/bin/tar", ["-xf", archive, "-C", stage, member], opts);
       }
       await verify(copy, signal);
+      if (found.status === "unverified") {
+        if (!local) {
+          await fs.unlink(archive);
+        }
+        check(options);
+        assertRepairIdle();
+        exchanging = true;
+        try {
+          const latest = await inspectInstallation(home, signal);
+          if (latest.status === "verified") {
+            return app;
+          }
+          if (
+            latest.status !== "unverified" ||
+            latest.installed.dev !== found.installed.dev ||
+            latest.installed.ino !== found.installed.ino
+          ) {
+            throw new MacGatewayDesktopError("install");
+          }
+          await assertNoRunningHelper(signal);
+          await requireConsent?.();
+          check(options);
+          retain = true;
+          const result = await exchangePaths(copy, app);
+          if (result.status === "unavailable") {
+            retain = false;
+            throw new MacGatewayDesktopError("install");
+          }
+          return app;
+        } finally {
+          exchanging = false;
+        }
+      }
       await requireConsent?.();
       check(options);
       try {
@@ -184,25 +250,50 @@ async function install(options: Options | ProvisionOptions, home: string, allowI
         }
       }
     } finally {
-      await fs.rm(stage, { recursive: true, force: true });
+      if (!retain) {
+        await fs.rm(stage, { recursive: true, force: true });
+      }
     }
-  }
-  check(options);
-  try {
+    check(options);
     await verify(app, signal);
-  } catch (error) {
-    if (exists && "interactive" in options && options.interactive) {
-      throw new MacGatewayDesktopError("cached");
-    }
-    throw error;
   }
   return app;
+}
+
+let runningHelpers = 0;
+let exchanging = false;
+
+function assertRepairIdle() {
+  if (runningHelpers || exchanging) {
+    throw new MacGatewayDesktopError("cleanup");
+  }
+}
+
+async function assertNoRunningHelper(signal: AbortSignal) {
+  try {
+    await run(
+      "/usr/bin/pgrep",
+      [
+        "-u",
+        String(os.userInfo().uid),
+        "-f",
+        "OpenClawGatewayDesktop[.]app/Contents/MacOS/OpenClaw --gateway-desktop-host",
+      ],
+      { signal, timeout: 5000, env: { PATH: "/usr/bin:/bin" } },
+    );
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error && "code" in error && error.code === 1) {
+      return;
+    }
+  }
+  throw new MacGatewayDesktopError("cleanup");
 }
 
 const awaitingClose = new Set<ChildProcess>();
 
 function assertHelperAvailable() {
-  if (awaitingClose.size > 0) {
+  if (exchanging || awaitingClose.size > 0) {
     throw new MacGatewayDesktopError("cleanup");
   }
 }
@@ -219,6 +310,7 @@ function start(app: string, home: string, request: string, options: Options) {
       stdio: ["pipe", "pipe", "ignore"],
     },
   );
+  runningHelpers++;
   const response = createDeferredCore<string>();
   const shutdown = createDeferredCore<boolean>();
   const { signal } = options;
@@ -234,6 +326,7 @@ function start(app: string, home: string, request: string, options: Options) {
       return;
     }
     finished = true;
+    runningHelpers--;
     awaitingClose.delete(child);
     clearTimeout(startup);
     clearTimeout(deadline);
@@ -348,7 +441,7 @@ export async function provisionMacGatewayDesktop(
     return "retry";
   }
   try {
-    await prepare(options, user.homedir, true);
+    await prepare(options, user.homedir, "install");
   } catch (error) {
     if (error instanceof PendingMacReleaseError) {
       return "retryRelease";
@@ -377,9 +470,38 @@ async function consoleUser(options: Guard) {
   return owner.uid === user.uid ? user : undefined;
 }
 
-async function prepare(options: Options | ProvisionOptions, home: string, allowInstall: boolean) {
+export async function inspectMacGatewayDesktop(options: Guard) {
+  const user = await consoleUser(options);
+  if (!user) {
+    throw new MacGatewayDesktopError("console");
+  }
+  const found = await inspectInstallation(user.homedir, options.signal).catch(() => {
+    check(options);
+    throw new MacGatewayDesktopError("install");
+  });
   check(options);
-  const app = await install(options, home, allowInstall).catch((error: unknown) => {
+  return found.status;
+}
+
+export async function repairMacGatewayDesktop(options: RepairOptions): Promise<void> {
+  if (!options.repairConfirmed) {
+    throw new Error("Gateway desktop repair not confirmed");
+  }
+  const user = await consoleUser(options);
+  if (!user) {
+    throw new MacGatewayDesktopError("console");
+  }
+  await options.requireConsent();
+  await prepare(options, user.homedir, "repair");
+}
+
+async function prepare(
+  options: Options | ProvisionOptions | RepairOptions,
+  home: string,
+  mode: InstallMode,
+) {
+  check(options);
+  const app = await install(options, home, mode).catch((error: unknown) => {
     check(options);
     if (
       error instanceof MacGatewayDesktopError ||
@@ -403,7 +525,7 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<MacGat
     throw new MacGatewayDesktopError("console");
   }
   assertHelperAvailable();
-  const app = await prepare(options, user.homedir, options.interactive);
+  const app = await prepare(options, user.homedir, options.interactive ? "install" : "existing");
   const prompted = new Set<string>();
   let request = "check";
   const deadline = Date.now() + 180000;
