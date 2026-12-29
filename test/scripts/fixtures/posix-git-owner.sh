@@ -42,7 +42,7 @@ export PATH="$FIXTURE_PATH"
 if [[ "${!#}" == cancel-during-drain ]]; then
   # The deadline sends the first TERM to this group. Keep its leader alive until
   # escalation so the parent receives cancellation while it still owns cleanup.
-  trap 'printf "%s\n" "$$" > "$ROOT/draining-pid"; kill -TERM "$OWNER_PID"; exec sleep 12' TERM
+  trap 'printf "%s\n" "$$" > "$ROOT/draining-pid"; : > "$LOCKS/new.lock"; kill -TERM "$OWNER_PID"; exec sleep 12' TERM
   "$FIXTURE_GIT" "$@"
 else
   exec "$FIXTURE_GIT" "$@"
@@ -53,9 +53,10 @@ cat > "$root/bin/git-fixture" <<'HELPER'
 set -eu
 case "$1" in
   probe) exec "$FIXTURE_NODE" "$ROOT/probe.cjs" ;;
-  error) exit 42 ;;
+  error) : > "$LOCKS/new.lock"; exit 42 ;;
   timeout|signal|cancel-during-drain)
     printf '%s\n' "$$" > "$ROOT/pid"
+    if [[ "$1" != cancel-during-drain ]]; then : > "$LOCKS/new.lock"; fi
     if [[ "$1" == signal ]]; then kill -TERM "$OWNER_PID"; fi
     exec sleep 12 ;;
   linger)
@@ -78,8 +79,11 @@ case "$1" in
 esac
 HELPER
 chmod 700 "$root/bin/git" "$root/bin/git-fixture"
-export ROOT="$root" FIXTURE_PATH="$PATH"
+export ROOT="$root" FIXTURE_PATH="$PATH" LOCKS="$target/.git/refs/heads"
 export PATH="$root/bin:$PATH"
+# shellcheck disable=SC2016 # Git expands the alias in the fixture environment.
+"$FIXTURE_GIT" config alias.fixture '!exec "$ROOT/bin/git-fixture"'
+: > "$LOCKS/existing.lock"
 cat > "$root/probe.cjs" <<'PROBE'
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -121,14 +125,13 @@ assert_settled() {
 }
 
 staged_git() {
-  /bin/bash -c 'export OWNER_PID=$$; exec "$FIXTURE_NODE" "$ENTRY" --git "$@"' fixture "$@"
+  /bin/bash -c 'export OWNER_PID=$$; exec "$FIXTURE_NODE" "$ENTRY" "$@"' fixture "${OWNER_MODE:---git}" "$@"
 }
 
 run_case() {
   local expected="$1" seconds="$2" operation="$3" status=0
   rm -f "$root/pid" "$root/draining-pid"
-  # shellcheck disable=SC2016 # Git expands the alias after the fixture enters its own environment.
-  staged_git "$seconds" -c 'alias.fixture=!exec "$ROOT/bin/git-fixture"' fixture "$operation" \
+  staged_git "$seconds" fixture "$operation" \
     <<< "stdin must not reach Git" || status=$?
   case "$operation" in
     timeout|signal|linger|cancel-during-drain) assert_settled "$root/pid" ;;
@@ -139,16 +142,22 @@ run_case() {
     return 1
   fi
   if [[ "$operation" == linger ]]; then [[ "$(cat "$root/drained")" == settled ]]; fi
+  if [[ "${OWNER_MODE:---git}" == --checkout-git ]]; then
+    [[ -f "$LOCKS/existing.lock" && ! -e "$LOCKS/new.lock" ]]
+  fi
   printf '%s: %s\n' "$operation" "$status"
 }
 
 run_case 0 0 probe
 NODE_OPTIONS="--require \"$root/pinned-action/scripts/pr-lib/dependency-lifetime-inherit.cjs\"" run_case 0 0 probe
 run_case 42 0 error
-run_case 124 2 timeout
-run_case 143 0 signal
+[[ -f "$LOCKS/new.lock" ]]
+rm -- "$LOCKS/new.lock"
+OWNER_MODE=--checkout-git run_case 42 0 error
+OWNER_MODE=--checkout-git run_case 124 2 timeout
+OWNER_MODE=--checkout-git run_case 143 0 signal
 run_case 0 2 linger
-run_case 143 2 cancel-during-drain
+OWNER_MODE=--checkout-git run_case 143 2 cancel-during-drain
 
 # Real upload-pack and cat-file need no credentials. The repeated byte range
 # includes NUL and invalid UTF-8 and crosses pipe buffers on either stream.
@@ -178,3 +187,17 @@ cmp "$target/transport.bin" "$root/staged.out"
 staged_git 10 -c 'alias.side=!git cat-file blob FETCH_HEAD:transport.bin >&2' side > "$root/staged.out" 2> "$root/staged.err"
 cmp "$target/transport.bin" "$root/staged.err"
 [[ ! -s "$root/staged.out" ]]
+
+"$FIXTURE_GIT" -C "$target" worktree add -q --detach "$root/linked"
+for checkout in "$target" "$root/linked"; do
+  status=0
+  (cd "$checkout" && OWNER_MODE=--checkout-git staged_git 0 status) || status=$?
+  [[ "$status" == 125 ]]
+done
+[[ -f "$LOCKS/existing.lock" ]]
+
+for redirect in "GIT_DIR=$root/direct/.git" "GIT_OBJECT_DIRECTORY=$root/direct/.git/objects"; do
+  status=0
+  (export "${redirect:?}"; OWNER_MODE=--checkout-git staged_git 0 status) || status=$?
+  [[ "$status" == 125 ]]
+done
