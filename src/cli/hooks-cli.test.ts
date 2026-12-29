@@ -112,6 +112,13 @@ it.each([
   {
     configured: 15_000,
     registration: undefined,
+    flag: ["--timeout", "3000", "--registration-timeout", "800"],
+    expected: 3_000,
+    expectedRegistration: 800,
+  },
+  {
+    configured: 15_000,
+    registration: undefined,
     flag: ["--timeout", "200", "--registration-timeout", "800"],
     expected: 200,
     expectedRegistration: 175,

@@ -321,9 +321,13 @@ it("follows reachable duration branches only at a deadline consumer", async () =
       "const timer = setTimeout(ctrl.abort.bind(ctrl), requestMs);",
       "try { await fetch(url, {signal: ctrl.signal}); } finally { clearTimeout(timer); }",
       "function shadowed(Math) { fetch(url, {signal: AbortSignal.timeout(Math.min(2000, remaining))}); }",
+      "const PROBE_MS = 1250;",
+      "fetch(url, {signal: AbortSignal.timeout(Math.min(PROBE_MS, remaining))});",
+      "fetch(url, {signal: AbortSignal.timeout(Math.min(remaining, 5 * 1000))});",
+      "fetch(url, {signal: AbortSignal.timeout(Math.min(remaining, 2147 * 1000000))});",
     ].join("\n"),
   );
-  expected.push("src/probe.ts:3 1000");
+  expected.push("src/probe.ts:3 1000", "src/probe.ts:7 1250", "src/probe.ts:8 5 * 1000");
   write(
     "src/replaced.ts",
     "globalThis.Math = shim; fetch(url, {signal: AbortSignal.timeout(Math.min(2000, remaining))});",

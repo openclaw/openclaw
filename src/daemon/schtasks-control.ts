@@ -94,6 +94,9 @@ async function shouldFallbackScheduledTaskLaunch(params: {
         ? { kind: "present", command: params.command }
         : { kind: "absent" },
     }).catch(() => null);
+    if (!runtime || runtime.inspectionFailure) {
+      return undefined;
+    }
     let state: "running" | "not-yet-run" | "stopped-success" | "other" = "other";
     if (runtime?.status === "running") {
       state = "running";
@@ -139,8 +142,9 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     );
   };
 
-  let previous = await readLaunchObservation(deadline - performance.now());
-  if (previous.state !== "not-yet-run" && previous.state !== "stopped-success") {
+  let current = await readLaunchObservation(deadline - performance.now());
+  let previous = current;
+  if (current && current.state !== "not-yet-run" && current.state !== "stopped-success") {
     return false;
   }
   while (performance.now() < deadline) {
@@ -149,24 +153,32 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     if (remaining <= 0) {
       break;
     }
-    const current = await readLaunchObservation(Math.min(observationTimeoutMs, remaining));
+    current = await readLaunchObservation(Math.min(observationTimeoutMs, remaining));
+    if (!current) {
+      continue;
+    }
     if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
       return false;
     }
     if (
       current.state === "not-yet-run" &&
-      previous.state === "not-yet-run" &&
+      previous?.state === "not-yet-run" &&
       current.signature !== previous.signature
     ) {
       return false;
     }
-    if (previous.state === "stopped-success" && current.state === "not-yet-run") {
+    if (previous?.state === "stopped-success" && current.state === "not-yet-run") {
       return false;
     }
     previous = current;
     if (performance.now() < deadline && (await hasLaunchEvidence())) {
       return false;
     }
+  }
+  if (!current) {
+    throw new Error(
+      "Scheduled Task inspection could not confirm launch; check Task Scheduler before retrying.",
+    );
   }
   return true;
 }

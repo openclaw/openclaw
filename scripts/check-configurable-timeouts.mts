@@ -5082,19 +5082,31 @@ function fixedTimeouts(
     }
     return undefined;
   }
-  function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
+  function fixedValue(
+    value: ts.Expression,
+    resolveName = true,
+  ): { label: string; ms: number } | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
-      return node.text;
+      return { label: node.text, ms: Number(node.text) };
     }
     const floor = mathPair(node, "max");
     const upper = floor?.some((arg) => ts.isNumericLiteral(arg) && Number(arg.text) <= 1)
       ? floor.find((arg) => !ts.isNumericLiteral(arg))
       : node;
     const caps = upper && mathPair(upper, "min");
-    const cap = caps?.find(ts.isNumericLiteral);
-    if (cap && Number(cap.text) > 0 && Number(cap.text) < MAX_TIMER_TIMEOUT_MS) {
-      return cap.text;
+    if (caps) {
+      let cap: ReturnType<typeof fixedValue>;
+      for (const arg of caps) {
+        if (ts.isNumericLiteral(arg) && Number(arg.text) === 0) {
+          return undefined;
+        }
+        const candidate = fixedValue(arg, resolveName);
+        if (candidate && candidate.ms < (cap?.ms ?? MAX_TIMER_TIMEOUT_MS)) {
+          cap = candidate;
+        }
+      }
+      return cap;
     }
     if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
       const initializer = constantAt(node, constants, checker);
@@ -5103,7 +5115,9 @@ function fixedTimeouts(
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
       const left = fixedValue(node.left, resolveName);
       const right = fixedValue(node.right, resolveName);
-      return left && right ? left + " * " + right : undefined;
+      return left && right
+        ? { label: left.label + " * " + right.label, ms: left.ms * right.ms }
+        : undefined;
     }
     return undefined;
   }
@@ -5119,7 +5133,7 @@ function fixedTimeouts(
       return;
     }
     for (const [amount, independent] of reachableChoices(value)) {
-      const fixed = fixedValue(amount);
+      const fixed = fixedValue(amount)?.label;
       if (!fixed) {
         continue;
       }

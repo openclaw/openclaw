@@ -256,6 +256,49 @@ it.each([
   },
 );
 
+it.each([true, false])(
+  "does not treat a timed-out launch inspection as success or launch twice (recovers=%s)",
+  async (recovers) => {
+    const { env } = await fixture("node");
+    env.OPENCLAW_TIMEOUTS = JSON.stringify({
+      "daemon.scheduled-task-fallback": 750,
+      "daemon.scheduled-task-launch-observation": 40,
+    });
+    native.enabled = true;
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    vi.spyOn(utils, "sleep").mockImplementation(async (ms) => {
+      elapsed += ms;
+    });
+    const timeout = {
+      status: "unknown",
+      inspectionFailure: {
+        code: "service-runtime-inspection-failed",
+        detail: "timeout",
+        timeoutMs: 40,
+      },
+    } as const;
+    const observe = vi.mocked(readScheduledTaskRuntime);
+    observe
+      .mockClear()
+      .mockResolvedValueOnce({ status: "stopped", lastRunResult: "267011" })
+      .mockResolvedValueOnce(timeout)
+      .mockResolvedValueOnce(recovers ? { status: "running" } : timeout);
+    const started = runScheduledTaskOrThrow({
+      env,
+      taskName: native.taskName,
+      scriptPath: native.scriptPath,
+    });
+    if (recovers) {
+      await expect(started).resolves.toBe("scheduled-task");
+    } else {
+      await expect(started).rejects.toThrow("could not confirm");
+    }
+    expect(observe.mock.calls.map(([, opts]) => opts?.timeoutMs)).toEqual([750, 40, 40]);
+    expect(native.calls.filter(([command]) => command === "/Run")).toHaveLength(1);
+  },
+);
+
 it("explicitly starts a disabled registered node without replacing its launcher", async () => {
   const { env, file } = await fixture("node");
   const before = await fs.readFile(file);
