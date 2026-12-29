@@ -1054,7 +1054,13 @@ it.each(
       name: "delivers the stop-only independent answer once after a terminal async result",
       terminal: true,
     },
-  ].flatMap((testCase) => [false, true].map((streamed) => ({ ...testCase, streamed }))),
+  ].flatMap((testCase) =>
+    [false, true].map((streamed) => ({
+      name: testCase.name,
+      terminal: testCase.terminal,
+      streamed,
+    })),
+  ),
 )("$name (streamed prefix=$streamed)", async ({ terminal, streamed }) => {
   const sent: string[] = [];
   const { emit, subscription } = createSubscribedSessionHarness({
@@ -1072,11 +1078,11 @@ it.each(
     name: "lookup",
     id: "lookup_1",
     arguments: {},
-    async: true,
+    async: true as const,
   };
   const prefix = makeAssistantMessage([call]);
   const draft = { type: "text" as const, text: terminal ? "Independent." : "Unconfirmed." };
-  const answer = { type: "text" as const, text: "Confirmed." };
+  const confirmed = { type: "text" as const, text: "Confirmed." };
   const executed: string[] = [];
   const lookup = makeTool("lookup", executed);
   const { agent, events, requests } = captureAgent(
@@ -1098,7 +1104,7 @@ it.each(
                   ]
                 : [],
             )
-          : completedResponse(makeAssistantMessage([answer])),
+          : completedResponse(makeAssistantMessage([confirmed])),
     },
   );
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
@@ -1110,7 +1116,7 @@ it.each(
   await subscription.waitForPendingEvents();
   expect(executed).toHaveLength(1);
   expect(requests).toHaveLength(terminal ? 1 : 2);
-  expect(sent).toEqual([terminal ? draft.text : answer.text]);
+  expect(sent).toEqual([terminal ? draft.text : confirmed.text]);
   const candidate = (message: (typeof agent.state.messages)[number]) =>
     message.role === "assistant" &&
     message.content.some((block) => block.type === "text" && block.text === draft.text);

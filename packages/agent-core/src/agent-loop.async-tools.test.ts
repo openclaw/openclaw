@@ -25,6 +25,7 @@ import {
   createLoopbackModel,
   createJwt,
 } from "../../ai/src/providers/openai-chatgpt-responses.test-helpers.js";
+import { transformMessages } from "../../ai/src/transcript-transform.js";
 import { wireCall, wireMessage } from "../../ai/src/transports/openai-stream-cases.test-support.js";
 import { runAgentLoop } from "./agent-loop.js";
 import * as fixtures from "./agent-loop.test-support.js";
@@ -264,6 +265,7 @@ it.each(
   async ({ toolExecution, count, recovered }) => {
     const release = createDeferred();
     const visible = createDeferred();
+    const answer = { type: "text" as const, text: "Done." };
     const calls = [call("first"), call("second")].slice(0, count);
     const second = vi.fn(async () => ({ content: [], details: {}, terminate: true }));
     const response = createAssistantMessageEventStream();
@@ -291,9 +293,10 @@ it.each(
       ],
       onEvent: (event) => {
         if (
-          event.type === "message_end" &&
+          event.type === "message_start" &&
           event.message.role === "assistant" &&
-          event.message.stopReason === "stop"
+          event.message.stopReason === "stop" &&
+          event.message.content.some((block) => block.type === "text" && block.text === answer.text)
         ) {
           visible.resolve();
         }
@@ -301,14 +304,20 @@ it.each(
     });
     cleanup(run, [response], release.resolve);
     startCalls(response, calls);
-    fixtures.finishMessageStream(response, assistant([...calls, { type: "text", text: "Done." }]));
+    fixtures.finishMessageStream(response, assistant([...calls, answer]));
     await wait(visible.promise);
+    await setImmediate();
+    expect(assistants(persisted).filter((row) => row.stopReason === "stop")).toEqual([]);
     expect(resultFor(persisted, "first")).toBeUndefined();
     if (toolExecution === "sequential") {
       expect(second).not.toHaveBeenCalled();
     }
     release.resolve();
-    await run;
+    const returned = await run;
+    const settled = assistants(persisted).filter((row) => row.stopReason === "stop");
+    expect(settled).toEqual([expect.objectContaining({ content: [answer] })]);
+    expect(settled[0]?.endTurn).not.toBe(false);
+    expect(persisted).toEqual(returned);
     expect(results(persisted)).toHaveLength(count + (recovered ? 20 : 0));
     if (recovered) {
       expect(resultFor(persisted, "read-19")).toMatchObject({
@@ -324,7 +333,7 @@ it("streams text and later calls while a deferred tool is resolving", async () =
   const resolving = createDeferred();
   const preview = createDeferred();
   const nextCall = createDeferred();
-  const answerDelivered = createDeferred();
+  const answerPreview = createDeferred();
   const first = call("first");
   const second = call("second");
   const text = { type: "text" as const, text: "Checking." };
@@ -341,11 +350,12 @@ it("streams text and later calls while a deferred tool is resolving", async () =
     tools: [tool("second", terminal)],
     onEvent: (event) => {
       if (
-        event.type === "message_end" &&
+        event.type === "message_start" &&
         event.message.role === "assistant" &&
-        event.message.stopReason === "stop"
+        event.message.stopReason === "stop" &&
+        event.message.content.some((block) => block.type === "text" && block.text === answer.text)
       ) {
-        answerDelivered.resolve();
+        answerPreview.resolve();
       }
       if (isTextDelta(event)) {
         preview.resolve();
@@ -368,13 +378,86 @@ it("streams text and later calls while a deferred tool is resolving", async () =
   fixtures.finishMessageStream(response, assistant([first, text, second, answer]));
   await wait(preview.promise);
   await wait(nextCall.promise);
-  await wait(answerDelivered.promise);
-  expect(assistants(persisted).at(-1)?.content).toEqual([answer]);
+  await wait(answerPreview.promise);
+  await setImmediate();
+  expect(assistants(persisted).filter((row) => row.stopReason === "stop")).toEqual([]);
   expect(results(persisted)).toHaveLength(0);
   release.resolve();
-  await run;
+  const returned = await run;
+  expect(assistants(persisted).at(-1)?.content).toEqual([answer]);
+  expect(persisted).toEqual(returned);
   expect(results(persisted)).toHaveLength(2);
 });
+
+it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)(
+  "persists the settled %s tail and replays it before the async result",
+  async (kind) => {
+    const lookup = call("lookup");
+    const note = {
+      type: "text" as const,
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+    };
+    const draft = {
+      type: "text" as const,
+      text: "Unconfirmed.",
+      ...(kind === "signed"
+        ? { textSignature: JSON.stringify({ v: 1, id: "draft", phase: "final_answer" }) }
+        : {}),
+    };
+    const tail = kind === "stop" ? [draft] : kind.endsWith("commentary") ? [note] : [note, draft];
+    const response = createAssistantMessageEventStream();
+    const snapshots: AgentMessage[] = [];
+    const streamFn = vi
+      .fn<StreamFn>()
+      .mockReturnValueOnce(response)
+      .mockImplementationOnce(completedResponse);
+    const { run, waitForMessage } = runFixture({
+      tools: [fixtures.makeTool("lookup")],
+      config: { toolRepeatRecoveryAttempts: 1 },
+      streamFn,
+      onMessage: (message) => {
+        snapshots.push(structuredClone(message));
+      },
+    });
+    cleanup(run, [response]);
+    startCalls(response, [lookup]);
+    await wait(waitForMessage((row) => row.role === "toolResult"));
+    if (kind !== "stop") {
+      response.push({
+        type: "text_end",
+        contentIndex: 1,
+        content: note.text,
+        partial: assistant([lookup, note], "toolUse"),
+      });
+    }
+    fixtures.finishMessageStream(
+      response,
+      assistant([lookup, ...tail], kind.startsWith("stop") ? "stop" : "toolUse"),
+    );
+    const returned = await run;
+    expect(streamFn).toHaveBeenCalledTimes(2);
+    expect(snapshots).toEqual(returned);
+    const saved = assistants(snapshots);
+    expect(saved).toHaveLength(3);
+    expect(saved[1]).toMatchObject({ content: tail, openclawSplitAnswer: true, endTurn: false });
+    expect(saved[2]?.content).toEqual([{ type: "text", text: "done" }]);
+    const continuation = streamFn.mock.calls[1]?.[1].messages;
+    if (!continuation) {
+      throw new Error("Expected a continuation request");
+    }
+    const replay = transformMessages(continuation, {
+      ...model,
+      id: "other",
+    });
+    expect(replay.map((row) => row.role)).toEqual(["user", "assistant", "toolResult"]);
+    expect(replay[1]?.content).toMatchObject([
+      { type: "toolCall", id: lookup.id },
+      ...tail.map(({ text }) => ({ text })),
+    ]);
+    expect(replay[2]).toMatchObject({ toolCallId: lookup.id });
+  },
+);
 
 it("starts an independent synchronous call before an async sibling settles when recovery is enabled", async () => {
   const started = createDeferred();

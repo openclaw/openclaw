@@ -225,9 +225,6 @@ function inferredAnswerBlocks(message: unknown) {
   }
   const pending = isPendingSplitAnswer(entry);
   const inferFinal = inferSplitAnswerPhase(entry);
-  if (!pending && !inferFinal) {
-    return undefined;
-  }
   const blocks: Record<AssistantPhase, AssistantTextBlock[]> = { commentary: [], final_answer: [] };
   const lastCall =
     pending && !inferFinal
@@ -237,7 +234,11 @@ function inferredAnswerBlocks(message: unknown) {
     if (!isAssistantTextBlock(block)) {
       continue;
     }
-    const phase = index < lastCall ? "commentary" : assistantBlockPhase(inferFinal, block);
+    const phase =
+      index < lastCall
+        ? "commentary"
+        : (assistantBlockPhase(inferFinal, block) ??
+          (parseAssistantTextSignature(block)?.narration ? "commentary" : undefined));
     if (phase) {
       blocks[pending ? "commentary" : phase].push(block);
     }

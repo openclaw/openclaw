@@ -73,6 +73,26 @@ it.each(["The final answer.", "NO_REPLY"])(
   },
 );
 
+it("retains signed post-call progress beside an explicit pending selection", () => {
+  const progress = {
+    type: "text",
+    text: "Looking.",
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const message = {
+    ...assistant([
+      { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+      progress,
+      { type: "text", text: "Unselected." },
+      finalAnswer,
+    ]),
+    openclawSplitAnswer: true,
+    stopReason: "toolUse",
+  };
+  expect(extract(message, { phase: "commentary" })).toBe("Looking.\nActual final answer");
+  expect(phaseText(message)).toBeUndefined();
+});
+
 it("returns plain string content", () => {
   expect(firstText({ content: "hello" })).toBe("hello");
 });

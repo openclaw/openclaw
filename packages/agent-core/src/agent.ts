@@ -396,7 +396,6 @@ export class Agent {
         this.mutableState.systemPrompt,
         this.preparedSystemPrompt,
       );
-      let heldStopSnapshot = false;
       await runAgentLoop(
         messages,
         {
@@ -406,27 +405,7 @@ export class Agent {
           tools: this.mutableState.tools.slice(),
         },
         this.createLoopConfig(queuedInput),
-        async (event) => {
-          if (event.type === "message_end" && event.message.role === "assistant") {
-            heldStopSnapshot =
-              event.holdForToolSettlement === true &&
-              event.message.openclawSplitAnswer === true &&
-              event.message.stopReason === "stop" &&
-              event.message.endTurn !== false;
-            if (heldStopSnapshot) {
-              return;
-            }
-          }
-          if (heldStopSnapshot && event.type === "turn_end") {
-            heldStopSnapshot = false;
-            await this.processEvents({
-              type: "message_end",
-              message: event.message,
-              ...(canResumeSplitAnswer(event.message) ? { holdForToolSettlement: true } : {}),
-            });
-          }
-          await this.processEvents(event);
-        },
+        (event) => this.processEvents(event),
         signal,
         this.streamFn,
         this.runtime,

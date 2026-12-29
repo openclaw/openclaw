@@ -426,7 +426,6 @@ export async function streamAgentResponse(
         let lastHeldIndex = -1;
         let releasedText: Map<number, TextContent> | undefined;
         let streamedTurnId: string | undefined;
-        let emittedStopSnapshot = false;
 
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
@@ -534,9 +533,6 @@ export async function streamAgentResponse(
           }
           partialIndex = undefined;
           newMessages.push(message);
-          if (emittedStopSnapshot && message.stopReason === "stop") {
-            return message;
-          }
           await emit({
             type: "message_end",
             message,
@@ -786,16 +782,16 @@ export async function streamAgentResponse(
           if (outputLimit) {
             await executions;
           }
-          const tail = remainingFragment(result);
+          const remainder = remainingFragment(result);
+          const normalizedToolTail =
+            committedContentCount > 0 &&
+            remainder.stopReason === "toolUse" &&
+            !remainder.content.some((item) => item.type === "toolCall");
           let finalMessage = prepareAssistantMessage(
             ensureToolTurnIdentity(
               removeNonExecutableToolCalls({
-                ...tail,
-                ...(committedContentCount > 0 &&
-                tail.stopReason === "toolUse" &&
-                !tail.content.some((item) => item.type === "toolCall")
-                  ? { stopReason: "stop" as const }
-                  : {}),
+                ...remainder,
+                ...(normalizedToolTail ? { stopReason: "stop" as const } : {}),
                 ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
                 ...(outputLimit && signal?.aborted
                   ? { stopReason: "aborted" }
@@ -811,16 +807,29 @@ export async function streamAgentResponse(
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             );
+          const toolResponse = recoveryEnabled && (pendingTools || executedIds.size > 0);
+          const answerPhase = toolResponse
+            ? finalAnswerPhaseAfterToolCalls(finalMessage)
+            : undefined;
           const snapshotAnswer =
-            recoveryEnabled &&
-            result.stopReason === "stop" &&
-            (pendingTools || executedIds.size > 0) &&
-            finalAnswerPhaseAfterToolCalls(finalMessage) === "unphased";
+            toolResponse && result.stopReason === "stop" && answerPhase === "unphased";
+          const releasedAnswer =
+            answerPhase === "final_answer" &&
+            releasedText &&
+            finalAnswerPhaseAfterToolCalls({
+              stopReason: finalMessage.stopReason,
+              content: finalMessage.content.filter((block, index) => {
+                if (block.type !== "text") {
+                  return true;
+                }
+                const sent = releasedText?.get(committedContentCount + index);
+                return sent?.text === block.text && sent.textSignature === block.textSignature;
+              }),
+            }) === "final_answer";
           const heldToolResponse =
-            recoveryEnabled &&
-            (pendingTools || executedIds.size > 0) &&
+            toolResponse &&
             (lastHeldIndex >= committedContentCount ||
-              (result.stopReason === "toolUse" && (recovering || !releasedText?.size)));
+              (result.stopReason === "toolUse" && (recovering || !releasedAnswer)));
           const splitAtLastCall =
             heldToolResponse ||
             (recovering && pendingTools) ||
@@ -870,18 +879,14 @@ export async function streamAgentResponse(
             if (hold && !splitAtLastCall && repeatDecision) {
               await repeatDecision;
             }
-            if (!splitAtLastCall && !responseHasDenial && !executionFailure && !signal?.aborted) {
-              if (partialIndex === undefined) {
-                await startFragment(finalMessage);
-              }
-              if (!signal?.aborted) {
-                emittedStopSnapshot = true;
-                await emit({
-                  type: "message_end",
-                  message: finalMessage,
-                  holdForToolSettlement: true,
-                });
-              }
+            if (
+              !splitAtLastCall &&
+              !responseHasDenial &&
+              !executionFailure &&
+              !signal?.aborted &&
+              partialIndex === undefined
+            ) {
+              await startFragment(finalMessage);
             }
             await executions;
           } else if (pendingTools && (canFinish || signal?.aborted)) {
@@ -912,8 +917,12 @@ export async function streamAgentResponse(
               await repeatDecision;
             }
             if (
-              canFinish &&
-              (splitAtLastCall || responseHasDenial || executionFailure || signal?.aborted)
+              (canFinish &&
+                (splitAtLastCall || responseHasDenial || executionFailure || signal?.aborted)) ||
+              (toolResponse &&
+                finalMessage.stopReason === "stop" &&
+                !answerPhase &&
+                finalMessage.content.some((item) => item.type === "text"))
             ) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;

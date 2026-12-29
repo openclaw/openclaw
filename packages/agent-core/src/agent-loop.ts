@@ -379,9 +379,10 @@ async function runLoop(
       }
       if (streamed.commitAnswer) {
         message = await streamed.commitAnswer(
-          executedToolBatch?.terminate && !streamed.continuationRequired
-            ? message
-            : { ...message, endTurn: false },
+          streamed.continuationRequired ||
+            (!executedToolBatch?.terminate && !toolRepeatState.recovery?.pendingGuidance)
+            ? { ...message, endTurn: false }
+            : message,
         );
       }
       const toolResults = executedToolBatch?.messages ?? [];
