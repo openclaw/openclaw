@@ -13,7 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
-  resolveConfiguredBearerToken,
+  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -129,32 +129,54 @@ export async function resolveImageRequestEndpoint(
       return owner?.request;
     }
     const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
-    if (useBearer) {
+    const useHeader = inheritAuth && owner.request.auth?.mode === "header";
+    if (useBearer || useHeader) {
       overriddenHeaders.add("authorization");
+    }
+    if (useHeader && owner.request.auth?.mode === "header") {
+      overriddenHeaders.add(owner.request.auth.headerName.trim().toLowerCase());
     }
     const headerNames = Object.keys(
       mergeProviderRequestHeaders(owner.request.headers) ?? {},
     ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
-    return resolveModelRequest(owner, headerNames, useBearer);
+    return resolveModelRequest(owner, headerNames, useBearer, useHeader);
   };
   const request = await resolveRequest(entry, true);
   const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
   for (const name of Object.keys(modelHeaders ?? {})) {
     overriddenHeaders.add(name.toLowerCase());
   }
-  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageAuthHeader =
+    image?.request?.auth?.mode === "header"
+      ? image.request.auth.headerName.trim().toLowerCase()
+      : "authorization";
+  const inheritAuth =
+    !request?.auth &&
+    !overriddenHeaders.has("authorization") &&
+    !overriddenHeaders.has(imageAuthHeader);
   const imageRequest = await resolveRequest(image, inheritAuth);
-  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
+  const auth = sanitizeConfiguredProviderRequest({
+    auth: inheritAuth ? imageRequest?.auth : request?.auth,
+  })?.auth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
     imageRequest?.headers,
     modelHeaders,
     auth?.mode === "authorization-bearer"
-      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
-      : undefined,
+      ? { Authorization: `Bearer ${auth.token}` }
+      : auth?.mode === "header"
+        ? { [auth.headerName]: `${auth.prefix ?? ""}${auth.value}` }
+        : undefined,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
+    if (
+      auth?.mode === "header" &&
+      auth.headerName.toLowerCase() !== "authorization" &&
+      name.toLowerCase() === "authorization"
+    ) {
+      continue;
+    }
     if (typeof value === "string") {
       headers[name] = value;
     } else {

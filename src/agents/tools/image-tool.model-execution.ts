@@ -180,7 +180,8 @@ export async function runImagePrompt(params: {
           (media?.image?.baseUrl?.trim() &&
             (exact?.headers ||
               exact?.request?.headers ||
-              exact?.request?.auth?.mode === "authorization-bearer"))
+              exact?.request?.auth?.mode === "authorization-bearer" ||
+              exact?.request?.auth?.mode === "header"))
             ? exact
             : providerEntry;
         const timeoutMs = resolveTimeoutMs(

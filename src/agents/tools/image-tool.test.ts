@@ -885,6 +885,26 @@ describe("image tool implicit imageModel config", () => {
       headers: { Authorization: "Bearer vision-token" },
     },
     {
+      name: "model named-header auth at the inherited image URL",
+      models: [
+        {
+          ...modelEntry,
+          request: {
+            auth: {
+              mode: "header" as const,
+              headerName: "X-API-Key",
+              value: "vision-token",
+              prefix: "Key-",
+            },
+          },
+        },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+      headers: { "X-API-Key": "Key-vision-token" },
+    },
+    {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
