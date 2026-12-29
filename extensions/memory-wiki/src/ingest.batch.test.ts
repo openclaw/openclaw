@@ -15,6 +15,7 @@ import {
   MEMORY_WIKI_BATCH_YIELD_MS,
   parseMemoryWikiIngestBatch,
 } from "./ingest.js";
+import * as ingestModule from "./ingest.js";
 import * as logModule from "./log.js";
 import * as mutationModule from "./mutation-coordinator.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -183,8 +184,27 @@ describe("ingestMemoryWikiSources", () => {
     const batch = await ingestMemoryWikiSources({ config, items, leaseMs: 0, yieldMs: 1 });
 
     expect(batch.results.map((r) => r.pageId)).toEqual(["source.one"]);
-    expect(batch.failed?.inputPath).toBe(items[1]?.inputPath);
-    expect(batch.staleIndexError).toEqual(new Error("file lock timeout"));
+    expect(batch.failed).toBeUndefined();
+    expect(batch.vaultError).toEqual(new Error("file lock timeout"));
+    expect(batch.unlockError).toBeUndefined();
+    expect(batch.compileSkipped).toBe(true);
+  });
+
+  it("blames the lock, not the next file, when a release fails between leases", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-yield-");
+    const items = (await writeInputs(rootDir, ["one", "two"])).map((inputPath) => ({ inputPath }));
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    const compileSpy = vi.spyOn(compileModule, "compileMemoryWikiVault");
+    failLockRelease();
+
+    const batch = await ingestMemoryWikiSources({ config, items, leaseMs: 0, yieldMs: 1 });
+
+    expect(batch.results.map((r) => r.pageId)).toEqual(["source.one"]);
+    expect(batch.failed).toBeUndefined();
+    expect(batch.vaultError).toBeUndefined();
+    expect(batch.unlockError).toEqual(new Error("unlock failed"));
+    expect(batch.compileSkipped).toBe(true);
+    expect(compileSpy).not.toHaveBeenCalled();
   });
 
   it("keeps the report of a finished batch when the lock cannot be released", async () => {
@@ -205,7 +225,8 @@ describe("ingestMemoryWikiSources", () => {
     expect(String(batch.failed?.error)).toContain("ENOENT");
     expect(batch.indexUpdatedFiles.length).toBeGreaterThan(0);
     expect(batch.staleIndexError).toBeUndefined();
-    expect(batch.lockReleaseError).toEqual(new Error("unlock failed"));
+    expect(batch.compileSkipped).toBeUndefined();
+    expect(batch.unlockError).toEqual(new Error("unlock failed"));
   });
 
   it("yields longer than a waiting writer's retry interval, well inside its patience", () => {
@@ -451,12 +472,12 @@ describe("wiki ingest --batch", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("says the indexes are out of date when the compile fails too", async () => {
+  it("says the compile did not finish when it fails too", async () => {
     const { config, list } = await setUp(["good", "missing"]);
     vi.spyOn(compileModule, "compileMemoryWikiVault").mockRejectedValue(new Error("disk full"));
 
     await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
-      /stopped at .*missing\.txt[\s\S]*Saved 1 of 2 .*not recompiled: disk full\n.*`openclaw wiki compile`/,
+      /stopped at .*missing\.txt[\s\S]*Saved 1 of 2 .*compile did not finish: disk full\nAfter .*`openclaw wiki compile`/,
     );
   });
 
@@ -465,7 +486,7 @@ describe("wiki ingest --batch", () => {
     vi.spyOn(compileModule, "compileMemoryWikiVault").mockRejectedValue(new Error("disk full"));
 
     await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
-      /^Saved 2 of 2 listed sources, but the vault was not recompiled: disk full/,
+      /^Saved 2 of 2 listed sources, but the vault compile did not finish: disk full\n/,
     );
   });
 
@@ -474,7 +495,43 @@ describe("wiki ingest --batch", () => {
     failLockRelease();
 
     await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
-      /^Saved and indexed 2 of 2 listed sources, in list order\.\nThe vault lock could not be released: unlock failed$/,
+      /^The vault lock could not be released: unlock failed\nSaved and indexed 2 of 2 listed sources, in list order\.$/,
+    );
+  });
+
+  it.each([
+    [
+      "the vault cannot be locked again",
+      { vaultError: new Error("file lock timeout") },
+      "Batch ingest stopped: file lock timeout",
+    ],
+    [
+      "the lock cannot be released between two files",
+      { unlockError: new Error("unlock failed") },
+      "The vault lock could not be released: unlock failed",
+    ],
+  ])("says the vault was not recompiled when %s", async (_label, cause, firstLine) => {
+    const { config, list } = await setUp(["good", "also-good"]);
+    vi.spyOn(ingestModule, "ingestMemoryWikiSources").mockResolvedValue({
+      results: [
+        {
+          sourcePath: "good.txt",
+          pageId: "source.good",
+          pagePath: "sources/good.md",
+          title: "good",
+          bytes: 1,
+          created: true,
+        },
+      ],
+      indexUpdatedFiles: [],
+      compileSkipped: true,
+      ...cause,
+    });
+
+    await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
+      new Error(
+        `${firstLine}\nSaved 1 of 2 listed sources, but the vault was not recompiled.\nAfter fixing the error, run \`openclaw wiki compile\`.`,
+      ),
     );
   });
 

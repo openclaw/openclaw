@@ -178,7 +178,9 @@ export type IngestMemoryWikiSourcesResult = {
   indexUpdatedFiles: string[];
   failed?: { inputPath: string; error: unknown; saved?: boolean };
   staleIndexError?: unknown;
-  lockReleaseError?: unknown;
+  compileSkipped?: boolean;
+  vaultError?: unknown;
+  unlockError?: unknown;
 };
 
 async function countSourceEntriesWithIndex(vaultPath: string): Promise<number> {
@@ -257,32 +259,33 @@ export async function ingestMemoryWikiSources(params: {
     }
   };
 
-  const finished: { batch?: IngestMemoryWikiSourcesResult } = {};
+  const lease: { returned: boolean; batch?: IngestMemoryWikiSourcesResult } = { returned: false };
   const writeUnderLease = async () => {
-    finished.batch = await writeItems();
+    lease.batch = await writeItems();
+    lease.returned = true;
   };
 
   for (;;) {
+    lease.returned = false;
     try {
       await withMemoryWikiVaultMutation(config.vault.path, writeUnderLease);
     } catch (error) {
       signal?.throwIfAborted();
-      if (finished.batch) {
-        return { ...finished.batch, lockReleaseError: error };
+      if (lease.batch) {
+        return { ...lease.batch, unlockError: error };
       }
-      const next = items[results.length];
-      if (results.length === 0 || !next) {
+      if (results.length === 0) {
         throw error;
       }
       return {
         results,
         indexUpdatedFiles: [],
-        failed: { inputPath: next.inputPath, error },
-        staleIndexError: error,
+        compileSkipped: true,
+        ...(lease.returned ? { unlockError: error } : { vaultError: error }),
       };
     }
-    if (finished.batch) {
-      return finished.batch;
+    if (lease.batch) {
+      return lease.batch;
     }
     await sleep(yieldMs, undefined, signal ? { signal } : {});
   }

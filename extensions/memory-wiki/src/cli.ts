@@ -424,10 +424,11 @@ async function readWikiIngestBatch(listPath: string) {
 }
 
 function describeIngestBatchFailure(
-  { results, failed, staleIndexError, lockReleaseError }: IngestMemoryWikiSourcesResult,
+  batch: IngestMemoryWikiSourcesResult,
   total: number,
   compileCommand: string,
 ): string {
+  const { results, failed, staleIndexError, compileSkipped, vaultError, unlockError } = batch;
   const saved = results.length;
   const reason = (error: unknown) => sanitizeTerminalText(formatErrorMessage(error));
   const lines: string[] = [];
@@ -439,18 +440,23 @@ function describeIngestBatchFailure(
         : `Batch ingest stopped at ${file}: ${reason(failed.error)}`,
     );
   }
+  if (vaultError !== undefined) {
+    lines.push(`Batch ingest stopped: ${reason(vaultError)}`);
+  }
+  if (unlockError !== undefined) {
+    lines.push(`The vault lock could not be released: ${reason(unlockError)}`);
+  }
   if (saved === 0) {
     lines.push("No source was saved.");
-  } else if (staleIndexError === undefined) {
+  } else if (!compileSkipped && staleIndexError === undefined) {
     lines.push(`Saved and indexed ${saved} of ${total} listed sources, in list order.`);
   } else {
     lines.push(
-      `Saved ${saved} of ${total} listed sources, but the vault was not recompiled: ${reason(staleIndexError)}`,
-      `The indexes are out of date. After fixing the error, run \`${compileCommand}\`.`,
+      staleIndexError === undefined
+        ? `Saved ${saved} of ${total} listed sources, but the vault was not recompiled.`
+        : `Saved ${saved} of ${total} listed sources, but the vault compile did not finish: ${reason(staleIndexError)}`,
+      `After fixing the error, run \`${compileCommand}\`.`,
     );
-  }
-  if (lockReleaseError !== undefined) {
-    lines.push(`The vault lock could not be released: ${reason(lockReleaseError)}`);
   }
   return lines.join("\n");
 }
@@ -684,7 +690,8 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         if (
           !batch.failed &&
           batch.staleIndexError === undefined &&
-          batch.lockReleaseError === undefined
+          batch.vaultError === undefined &&
+          batch.unlockError === undefined
         ) {
           writeOutput(
             formatGatewayJsonOrText(
