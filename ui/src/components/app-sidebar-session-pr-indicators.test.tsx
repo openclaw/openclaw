@@ -471,9 +471,11 @@ it("retains sidebar snapshots while only the viewed checkout drives subscription
 it("keeps rows flipping at the edge of the sidebar watched and ages them out on the next new row", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createGatewayHarness();
-  const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((name) =>
-    sessionRow(`agent:main:${name}`, `wt-${name}`),
-  );
+  const a = sessionRow("agent:main:a", "wt-a");
+  const b = sessionRow("agent:main:b", "wt-b");
+  const c = sessionRow("agent:main:c", "wt-c");
+  const d = sessionRow("agent:main:d", "wt-d");
+  const e = sessionRow("agent:main:e", "wt-e");
   let rows = [a, b];
   const host = mountLifecycleHost(harness.gateway, () => rows);
   const show = async (next: SidebarRecentSession[]) => {
