@@ -202,10 +202,20 @@ openclaw gateway restart
 ```
 
 You can also set `OPENCLAW_WRAPPER` when you run `gateway install`. Later
-reinstalls, updates, and repairs keep the wrapper. Before installing one, run
-`openclaw gateway status --no-probe`. Record the original runtime, any pinned
-executable, the command and the port after `--port`. Pass the port on every
-forced reinstall if it is saved only in the service command.
+reinstalls, updates, and repairs keep the wrapper. Before installing or removing
+one, check the service from the owning account and profile.
+
+- Run `openclaw gateway status --no-probe` and save the original command,
+  runtime and port after `--port`. Pass that port on every forced reinstall
+  if it is saved only in the service command.
+- Run `openclaw gateway status --runtime-intent-only`. The launch command alone
+  cannot tell you whether the runtime is pinned. In the JSON, check that
+  `service.runtimeIntent.status` is `known`. If it is missing or unknown,
+  resolve the inspection problem first. For `migrationPending`, run
+  `openclaw doctor` and check again.
+- If `service.runtimeIntent.pin` is present, save its `runtime` and `path`.
+  Passing `--runtime` alone clears the pin. When removing the wrapper, supply
+  both `--runtime` and `--runtime-path` with those values.
 
 To remove a wrapper from an unpinned Node service on port `19001`, run
 
@@ -214,10 +224,12 @@ OPENCLAW_WRAPPER= openclaw gateway install --runtime node --port 19001 --force
 openclaw gateway restart
 ```
 
-Use your recorded port. For Bun or standalone, replace `--runtime node` with
-`--runtime bun` or `--runtime standalone`. For a pinned Node or Bun executable,
-keep the matching `--runtime` and add `--runtime-path` with the original
-absolute path. For example, use `--runtime bun --runtime-path /absolute/path/to/bun`.
+Use your recorded port. For unpinned Bun, replace `--runtime node` with
+`--runtime bun`. For pinned Node or Bun, use the saved pair, for example
+`--runtime bun --runtime-path /absolute/path/to/bun`. For standalone, use
+`--runtime standalone --runtime-path /absolute/path/to/standalone-aot/openclaw`
+with the recorded executable from the [complete standalone artifact](/install/standalone#managed-gateway-service).
+This also works when the CLI removing the wrapper comes from npm.
 
 #### Set the macOS LaunchAgent umask
 
@@ -261,8 +273,11 @@ openclaw gateway restart
 
 The wider umask also applies to new Gateway state files. Use it only with a
 trusted group. File modes and directory permissions still limit access.
-To restore the private default, remove the `umask 007` line from the wrapper
-and run `openclaw gateway restart`. This keeps the same launcher and port.
+Removing the added `umask 007` line restores the wrapper's previous behavior.
+An existing wrapper may already set a different mask. To explicitly restore
+the private default, put `umask 077` immediately before the final `exec`.
+After either edit, run `openclaw gateway restart`. This keeps the same launcher
+and port.
 If you also want to remove a dedicated wrapper, follow the removal steps above
 with your recorded runtime and port.
 
