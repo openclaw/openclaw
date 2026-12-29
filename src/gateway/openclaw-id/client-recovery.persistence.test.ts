@@ -4050,7 +4050,13 @@ async function checkMemberAndNodeGrants(
       );
       const closeConnections = vi.fn();
       const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
-      const deletePushSubscriptions = vi.fn(async () => {});
+      const removedWhenDeleted: boolean[] = [];
+      const deletePushSubscriptions = vi.fn(async (peerKeys: readonly string[]) => {
+        const { subjects } = (await readStoredClaw())!.client_trust!;
+        removedWhenDeleted.push(
+          !subjects.some((s) => s.devices.some((d) => peerKeys.includes(d.peerKey))),
+        );
+      });
       // A command that never stops must not hold up the removal or the membership changes after it.
       const stopRemovedMember = vi.fn(
         (_profileId: string, _active: ReadonlySet<string>) => new Promise<void>(() => {}),
@@ -4093,7 +4099,9 @@ async function checkMemberAndNodeGrants(
         guard,
       );
       expect(session.isCurrent()).toBe(false);
-      await vi.waitFor(() => expect(deletePushSubscriptions).toHaveBeenCalledWith([peer(20)]));
+      await vi.waitFor(() => expect(deletePushSubscriptions).toHaveBeenCalled());
+      expect(deletePushSubscriptions.mock.calls).toEqual([[[peer(20)]]]);
+      expect(removedWhenDeleted).toEqual([true]);
       await vi.waitFor(() => expect(closeConnections).toHaveBeenCalledWith(["member-run"]));
       if (action !== "endMember") {
         expect(admitRecordedOpenClawIdPrincipal(saved)).toEqual(saved);

@@ -447,7 +447,10 @@ export function createOpenClawIdService(params: {
       let priorTrust = current.current()?.client_trust;
       let revision = priorTrust?.revision;
       current.setBeforeTrustChange(async (previous, next) => {
-        const replaced = endedEnrollments(previous, next);
+        const listed = new Set<string>(
+          next.subjects.flatMap((s) => s.devices.map((d) => d.peerKey)),
+        );
+        const replaced = endedEnrollments(previous, next).filter((peer) => listed.has(peer));
         if (replaced.length) {
           await Promise.resolve(getEffects())
             .then((effects) => effects?.deletePushSubscriptions?.(replaced))
