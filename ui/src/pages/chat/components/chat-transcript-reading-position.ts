@@ -124,7 +124,6 @@ export class TranscriptReadingPosition {
   };
   private anchor: Anchor | null = null;
   private columnShift = 0;
-  private stripShift = 0;
   private settleFrame: number | null = null;
   private writtenOffset: number | null = null;
   private observer: ResizeObserver | null = null;
@@ -661,8 +660,7 @@ export class TranscriptReadingPosition {
     const logical = this.logicalOffset(element);
     if (
       this.overscrolled() ||
-      (this.holdsNativeOffset() &&
-        (this.stripShift !== 0 || !(drift < 0 && element.scrollTop + drift <= 0)))
+      (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0))
     ) {
       this.columnShift += drift;
       this.syncColumn();
@@ -726,30 +724,14 @@ export class TranscriptReadingPosition {
     }
   }
 
-  moveReader(delta: number) {
-    const element = this.host.scrollElement;
-    if (!element || !delta || !this.ownsReader) {
-      return;
-    }
-    if (this.holdsNativeOffset()) {
-      this.columnShift += delta;
-      this.stripShift += delta;
-      this.syncColumn();
-    } else {
-      writeTranscriptScroll(element, element.scrollTop + delta, "instant");
-    }
-  }
-
   settle(force = false): void {
-    if (!this.columnShift && !this.stripShift) {
+    const shift = this.columnShift;
+    if (!shift) {
       return;
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const atStart = offset <= 0 || (this.stripShift < 0 && offset + this.columnShift <= 0);
-    const shift = this.columnShift - (atStart ? this.stripShift : 0);
-    const atRequestedStart =
-      offset <= 0 && (shift === 0 || (shift > 0 && this.host.offsetState.inputTargetsStart));
+    const atRequestedStart = shift > 0 && offset <= 0 && this.host.offsetState.inputTargetsStart;
     const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
     if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
@@ -764,13 +746,11 @@ export class TranscriptReadingPosition {
       }
       return;
     }
-    const target = atStart && this.stripShift ? shift : offset + shift;
     this.columnShift = 0;
-    this.stripShift = 0;
     this.syncColumn();
     this.syncVirtual(true);
     if (!atRequestedStart) {
-      this.scrollTo(target);
+      this.scrollTo(offset + shift);
     }
   }
 

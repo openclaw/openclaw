@@ -2,6 +2,7 @@ import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { MobileUpdate } from "../../app/mobile-update.tsx";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
@@ -305,6 +306,7 @@ function PendingSessionCreateContent(
               }
             />
           </Show>
+          <MobileUpdate enabled={props.mergedChrome} />
         </div>
         <section class="chat" data-region="main" aria-busy={view().submitting ? "true" : "false"}>
           <div class="chat-main__conversation-frame">

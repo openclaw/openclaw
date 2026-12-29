@@ -1,4 +1,4 @@
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, For } from "solid-js";
 import { ToastNotice } from "./toast-notice.tsx";
 import { TOAST_LANES, type toastOwnerFor, type ToastEntry, type ToastPlacement } from "./toast.ts";
 
@@ -9,36 +9,10 @@ export function ToastView(props: {
   open: readonly ToastPlacement[];
   owner: ToastController;
 }) {
-  let lanes!: HTMLDivElement;
-  function UpdateStrip() {
-    onSettled(() => {
-      const shell = props.owner.updateShell;
-      if (!shell) {
-        return undefined;
-      }
-      const app = shell.closest<HTMLElement>("openclaw-app") ?? shell;
-      shell.dataset.updateStrip = "";
-      const measure = () => {
-        app.style.setProperty("--update-strip-height", `${lanes.offsetHeight + 16}px`);
-      };
-      measure();
-      const observer = new ResizeObserver(measure);
-      observer.observe(lanes);
-      return () => {
-        observer.disconnect();
-        delete shell.dataset.updateStrip;
-        app.style.removeProperty("--update-strip-height");
-      };
-    });
-    return null;
-  }
   const anchored = createMemo(() => props.toasts.filter((entry) => entry.lane === "anchored"));
   return (
     <>
-      <div ref={(element) => (lanes = element)} class="app-toast-lanes">
-        <Show when={props.toasts.some((entry) => entry.options.updateRun)}>
-          <UpdateStrip />
-        </Show>
+      <div class="app-toast-lanes">
         <For each={TOAST_LANES}>
           {(lane) => (
             <ToastStack

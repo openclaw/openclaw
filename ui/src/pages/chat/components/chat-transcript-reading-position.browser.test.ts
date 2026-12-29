@@ -283,33 +283,22 @@ it("keeps a reader scroll that lands between a correction and the next reconcile
 });
 
 it.each([
-  ["touch", 0, 40],
-  ["touch", 48, 40],
-  ["touch", -48, 40],
-  ["near", -48, 40],
-  ["touch", -40, 40],
-  ["Home", 0, 0],
-] as const)("holds history at start: %s, strip %i", (input, shift, settled) => {
-  const start = input === "near" ? 5 : 200;
-  const { viewport, rows, position } = readingPosition(start);
+  ["touch", 40],
+  ["Home", 0],
+] as const)("settles a correction held at the start after %s", (input, settled) => {
+  const { viewport, rows, position } = readingPosition(200);
   const column = rows[0]!.parentElement!;
   const state = position["host"].offsetState;
-  state.touching = input !== "Home";
-  position.moveReader(shift);
+  state.touching = input === "touch";
   state.nativeInputActive = input === "Home";
   state.inputTargetsStart = input === "Home";
-  if (input === "near") {
-    column.style.paddingTop = "40px";
-  } else {
-    rows[0]!.style.height = "160px";
-  }
+  rows[0]!.style.height = "160px";
   position.reconcile();
-  expect(viewport.scrollTop).toBe(start);
-  const held = shift === -40 ? "" : `${-40 - shift}px`;
-  expect(column.style.marginTop).toBe(held);
-  viewport.scrollTop = input === "near" ? 5 : 0;
+  expect(viewport.scrollTop).toBe(200);
+  expect(column.style.marginTop).toBe("-40px");
+  viewport.scrollTop = 0;
   position.onScroll();
-  expect(column.style.marginTop).toBe(input === "Home" ? "" : held);
+  expect(column.style.marginTop).toBe(input === "Home" ? "" : "-40px");
   state.touching = state.nativeInputActive = false;
   position.settle();
   expect(viewport.scrollTop).toBe(settled);

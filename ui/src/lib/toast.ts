@@ -21,7 +21,6 @@ export type ToastOptions = {
   onDismiss?: (reason: ToastDismissReason) => void;
   durationMs?: number | null;
   dismissible?: boolean;
-  updateRun?: boolean;
   signal?: AbortSignal;
 };
 
@@ -114,10 +113,6 @@ class ToastOwner {
   private stopModalHandoff: (() => void) | undefined;
   private releaseCutouts: (() => void) | undefined;
 
-  get updateShell() {
-    return this.homeLayer?.closest<HTMLElement>(".shell");
-  }
-
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
     if (element) {
       this.lanes.set(lane, element);
@@ -204,20 +199,14 @@ class ToastOwner {
     }
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
-      const syncPlacement = () => {
-        this.host.toggleAttribute(
-          "data-mobile-nav",
-          Boolean(this.updateShell?.classList.contains("shell--mobile-nav")),
-        );
+      const syncPlacement = () =>
         this.host.style.setProperty(
           "--app-toast-shell-top",
           getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
         );
-      };
       syncPlacement();
       this.stopPlacementSync = listen(window, "resize", syncPlacement);
     } else {
-      this.host.removeAttribute("data-mobile-nav");
       this.host.style.removeProperty("--app-toast-shell-top");
     }
     this.host.popover = "manual";
@@ -245,17 +234,11 @@ class ToastOwner {
     this.stopPlacementSync = undefined;
     this.stopModalWatch?.();
     this.stopModalWatch = undefined;
-    const inOverlay = Boolean(this.stopModalHandoff);
     this.stopModalHandoff?.();
     this.stopModalHandoff = undefined;
     connectedHosts.delete(this.host);
     this.releaseCutouts?.();
     this.releaseCutouts = undefined;
-    if (inOverlay && this.homeLayer?.isConnected) {
-      (restingToastLayer() ?? this.homeLayer).append(this.host);
-      queueMicrotask(() => this.moveToActiveModal());
-      return;
-    }
     if (this.host.closest("openclaw-modal-dialog") && this.restorePresentationLayer()) {
       return;
     }

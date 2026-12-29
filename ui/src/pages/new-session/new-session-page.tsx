@@ -16,6 +16,7 @@ import {
   mergeChatPageChrome,
   mergeNewSessionPageChrome,
 } from "../../app/mobile-nav-layout.ts";
+import { MobileUpdate } from "../../app/mobile-update.tsx";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -611,6 +612,7 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
             >
               <Show when={chatHeader()}>
                 <DraftMobileHeader page={page} shell={shell} submission={visibilityControl} />
+                <MobileUpdate enabled />
               </Show>
               <SessionBackgroundView context={page().context} surface="new-session" />
               <Show when={!chatHeader() && !catalog.isTarget(page().data)}>

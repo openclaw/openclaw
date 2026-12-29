@@ -1,5 +1,6 @@
 import { Show, createMemo, lazy, merge, onSettled, type Element } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../../src/shared/incognito-session-key.js";
+import { MobileUpdate } from "../../../app/mobile-update.tsx";
 import { beginNativeWindowDrag } from "../../../app/native-window-drag.ts";
 import { canRetryGatewayStatus } from "../../../components/gateway-status.ts";
 import { PersonAvatarLink } from "../../../components/person-activity-link-solid.tsx";
@@ -49,6 +50,7 @@ export function PaneHeaderView(props: ChatPaneHeaderPresentation) {
   return (
     <>
       <ChatPaneHeader {...props.header} />
+      <MobileUpdate enabled={props.header.mergedChrome} />
       <Show when={props.continueInTerminal}>
         {(dialog) => (
           <ChatLazyBoundary onClose={() => dialog().onClose()}>

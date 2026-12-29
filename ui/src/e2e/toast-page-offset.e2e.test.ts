@@ -73,7 +73,7 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
-        const toast = page.locator(".app-toast-lane--top-right > .app-toast");
+        const toast = page.locator(".mobile-update");
         await expectBrowser(toast).toContainText("Updating OpenClaw…");
         const bounds = await toast.boundingBox();
         expect(bounds?.x).toBeCloseTo(12, 0);
@@ -84,7 +84,6 @@ suite.define(() => {
         await evaluateControlUiContext(page, (context) => context.navigate("new-session"));
         await expectBrowser(page.locator(".new-session-page")).toBeVisible();
         await page.getByRole("button", { name: "Expand sidebar" }).click({ trial: true });
-        await page.setViewportSize({ width: 820, height: 1000 });
         await page.getByRole("button", { name: "Search", exact: true }).click({ trial: true });
         await expectBrowser(toast).toContainText("Staging");
       },

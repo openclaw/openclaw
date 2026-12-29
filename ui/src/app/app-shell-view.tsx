@@ -1,6 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import "../lib/toast-host.tsx";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -35,6 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
+import { MobileUpdate } from "./mobile-update.tsx";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -108,10 +109,6 @@ export function ApplicationShell(props: {
         const size = entries.at(-1)?.borderBoxSize[0];
         if (size) {
           props.host.fitNavigationToContent(size.inlineSize);
-          props.host.shellElement?.style.setProperty(
-            "--shell-content-top",
-            `${content.getBoundingClientRect().top - Number.parseFloat(getComputedStyle(content).marginTop)}px`,
-          );
         }
       },
       { box: "border-box" },
@@ -264,7 +261,6 @@ export function ApplicationShell(props: {
             "shell--nav-page-hidden": view().navPageHidden,
             "shell--nav-page-shown": navPageShown().instant,
             "shell--mobile-nav": view().mobileNavLayout,
-            "shell--connection-notice": Boolean(view().connectionStatus),
             "shell--merged-chat-chrome": view().mergedChatChrome,
             "shell--floating-header": view().floatingHeader,
             "shell--nav-drawer-open": view().navDrawerOpen,
@@ -448,6 +444,7 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
+        <MobileUpdate enabled={!view().mergedChatChrome} />
         <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert

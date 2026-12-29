@@ -96,7 +96,6 @@ export function ToastNotice(props: {
             "app-toast--warning": toast().severity === "warning",
             "app-toast--error": toast().severity === "error",
             "app-toast--progress": toast().severity === "progress",
-            "app-toast--update": toast().updateRun,
             "app-toast--avatar": Boolean(toast().avatar),
             "app-toast--action": Boolean(props.action) || hasAction(),
             "app-toast--single-row": !copy().description && !props.bodyContent && singleRow(),

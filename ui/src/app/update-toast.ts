@@ -3,6 +3,8 @@ import { registerUpdateToastEnglish } from "../i18n/locales/en-update-toast.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { isMobileNavLayout, observeNavigationLayout } from "./mobile-nav-layout.ts";
+import { setMobileUpdate } from "./mobile-update.tsx";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
@@ -22,6 +24,7 @@ export function bindUpdateToast(
       updateRunAcknowledged ||
       run.status === "succeeded"
     ) {
+      setMobileUpdate("");
       current?.controller.abort();
       current = undefined;
       return;
@@ -39,6 +42,13 @@ export function bindUpdateToast(
           ? undefined
           : t(`updates.run.phase.${run.phase}`)
         : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
+    const inline = running && isMobileNavLayout();
+    setMobileUpdate(inline ? [message, description].filter(Boolean).join(" · ") : "");
+    if (inline) {
+      current?.controller.abort();
+      current = undefined;
+      return;
+    }
     const severity: ToastSeverity = running
       ? "progress"
       : run.status === "failed"
@@ -59,7 +69,6 @@ export function bindUpdateToast(
       description,
       severity,
       placement: "top-right",
-      updateRun: true,
       durationMs: running ? null : 10_000,
       dismissible: !running,
       dedupeKey: run.runId,
@@ -77,12 +86,14 @@ export function bindUpdateToast(
     });
   }
   const release = [
+    observeNavigationLayout(publish),
     overlays.subscribe(publish),
     gateway.subscribe(publish),
     i18n.subscribe(publish),
   ];
   publish();
   return () => {
+    setMobileUpdate("");
     release.forEach((stop) => stop());
     current?.controller.abort();
   };
