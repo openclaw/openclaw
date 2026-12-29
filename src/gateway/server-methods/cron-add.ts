@@ -328,7 +328,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
               ? undefined
               : (existing) => {
                   if (isAnotherPersonsCronJob(existing, creatorProfileId)) {
-                    beforeMutation = !streamExecApproval;
                     throw new AutomationEditError(
                       canTakeCronJobOwnership(existing) ? "takeOwnership" : "ownAuthorization",
                     );

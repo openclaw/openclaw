@@ -79,6 +79,7 @@ type CronJobMutationContext = Pick<
 > & {
   nowMs: number;
   requireCreatorChannels?: (jobId: string, check: CronCreatorChannelCheck) => void;
+  checkDeclarationMatch?: (job: CronStoredJob) => void;
 };
 
 export function createCronCreatorChannelGuard(
@@ -277,6 +278,9 @@ export function planCronJobMutation(
         throw new TypeError(
           "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
         );
+      }
+      if (previousJob) {
+        snapshot.checkDeclarationMatch?.(previousJob);
       }
       if (previousJob && options.keepDeclarationFor) {
         plan.job = previousJob;

@@ -472,6 +472,23 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
   ]);
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's shared-key declaration",
+        declarationKey: declared.declarationKey,
+        agentId: aliceDeclared.agentId,
+        sessionKey: aliceDeclared.sessionKey,
+        owner: aliceDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: aliceDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("cron declarationKey is ambiguous within caller scope");
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
