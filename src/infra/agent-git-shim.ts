@@ -271,7 +271,7 @@ query_repository() {
       done
       return 1 ;;
     blobless)
-      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow|diff[.]submodule)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
@@ -1331,7 +1331,12 @@ remote.origin.promisor "}
 remote.origin.partialclonefilter "}
     case $origin_promisor:$origin_filter in true"
 "*:blob:none"
-"*) export OPENCLAW_GIT_LOG_ACTIVE=show:$$ ;; esac
+"*)
+      case $remote_settings in *'
+diff.submodule '*) ;;
+        *) export OPENCLAW_GIT_LOG_ACTIVE=show:$$ ;;
+      esac ;;
+    esac
   fi
   exec "$git" "$@"
 fi

@@ -164,7 +164,7 @@ async function historyFixture(
     };
     return { base, linked, invoke, newPacks, requests };
   };
-  return { root, origin: oracle, file, git, reader, shim, env };
+  return { root, origin: oracle, seed, file, git, reader, shim, env };
 }
 
 const historyLock = process.platform === "darwin" ? "lockf" : "flock";
@@ -797,7 +797,7 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
 it.skipIf(process.platform === "win32")(
   "bounds zero-context show patches for one full object ID in shared blobless clones",
   () =>
-    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    withHistoryFixture(async ({ root, origin, seed, file, git, reader }) => {
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
@@ -866,6 +866,19 @@ it.skipIf(process.platform === "win32")(
         settings: [],
         probes: 0,
       });
+
+      const submodule = path.join(linked, "dep");
+      await fs.cp(seed, submodule, { recursive: true });
+      git(linked, ["submodule", "add", origin, "dep"]);
+      git(linked, [...fixtureAuthor, "commit", "-m", "add submodule"]);
+      git(linked, ["update-index", "--cacheinfo", `160000,${tip},dep`]);
+      git(linked, [...fixtureAuthor, "commit", "-m", "advance submodule"]);
+      const relative = path.relative(linked, origin);
+      git(submodule, ["remote", "set-url", "origin", relative]);
+      git(linked, ["config", "diff.submodule", "log"]);
+      const advance = git(linked, ["rev-parse", "HEAD"]).trim();
+      await traceShow("submodule", ["show", "--format=", "-U0", advance]);
+      expect(git(submodule, ["config", "--local", "remote.origin.url"]).trim()).toBe(relative);
     }),
 );
 
