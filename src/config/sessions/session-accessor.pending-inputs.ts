@@ -538,6 +538,32 @@ async function stagePreparedPendingInput(
           )))
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
+      // Older receipts omitted quote provenance. Only retry verified files and restore the restriction.
+      if (
+        cancelledSourceTurn &&
+        sourceHash !== cancelledSourceTurn.request_hash &&
+        options.sourceMedia.locations.some((location) => location?.source === "quote")
+      ) {
+        const locations = options.sourceMedia.locations;
+        const legacy = options.sourceMedia.identities.map((mediaIdentity, index) => {
+          if (
+            locations[index]?.source !== "quote" ||
+            !mediaIdentity ||
+            typeof mediaIdentity !== "object" ||
+            !("metadata" in mediaIdentity) ||
+            !mediaIdentity.metadata ||
+            typeof mediaIdentity.metadata !== "object"
+          ) {
+            return mediaIdentity;
+          }
+          const metadata = { ...mediaIdentity.metadata };
+          Reflect.deleteProperty(metadata, "source");
+          return { ...mediaIdentity, metadata };
+        });
+        if (sourceTurnMediaRequestHash(message, legacy) === cancelledSourceTurn.request_hash) {
+          sourceHash = cancelledSourceTurn.request_hash;
+        }
+      }
       // Older mixed-media receipts hashed host-staged entries as exact facts.
       if (!fresh && sourceHash !== existing?.request_hash && options.sourceMedia.legacyIdentities) {
         const legacyHash = sourceTurnMediaRequestHash(

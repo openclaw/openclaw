@@ -508,3 +508,21 @@ it("collects a reclaimed first photo and a second queued attachment in source or
     await settleUserTurnPendingInput(aggregate);
   }
 });
+
+it("reclaims a restaged attachment from before quote provenance and keeps it quoted", async () => {
+  const original = await download();
+  await failFirstAppend([original.fact]);
+  await original.remove();
+  const retry = await download();
+  const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
+  expect((await redelivery.recorder.resolveMessage())["__openclaw"]?.media).toMatchObject([
+    { source: "quote" },
+  ]);
+});
+it("does not make an accepted quote direct on redelivery", async () => {
+  const original = await download();
+  await failFirstAppend([{ ...original.fact, source: "quote" }]);
+  await original.remove();
+  const retry = await download();
+  await expect(attempt("ingress-attempt-2", [retry.fact]).stage()).rejects.toThrow(/conflict/);
+});
