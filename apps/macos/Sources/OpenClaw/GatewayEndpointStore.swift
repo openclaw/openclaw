@@ -76,6 +76,15 @@ actor GatewayEndpointStore {
         let configuredRemoteURL: String?
     }
 
+    struct SSHConfigurationFailure: Error, Equatable, Sendable {
+        let underlyingError: NSError
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.underlyingError.domain == rhs.underlyingError.domain &&
+                lhs.underlyingError.code == rhs.underlyingError.code
+        }
+    }
+
     struct SourceSnapshot: Equatable, Sendable {
         /// MainActor selection generation captured before reading canonical config.
         let routingGeneration: UInt64?
@@ -94,7 +103,11 @@ actor GatewayEndpointStore {
         /// Invalidates a suspended SSH lookup when its desired route changes.
         let sshRouteIdentity: SSHRouteIdentity?
         var remoteSecretInputs: Data?
-        var sshConfiguration: RemotePortTunnel.Configuration?
+        var sshConfigurationResult: Result<RemotePortTunnel.Configuration, SSHConfigurationFailure>?
+        var sshConfiguration: RemotePortTunnel.Configuration? {
+            guard case let .success(configuration)? = self.sshConfigurationResult else { return nil }
+            return configuration
+        }
     }
 
     struct Deps {
@@ -515,6 +528,13 @@ actor GatewayEndpointStore {
         guard let source = try? await currentSourceSnapshot() else { return nil }
         if let expectedSource, !expectedSource.hasSameConnectionIdentity(as: source) { return nil }
         let generation = self.adoptSource(source)
+        do {
+            if try await self.publishSSHConfigurationFailure(source, generation: generation) != nil {
+                return (source, generation)
+            }
+        } catch {
+            return nil
+        }
         if let inputs = source.remoteSecretInputs, self.remoteCredentials == nil {
             let task = self.remoteCredentialTask ?? Task { try? await BundledRuntime.remoteCredentials(for: inputs) }
             self.remoteCredentialTask = task
@@ -572,9 +592,21 @@ actor GatewayEndpointStore {
         guard await self.sourceIsCurrent(source, generation: generation),
               let canonical = try? await self.deps.sourceSnapshot(),
               source.hasSameConnectionIdentity(as: canonical),
-              source.sshConfiguration == canonical.sshConfiguration
+              source.sshConfigurationResult == canonical.sshConfigurationResult
         else { return false }
         return await self.sourceIsCurrent(source, generation: generation)
+    }
+
+    private func publishSSHConfigurationFailure(
+        _ source: SourceSnapshot, generation: UInt64) async throws -> NSError?
+    {
+        guard case let .failure(failure)? = source.sshConfigurationResult else { return nil }
+        guard await self.sourceAdmitsTunnel(source, generation: generation) else { throw CancellationError() }
+        self.cancelRemoteEnsure()
+        let message = "Remote control tunnel failed (\(failure.underlyingError.localizedDescription)). " +
+            "Check the SSH target in Connection settings."
+        self.setState(.unavailable(mode: .remote, reason: message))
+        return Self.endpointError(message)
     }
 
     private func resolveSource(_ source: SourceSnapshot, generation: UInt64) async throws {
@@ -654,6 +686,7 @@ actor GatewayEndpointStore {
         let generation = self.adoptSource(source)
         guard await self.sourceIsCurrent(source, generation: generation) else { throw CancellationError() }
         guard source.remoteTransport == .ssh else { return }
+        if let error = try await self.publishSSHConfigurationFailure(source, generation: generation) { throw error }
         let admittedRevision = self.routeRevision
         await self.deps.stopRemoteTunnel {
             await self.sourceAdmitsTunnel(source, generation: generation) && self.routeRevision == admittedRevision
@@ -736,6 +769,7 @@ actor GatewayEndpointStore {
                 throw LocalEndpointUnavailable(message: reason)
             }
 
+            if case .failure? = context.source.sshConfigurationResult { throw Self.endpointError(reason) }
             // Auto-recover for remote mode: if the SSH control tunnel died (or hasn't been created yet),
             // recreate it on demand so callers can recover without a manual reconnect.
             self.logger.info(
@@ -794,6 +828,7 @@ actor GatewayEndpointStore {
             return endpoint
         }
 
+        if let error = try await self.publishSSHConfigurationFailure(source, generation: generation) { throw error }
         guard let task = self.kickRemoteEnsureIfNeeded(source: source, generation: generation) else {
             throw CancellationError()
         }
@@ -1172,7 +1207,9 @@ extension GatewayEndpointStore {
             remoteTLSFingerprint: isRemote ? GatewayRemoteConfig.resolveTLSFingerprint(root: root) : nil,
             sshRouteIdentity: sshRouteIdentity)
         if isRemote, remoteResolution.transport == .ssh {
-            source.sshConfiguration = try? RemotePortTunnel.configuration(root: root)
+            source.sshConfigurationResult = Result {
+                try RemotePortTunnel.configuration(root: root)
+            }.mapError { SSHConfigurationFailure(underlyingError: $0 as NSError) }
         }
         if isRemote, source.token == nil, source.password == nil,
            let gateway = root["gateway"] as? [String: Any],

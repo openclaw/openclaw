@@ -32,6 +32,15 @@ nonisolated(unsafe) var configurationFailure = false
 nonisolated(unsafe) var configuredRemotePort = 18789
 nonisolated(unsafe) var listenerEntered: AsyncStream<Void>.Continuation?
 nonisolated(unsafe) var listenerRelease: AsyncStream<Void>?
+nonisolated(unsafe) var terminationEntered: AsyncStream<Void>.Continuation?
+nonisolated(unsafe) var terminationRelease: AsyncStream<Void>?
+
+actor StopCompletion {
+    var returned = false
+    func markReturned() {
+        self.returned = true
+    }
+}
 
 actor SourceAdmission {
     var current = true
@@ -141,6 +150,12 @@ final class RemotePortTunnel: @unchecked Sendable {
     }
 
     func terminate() async {
+        terminationEntered?.yield(())
+        if let terminationRelease {
+            for await _ in terminationRelease {
+                break
+            }
+        }
         self.isRunning = false
     }
 }
@@ -167,6 +182,7 @@ enum RemoteTunnelManagerFixture {
         await self.sandboxForwardRunsBesideTheGatewayTunnel()
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
+        await self.stopAndShutdownDrainOverlappingRetirement()
         await self.staleRouteCheckLeavesSuccessorUntouched()
         await self.refusalIsNotAnAdmittedMissingTunnel()
         await self.physicalVerificationHasNoProcessEffects()
@@ -213,6 +229,8 @@ enum RemoteTunnelManagerFixture {
         configuredRemotePort = 18789
         listenerEntered = nil
         listenerRelease = nil
+        terminationEntered = nil
+        terminationRelease = nil
     }
 
     private static func refusedCompletionPreservesAnAdmittedJoiner() async {
@@ -559,6 +577,65 @@ enum RemoteTunnelManagerFixture {
         self.expect(admitted != nil && admitted == successor, "admitted reuse lost the successor route")
         self.expect(sandboxForwardAttempts == 1, "admitted reuse did not retry the widget forward")
         await manager.shutdown()
+    }
+
+    private static func stopAndShutdownDrainOverlappingRetirement() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        _ = try? await manager.ensureControlTunnelRoute()
+        let admissionEntered = AsyncStream<Void>.makeStream()
+        let admissionRelease = AsyncStream<Void>.makeStream()
+        let retiring = AsyncStream<Void>.makeStream()
+        let releaseTermination = AsyncStream<Void>.makeStream()
+        terminationEntered = retiring.continuation
+        terminationRelease = releaseTermination.stream
+        let guardedDone = StopCompletion()
+        let unconditionalDone = StopCompletion()
+        let shutdownDone = StopCompletion()
+        let guarded = Task {
+            await manager.stopAll(ifCurrent: {
+                admissionEntered.continuation.yield(())
+                for await _ in admissionRelease.stream {
+                    break
+                }
+                return true
+            })
+            await guardedDone.markReturned()
+        }
+        for await _ in admissionEntered.stream {
+            break
+        }
+        let firstStop = Task { await manager.stopAll() }
+        for await _ in retiring.stream {
+            break
+        }
+        let unconditional = Task {
+            await manager.stopAll()
+            await unconditionalDone.markReturned()
+        }
+        let shutdown = Task {
+            await manager.shutdown()
+            await shutdownDone.markReturned()
+        }
+        admissionRelease.continuation.yield(())
+        admissionRelease.continuation.finish()
+        await self.settle()
+        await self.expect(!guardedDone.returned, "generation-lost stop returned before retirement drained")
+        await self.expect(!unconditionalDone.returned, "unconditional stop returned before retirement drained")
+        await self.expect(!shutdownDone.returned, "shutdown returned while SSH still owned the listener")
+        self.expect(controlTunnels.first?.isRunning == true, "retirement fixture released its listener too early")
+        releaseTermination.continuation.yield(())
+        releaseTermination.continuation.finish()
+        await guarded.value
+        await firstStop.value
+        await unconditional.value
+        await shutdown.value
+        self.expect(controlTunnels.allSatisfy { !$0.isRunning }, "stop completion left a listener owned")
+        await self.expect(guardedDone.returned, "guarded cleanup completion was not delivered")
+        await self.expect(unconditionalDone.returned, "unconditional cleanup completion was not delivered")
+        await self.expect(shutdownDone.returned, "shutdown cleanup completion was not delivered")
+        terminationEntered = nil
+        terminationRelease = nil
     }
 
     private static func sourceAdmissionCannotStopASuccessor() async {

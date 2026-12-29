@@ -486,14 +486,21 @@ actor RemoteTunnelManager {
         await self.stopAll()
     }
 
-    func stopAll(ifCurrent: @Sendable () async -> Bool = { true }) async {
-        // A queued reset cannot retire a successor selected before this actor admits it.
-        let admittedLifecycle = self.lifecycleGeneration
-        guard await ifCurrent(), self.lifecycleGeneration == admittedLifecycle else { return }
+    func stopAll() async {
         // Invalidate every captured route before terminating processes. Delayed
         // health checks and create completions cannot resurrect this epoch.
         self.beginRetirement()
         await self.waitForRetirement()
+    }
+
+    func stopAll(ifCurrent: @Sendable () async -> Bool) async {
+        // A queued reset cannot retire a successor selected before this actor admits it.
+        let admittedLifecycle = self.lifecycleGeneration
+        guard await ifCurrent(), self.lifecycleGeneration == admittedLifecycle else {
+            await self.waitForRetirement()
+            return
+        }
+        await self.stopAll()
     }
 
     #if DEBUG

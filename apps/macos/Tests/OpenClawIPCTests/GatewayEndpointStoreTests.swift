@@ -1372,6 +1372,102 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @Test func `SSH configuration failure identity does not depend on diagnostic wording`() {
+        var original = self.source(mode: .remote)
+        original.sshConfigurationResult = .failure(.init(underlyingError: NSError(
+            domain: "RemotePortTunnel", code: 3, userInfo: [NSLocalizedDescriptionKey: "First diagnostic"])))
+        var reworded = original
+        reworded.sshConfigurationResult = .failure(.init(underlyingError: NSError(
+            domain: "RemotePortTunnel", code: 3, userInfo: [NSLocalizedDescriptionKey: "Reworded diagnostic"])))
+        #expect(original == reworded)
+        #expect(original.hasSameConnectionIdentity(as: reworded))
+    }
+
+    @MainActor
+    @Test(arguments: ["", "operator@bad host"], [false, true])
+    func `invalid current SSH selection is actionable while obsolete lookup is effect free`(
+        target: String, initiallyReady: Bool) async throws
+    {
+        let configURL = URL(fileURLWithPath: TestIsolation.tempConfigPath())
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        func config(_ target: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["gateway": [
+                "mode": "remote", "remote": ["transport": "ssh", "sshTarget": target, "token": "synthetic-token"],
+            ]])
+        }
+        let valid = try config("operator@gateway.example.test")
+        let invalid = try config(target)
+        try (initiallyReady ? valid : invalid).write(to: configURL)
+        try await TestIsolation.withIsolatedState(env: [
+            "OPENCLAW_CONFIG_PATH": configURL.path, "OPENCLAW_GATEWAY_PORT": nil,
+            "OPENCLAW_GATEWAY_TOKEN": nil, "OPENCLAW_GATEWAY_PASSWORD": nil,
+            "OPENCLAW_GATEWAY_TLS": nil, "OPENCLAW_GATEWAY_BIND": nil,
+        ], defaults: [connectionModeKey: "unconfigured"]) {
+            let state = AppState(preview: true)
+            let observations = LockIsolated(0)
+            let starts = LockIsolated(0)
+            let store = self.makeStore(
+                sourceSnapshot: {
+                    try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
+                },
+                remoteRouteIfRunning: {
+                    observations.withValue { $0 += 1 }
+                    return .init(localPort: 49218, generation: 7)
+                },
+                canStartRemoteTunnel: { starts.withValue { $0 += 1 }
+                    return false
+                },
+                liveSourceIsCurrent: { source in
+                    await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
+                })
+            if initiallyReady {
+                let ready = try await store.requireEndpoint()
+                let captured = try #require(ready.sourceSelection)
+                let before = await store.currentState()
+                observations.setValue(0)
+                try invalid.write(to: configURL)
+                await #expect(throws: CancellationError.self) {
+                    try await store.requireEndpoint(ifSameSourceAs: captured)
+                }
+                #expect(await store.currentState() == before)
+                #expect(store.routeRevision == ready.revision)
+                #expect(observations.value == 0 && starts.value == 0)
+            }
+            await store.refresh()
+            guard case let .unavailable(.remote, reason, _) = await store.currentState() else {
+                Issue.record("Current invalid SSH selection must replace stale readiness with unavailable")
+                return
+            }
+            #expect(reason.contains("Remote mode is not configured"))
+            #expect(reason.contains("Check the SSH target in Connection settings."))
+            let revision = store.routeRevision
+            let capturedInvalid = try await GatewayEndpointStore._testLiveSourceSnapshot(
+                state: state, beforeConfigRead: {})
+            #expect(capturedInvalid.sshConfiguration == nil)
+            func expectActionableFailure(_ operation: () async throws -> Void) async {
+                do {
+                    try await operation()
+                    Issue.record("An invalid SSH selection must not resolve an endpoint")
+                } catch {
+                    #expect(!(error is CancellationError))
+                    #expect((error as NSError).domain == "GatewayEndpoint")
+                    #expect(error.localizedDescription.contains("Remote mode is not configured"))
+                    #expect(error.localizedDescription.contains("Check the SSH target in Connection settings."))
+                }
+            }
+            await expectActionableFailure { _ = try await store.requireEndpoint() }
+            await expectActionableFailure { _ = try await store.ensureRemoteControlTunnel() }
+            await expectActionableFailure { try await store.recoverRemoteControlTunnel(expectedSource: capturedInvalid)
+            }
+            #expect(store.routeRevision == revision)
+            #expect(observations.value == 0 && starts.value == 0)
+            try valid.write(to: configURL)
+            let corrected = try await store.requireEndpoint()
+            #expect(corrected.config.url.port == 49218)
+            #expect(corrected.sourceSelection?.sshConfiguration?.target.host == "gateway.example.test")
+        }
+    }
+
     @MainActor
     @Test(arguments: [false, true], ["target", "credential"])
     func `canonical SSH edit refuses observation before the watcher advances`(
