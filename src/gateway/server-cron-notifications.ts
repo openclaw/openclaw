@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
+import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
@@ -582,6 +583,15 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             boundConversationKey: session.conversationKey,
           },
         );
+        if (
+          params.listedOwnerOnly &&
+          !(
+            resolved.ok &&
+            isConfiguredCommandOwner(runtimeConfig, { ...resolved, senderId: resolved.to })
+          )
+        ) {
+          throw new Error("No listed Gateway owner can be reached");
+        }
         if (!resolved.ok) {
           if (
             !conversationKey ||

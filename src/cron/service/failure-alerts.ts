@@ -1043,7 +1043,11 @@ function maybeEmitFailureAlert(
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
-  const alertConfig = params.alertConfig;
+  const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
+  const alertConfig: ResolvedFailureAlert | undefined =
+    senderNotOwner && params.job.failureAlert !== false
+      ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
+      : params.alertConfig;
   const missingCreatorChannel =
     params.failureNotificationDetail?.kind === "missing-creator-channel";
   // A private run outcome shares the incident and reminder policy. It neither
@@ -1129,7 +1133,8 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  let transportOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let transportOnly =
+    senderNotOwner || params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     params.status === "error" &&
     !transportOnly &&
@@ -1152,6 +1157,13 @@ function maybeEmitFailureAlert(
     : ownerConversation && ownerIncident
       ? ownerIncident
       : failureIncident({ ...params, route: alertConfig });
+  if (
+    senderNotOwner &&
+    prior?.signature?.split("~")[0] === incident.signature &&
+    params.previousAlert?.status !== "not-delivered"
+  ) {
+    return;
+  }
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, now);
   } else {

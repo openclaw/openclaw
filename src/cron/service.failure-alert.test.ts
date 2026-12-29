@@ -348,6 +348,29 @@ describe("CronService failure alerts", () => {
     }),
   );
 
+  it("tells a listed owner once per outage that a command cannot start", () =>
+    withAlerts(async ({ sendCronFailureAlert, addJob, runJob }) => {
+      const job = await addJob("Garden check");
+      const waiting = {
+        status: "error",
+        error: operatorRefusalText("requester-access-ended", "run this automation"),
+        failureNotificationDetail: { kind: "sender-not-owner" },
+      } as const;
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+      await runJob(job, 2, waiting);
+      expect(sendCronFailureAlert.mock.lastCall?.[0]).toMatchObject({
+        target: "owner",
+        listedOwnerOnly: true,
+        to: undefined,
+        payload: { text: expect.stringContaining('"Garden check"') },
+      });
+      await runJob(job, 2, waiting);
+      vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
+      await runJob(job, 2, waiting);
+      await runJob(job, 2, { status: "ok" });
+      await runJob(job, 3, waiting);
+    }));
+
   it("does not suggest signing in or rerunning an unrouted one-shot with revoked access", () =>
     withAlerts(
       async ({ cron, addJob, runJob, enqueueSessionEvent }) => {

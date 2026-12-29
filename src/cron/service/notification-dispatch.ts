@@ -75,6 +75,7 @@ export async function dispatchCronNotification(
       runAtMs: notification.runAtMs,
       channel: notification.route.channel,
       target: notification.route.target,
+      listedOwnerOnly: notification.route.listedOwnerOnly,
       directPolicy: notification.route.directPolicy,
       to: notification.route.to,
       mode: notification.route.mode,

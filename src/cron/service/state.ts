@@ -325,6 +325,7 @@ export type CronServiceDeps = {
     runAtMs?: number;
     channel: CronMessageChannel;
     target?: ResolvedFailureAlert["target"];
+    listedOwnerOnly?: true;
     directPolicy?: ResolvedFailureAlert["directPolicy"];
     to?: string;
     mode?: "announce" | "webhook";
