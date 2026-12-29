@@ -94,7 +94,10 @@ function runHotpathCandidate({
   writeFileSync(
     path.join(root, "openclaw"),
     `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$ARGV_LOG"; if [[ "$*" == "plugins install --help" && "$CONSENT_SUPPORTED" == "1" ]]; then printf '  --accept-capabilities  Accept reviewed plugin capabilities\\n'; fi
+{ printf '%s\\0' "$@"; printf '\\n'; } >> "$ARGV_LOG"
+if [[ "$#" == 3 && "$1" == plugins && "$2" == install && "$3" == --help && "$CONSENT_SUPPORTED" == 1 ]]; then
+  printf '  --accept-capabilities  Accept reviewed plugin capabilities\\n'
+fi
 `,
     { mode: 0o755 },
   );
@@ -128,12 +131,19 @@ ${hotpath}`,
       },
     },
   );
+  const calls = readFileSync(path.join(root, "argv.log"), "utf8")
+    .split("\0\n")
+    .slice(0, -1)
+    .map((line) => line.split("\0"));
   if (result.status !== 0) {
+    expect(calls).toEqual([["plugins", "install", "--help"]]);
     throw result.error ?? new Error(result.stderr);
   }
-  const calls = readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
-  expect(calls.some((call) => call.startsWith("onboard "))).toBe(true);
-  return calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help"));
+  expect(calls.some(([command]) => command === "onboard")).toBe(true);
+  return calls.filter(
+    ([command, action, ...args]) =>
+      command === "plugins" && action === "install" && !(args.length === 1 && args[0] === "--help"),
+  );
 }
 
 it("keeps bounded installation and redacted runtime logging", () => {
@@ -237,7 +247,7 @@ it("leaves automatic Codex setup to older packages without consent support", () 
 
 it.each(["openclaw@beta", "openclaw@latest"])("keeps catalog selection for %s", (packageSpec) => {
   expect(runHotpathCandidate({ packageSpec })).toEqual([
-    "plugins install @openclaw/codex --accept-capabilities",
+    ["plugins", "install", "@openclaw/codex", "--accept-capabilities"],
   ]);
 });
 
@@ -251,7 +261,7 @@ it.each([
     installedVersion,
   });
   expect(installs).toEqual([
-    `plugins install npm:@openclaw/codex@${companion} --pin --accept-capabilities`,
+    ["plugins", "install", `npm:@openclaw/codex@${companion}`, "--pin", "--accept-capabilities"],
   ]);
 });
 
@@ -265,7 +275,7 @@ it.each(["packed-tarball", "prepared-package-set"])(
   "ignores the unused npm spec for a %s",
   (sourceKind) => {
     expect(runHotpathCandidate({ sourceKind, packageSpec: "openclaw@2026.11.9" })).toEqual([
-      "plugins install @openclaw/codex --accept-capabilities",
+      ["plugins", "install", "@openclaw/codex", "--accept-capabilities"],
     ]);
   },
 );
@@ -278,7 +288,9 @@ it("installs the exact sealed Codex companion for mounted candidates", () => {
       packageSpec: "openclaw@2026.11.9",
       installedVersion: "2026.11.10",
     }),
-  ).toEqual(["plugins install npm:@openclaw/codex@2026.11.10 --pin --accept-capabilities"]);
+  ).toEqual([
+    ["plugins", "install", "npm:@openclaw/codex@2026.11.10", "--pin", "--accept-capabilities"],
+  ]);
 });
 
 it("adds loadable private SDK exports without replacing existing harness exports", () => {
