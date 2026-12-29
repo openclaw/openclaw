@@ -622,6 +622,8 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
   const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(props.session.yieldWaitReasons));
   const awaitingMessage = () =>
     !ownRunActive() && props.session.yieldWaitReasons?.includes("message");
+  const running = () =>
+    ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()));
   const runningLabel = () => {
     const label = waitLabel();
     return !ownRunActive() && label ? t(label) : undefined;
@@ -645,12 +647,14 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
           </span>
         )
       }
-      running={
-        ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()))
-      }
+      running={running()}
       runningLabel={runningLabel()}
       queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
-      badge={props.session.unread ? renderSessionUnreadBadge() : undefined}
+      badge={
+        props.session.unread && !ownRunActive() && (awaitingMessage() || !waitLabel())
+          ? renderSessionUnreadBadge()
+          : undefined
+      }
     />
   );
 }
