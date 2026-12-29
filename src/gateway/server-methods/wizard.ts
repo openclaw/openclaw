@@ -182,6 +182,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
           const canOffer = () => local && hasOnlyLocalDesktopReaders(wizardSession);
           const desktopSetupScope: NonNullable<OnboardOptions["desktopSetupScope"]> = {
             canOffer,
+            enterDesktopPrompts: () => wizardSession.enterDesktopPrompts(),
             onTest: (target, path, result) => service?.desktopTests.record(target, path, result),
             onDesktopCommit: (...args) => wizardSession.trackDesktopCommit(...args),
             signal: authority ? AbortSignal.any([signal, authority]) : signal,

@@ -22,6 +22,7 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 const provider = "cua-computer";
 
 export type DesktopSetupScope = {
+  enterDesktopPrompts?: () => Disposable;
   onTest?: (target: OpenClawConfig, path: string, result: DesktopTestResult) => void;
   canOffer?: () => boolean;
   signal: AbortSignal;
@@ -366,6 +367,7 @@ export async function setupGatewayDesktop(params: {
   if (!manage && (enabled !== undefined || selection || blocked)) {
     return config;
   }
+  using _ = scope?.enterDesktopPrompts?.();
   const managed = hasManagedComputerOverride(config);
   const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
   const managedOnly = managed && (!selection || selection === "off");

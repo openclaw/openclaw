@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WizardStartResult } from "../../../packages/gateway-protocol/src/schema/wizard.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import {
   bindPluginMetadataSnapshotCache,
@@ -343,6 +344,102 @@ function useFullDesktopSetup(context: WizardTestContext, file: string) {
     });
   };
 }
+
+it.each(["disclosure", "disconnected choice"])(
+  "expires the first hosted desktop %s before approval",
+  async (stage) => {
+    await withHostedDesktop(async ({ context, file, check }) => {
+      const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+      const original = await fs.readFile(file, "utf8");
+      useFullDesktopSetup(context, file);
+      const connection = new AbortController();
+      const local = authorizationClient("local", ["operator.admin"], {
+        internal: { isLocalClient: true },
+        connectionSignal: connection.signal,
+      });
+      const peer = authorizationClient("peer", ["operator.admin"], {
+        internal: { isLocalClient: true },
+      });
+      const { rpc } = desktopRpc(context, local, () => !connection.signal.aborted);
+      const begin = () =>
+        callWizard(
+          "wizard.start",
+          { flow: "setup", mode: "local" },
+          context,
+          vi.fn(),
+          undefined,
+          peer,
+        );
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.answer": 4000 }));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const initial = await rpc("wizard.start", { flow: "setup", mode: "local" });
+        const { sessionId } = initial;
+        const session = getSession(context, sessionId);
+        let step = expectDefined(initial.step, "disclosure");
+        expect(step.type).toBe("note");
+        if (stage === "disconnected choice") {
+          await vi.advanceTimersByTimeAsync(3999);
+          step = expectDefined(
+            (await rpc("wizard.next", { sessionId, answer: { stepId: step.id } })).step,
+            "choice",
+          );
+          expect(step.initialValue).toBe("skip");
+          connection.abort();
+        }
+        await vi.advanceTimersByTimeAsync(3999);
+        expectBusy(await begin());
+        await vi.advanceTimersByTimeAsync(1);
+        expect(session.getStatus()).toBe("cancelled");
+        await whenAdmittedWizardSessionSettled(session);
+        expect(session.getDesktopOutcome()).toBeUndefined();
+        expectRpcError(
+          await callWizard(
+            "wizard.next",
+            { sessionId, answer: { stepId: step.id, value: "allow" } },
+            context,
+            vi.fn(),
+            undefined,
+            peer,
+          ),
+          { code: "INVALID_REQUEST", message: "wizard not running" },
+        );
+        const other = desktopRpc(context, peer, () => true);
+        const run = context.wizardRunner;
+        context.wizardRunner = async (...args) => {
+          await run(...args);
+          await args[2].note("Tool profile");
+        };
+        const next = await other.start();
+        expect((await next.next("skip")).step?.message).toBe("Tool profile");
+        await vi.advanceTimersByTimeAsync(4001);
+        expect(await next.next()).toMatchObject({ done: true, status: "done" });
+        expect(check).not.toHaveBeenCalled();
+        const active = await other.start();
+        const entered = createDeferred<AbortSignal>();
+        check.mockImplementationOnce(async ({ signal }) => {
+          entered.resolve(signal);
+          await waitForAbortSignal(signal);
+          throw new Error("Desktop check cancelled");
+        });
+        expect((await active.next("allow")).step?.type).toBe("progress");
+        const signal = await entered.promise;
+        await vi.advanceTimersByTimeAsync(4001);
+        expect(signal.aborted).toBe(false);
+        expect(await other.rpc("wizard.cancel", { sessionId: active.sessionId })).toMatchObject({
+          status: "cancelled",
+        });
+        expect(signal.aborted).toBe(true);
+        expect(await fs.readFile(file, "utf8")).toBe(original);
+        expect(await hasStoredComputerConsent(file)).toBe(false);
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(context.wizardSessions.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  },
+);
 
 it.each(["inline", "disconnected follow-up"])(
   "expires an unanswered %s prompt after desktop approval",

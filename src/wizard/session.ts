@@ -655,7 +655,7 @@ export class WizardSession {
     signal?.addEventListener("abort", abort, { once: true });
     this.pushStep(step);
     const expiry =
-      (this.desktopResult || this.desktopOutcome) && clientCheckpoint
+      (this.desktopPrompts || this.desktopResult || this.desktopOutcome) && clientCheckpoint
         ? setTimeout(
             () => {
               this.desktopAnswerExpired = this.cancel();
@@ -670,6 +670,17 @@ export class WizardSession {
       clearTimeout(expiry);
       signal?.removeEventListener("abort", abort);
     }
+  }
+
+  private desktopPrompts = false;
+
+  enterDesktopPrompts(): Disposable {
+    this.desktopPrompts = true;
+    return {
+      [Symbol.dispose]: () => {
+        this.desktopPrompts = false;
+      },
+    };
   }
 
   private resolveStep(step: WizardStep | null) {
