@@ -680,9 +680,9 @@ describe("pending Gateway credentials", () => {
           }),
         );
         await vi.waitFor(() =>
-          expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false),
+          expect(runtime!.context.gateway.isConnectionDeferred?.()).toBe(false),
         );
-        expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
+        expect(runtime!.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
         if (expectedRoute) {
           expect(navigate).toHaveBeenCalled();
           expect(navigate.mock.calls[0]?.[3]?.pathname).toContain("admitted");
