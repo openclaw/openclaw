@@ -2155,36 +2155,48 @@ internal fun ChatHistoryList(
   BoxWithConstraints(modifier) {
     val target = ClawTheme.spacing.touchTarget
     val compact = retry != null && maxHeight < target * 3 * maxOf(1f, LocalDensity.current.fontScale)
-    Column(Modifier.padding(end = if (compact) target else 0.dp)) {
-      if (retry != null && !compact) HistoryPageControl(paging, older = true, enabled = enabled, onClick = retry)
-      LazyColumn(
-        modifier = Modifier.fillMaxSize().nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-        state = reader.listState,
-        reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
-      ) {
-        if (paging.hasNewer) {
-          item(key = "history-newer") {
-            HistoryPageControl(paging, older = false, enabled = enabled) { loadPage(false) }
+    val retryLimit = maxWidth / 2
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        if (retry != null && !compact) HistoryPageControl(paging, older = true, enabled = enabled, onClick = retry)
+        LazyColumn(
+          modifier = Modifier.fillMaxSize().nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+          state = reader.listState,
+          reverseLayout = true,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+        ) {
+          if (paging.hasNewer) {
+            item(key = "history-newer") {
+              HistoryPageControl(paging, older = false, enabled = enabled) { loadPage(false) }
+            }
           }
-        }
-        messages()
-        item(key = "history-older") {
-          if (retry == null) {
-            ChatHistoryOlderBoundary(paging, enabled = enabled, showBoundary = showBoundary) { loadPage(true) }
+          messages()
+          item(key = "history-older") {
+            if (retry == null) {
+              ChatHistoryOlderBoundary(paging, enabled = enabled, showBoundary = showBoundary) { loadPage(true) }
+            }
           }
         }
       }
-    }
-    if (retry != null && compact) {
-      val failure = nativeString("Could not load messages. Try again.")
-      IconButton(
-        onClick = retry,
-        modifier = Modifier.align(Alignment.CenterEnd).size(target).semantics { stateDescription = failure },
-        enabled = enabled && !paging.loading,
-      ) {
-        Icon(Icons.Default.Refresh, contentDescription = nativeString("Load older messages"), tint = ClawTheme.colors.warning)
+      if (retry != null && compact) {
+        val failure = nativeString("Could not load messages. Try again.")
+        TextButton(
+          onClick = retry,
+          modifier = Modifier.widthIn(max = retryLimit).heightIn(min = target).semantics { stateDescription = failure },
+          enabled = enabled && !paging.loading,
+          contentPadding = PaddingValues(horizontal = 4.dp),
+        ) {
+          Icon(Icons.Default.Refresh, contentDescription = nativeString("Load older messages"), tint = ClawTheme.colors.warning)
+          Text(
+            failure,
+            modifier = Modifier.padding(start = 4.dp),
+            color = ClawTheme.colors.warning,
+            style = ClawTheme.type.caption,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
     }
   }
