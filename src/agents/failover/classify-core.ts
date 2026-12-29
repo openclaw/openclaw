@@ -449,6 +449,13 @@ function classifySelectedProxyFailure(
   );
 }
 
+const STRUCTURED_PROVIDER_FAILURE_REASONS = new Map<string, FailoverReason>([
+  ["unavailable", "overloaded"],
+  ["internal", "server_error"],
+  ["deadline_exceeded", "timeout"],
+  ["malformed_response", "timeout"],
+]);
+
 export function classifyFailoverSignalCore(
   input: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
@@ -544,10 +551,11 @@ export function classifyFailoverSignalCore(
     if (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) {
       return result;
     }
-    const structuredOverload =
-      normalizeLowercaseStringOrEmpty(candidate.code) === "unavailable" && reason === "overloaded";
+    const structuredReason =
+      classifyFailoverReasonFromCode(candidate.code) ??
+      STRUCTURED_PROVIDER_FAILURE_REASONS.get(normalizeLowercaseStringOrEmpty(candidate.code));
     if (
-      structuredOverload ||
+      structuredReason === reason ||
       failoverReasonFromClassification(messageOrDetailClassification) === reason ||
       hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
       signal.details?.some((detail) =>

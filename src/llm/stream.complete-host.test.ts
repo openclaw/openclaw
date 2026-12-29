@@ -3,6 +3,7 @@ import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
+import { readProviderFailure } from "../../packages/ai/src/utils/provider-failure.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { createProviderHttpError } from "../agents/provider-http-errors.js";
 import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
@@ -523,40 +524,52 @@ it("does not install an account gate from unselected provider retry advice", asy
 });
 
 it.each([
-  ["Service unavailable", 503, false],
-  ["Too many requests", 503, true],
-  ["Request denied", 429, true],
+  ["Service unavailable", 503, false, false],
+  ["Service unavailable", 503, false, true],
+  ["Too many requests", 503, true, false],
+  ["Request denied", 429, true, false],
 ])(
-  "observes the selected provider diagnosis %s before gating the account",
-  async (selected, status, limited) => {
+  "observes the selected provider diagnosis %s (HTTP %d, quota %s, nested %s)",
+  async (selected, status, limited, nested) => {
     vi.useFakeTimers();
     const model = {
       id: "fixture-vertex",
       provider: "google-vertex",
       baseUrl: "https://vertex-selected-gate.example.invalid/v1",
     };
-    const options = { apiKey: `synthetic-vertex-selected-${status}-${limited}` };
+    const options = { apiKey: `synthetic-vertex-selected-${status}-${limited}-${nested}` };
+    const credential = "fixture-vertex-response-header-471902";
+    const attempts = [
+      {
+        status,
+        details: { error: { message: selected + ". Retry after 75s; header=" + credential } },
+      },
+    ];
     const error = await createProviderHttpError(
       Response.json(
         {
           error: {
             message: limited ? "Service unavailable" : "Too many requests",
-            attempts: [{ status, details: { error: { message: selected + ". Retry after 75s" } } }],
+            ...(nested ? { detail: { attempts } } : { attempts }),
           },
         },
         { status, headers: { "retry-after": "2" } },
       ),
       "Google Vertex AI API error",
-      { includeRetryFloor: true },
+      { includeRetryFloor: true, requestHeaders: { "X-Proxy-Auth": credential } },
     );
     const request = () => createProviderRateLimitRequest(model, options);
     expect(error.retryAfterMs).toBe(75_000);
-    request().observe?.(
-      makeAgentAssistantMessage({
-        content: [],
-        ...projectProviderError(error, undefined, error.retryAfterMs ?? null),
-      }),
-    );
+    const decided = makeAgentAssistantMessage({
+      content: [],
+      ...projectProviderError(error, undefined, error.retryAfterMs ?? null),
+    });
+    expect(decided.errorMessage).toContain(limited ? "Service unavailable" : "Too many requests");
+    const diagnosis = readProviderFailure(decided, decided.errorMessage ?? "")?.retryDiagnostic;
+    expect(diagnosis).toContain(selected);
+    expect(diagnosis).not.toContain(credential);
+    expect(decided.errorBody).not.toContain(credential);
+    request().observe?.(decided);
     if (limited) {
       await expect(request().wait()).rejects.toThrow("exceeds maxRetryDelayMs=60000");
       await vi.advanceTimersByTimeAsync(135_001);

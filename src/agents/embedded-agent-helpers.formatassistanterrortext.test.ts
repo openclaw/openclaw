@@ -735,23 +735,29 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it.each([500, 503])(
-    "keeps the registered Google overload code behind HTTP %d when the diagnostic echoes input",
-    async (status) => {
+  it.each([
+    [500, "UNAVAILABLE", "overloaded"],
+    [503, "UNAVAILABLE", "overloaded"],
+    [504, "INTERNAL", "server_error"],
+    [503, "DEADLINE_EXCEEDED", "server_error"],
+    [503, "MALFORMED_RESPONSE", "server_error"],
+  ])(
+    "keeps the registered Google reason behind HTTP %d with code %s when the diagnostic echoes input",
+    async (status, code, reason) => {
       const { api, providers } = createCapturedPluginRegistration({
         registrationMode: "discovery",
       });
       (await loadBundledProviderPlugin("google")).register(api);
       const providerOwner = requireRegisteredProvider(providers, "google");
       const diagnostic = {
-        status: "UNAVAILABLE",
+        status: code,
         message: 'Invalid value for mode: "Retry after 75s"',
         param: "mode",
       };
       const response = Response.json(
         {
           error:
-            status === 500
+            status !== 503
               ? diagnostic
               : { attempts: [{ status, details: { error: diagnostic } }] },
         },
@@ -766,19 +772,19 @@ describe("formatAssistantErrorText", () => {
         status === 503 ? (error.retryAfterMs ?? null) : undefined,
       );
       const assistant = makeAssistantMessageFixture({ ...projected, provider: "google" });
-      expect(assistant.errorCode).toBe("UNAVAILABLE");
+      expect(assistant.errorCode).toBe(code);
       expect(assistant.errorMessage).toContain("Retry after 75s");
       expect(assistant.retryAfterMs).not.toBe(75_000);
       if (status === 503) {
         expect(assistant.retryAfterMs).toBe(2000);
       }
-      expect(classifyAssistantFailoverReason(assistant, { providerOwner })).toBe("overloaded");
+      expect(classifyAssistantFailoverReason(assistant, { providerOwner })).toBe(reason);
       expect(
         classifyFailoverSignalCore(
           { provider: "google", status, code: diagnostic.status, message: diagnostic.message },
           (context) => providerOwner.classifyFailoverReason?.(context) ?? null,
         ),
-      ).toMatchObject({ kind: "reason", reason: "overloaded" });
+      ).toMatchObject({ kind: "reason", reason });
     },
   );
 

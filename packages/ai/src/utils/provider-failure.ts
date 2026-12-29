@@ -725,6 +725,7 @@ export type ApiRejection = {
   errorCode?: string;
   errorType?: string;
   retryTimingResolved?: boolean;
+  retryDiagnostic?: string;
   parameterRejected?: boolean;
   proxy?: ProxyDiagnostic & {
     status: number;
@@ -741,15 +742,22 @@ export type ApiRejection = {
   };
 };
 
-export function retryEvidenceMessage(message: string, failure: ApiRejection | undefined): string {
-  const active = failure?.retryTimingResolved ? failure.rejection?.message : undefined;
-  return withoutRejectedInput(active ?? message, { selected: failure?.rejection });
+export function retryEvidenceMessage(
+  message: string,
+  failure: ApiRejection | undefined,
+  timing = false,
+): string {
+  const active = failure?.retryTimingResolved
+    ? (failure.retryDiagnostic ?? failure.rejection?.message)
+    : undefined;
+  return withoutRejectedInput(active ?? message, { selected: failure?.rejection, timing });
 }
 
 // Transport and runner can be separate bundles. Spreads carry this symbol
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
-export const httpParameterRejected = Symbol.for("openclaw.ai.httpParameterRejected");
+export const httpRetryEvidence = Symbol.for("openclaw.ai.httpRetryEvidence");
+export type HttpRetryEvidence = Readonly<{ parameterRejected?: boolean; message?: string }>;
 
 export function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
@@ -823,6 +831,9 @@ export function rememberProviderFailure(
   const selected = Object.freeze({
     message: target.errorMessage,
     ...(failure.retryTimingResolved && { retryTimingResolved: true }),
+    ...(failure.retryDiagnostic !== undefined && {
+      retryDiagnostic: truncateUtf16Safe(failure.retryDiagnostic, 4096),
+    }),
     ...(failure.parameterRejected && { parameterRejected: true }),
     ...(failure.proxy && {
       proxy: Object.freeze({

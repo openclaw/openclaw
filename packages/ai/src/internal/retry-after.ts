@@ -491,6 +491,7 @@ type HttpResponseClassification = {
   parameterRejected: boolean;
   attemptLabels?: { code?: string; type?: string };
   selectedHeadline?: true;
+  selectedMessage?: string;
 };
 
 function hasHttpDiagnosticLabels(record: Record<string, unknown> | undefined): boolean {
@@ -586,10 +587,13 @@ function normalizeHttpRetryRecord(
   }
   const response = asOptionalRecord(timingDetails(record.response));
   if (response) {
-    normalized.response = {
-      body: normalizeHttpRetryRecord(response.body, remaining - 1),
-      data: normalizeHttpRetryRecord(response.data, remaining - 1),
+    const retain = (carrier: unknown) => {
+      const decoded = timingDetails(carrier);
+      return typeof decoded === "string"
+        ? decoded
+        : normalizeHttpRetryRecord(decoded, remaining - 1);
     };
+    normalized.response = { body: retain(response.body), data: retain(response.data) };
   }
   if (Array.isArray(record.attempts)) {
     const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
@@ -610,15 +614,28 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const body = normalizeHttpRetryRecord(decoded, MAX_HTTP_DIAGNOSTIC_DEPTH);
   const records: Record<string, unknown>[] = [];
   const supersededHeadlines = new Set<Record<string, unknown>>();
+  const filteredText = (record: Record<string, unknown>, field: unknown) =>
+    typeof field === "string"
+      ? withoutRejectedInput(field, {
+          timing: true,
+          param: typeof record.param === "string" ? record.param : undefined,
+        })
+      : undefined;
   const messageDelay = (record: Record<string, unknown>, field: unknown) => {
-    if (typeof field !== "string") {
-      return undefined;
-    }
-    const text = withoutRejectedInput(field, {
-      timing: true,
-      param: typeof record.param === "string" ? record.param : undefined,
-    });
-    return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
+    const text = filteredText(record, field);
+    return text === undefined
+      ? undefined
+      : maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
+  };
+  const headlineRecords = (attempt: Record<string, unknown>, payload?: Record<string, unknown>) => [
+    asOptionalRecord(payload?.error),
+    payload,
+    asOptionalRecord(attempt.error),
+    attempt,
+  ];
+  const carriers = (record?: Record<string, unknown>) => {
+    const response = asOptionalRecord(record?.response);
+    return [response?.body, response?.data];
   };
   function collect(value: unknown, depth: number): HttpResponseClassification | undefined {
     const envelope = asOptionalRecord(value);
@@ -636,28 +653,28 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       }
     }
     const hasPayloadLabels = hasHttpDiagnosticLabels(payloadError);
-    const nested = [payload, selectedAttempt].flatMap((record) => {
-      const response = asOptionalRecord(record?.response);
-      return [
+    const nested = [payload, selectedAttempt].flatMap((record) =>
+      [
         ...HTTP_DIAGNOSTIC_FIELDS.map((key) => record?.[key]),
         ...retainedHttpDetails(record?.details).map(timingDetails),
-        response?.body,
-        response?.data,
-      ].map((entry) => collect(entry, depth + 1));
-    });
+        ...carriers(record),
+      ].map((entry) => collect(entry, depth + 1)),
+    );
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
-    const ownSelectedHeadline =
-      selectedAttempt !== undefined &&
-      [payloadError, payload, attemptError, selectedAttempt].some(
-        (entry) =>
-          entry &&
-          (messageDelay(entry, entry.message) !== undefined ||
-            messageDelay(entry, entry.error_description) !== undefined),
-      );
+    const nearestTimed = selectedPath.findLastIndex(
+      (entry, index) =>
+        index % 2 === 0 &&
+        headlineRecords(entry, selectedPath[index + 1]).some(
+          (owner) =>
+            owner &&
+            (messageDelay(owner, owner.message) !== undefined ||
+              messageDelay(owner, owner.error_description) !== undefined),
+        ),
+    );
     const nestedSelectedHeadline = selectedNested?.selectedHeadline;
-    const selectedHeadline = nestedSelectedHeadline || ownSelectedHeadline;
+    const selectedHeadline = nestedSelectedHeadline || nearestTimed >= 0;
     if (selectedHeadline) {
-      const wrappers = nestedSelectedHeadline ? selectedPath : selectedPath.slice(0, -2);
+      const wrappers = nestedSelectedHeadline ? selectedPath : selectedPath.slice(0, nearestTimed);
       for (const entry of [envelope, ...wrappers]) {
         supersededHeadlines.add(entry);
         const error = asOptionalRecord(entry.error);
@@ -696,8 +713,15 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       explicitRejection ||
       normalizeLowercaseStringOrEmpty(code) === "unknown_parameter" ||
       nested.some((entry) => entry?.parameterRejected);
+    const selectedMessage = selectedAttempt
+      ? headlineRecords(selectedAttempt, payload)
+          .filter((record) => record !== undefined)
+          .map((record) => filteredText(record, record.message ?? record.error_description))
+          .find((message) => message !== undefined)
+      : undefined;
     return {
       parameterRejected,
+      selectedMessage,
       ...(selectedAttempt && { attemptLabels: { code, type } }),
       ...(selectedHeadline && { selectedHeadline: true as const }),
     };
@@ -712,6 +736,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       const child = descend ? asOptionalRecord(field) : undefined;
       return child ? recordDelay(child, true) : messageDelay(record, field);
     });
+    for (const value of carriers(record)) {
+      delays.push(messageDelay(record, value));
+    }
     for (const value of retainedHttpDetails(record.details)) {
       const decodedDetail = timingDetails(value);
       const detail = asOptionalRecord(decodedDetail);
@@ -738,6 +765,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     floorSeconds,
     parameterRejected: classification?.parameterRejected ?? false,
     attemptLabels: classification?.attemptLabels,
+    selectedMessage: classification?.selectedMessage,
   };
 }
 

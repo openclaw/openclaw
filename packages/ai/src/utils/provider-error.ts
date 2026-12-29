@@ -12,7 +12,7 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
-  httpParameterRejected,
+  httpRetryEvidence,
   PROVIDER_TRUNCATION_SUFFIX,
   rejectionStatus,
   replayedProviderFailure,
@@ -388,8 +388,12 @@ export function projectProviderError(
     }
     if (hasRetryTiming) {
       failure.retryTimingResolved = true;
-      if (ownDataValue(error, httpParameterRejected) === true) {
+      const evidence = asOptionalRecord(ownDataValue(error, httpRetryEvidence));
+      if (evidence?.parameterRejected === true) {
         failure.parameterRejected = true;
+      }
+      if (typeof evidence?.message === "string") {
+        failure.retryDiagnostic = evidence.message;
       }
       if (retryAfterMsOverride === null) {
         delete projection.retryAfterMs;

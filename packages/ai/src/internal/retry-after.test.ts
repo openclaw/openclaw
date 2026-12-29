@@ -362,29 +362,42 @@ describe("resolveHttpResponseRetryAdvice", () => {
     ).toBe(field === "details" ? 2 : 3);
   });
 
-  it("keeps the nearest selected wait when the nested attempt has no timed headline", () => {
-    const error = {
-      message: "Retry after 75s",
-      attempts: [
-        {
-          details: {
-            error: {
-              message: "Retry after 2s",
-              detail: {
-                attempts: [{ details: { error: { message: "Resource exhausted" } } }],
+  it.each(["retained detail", "direct chain"])(
+    "keeps the nearest selected wait without nested timing through %s",
+    (route) => {
+      const attempts = [{ details: { error: { message: "Resource exhausted" } } }];
+      const error = {
+        message: "Retry after 75s",
+        attempts: [
+          {
+            details: {
+              error: {
+                message: "Retry after 2s",
+                ...(route === "direct chain" ? { attempts } : { detail: { attempts } }),
               },
             },
           },
-        },
-      ],
-    };
-    expect(
+        ],
+      };
+      expect(
+        resolveHttpResponseRetryAdvice({
+          status: 503,
+          headers: { "retry-after": "2" },
+          bodyText: JSON.stringify({ error }),
+        }).floorSeconds,
+      ).toBe(2);
+    },
+  );
+
+  it.each(["body", "data"])("keeps filtered retry prose under response.%s", (carrier) => {
+    const floor = (message: string) =>
       resolveHttpResponseRetryAdvice({
         status: 503,
         headers: { "retry-after": "2" },
-        bodyText: JSON.stringify({ error }),
-      }).floorSeconds,
-    ).toBe(2);
+        bodyText: JSON.stringify({ response: { [carrier]: message } }),
+      }).floorSeconds;
+    expect(floor("Retry after 75 seconds")).toBe(75);
+    expect(floor('Invalid value for mode: "Retry after 75 seconds"')).toBe(2);
   });
 
   it.each(["body", "data"])("keeps typed retry metadata under response.%s", (carrier) => {
