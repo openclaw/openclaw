@@ -86,3 +86,22 @@ it.each(["iterator return", "hub error"])("settles every pending read on %s", as
     await expect(Promise.all(pending)).resolves.toEqual([done, done]);
   }
 });
+
+it("keeps a returned iterator done after hub or filter errors", async () => {
+  const { hub, iterator } = subscriber<string>();
+  await expect(iterator.return?.()).resolves.toEqual(done);
+  hub.close(new Error("gateway event stream closed"));
+  await expect(iterator.next()).resolves.toEqual(done);
+  const drained = subscriber<string>();
+  drained.hub.publish("buffered");
+  drained.hub.close(new Error("late failure"));
+  await expect(drained.iterator.next()).resolves.toEqual({ done: false, value: "buffered" });
+  await expect(drained.iterator.return?.()).resolves.toEqual(done);
+  await expect(drained.iterator.next()).resolves.toEqual(done);
+  const errored = subscriber<string>(() => {
+    throw new Error("filter boom");
+  });
+  errored.hub.publish("trigger");
+  await expect(errored.iterator.return?.()).resolves.toEqual(done);
+  await expect(errored.iterator.next()).resolves.toEqual(done);
+});
