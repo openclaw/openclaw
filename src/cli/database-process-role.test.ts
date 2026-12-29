@@ -7,7 +7,7 @@ describe("CLI database process role", () => {
     [["--profile", "test"], "gateway"],
     [["--help"], "cli-oneshot"],
     [["gateway"], "gateway"],
-    [["gateway", "--dangerously-allow-sessions-as-user", "research"], "gateway"],
+    [["gateway", "--dangerously-allow-worker-messages-as-user", "research"], "gateway"],
     [["--profile", "test", "gateway", "run"], "gateway"],
     [["gateway", "status"], "cli-oneshot"],
     [["onboard"], "cli-oneshot"],

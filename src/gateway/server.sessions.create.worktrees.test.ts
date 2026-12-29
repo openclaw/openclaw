@@ -83,6 +83,7 @@ test("sessions.create fences the first workspace write behind its diff baseline"
         throw new Error("expected the precreated session entry");
       }
       await ensureSessionDiffBaseline({
+        cfg: loadGatewayTestConfig(),
         agentId: "main",
         cwd: workspace,
         entry,

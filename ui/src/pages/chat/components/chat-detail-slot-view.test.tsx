@@ -9,12 +9,14 @@ import { createChatProps } from "../chat-view.test-helpers.ts";
 import { ChatDetailSlot } from "./chat-detail-slot-view.tsx";
 import type { SidebarSelection } from "./chat-sidebar-content-types.ts";
 
-const imports = vi.hoisted(() => ({ output: 0 }));
+const imports = vi.hoisted(() => ({ output: 0, ...Promise.withResolvers<unknown>() }));
 
 // mock-isolation: count evaluation without replacing the native output renderer.
 vi.mock("./chat-tool-output-view.tsx", async (importOriginal) => {
   imports.output += 1;
-  return importOriginal<typeof import("./chat-tool-output-view.tsx")>();
+  const loaded = importOriginal<typeof import("./chat-tool-output-view.tsx")>();
+  imports.resolve(loaded);
+  return loaded;
 });
 
 it("keeps tool output cold until selected and retains its native view across updates", async () => {
@@ -38,6 +40,7 @@ it("keeps tool output cold until selected and retains its native view across upd
   expect(imports.output).toBe(0);
   setContent(output);
   flush();
+  await imports.promise;
   await waitForSolid(() =>
     expect(view.container.querySelector(".chat-tool-output__text")?.textContent).toBe("hello"),
   );

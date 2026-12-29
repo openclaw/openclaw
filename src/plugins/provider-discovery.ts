@@ -63,21 +63,10 @@ async function readPreparedProviderDiscovery<T>(
   ) => T,
 ): Promise<T> {
   const runtime = await providerRuntimeLoader.load();
-  const [{ withPreparedPluginSetupRead }, { withPluginCache }] = await Promise.all([
-    import("./plugin-setup-module.js"),
-    import("./plugin-cache.js"),
-  ]);
-  const prepare = () =>
-    withPreparedPluginSetupRead(() => read(runtime, { ...params, prepareDiscoveryEntries: true }));
-  try {
-    return await prepare();
-  } catch (error) {
-    // Preparation must land in the cache that owns the metadata snapshot; rerun there once.
-    if (!(error instanceof runtime.ProviderDiscoveryCacheMismatchError)) {
-      throw error;
-    }
-    return withPluginCache(error.pluginCache, prepare);
-  }
+  const { withPreparedPluginSetupRead } = await import("./plugin-setup-module.js");
+  return withPreparedPluginSetupRead(() =>
+    read(runtime, { ...params, prepareDiscoveryEntries: true }),
+  );
 }
 
 export async function planRuntimePluginDiscovery(
@@ -157,6 +146,7 @@ export function normalizePluginDiscoveryResult(params: {
 
 export async function runProviderCatalog(params: {
   provider: ProviderPlugin;
+  deferCleanup?: ProviderCatalogContext["deferCleanup"];
   providerIds?: readonly string[];
   normalizeProviderForScope?: (provider: string) => string;
   config: OpenClawConfig;
@@ -174,6 +164,7 @@ export async function runProviderCatalog(params: {
   }
   const manifestModelDefaults = readProviderManifestModelDefaults(params.provider);
   const result = await hook.run({
+    ...(params.deferCleanup ? { deferCleanup: params.deferCleanup } : {}),
     ...(manifestModelDefaults ? { manifestModelDefaults } : {}),
     config: params.config,
     agentDir: params.agentDir,

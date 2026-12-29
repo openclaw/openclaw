@@ -89,6 +89,9 @@ async function startLoopbackIrcServer(options?: {
   return {
     ...server,
     lines,
+    get connected() {
+      return connected;
+    },
     quitReceived: quitReceived.promise,
     get socketClosed() {
       return connected ? socketClosed.promise : Promise.resolve();
@@ -148,6 +151,33 @@ describe("irc client nickserv", () => {
 
     expect(result.lines).toContain(String.raw`PRIVMSG NickServ :IDENTIFY pa\tss\new\x41 JOIN #bad`);
   });
+
+  it("skips NickServ GHOST, IDENTIFY, and REGISTER during status probes", async () => {
+    const server = await startLoopbackIrcServer({ rejectInitialNick: true });
+    const result = await probeIrc({
+      channels: {
+        irc: {
+          host: "127.0.0.1",
+          port: server.port,
+          tls: false,
+          nick: "bot",
+          nickserv: {
+            enabled: true,
+            password: "secret",
+            register: true,
+            registerEmail: "bot@example.com",
+          },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    await withTimeout(server.quitReceived, 1000, "IRC probe quit");
+    expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([]);
+    expect(server.lines.filter((line) => line.startsWith("NICK "))).toEqual([
+      "NICK bot",
+      expect.stringMatching(/^NICK bot_\d*$/),
+    ]);
+  });
 });
 
 describe("irc client server password", () => {
@@ -163,6 +193,20 @@ describe("irc client server password", () => {
 });
 
 describe("irc client readiness timeout", () => {
+  it("reports a 463 host denial instead of a generic disconnect", async () => {
+    const server = await startLoopbackIrcServer({
+      register: false,
+      onLine(socket, line) {
+        if (line.startsWith("USER ")) {
+          socket.end(":server 463 * :Your host isn't among the privileged\r\n");
+        }
+      },
+    });
+    await expect(connectTestClient(server)).rejects.toThrow(
+      "IRC login failed (463): Your host isn't among the privileged",
+    );
+  });
+
   it("closes the socket when registration never becomes ready", async () => {
     const server = await startLoopbackIrcServer({ register: false });
     await expect(connectTestClient(server, { connectTimeoutMs: 50 })).rejects.toThrow(
@@ -719,6 +763,17 @@ describe("IRC formatted text on the wire", () => {
       },
     });
     cfg = { channels: { irc: { host: "127.0.0.1", port: server.port, tls: false, nick: "bot" } } };
+  });
+
+  it.each(["account", "channel"])("rejects a disabled %s before connecting", async (scope) => {
+    const irc = cfg.channels!.irc!;
+    irc.enabled = scope !== "channel";
+    irc.accounts = { work: { enabled: scope !== "account" } };
+    await expect(send("hello", { accountId: "work" })).rejects.toThrow(
+      'IRC is disabled for account "work".',
+    );
+    expect(server.connected).toBe(false);
+    expect(server.lines).toEqual([]);
   });
 
   it.each([undefined, "parent-1"])("rejects sanitized-empty (%s)", async (replyToId) => {

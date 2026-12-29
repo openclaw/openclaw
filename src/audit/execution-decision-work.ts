@@ -181,7 +181,10 @@ export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWor
 
 export function processExecutionDecisionWorkInDatabase(
   value: unknown,
-  options: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase },
+  options: OpenClawStateDatabaseOptions & {
+    database: OpenClawStateDatabase;
+    deferPrune?: boolean;
+  },
 ): "inserted" | "existing" {
   const work = parseExecutionDecisionWork(value);
   const db = openOpenClawStateDatabase(options).db;

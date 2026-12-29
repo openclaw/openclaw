@@ -121,9 +121,12 @@ export function reconcileSessionActivityRead(
   }
   let orderChanged = false;
   const sessions = incoming.sessions.map((row) => {
-    const identity = held.size ? provenance.identity(row) : null;
+    if (!held.size) {
+      provenance.observeReadRow(row, revision, row.agentId);
+      return row;
+    }
+    const identity = provenance.observeReadIdentity(row, revision);
     const existing = identity ? held.get(identity) : undefined;
-    provenance.observeReadRow(row, revision, row.agentId);
     const merged = existing ? provenance.mergeRow(existing, row, row.agentId) : row;
     orderChanged ||=
       merged !== row && sessionActivityTimestamp(merged) !== sessionActivityTimestamp(row);

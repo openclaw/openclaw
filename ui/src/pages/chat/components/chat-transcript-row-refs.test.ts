@@ -2,7 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   emitTranscriptResize,
   transcriptContainer,
@@ -11,15 +11,13 @@ import { measureTranscriptRow } from "./chat-transcript-geometry.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
-  installTranscriptDomMocks,
   observedElements,
-  resetTranscriptTestDom,
   resizeObservers,
   transcriptDomState,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 function singleRow(key: string) {
   const viewport = transcriptContainer();

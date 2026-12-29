@@ -190,6 +190,17 @@ export const CODE_MODE_MODULE_ACCESS_ERROR =
   "catalog.search(query) when the bounded quick index omits it. " +
   "Do not retry the same source with require() or an import.";
 
+const CODE_MODE_SYNTAX_ERROR_PREFIX = "SyntaxError at openclaw-code-mode:user.js:";
+
+export function describeStrayExecKeys(error: string, strayKeys: readonly string[]): string {
+  if (strayKeys.length === 0 || !error.startsWith(CODE_MODE_SYNTAX_ERROR_PREFIX)) {
+    return "";
+  }
+  const keys = strayKeys.slice(0, 3).map((key) => JSON.stringify(truncateUtf16Safe(key, 24)));
+  const more = strayKeys.length > 3 ? ` and ${strayKeys.length - 3} more` : "";
+  return `\nThis call also has argument keys outside the exec schema (${keys.join(", ")}${more}). If they hold the rest of the program, an unescaped quote ended the code string early; escape quotes inside code and resend the complete program.`;
+}
+
 export function prepareSource(code: string): string {
   const parsed = parseCodeModeScriptSyntax(code);
   if (isShellLikeCodeModeSource(code, parsed.ok)) {
@@ -206,7 +217,7 @@ export function prepareSource(code: string): string {
       .split("\t")
       .map((segment) => " ".repeat(visibleWidth(segment)))
       .join("\t")}^`;
-    const location = `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}`;
+    const location = `${CODE_MODE_SYNTAX_ERROR_PREFIX}${parsed.line}:${parsed.column + 1}`;
     throw new ToolInputError(
       parsed.endsEarly
         ? `${location}: the program ends unexpectedly after line ${parsed.line}, mid-statement:\n${excerpt}\n${caret}\nAn unescaped quote may have ended the code string early. No tools were dispatched; resend the complete program.`

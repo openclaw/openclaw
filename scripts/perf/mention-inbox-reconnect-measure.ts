@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { MentionStoreSource } from "../../src/gateway/mention-inbox-store.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import { GatewayBenchWorkerProfiler } from "../lib/gateway-bench-worker-profile.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -178,11 +178,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
     if (values.profile) {
       await workerProfiler.start("heap", `${values.profile}.heap`);
     }
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 32768);
   }
   const scheduler = createTestGatewayScheduler();
   let viewers: GatewayClient[] = [];
@@ -269,11 +265,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
     }
     global.gc?.();
     if (values.allocation) {
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 32768);
     }
     const results = [];
     for (let i = 0; i < waves; i++) {

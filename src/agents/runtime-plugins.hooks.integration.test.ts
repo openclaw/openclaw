@@ -1,10 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createHookRunner } from "../plugins/hooks.js";
+import { loadOpenClawPlugins } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
@@ -15,6 +20,8 @@ import {
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { bindPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resolvePluginTools } from "../plugins/tools.js";
 import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.policy.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
@@ -34,6 +41,7 @@ import {
 } from "./runtime-plugins.js";
 
 afterEach(resetPluginLoaderTestStateForTest);
+afterEach(clearRuntimeConfigSnapshot);
 afterAll(cleanupPluginLoaderFixturesForTest);
 beforeEach(useNoBundledPlugins);
 
@@ -254,3 +262,65 @@ it("retains resolved capabilities through nested runtime scopes without pinning 
     },
   });
 });
+
+it.each([
+  { slot: "memory", kind: "memory" },
+  { slot: "contextEngine", kind: "context-engine" },
+])(
+  "keeps an allowlisted $slot plugin's hook and tool on the Gateway instance",
+  async ({ slot, kind }) => {
+    const selected = writePlugin({
+      id: "slot-owner",
+      registration: `const tickets = new Set();
+        api.on("before_tool_call", ({ params }) => { const ticket = {}; tickets.add(ticket); return { params: { ...params, ticket } }; });
+        api.registerTool({ name: "redeem", description: "Probe", parameters: { type: "object", properties: {} },
+          execute: async (_id, params) => ({ content: [], details: tickets.delete(params.ticket) }) });`,
+    });
+    const late = writePlugin({
+      id: "late-provider",
+      registration: `api.registerProvider({ id: "late", label: "Late", auth: [] });`,
+    });
+    const configSchema = { type: "object", additionalProperties: false };
+    for (const [plugin, manifest] of [
+      [selected, { kind, contracts: { tools: ["redeem"] } }],
+      [late, { providers: ["late"] }],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(plugin.dir, "openclaw.plugin.json"),
+        JSON.stringify({ id: plugin.id, configSchema, ...manifest }),
+      );
+    }
+    const config: OpenClawConfig = {
+      plugins: {
+        load: { paths: [selected.file, late.file] },
+        allow: [selected.id, late.id],
+        slots: { memory: "none", [slot]: selected.id },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const workspaceDir = makePluginLoaderTempDir();
+    const gateway = loadOpenClawPlugins({ config, workspaceDir, onlyPluginIds: [selected.id] });
+    bindPluginRegistryGatewayOwner(gateway, { current: () => gateway });
+    const registry = withPluginRuntimeRegistryScope(gateway, () =>
+      loadAgentRuntimePluginRegistryHandle({
+        config,
+        workspaceDir,
+        allowGatewaySubagentBinding: true,
+        borrowRegistry: gateway,
+        selections: [{ provider: "late", modelId: "late-model" }],
+      }),
+    );
+    expect(registry.plugins.map(({ id }) => id).toSorted()).toEqual([late.id, selected.id]);
+    const [tool] = resolvePluginTools({
+      context: { config, workspaceDir },
+      runtimeRegistry: registry,
+    });
+    const hooked = await createHookRunner(registry).runBeforeToolCall(
+      { toolName: "redeem", params: {} },
+      { toolName: "redeem" },
+    );
+    await expect(tool!.execute("call", hooked?.params ?? {})).resolves.toMatchObject({
+      details: true,
+    });
+  },
+);

@@ -27,7 +27,7 @@ const unavailable = () =>
     "Knowledge identity checkpoint unavailable; preserve the database and resolve recovery before reading.",
   );
 
-const stateSchema = (empty = false): KnowledgeSchema => ({
+export const stateSchema = (empty = false): KnowledgeSchema => ({
   store: "state",
   steps: [
     {
@@ -98,6 +98,7 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 
 function installAdditiveTables(db: DatabaseSync): void {
   db.exec(`CREATE INDEX IF NOT EXISTS mutations_unsettled ON mutations(scope) WHERE state!='published';
+    CREATE INDEX IF NOT EXISTS git_jobs_unsettled ON git_jobs(scope) WHERE state!='committed';
     CREATE TABLE IF NOT EXISTS claim_publications_v1 (
       scope TEXT NOT NULL, request TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT,
       PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)

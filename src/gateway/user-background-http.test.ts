@@ -9,9 +9,9 @@ import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { removeUserBackground, uploadUserBackground } from "../state/user-background.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 import { handleUserBackgroundHttpRequest } from "./user-background-http.js";
@@ -25,9 +25,9 @@ vi.mock("../state/user-background-image.js", async (importOriginal) => ({
   })),
 }));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
+afterEach(async () => {
   clearRuntimeConfigSnapshot();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   vi.unstubAllEnvs();
 });
 

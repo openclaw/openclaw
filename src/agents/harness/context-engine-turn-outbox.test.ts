@@ -19,6 +19,11 @@ import type { TranscriptTurnAdmission } from "../../config/sessions/transcript-e
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngine, ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  readSqliteDatabaseWriteRevision,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -574,6 +579,40 @@ describe("context-engine turn outbox", () => {
     );
   });
 
+  it("stores turn anchors without display stamps, so a retry with unstamped anchors is not a collision", () => {
+    const database = createDatabase();
+    const boundary = createTurnBoundary(database.path, "stamped-retry");
+    const stamped = {
+      admission: { ...boundary.admission, displaySeq: 1, recordTimestampMs: 1_000 },
+      terminal: {
+        ...boundary.terminal,
+        displaySeq: 2,
+        recordTimestampMs: 2_000,
+        activityAfterRawSeq: null,
+      },
+    };
+    enqueueContextEngineTurnCommit({
+      database,
+      engineId: "test",
+      payload: { boundary: stamped, messages: [] },
+    });
+    expect(() =>
+      enqueueContextEngineTurnCommit({
+        database,
+        engineId: "test",
+        payload: { boundary, messages: [] },
+      }),
+    ).not.toThrow();
+    const row = database.db
+      .prepare("SELECT payload_json FROM context_engine_turn_outbox WHERE advancement_key = ?")
+      .get("stamped-retry");
+    expect(JSON.parse(String(row?.payload_json))).toEqual({
+      boundary,
+      messages: [],
+      state: "ready",
+    });
+  });
+
   it("preserves an unbound incognito namespace under a symlinked state directory", () => {
     const stateDir = tempDirs.make();
     const alias = path.join(tempDirs.make(), "state");
@@ -671,7 +710,16 @@ describe("context-engine turn outbox", () => {
       type: "prepareRun" as const,
       input: { engineId: "test", sessionId: "snapshot-session" },
     };
+    const transcriptToken = () =>
+      readSqliteDatabaseScopedWriteToken(database.db, [
+        sqliteSessionIdWriteScope(command.input.sessionId),
+      ]);
+    const before = transcriptToken();
+    expect(before).toBeDefined();
+    const revision = readSqliteDatabaseWriteRevision(database.db);
     enqueueContextEngineTurnCommit({ database, engineId: "test", payload });
+    expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(revision);
+    expect(transcriptToken()).toBe(before);
     const statements = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["outbox"],
@@ -685,7 +733,10 @@ describe("context-engine turn outbox", () => {
     try {
       expect(backend.execute(command)).toEqual({ warnings: [], pending: true, admitted: false });
       expect(statements.counts.outbox).toBe(1);
+      const enqueued = readSqliteDatabaseWriteRevision(database.db);
       backend.execute({ type: "complete", input: { advancementKey: "snapshot-turn" } });
+      expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(enqueued);
+      expect(transcriptToken()).toBe(before);
       expect(backend.execute(command)).toEqual({ warnings: [], pending: false, admitted: false });
       expect(statements.counts.outbox).toBe(2);
       expect(backend.execute({ type: "hasPending", input: command.input })).toBe(false);

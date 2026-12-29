@@ -39,7 +39,9 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveDiscordAccount,
   resolveDiscordAccountAllowFrom,
+  resolveDiscordAccountConfig,
   resolveDiscordAccountDmPolicy,
+  type ResolvedDiscordAccount,
 } from "../accounts.js";
 import { createDiscordActivityButton } from "../activities/interaction.js";
 import type { DiscordCommandDeployHashStore } from "../command-deploy-store.js";
@@ -55,6 +57,7 @@ import type {
 } from "../internal/discord.js";
 import { GatewayCloseCodes } from "../internal/gateway.js";
 import { parseApplicationIdFromToken, probeDiscordApplicationId } from "../probe.js";
+import { selectDiscordRuntimeConfig } from "../runtime-config.js";
 import { normalizeDiscordToken } from "../token.js";
 import { createDiscordVoiceCommand, DISCORD_VOICE_COMMAND_SPEC } from "../voice/command.js";
 import { resolveDiscordVoiceEnabled } from "../voice/config.js";
@@ -129,6 +132,21 @@ function isDiscordDisallowedIntentsError(err: unknown): boolean {
   }
   const message = formatErrorMessage(err);
   return message.includes(String(DISCORD_DISALLOWED_INTENTS_CODE));
+}
+
+function formatDiscordRejectedTokenMessage(
+  cfg: OpenClawConfig,
+  { accountId, tokenSource }: ResolvedDiscordAccount,
+): string {
+  let tokenPath = "DISCORD_BOT_TOKEN";
+  if (tokenSource !== "env") {
+    const accountConfig = resolveDiscordAccountConfig(selectDiscordRuntimeConfig(cfg), accountId);
+    tokenPath =
+      accountConfig && Object.hasOwn(accountConfig, "token")
+        ? `channels.discord.accounts.${accountId}.token`
+        : "channels.discord.token";
+  }
+  return `Discord rejected the bot token for account "${accountId}" (401). Update ${tokenPath} with the current bot token from the Discord Developer Portal.`;
 }
 
 export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
@@ -268,7 +286,10 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const at = Date.now();
     const terminal = applicationIdProbe.kind === "rejected";
     const probeError = formatErrorMessage(applicationIdProbe.error);
-    const message = `Failed to resolve Discord application id: ${probeError}`;
+    const message =
+      applicationIdProbe.status === 401
+        ? formatDiscordRejectedTokenMessage(cfg, account)
+        : `Failed to resolve Discord application id: ${probeError}`;
     opts.setStatus?.({
       connected: false,
       lifecycle: terminal ? "blocked" : "recovering",
@@ -524,6 +545,11 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       runtime,
       commandDeployHashStore: opts.commandDeployHashStore,
       isDisallowedIntentsError: isDiscordDisallowedIntentsError,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && "status" in error && error.status === 401) {
+        throw new Error(formatDiscordRejectedTokenMessage(cfg, account), { cause: error });
+      }
+      throw error;
     });
     lifecycleGateway = gateway;
     gatewaySupervisor = createdGatewaySupervisor;

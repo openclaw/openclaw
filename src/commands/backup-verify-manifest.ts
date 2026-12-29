@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import * as tar from "tar/raw";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   isArchivePathWithin,
   normalizeArchivePath,
@@ -588,6 +589,11 @@ export function verifyBackupManifestEntries(manifest: BackupManifest, entries: S
   const normalizedEntries = [...entries];
   if (!entries.has(`${archiveRoot}/manifest.json`)) {
     throw new Error(`Archive is missing manifest entry: ${archiveRoot}/manifest.json`);
+  }
+  if (manifest.assets.length === 0) {
+    throw new Error(
+      `Backup manifest lists no assets. Choose another archive or run \`${formatRecoveryCommand("openclaw backup create")}\`.`,
+    );
   }
 
   for (const entry of normalizedEntries) {

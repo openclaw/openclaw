@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
 import * as sessionKeys from "./session-key.ts";
@@ -74,17 +75,15 @@ function harness(replies: Reply[]) {
     rows: () => sessions.state.result?.sessions,
     managed: (query: SessionListScope = scope) => sessions.listSnapshot(query),
     event: (session: GatewaySessionRow, agentId = "main") =>
-      capability.emitEvent({
-        type: "event",
-        event: "session.message",
-        payload: {
+      capability.emitEvent(
+        gatewayEventFrame("session.message", {
           agentId,
           sessionKey: session.key,
           hasActiveRun: true,
           status: "running",
           session: { ...session, permissionMode: session.permissionMode ?? null },
-        },
-      }),
+        }),
+      ),
   };
 }
 

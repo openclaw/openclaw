@@ -18,6 +18,7 @@ import {
 import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   readPreparedCatalog,
@@ -84,10 +85,7 @@ function utilityConfig(
   );
 }
 
-afterEach(() => {
-  vi.clearAllTimers();
-  vi.useRealTimers();
-});
+afterEach(clearAndRestoreTimers);
 
 it("keeps the utility runtime on the prepared catalog's plugin generation", async () => {
   await withState(async (state) => {

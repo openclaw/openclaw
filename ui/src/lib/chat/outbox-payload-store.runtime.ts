@@ -1,38 +1,41 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
+import { listen } from "../reactive/listener.ts";
 import { generateUUID } from "../uuid.ts";
-import type { ChatQueueItem, DurableComposerDraftAttachment } from "./chat-types.ts";
 import {
-  openControlUiDatabase,
-  requestResult,
-  transactionComplete,
-} from "./control-ui-database.runtime.ts";
-import { readChatSelectionAnnotation } from "./selection-annotation.ts";
+  attachmentSize,
+  usesTemporaryWebKitStorage,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
+import type { ChatQueueItem } from "./chat-types.ts";
+import { openControlUiDatabase, transactionComplete } from "./control-ui-database.runtime.ts";
 
-const STORE_NAME = "outboxPayloads";
+export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
-type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
-type PayloadOwner = {
+export type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
+export type PayloadOwner = {
   tabId: string;
   gatewayOwner: string;
   recoveryScope: string;
   queueId: string;
 };
-type PayloadResult<T> =
+export type PayloadResult<T> =
   | { status: "ready"; value: T }
   | { status: "failed"; reason: OutboxPayloadFailure };
 type StoredPayload = {
   key: string;
   owner: PayloadOwner;
   bytes: number;
-  attachments: DurableComposerDraftAttachment[];
+  attachments: StoredAttachment[];
 };
 
-function storageFailure(error: unknown): { status: "failed"; reason: OutboxPayloadFailure } {
+export function outboxPayloadStorageFailure(error: unknown): {
+  status: "failed";
+  reason: OutboxPayloadFailure;
+} {
   return {
     status: "failed",
     reason:
@@ -42,35 +45,72 @@ function storageFailure(error: unknown): { status: "failed"; reason: OutboxPaylo
   };
 }
 
+function readRetainedPayloadUsage(
+  store: IDBObjectStore,
+): Promise<{ count: number; bytes: number }> {
+  return new Promise((resolve, reject) => {
+    const request = store.openCursor();
+    let count = 0;
+    let bytes = 0;
+    // Quota accounting must not retain an array containing every queued attachment.
+    listen(request, "success", () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve({ count, bytes });
+          return;
+        }
+        const value: unknown = cursor.value;
+        count += 1;
+        bytes +=
+          isRecord(value) &&
+          typeof value.bytes === "number" &&
+          Number.isSafeInteger(value.bytes) &&
+          value.bytes >= 0
+            ? value.bytes
+            : MAX_RETAINED_BYTES;
+        cursor.continue();
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    listen(request, "error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
+      once: true,
+    });
+  });
+}
+
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: StoredAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
-  const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
+  const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
   }
   try {
+    const stored =
+      usesTemporaryWebKitStorage() && attachments.some(({ blob }) => blob instanceof Blob)
+        ? await Promise.all(
+            attachments.map(async ({ blob, ...metadata }) => ({
+              ...metadata,
+              blob: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+            })),
+          )
+        : attachments;
     const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
-    const completed = transactionComplete(transaction);
-    const store = transaction.objectStore(STORE_NAME);
-    const records: unknown[] = await requestResult(store.getAll()).catch(async (error: unknown) => {
-      await completed;
-      throw error;
+    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
+      durability: "strict",
     });
-    const retainedBytes = records.reduce<number>(
-      (total, value) =>
-        total +
-        (isRecord(value) &&
-        typeof value.bytes === "number" &&
-        Number.isSafeInteger(value.bytes) &&
-        value.bytes >= 0
-          ? value.bytes
-          : MAX_RETAINED_BYTES),
-      0,
+    const completed = transactionComplete(transaction);
+    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
+    const { count, bytes: retainedBytes } = await readRetainedPayloadUsage(store).catch(
+      async (error: unknown) => {
+        await completed;
+        throw error;
+      },
     );
-    if (records.length >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
+    if (count >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
       await completed;
       return { status: "failed", reason: "capacity" };
     }
@@ -80,7 +120,7 @@ export async function writeOutboxPayload(
       owner.queueId,
       generateUUID(),
     ]);
-    store.add({ key, owner, bytes, attachments } satisfies StoredPayload);
+    store.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
     await completed;
     return {
       status: "ready",
@@ -91,68 +131,7 @@ export async function writeOutboxPayload(
       },
     };
   } catch (error) {
-    return storageFailure(error);
-  }
-}
-
-export async function readOutboxPayload(
-  owner: PayloadOwner,
-  reference: PayloadReference,
-): Promise<PayloadResult<DurableComposerDraftAttachment[]>> {
-  if (reference.recoveryScope !== owner.recoveryScope) {
-    return { status: "failed", reason: "missing" };
-  }
-  try {
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME);
-    const completed = transactionComplete(transaction);
-    const [value]: [unknown, void] = await Promise.all([
-      requestResult(transaction.objectStore(STORE_NAME).get(reference.key)),
-      completed,
-    ]);
-    if (
-      !isRecord(value) ||
-      !isRecord(value.owner) ||
-      value.key !== reference.key ||
-      value.owner.gatewayOwner !== owner.gatewayOwner ||
-      value.owner.recoveryScope !== owner.recoveryScope ||
-      value.owner.queueId !== owner.queueId ||
-      value.owner.tabId !== reference.tabId ||
-      !Array.isArray(value.attachments) ||
-      !value.attachments.length
-    ) {
-      return { status: "failed", reason: "missing" };
-    }
-    const attachments: DurableComposerDraftAttachment[] = [];
-    for (const entry of value.attachments) {
-      if (
-        !isRecord(entry) ||
-        !(entry.blob instanceof Blob) ||
-        typeof entry.mimeType !== "string" ||
-        (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
-        (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
-        (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
-      ) {
-        return { status: "failed", reason: "missing" };
-      }
-      const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
-      attachments.push({
-        blob: entry.blob,
-        mimeType: entry.mimeType,
-        ...(entry.origin ? { origin: entry.origin } : {}),
-        ...(selectionAnnotation ? { selectionAnnotation } : {}),
-        ...(typeof entry.fileName === "string" ? { fileName: entry.fileName } : {}),
-        ...(typeof entry.sizeBytes === "number" ? { sizeBytes: entry.sizeBytes } : {}),
-      });
-    }
-    if (
-      value.bytes !== attachments.reduce((total, attachment) => total + attachment.blob.size, 0)
-    ) {
-      return { status: "failed", reason: "missing" };
-    }
-    return { status: "ready", value: attachments };
-  } catch (error) {
-    return storageFailure(error);
+    return outboxPayloadStorageFailure(error);
   }
 }
 
@@ -164,8 +143,8 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
       return;
     }
     const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
+    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     for (const reference of owned) {
       store.delete(reference.key);
     }
@@ -207,28 +186,4 @@ export function outboxPayloadTab(): Promise<string> {
     tabPromise = null;
     throw error;
   }));
-}
-
-type RecoveryHost = {
-  client?: OfflineStorageClient | null;
-  connected?: boolean;
-  settings?: { gatewayUrl?: string | null };
-};
-export function outboxStorageScope(host: RecoveryHost): string | undefined {
-  const owner = readOfflineStorageScope(host);
-  return owner
-    ? JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner])
-    : undefined;
-}
-
-export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
-  return (
-    (!item.storageScope || item.storageScope === outboxStorageScope(host)) &&
-    (!item.attachmentPayload ||
-      item.attachmentPayload.recoveryScope === readOfflineStorageScope(host))
-  );
-}
-
-export function outboxPayloadMatchesOwner(host: RecoveryHost, item: ChatQueueItem): boolean {
-  return Boolean(item.storageScope && outboxPayloadCanRecover(host, item));
 }

@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createMockServerResponse } from "../test-utils/mock-http-response.js";
 import { readHttp } from "./control-ui-fixture.test-support.js";
@@ -60,8 +61,7 @@ it("serves repeated readyz probes without synchronous runtime filesystem checks"
 });
 
 it("serves all HTTP probes while runtime IO is held and reports draining", async ({ signal }) => {
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   let draining = false;
   const getReadiness = createReadinessChecker({
     startedAt: Date.now(),
@@ -88,14 +88,13 @@ it("serves all HTTP probes while runtime IO is held and reports draining", async
         using _ = vi.spyOn(fsp, "stat").mockImplementation(async (...args) => {
           const identity = await stat(...args);
           if (args[0] === process.execPath) {
-            entered.resolve();
-            await resume.promise;
+            await gate.hold();
           }
           return identity;
         });
         const inspection = getReadiness.prepare();
         try {
-          await withinTest(entered.promise, signal);
+          await withinTest(gate.entered, signal);
           for (const pathname of ["/healthz", "/startupz", "/readyz"]) {
             const response = await readHttp(new URL(pathname, origin).href, {
               signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
@@ -111,7 +110,7 @@ it("serves all HTTP probes while runtime IO is held and reports draining", async
             failing: ["gateway-draining"],
           });
         } finally {
-          resume.resolve();
+          gate.release();
           await inspection;
         }
       } finally {

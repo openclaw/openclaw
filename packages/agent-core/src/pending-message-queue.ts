@@ -1,11 +1,18 @@
+import { separateRequestInputs } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import type { AgentMessage, QueueMode } from "./types.js";
+
+/** `after-tool` ends waits but not commands; `after-step` lets the whole tool batch finish. */
+export type SteeringTiming = "after-tool" | "after-step";
 
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<() => void>();
-  private readonly submitted = new Set<AgentMessage>();
+  private readonly inputListeners = new Set<
+    (message: AgentMessage, timing?: SteeringTiming) => void
+  >();
+  private readonly timings = new WeakMap<AgentMessage, SteeringTiming>();
+  private readonly submitted = new Map<AgentMessage, boolean>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
   public mode: QueueMode;
@@ -18,16 +25,22 @@ export class PendingMessageQueue {
     this.admit(message)();
   }
 
-  admit(message: AgentMessage): () => void {
+  admit(message: AgentMessage, timing?: SteeringTiming): () => void {
     this.messages.push(message);
+    if (timing) {
+      this.timings.set(message, timing);
+    } else {
+      this.timings.delete(message);
+    }
     return () => {
       const errors: unknown[] = [];
-      const listeners = this.onChange
-        ? [this.onChange, ...this.inputListeners]
-        : [...this.inputListeners];
+      const listeners =
+        !timing && this.onChange
+          ? [this.onChange, ...this.inputListeners]
+          : [...this.inputListeners];
       for (const listener of listeners) {
         try {
-          listener();
+          listener(message, timing);
         } catch (error) {
           errors.push(error);
         }
@@ -41,7 +54,7 @@ export class PendingMessageQueue {
     };
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (message: AgentMessage, timing?: SteeringTiming) => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);
@@ -52,12 +65,20 @@ export class PendingMessageQueue {
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
     );
-    return messages.slice(0, this.mode === "all" ? undefined : 1);
+    const boundary = messages.findIndex(
+      (message) => this.timings.get(message) === "after-tool" || separateRequestInputs.has(message),
+    );
+    const ready = boundary < 0 ? messages : messages.slice(0, boundary);
+    // Input that waits for the step cannot interrupt a command, only join input that can.
+    if (ready.every((message) => this.timings.get(message) === "after-step")) {
+      return [];
+    }
+    return this.mode === "all" ? ready : ready.slice(0, 1);
   }
 
-  reserve(messages: readonly AgentMessage[]): () => void {
+  reserve(messages: readonly AgentMessage[], claimed = false): () => void {
     for (const message of messages) {
-      this.submitted.add(message);
+      this.submitted.set(message, claimed);
     }
     return () => {
       for (const message of messages) {
@@ -77,6 +98,9 @@ export class PendingMessageQueue {
   }
 
   hasUndeliveredInput(): boolean {
+    if (!this.interruptsStep()) {
+      return false;
+    }
     const input = (message: AgentMessage) =>
       !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
     const held = this.inFlight.filter(input);
@@ -87,9 +111,26 @@ export class PendingMessageQueue {
     return next !== undefined && !this.submitted.has(next);
   }
 
-  drain(): AgentMessage[] {
+  /** False when only input that waits for the running tool batch is queued. */
+  interruptsStep(): boolean {
+    const input = [...this.inFlight, ...this.messages].filter(
+      (message) => !isOpenClawSystemUpdateMessage(message),
+    );
+    return (
+      input.length === 0 || input.some((message) => this.timings.get(message) !== "after-step")
+    );
+  }
+
+  drain({ joiningPrompt = false } = {}): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;
+    const separate = input.findIndex((message) => separateRequestInputs.has(message));
+    if (joiningPrompt && separate === 0) {
+      return [];
+    }
+    if (separate >= 0) {
+      count = Math.min(count, Math.max(1, separate));
+    }
     const boundary = input.findIndex((message) => !this.submitted.has(message));
     if (boundary > 0) {
       count = Math.min(count, boundary);
@@ -136,14 +177,14 @@ export class PendingMessageQueue {
     const pendingIndex = this.messages.findIndex(predicate);
     const pendingMessage = this.messages[pendingIndex];
     if (pendingMessage) {
-      if (this.submitted.has(pendingMessage)) {
+      if (this.submitted.get(pendingMessage)) {
         return undefined;
       }
       return this.messages.splice(pendingIndex, 1)[0];
     }
     const inFlightIndex = this.inFlight.findIndex(predicate);
     const message = this.inFlight[inFlightIndex];
-    if (!message || this.submitted.has(message)) {
+    if (!message || this.submitted.get(message)) {
       return undefined;
     }
     this.inFlight.splice(inFlightIndex, 1);

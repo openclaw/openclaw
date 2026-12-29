@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 /* @vitest-environment jsdom */
 import { createRouter } from "@openclaw/uirouter";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import {
   validateConfigPatchParams,
@@ -26,6 +26,7 @@ import {
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { CloudWorkersPage } from "./cloud-workers-page.tsx";
@@ -46,10 +47,7 @@ beforeEach(async () => {
   vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 function mountProfiles(
   client: GatewayBrowserClient,

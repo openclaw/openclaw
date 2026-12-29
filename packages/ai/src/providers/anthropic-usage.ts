@@ -1,5 +1,30 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import type { AnthropicMessagesCompat, Usage } from "../types.js";
+import type { AnthropicMessagesCompat, Model, Usage } from "../types.js";
+
+const ANTHROPIC_FAST_MODE_COST_MULTIPLIER = 2;
+
+export function applyAnthropicFastModePricing<T extends Model>(model: T): T {
+  const scaleRates = (rates: Model["cost"]) => ({
+    input: rates.input * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
+    output: rates.output * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
+    cacheRead: rates.cacheRead * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
+    cacheWrite: rates.cacheWrite * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
+  });
+  return {
+    ...model,
+    cost: {
+      ...scaleRates(model.cost),
+      ...(model.cost.tieredPricing
+        ? {
+            tieredPricing: model.cost.tieredPricing.map((tier) => ({
+              ...tier,
+              ...scaleRates(tier),
+            })),
+          }
+        : {}),
+    },
+  };
+}
 
 type AnthropicUsagePayload = {
   input_tokens?: unknown;

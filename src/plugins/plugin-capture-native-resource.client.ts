@@ -18,8 +18,10 @@ import {
   type PluginCaptureRootAnnouncement,
 } from "./plugin-capture-native-resource.types.js";
 import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
-import type { PluginNativeCaptureRoot } from "./plugin-native-root.types.js";
+import type {
+  PluginNativeCaptureRoot,
+  PluginSourceCaptureStorage,
+} from "./plugin-native-root.types.js";
 import type { PluginRecoveryCaptureInput } from "./plugin-recovery-source-copy.js";
 import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads.js";
 

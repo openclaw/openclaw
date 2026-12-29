@@ -8,15 +8,20 @@ export function buildOpenClawControlSection({
   hasOpenClaw,
   hasGateway,
   hasExec,
+  hasInteractiveChannel = true,
   restartCommandsEnabled,
   setupIssue,
 }: {
   hasOpenClaw: boolean;
   hasGateway: boolean;
   hasExec: boolean;
+  hasInteractiveChannel?: boolean;
   restartCommandsEnabled: boolean;
   setupIssue?: string;
 }): string[] {
+  if (!hasOpenClaw && !hasGateway && !setupIssue && !hasInteractiveChannel) {
+    return [];
+  }
   return [
     "## OpenClaw Control",
     setupIssue

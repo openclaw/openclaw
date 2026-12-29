@@ -15,7 +15,11 @@ import {
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
-import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import {
+  disconnectGatewayClient,
+  startGatewayWithClient,
+  waitForTestChatRun,
+} from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 type Gateway = Awaited<ReturnType<typeof startGatewayWithClient>>;
@@ -131,7 +135,7 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart(channels?: OpenClawConfig["channels"]) {
+    async restart(change?: Pick<OpenClawConfig, "channels" | "plugins" | "tools">) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
@@ -142,9 +146,7 @@ export function createChatFixture(
         import("../cli/gateway-cli/run-loop-startup.js"),
       ]);
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
-      if (channels) {
-        startup.cfg = { ...startup.cfg, channels };
-      }
+      startup.cfg = { ...startup.cfg, ...change };
       await launch();
     },
     async close() {
@@ -173,7 +175,7 @@ export async function sendChatAndWait(
   client: Gateway["client"],
   sessionKey: string,
   message: string,
-  timeoutMs = 30_000,
+  timeoutMs: number | AbortSignal = 30_000,
 ): Promise<string> {
   const accepted = await client.request<{ runId: string; status: string }>("chat.send", {
     sessionKey,
@@ -182,11 +184,14 @@ export async function sendChatAndWait(
     idempotencyKey: randomUUID(),
   });
   expect(accepted.status).toBe("started");
-  const completed = await client.request<{ status: string }>(
-    "agent.wait",
-    { runId: accepted.runId, timeoutMs },
-    { timeoutMs: timeoutMs + 5_000 },
-  );
+  const completed =
+    typeof timeoutMs === "number"
+      ? await client.request<{ status: string }>(
+          "agent.wait",
+          { runId: accepted.runId, timeoutMs },
+          { timeoutMs: timeoutMs + 5_000 },
+        )
+      : await waitForTestChatRun(client, accepted.runId, timeoutMs);
   expect(completed.status).toBe("ok");
   return accepted.runId;
 }

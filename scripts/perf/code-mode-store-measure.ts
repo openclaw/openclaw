@@ -3,7 +3,7 @@ import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ToolSearchCatalogRef } from "../../src/agents/tool-search-types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const root = path.resolve(process.argv[2] ?? ".");
 const source = (file: string) => pathToFileURL(path.join(root, "src", file)).href;
@@ -57,11 +57,7 @@ try {
       bindCodeModeSessionStore(owner, manager);
       const ctx = { catalogRef: owner, sessionId: target.sessionId, runId: `run-${sample}` };
       globalThis.gc?.();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 1024,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 1024);
       const before = performance.now();
       const first = await createCodeModeSessionStoreAccess(ctx, new AbortController().signal).load(
         "earlier",

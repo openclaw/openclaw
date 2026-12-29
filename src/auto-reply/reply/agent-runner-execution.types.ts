@@ -71,7 +71,7 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
-  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
+  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
   hasDirectlySentBlockReply?: true;
@@ -126,7 +126,7 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
-  recoveryMemoryFlushAttempted?: boolean;
+  recoveryMemoryFlushFailed?: boolean;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];

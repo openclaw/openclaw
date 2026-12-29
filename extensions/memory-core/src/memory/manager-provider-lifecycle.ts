@@ -209,6 +209,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
       } catch (err) {
+        this.cliSignal?.throwIfAborted();
         const message = redactSensitiveText(formatErrorMessage(err), { mode: "tools" });
         log.warn(`memory sync failed (embedding-bootstrap-recovery): ${message}`);
         activeFailure = this.markEmbeddingBootstrapFailure(err, { retainProvider: true });
@@ -303,10 +304,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return false;
     }
     try {
-      await this.probeEmbeddingProvider(provider, this.providerRuntime);
+      await this.probeEmbeddingProvider(provider, this.providerRuntime, this.cliSignal);
       this.cacheProbeResult({ ok: true });
       return true;
     } catch (err) {
+      this.cliSignal?.throwIfAborted();
       this.markEmbeddingBootstrapFailure(err, {
         retainProvider: true,
         provider: provider.id,
@@ -555,13 +557,14 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return undefined;
     }
     await this.database.refreshFacts();
-    const { meta, hasIndexedChunks, vectorState } = this.database.facts;
+    const { meta, hasIndexedChunks, hasIndexedSessions, vectorState } = this.database.facts;
     if (!hasIndexedChunks) {
       return undefined;
     }
     return {
       meta,
       hasIndexedChunks,
+      hasIndexedSessions,
       hasFtsContent: false,
       vectorState:
         this.database.admission?.engine === "postgres" || (meta && meta.provider !== "none")
@@ -596,7 +599,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       ...(provider !== undefined ? { provider } : {}),
       providerKeyKnown: params?.providerKeyKnown,
       ...(params?.indexState
-        ? { meta: params.indexState.meta, hasIndexedChunks: params.indexState.hasIndexedChunks }
+        ? {
+            meta: params.indexState.meta,
+            hasIndexedChunks: params.indexState.hasIndexedChunks,
+            hasIndexedSessions: params.indexState.hasIndexedSessions,
+          }
         : {}),
     });
     return this.updateIndexIdentityState(state, params?.indexState);
@@ -609,7 +616,12 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       provider: meta && meta.provider !== "none" ? { id: meta.provider, model: meta.model } : null,
       providerKeyKnown: false,
       vectorReady: false,
-      ...(indexState ? { hasIndexedChunks: indexState.hasIndexedChunks } : {}),
+      ...(indexState
+        ? {
+            hasIndexedChunks: indexState.hasIndexedChunks,
+            hasIndexedSessions: indexState.hasIndexedSessions,
+          }
+        : {}),
     });
     return this.updateIndexIdentityState(state, indexState);
   }
@@ -624,6 +636,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         meta: indexState.meta,
         serialized: indexState.meta ? JSON.stringify(indexState.meta) : null,
         hasIndexedChunks: indexState.hasIndexedChunks,
+        hasIndexedSessions: indexState.hasIndexedSessions,
         vectorState: indexState.vectorState,
       };
     }
@@ -653,6 +666,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         return false;
       }
       await this.ensureProviderInitializedOrRefused();
+      this.cliSignal?.throwIfAborted();
       if (!this.provider) {
         this.vector.semanticAvailable = false;
         return false;
@@ -707,12 +721,14 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   async probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult> {
     return await this.withManagerOperation(async () => {
+      this.cliSignal?.throwIfAborted();
       const cached = this.getCachedEmbeddingAvailability();
       const recordedRefusal = cached ? undefined : this.readOnlyRecordedRefusal();
       if (cached || recordedRefusal) {
         return cached ?? this.cacheProbeResult({ ok: false, error: recordedRefusal });
       }
       await this.ensureProviderInitialized({ recheckRefusal: true });
+      this.cliSignal?.throwIfAborted();
       await this.adoptPublishedFallbackProviderIfMatched();
       if (!this.provider) {
         return this.cacheProbeResult({
@@ -721,7 +737,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
-      const signal = getAsyncWorkSignal();
+      const workSignal = getAsyncWorkSignal();
+      const signal =
+        this.cliSignal && workSignal
+          ? AbortSignal.any([this.cliSignal, workSignal])
+          : (this.cliSignal ?? workSignal);
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
         await this.forgetEmbeddingRefusal();

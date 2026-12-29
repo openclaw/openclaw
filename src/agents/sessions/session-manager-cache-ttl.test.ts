@@ -184,10 +184,9 @@ it("keeps the projection prefix behind the admitted-turn read fence", async () =
   if (!admission.anchor) {
     throw new Error("missing admission anchor");
   }
-  for (const [key, replacement] of fixture.state.replacements) {
+  for (const key of fixture.state.replacements.keys()) {
     fixture.state.replacements.set(key, {
-      ...replacement,
-      content: [{ type: "text", text: "later replacement outside the fence" }],
+      texts: ["later replacement outside the fence"],
     });
   }
   const laterCheckpointId = await fixture.source.appendCustomEntryAsync(

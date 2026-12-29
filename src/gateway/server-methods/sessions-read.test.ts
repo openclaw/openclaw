@@ -24,6 +24,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import { closeSessionSqliteDatabasesForTest } from "../session-utils.test-support.js";
@@ -196,14 +197,11 @@ function avatarRosterConfig(agents: string[]): OpenClawConfig {
         research: { identity: { name: "Research", avatar: "avatar.png" } },
       },
     },
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          reader: { agents, scopes: ["operator.read"], sessions: { others: "none" } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("reader", {
+      agents,
+      scopes: ["operator.read"],
+      sessions: { others: "none" },
+    }),
   };
 }
 

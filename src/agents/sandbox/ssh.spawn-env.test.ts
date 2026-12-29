@@ -5,9 +5,9 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { captureFullEnv } from "../../test-utils/env.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 
 const { spawnMock, spawnCommandMock } = vi.hoisted(() => ({
@@ -325,7 +325,7 @@ describe("SSH sandbox stream errors", () => {
       const tar = childName === "tar" ? failed : peer;
       const ssh = childName === "ssh" ? failed : peer;
       const nativeError = Object.assign(new Error(`spawn ${childName} ${code}`), { code });
-      const errorEmitted = createDeferred();
+      const errorEmitted = createTestCheckpoint();
       failed.on("error", () => errorEmitted.resolve());
       const returnChild = (child: typeof failed | MockChildProcess) => {
         if (child === failed) {
@@ -352,11 +352,7 @@ describe("SSH sandbox stream errors", () => {
         },
       );
       try {
-        await awaitGateBeforeSettlement(
-          errorEmitted.promise,
-          result,
-          "native spawn error did not arrive",
-        );
+        await errorEmitted.waitBefore(result, "native spawn error did not arrive");
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -385,7 +381,7 @@ describe("SSH sandbox stream errors", () => {
     async ({ process: childName, stream: streamName }) => {
       const tar = createMockChildProcess();
       const ssh = createMockChildProcess();
-      const childrenSpawned = createDeferred();
+      const childrenSpawned = createTestCheckpoint();
       spawnMock.mockReturnValueOnce(tar as unknown as ChildProcess).mockImplementationOnce(() => {
         childrenSpawned.resolve();
         return ssh as unknown as ChildProcess;
@@ -406,11 +402,7 @@ describe("SSH sandbox stream errors", () => {
           expect(error).toEqual(expect.objectContaining({ message: expected }));
         },
       );
-      await awaitGateBeforeSettlement(
-        childrenSpawned.promise,
-        result,
-        "tar/ssh upload children did not spawn",
-      );
+      await childrenSpawned.waitBefore(result, "tar/ssh upload children did not spawn");
       expect(spawnMock).toHaveBeenCalledTimes(2);
       const failedChild = { tar, ssh }[childName];
       const emitError = (message: string) => {

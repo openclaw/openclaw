@@ -6,7 +6,8 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
-} from "../dreaming-state.js";
+} from "../memory-core-state.js";
+import { extractPromotionKeys } from "../memory-file-write.js";
 import {
   readSessionEvidence,
   updateSessionEvidence,
@@ -17,7 +18,6 @@ import {
   quotationMatcher,
   type QuotationCandidate,
 } from "../session-quotation-match.js";
-import { extractPromotionKeys } from "../short-term-promotion-memory-write.js";
 import {
   corpusLine,
   type RetiredFile,

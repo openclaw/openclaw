@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { prepareHostedStopExecutor } from "./hosted-stop-executor.js";
 import { prepareHostedGatewayStop, type GatewayProcessOwner } from "./hosted-stop.js";
 import { probeLaunchAgentState } from "./launchd-runtime.js";
@@ -100,12 +101,10 @@ it.each([
 async function expectScopeStop(scope: "--user" | "--system") {
   const stop = await prepare();
   expect(execute).not.toHaveBeenCalled();
-  expect(prepareHostedStopExecutor).toHaveBeenCalledWith(
-    expect.objectContaining({
-      command: ["systemctl", scope, "--no-ask-password", "--no-block", "stop", unit],
-      scopeArgs: expect.arrayContaining([scope, "--scope"]),
-    }),
-  );
+  expectPartialCall(prepareHostedStopExecutor, {
+    command: ["systemctl", scope, "--no-ask-password", "--no-block", "stop", unit],
+    scopeArgs: expect.arrayContaining([scope, "--scope"]),
+  });
   await expect(stop.execute(noop)).resolves.toEqual({ outcome: "accepted" });
   expect(systemctl.mock.calls.every(([args]) => args[0] === scope)).toBe(true);
   await stop.dispose();
@@ -260,11 +259,9 @@ it.each([true, false])("checks the exact macOS job before bootout (owned=%s)", a
     return;
   }
   const stop = await prepare();
-  expect(prepareHostedStopExecutor).toHaveBeenCalledWith(
-    expect.objectContaining({
-      command: ["/bin/launchctl", "bootout", "gui/501/ai.openclaw.test"],
-    }),
-  );
+  expectPartialCall(prepareHostedStopExecutor, {
+    command: ["/bin/launchctl", "bootout", "gui/501/ai.openclaw.test"],
+  });
   expect(execute).not.toHaveBeenCalled();
   await expect(stop.execute(noop)).resolves.toEqual({ outcome: "accepted" });
   await stop.dispose();

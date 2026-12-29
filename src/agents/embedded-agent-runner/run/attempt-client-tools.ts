@@ -53,6 +53,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   sessionAgentId: string;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   toolSearchConfig: ToolSearchConfig;
+  toolSearchEnabledOverride?: boolean;
   toolSearchProfileDefaults?: Readonly<Partial<ModelProfileToolSearchDefaults>>;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
   uncompactedEffectiveTools: AgentTool[];
@@ -252,7 +253,12 @@ export function prepareEmbeddedAttemptClientTools(params: {
     ...current,
     refreshTools: () => {
       const next = buildSurface(
-        resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
+        resolveToolSearchConfig(
+          params.toolSearchRuntimeConfig,
+          params.toolSearchProfileDefaults,
+          undefined,
+          params.toolSearchEnabledOverride,
+        ),
       );
       const replaceItems = <T>(target: T[], source: T[]) =>
         target.splice(0, target.length, ...source);

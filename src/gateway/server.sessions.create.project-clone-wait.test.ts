@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -74,10 +75,7 @@ test.for([{ mode: "resume" }, { mode: "cancel" }])(
     let settled: Promise<void> | undefined;
     let key: string | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(holder.entered, held, "Clone holder never acquired custody"),
-        signal,
-      );
+      await waitForGate(holder.entered, held, "Clone holder never acquired custody", signal);
       sleepSpy.mockImplementation(async (_delay, waitSignal) => {
         if (!elapsed) {
           elapsed = 31_000;
@@ -112,12 +110,10 @@ test.for([{ mode: "resume" }, { mode: "cancel" }])(
           throw new Error(error[1].errorMessage);
         }
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          continuing.entered,
-          terminal,
-          "The original chat failed before the busy clone was released",
-        ),
+      await waitForGate(
+        continuing.entered,
+        terminal,
+        "The original chat failed before the busy clone was released",
         signal,
       );
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();

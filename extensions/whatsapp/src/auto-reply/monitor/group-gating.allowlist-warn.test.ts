@@ -187,6 +187,30 @@ describe("WhatsApp group admission", () => {
     },
   );
 
+  it.each(["/activation always", "/stop", "/status"])(
+    "keeps an unmentioned %s forwarded by the owner as group history",
+    async (body) => {
+      const owner = "+15550000002";
+      const cfg: OpenClawConfig = {
+        channels: { whatsapp: { groupPolicy: "open", allowFrom: [owner] } },
+        messages: mentionConfig,
+      };
+      const typed = setup(message(undefined, undefined, body, owner), cfg);
+      await typed.run();
+      expect(typed.processMock).toHaveBeenCalledTimes(1);
+
+      const forwarded = setup(
+        { ...message(undefined, undefined, body, owner), forwarded: true },
+        cfg,
+      );
+      await forwarded.run();
+      expect(forwarded.processMock).not.toHaveBeenCalled();
+      expect([...forwarded.groupHistories.values()].flat()).toMatchObject([
+        { body, forwarded: true },
+      ]);
+    },
+  );
+
   it.each([true, false])(
     "records unmentioned media with framed audio history (audio=%s)",
     async (audio) => {

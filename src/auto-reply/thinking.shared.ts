@@ -103,7 +103,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
-      ["persistent"],
+      ["persistent", "persist"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [
@@ -114,6 +114,19 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["high", "ultrathink", "thinkhardest", "highest"],
     ])
   );
+}
+
+export function resolveThinkingPreference(
+  override: ThinkLevel | "default" | undefined,
+  sessionLevel?: string,
+) {
+  if (override && override !== "default") {
+    return { source: "turn", level: override } as const;
+  }
+  const level = override === "default" ? undefined : normalizeThinkLevel(sessionLevel);
+  return level
+    ? ({ source: "session", level } as const)
+    : ({ source: "default", level: undefined } as const);
 }
 
 export function isSessionDefaultDirectiveValue(raw?: string | null): boolean {

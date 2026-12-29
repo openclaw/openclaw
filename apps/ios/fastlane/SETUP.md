@@ -136,8 +136,10 @@ Screenshot tests disable Xcode's verbose failure diagnostics, such as sysdiagnos
 
 CI pins SimSlim 0.11.0 for the `ios-build` iPhone test simulator and the SimSlim
 arms of [native release qualification](#native-release-qualification) compare mode.
-It disables only search and family services, and preparation must succeed before
-tests run. Screenshot capture, Watch, and default local runs use stock simulators.
+It disables the widgets, Siri, search, family, health, apps, telemetry, and other
+service categories, except `assistantd` and `gamed`: without them, Spotlight can
+leak memory and UI test launches can slow down. Preparation must succeed before tests
+run. Screenshot capture, Watch, and default local runs use stock simulators.
 
 From a clean local `main` matching `origin/main`, upload to App Store Connect:
 
@@ -253,8 +255,8 @@ locally, download and extract that artifact and pass its directory with
 `--gateway-selection` at the same source SHA and Node/npm versions.
 
 Compare runs four serial matched pairs in stock/slim, slim/stock, stock/slim,
-slim/stock order, for eight independently prepared arms. SimSlim keeps the existing
-conservative search/family-only profile. A preparation or live-test failure stops
+slim/stock order, for eight independently prepared arms. SimSlim uses the
+same profile as `ios-build`. A preparation or live-test failure stops
 that arm before the reader test; a reader failure also fails the arm. Neither
 failures nor skipped tests are retried or dropped. Cleanup runs once per arm,
 and unconfirmed cleanup stops the run. JSON retains each attempted test's outcome
@@ -402,7 +404,7 @@ with the saved destination; do not repeat the upload.
 
 The `release` path also runs every Monday at 11:00 AM Pacific, with native
 qualification and the same store environment. Weekly runs send Discord results;
-manual operations do not. See [weekly mobile releases](https://docs.openclaw.ai/ci/scheduled-workflows#weekly-mobile-store-releases)
+manual operations do not. See [weekly mobile releases](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#weekly-mobile-store-releases)
 for webhook setup and scheduling behavior.
 
 Create `ios-testflight` as a GitHub environment restricted to `main` with no

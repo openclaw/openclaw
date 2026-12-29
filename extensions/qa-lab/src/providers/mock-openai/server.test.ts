@@ -306,6 +306,7 @@ const SLACK_CHART_SUMMARY_TOKEN = "SLACK_QA_CHART_SUMMARY_TEST";
 const SLACK_CHART_DONE_TOKEN = "SLACK_QA_CHART_DONE_TEST";
 const SLACK_CHART_MESSAGE_TOOL_ARGS = {
   action: "send",
+  final: false,
   message: SLACK_CHART_SUMMARY_TOKEN,
   presentation: {
     blocks: [

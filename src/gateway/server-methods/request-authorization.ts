@@ -49,7 +49,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-sharing.js"
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
-import { authorizeGatewayMethod } from "./method-authorization.js";
+import { authorizeGatewayMethod, gatewayStartupUnavailableError } from "./method-authorization.js";
 import {
   prepareStartupReadAgents,
   prepareStartupStoreAgents,
@@ -80,6 +80,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   assertPreparationCurrent?: () => void;
   controllerInput?: SessionControllerInput;
   markSessionSubscribePhase?: (phase: SessionSubscribePhase) => void;
+  traceSessionAccess?: () => Disposable | undefined;
   consumeSessionTurn?: {
     target: { sessionKey: string; agentId?: string; sessionId: string };
     consume: (entry: InternalSessionEntry) => unknown;
@@ -151,12 +152,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       ),
     };
   }
-  const unavailableDuringStartup = () =>
-    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
-      retryable: true,
-      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
-    });
+  const unavailableDuringStartup = () => gatewayStartupUnavailableError(params.method);
   const startupError = (pending = params.context.unavailableGatewayMethods?.has(params.method)) => {
     if (!pending) {
       return null;
@@ -426,16 +422,20 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       }
       return null;
     };
+    const resolveSessionAccess = async () => {
+      using _ = params.traceSessionAccess?.();
+      return await resolveSessionMutationAuthorizationAsync({
+        ...sessionAuthorizationParams,
+        preparationSignal,
+        assertInvocationCurrent: assertSessionInvocationCurrent,
+      });
+    };
     const workerSessionMutation: Awaited<
       ReturnType<typeof resolveSessionMutationAuthorizationAsync>
     > =
       sessionPolicy && !isAgentRunStartMethod(sessionMethod, requestParams)
         ? { error: null }
-        : await resolveSessionMutationAuthorizationAsync({
-            ...sessionAuthorizationParams,
-            preparationSignal,
-            assertInvocationCurrent: assertSessionInvocationCurrent,
-          });
+        : await resolveSessionAccess();
     let transferred = false;
     try {
       const authorizeSessionAndConsume = params.consumeSessionTurn

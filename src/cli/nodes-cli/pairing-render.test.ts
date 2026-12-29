@@ -43,26 +43,30 @@ describe("cli/nodes-cli/pairing-render", () => {
     expect(table).not.toContain("\u202e");
   });
 
-  it("marks additions only when that node has a known approved command list", () => {
+  it("marks additions only when the corresponding approved list is known", () => {
     const table = render(
       [
         request("widened", { nodeId: "n1", commands: ["camera.snap", "camera.ptz.control"] }),
         request("first-command", { nodeId: "n2", commands: ["camera.snap"] }),
-        request("legacy", { nodeId: "n3", commands: ["camera.snap"] }),
+        request("legacy", { nodeId: "n3", commands: ["camera.snap"], caps: ["camera"] }),
         request("unpaired", { nodeId: "n4", commands: ["camera.snap"] }),
+        request("pty", { commands: ["system.run"], caps: ["system", "system.run.pty.v1"] }),
       ],
       80,
       [
         { nodeId: "n1", commands: ["camera.snap"] },
         { nodeId: "n2", commands: [] },
         { nodeId: "n3" },
+        { nodeId: "pty", commands: ["system.run"], caps: ["system"] },
       ],
     );
-    expect(table.split("\n").slice(-4)).toEqual([
+    expect(table.split("\n").slice(-6)).toEqual([
       "widened: commands camera.snap, camera.ptz.control (new)",
       "first-command: commands camera.snap (new)",
       "legacy: commands camera.snap",
       "unpaired: commands camera.snap",
+      "pty: commands system.run",
+      "pty: capabilities system.run.pty.v1 (new)",
     ]);
   });
 

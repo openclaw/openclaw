@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-import { normalizeMemoryCoreWorkspaceKey } from "../dreaming-state.js";
+import { normalizeMemoryCoreWorkspaceKey } from "../memory-core-state.js";
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 
 export type LegacyMemoryHostEventSource =

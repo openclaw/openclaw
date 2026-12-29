@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import {
   collectDependencyManifestChanges,
-  collectDependencyWorkspaceChanges,
+  dependencyDeclarationFields,
+  isMaintainerDependencyWorkspaceChange,
 } from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
@@ -457,19 +458,16 @@ async function approverRole(guard, user, { author = false } = {}) {
     if (author && permission?.role_name === "maintain") {
       const { isDependencyFile, isDependencyManifest, isPackageLockfile } =
         loadSecurityReviewPolicy();
-      // Native merge admission has no workflow analysis; use the same pinned diff.
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
-      const workspaceChanges = (guard.dependencyWorkspaceChanges ??=
-        await collectDependencyWorkspaceChanges(guard.api, {
+      const workspaceChanges = (guard.maintainerDependencyWorkspaceChange ??=
+        await isMaintainerDependencyWorkspaceChange(guard.api, {
           owner: guard.owner,
           repo: guard.repo,
           pullRequest: guard.pullRequest,
           files,
         }));
-      const workspaceUpdatePaths = new Set(
-        workspaceChanges
-          ? ["pnpm-workspace.yaml", ...workspaceChanges.patchRemovals.map(({ path }) => path)]
-          : [],
+      const patchChanges = files.some((file) =>
+        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")),
       );
       if (
         !files.some((file) =>
@@ -477,11 +475,10 @@ async function approverRole(guard, user, { author = false } = {}) {
             (path) =>
               typeof path === "string" &&
               ((isDependencyFile(path) &&
-                !workspaceUpdatePaths.has(path) &&
+                !path.startsWith("patches/") &&
+                !(workspaceChanges && path === "pnpm-workspace.yaml") &&
                 (!isPackageLockfile(path) || file.previous_filename)) ||
-                // Metadata-only manifests can be absent from the protected-field diff.
-                (isDependencyManifest(path) &&
-                  ["added", "removed", "copied"].includes(file.status))),
+                (isDependencyManifest(path) && ["removed", "copied"].includes(file.status))),
           ),
         )
       ) {
@@ -492,12 +489,13 @@ async function approverRole(guard, user, { author = false } = {}) {
           files,
         });
         if (
-          (guard.dependencyManifestChanges.length > 0 || workspaceChanges) &&
+          (guard.dependencyManifestChanges.length > 0 || workspaceChanges || patchChanges) &&
           guard.dependencyManifestChanges.every((change) => change.maintainerUpdateOnly) &&
           (workspaceChanges ||
+            patchChanges ||
             !files.some((file) => isPackageLockfile(file.filename)) ||
             guard.dependencyManifestChanges.some((change) =>
-              change.fields.some((field) => field !== "version"),
+              change.fields.some((field) => dependencyDeclarationFields.includes(field)),
             ))
         ) {
           return "maintain";

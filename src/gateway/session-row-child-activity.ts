@@ -22,13 +22,17 @@ import {
   projectPreparedSessionChild,
   projectSessionChildContribution,
 } from "./session-utils-display.js";
-import { projectSessionRowChildLinks } from "./session-utils-projection.js";
+import {
+  projectSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
+} from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
 type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
 type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
 type PlacementChildren = (key: string) => readonly SessionChildLink[] | undefined;
 type RunningChild = (link: Link, parentKey: string) => boolean;
+type ExecutionFilter = false | ((link: Link, id: string) => boolean);
 type Contribution = {
   link: Link;
   included: boolean;
@@ -112,11 +116,11 @@ export function createSessionRowChildActivity(
     path: Set<string>,
     canRead?: CanReadChild,
     runningChild?: RunningChild,
-    executionOnly = false,
+    executionOnly: ExecutionFilter = false,
     placement?: PlacementChildren,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
-    if (path.has(id)) {
+    if ((executionOnly && !executionOnly(link, id)) || path.has(id)) {
       return {
         included: false,
         active: false,
@@ -214,7 +218,7 @@ export function createSessionRowChildActivity(
       canRead?: CanReadChild,
       publishedLinks?: readonly Link[],
       runningChild?: RunningChild,
-      executionOnly = false,
+      executionOnly: ExecutionFilter = false,
       placement?: PlacementChildren,
     ) {
       let active = false;
@@ -490,12 +494,12 @@ export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
   matching(query: Query, kind?: string): Row[];
   referenced(reference: string): Row | undefined;
-  readChildLinks(row: Row): readonly SessionChildLink[];
+  readChildLinks(row: Row): ProjectedSessionRowChildLinks;
 }) {
   const readChildren = (link: ChildIdentity) =>
     params
       .matching({ key: link.key, agentId: link.agentId, storePath: link.storePath })
-      .flatMap((row) => projectSessionRowChildLinks(params.readChildLinks(row)) ?? []);
+      .flatMap((row) => params.readChildLinks(row));
   const activity = createSessionRowChildActivity(readChildren);
   const visibility = createSessionRowChildVisibility();
   function clear() {

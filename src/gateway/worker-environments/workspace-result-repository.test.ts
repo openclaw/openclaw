@@ -92,6 +92,7 @@ describe("repository workspace result ownership", () => {
         placements: store,
         environments,
         failure: createPlacementFailureActions({ placements: store, environments }),
+        runnerAvailability: { read: () => undefined },
         workspaceOperations: f.workspaceOperations,
         ...recovery,
       },

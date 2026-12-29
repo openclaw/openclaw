@@ -11,7 +11,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { setGatewayDedupeEntries } from "../agent-turn/agent-dedupe.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
@@ -70,7 +70,7 @@ export async function runAgentResetPhase(params: {
     effectiveTranscriptInputText: params.effectiveTranscriptInputText,
     message: params.message,
   };
-  const resetCommandMatch = params.message.match(AGENT_SESSION_RESET_COMMAND_RE);
+  const resetCommandMatch = matchAgentSessionResetCommand(params.message, params.client);
   if (!resetCommandMatch || !params.requestedSessionKey) {
     return { ...base, stop: false, accepted: false };
   }

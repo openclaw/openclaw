@@ -1,7 +1,6 @@
 import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
-import { NODE_WORKER_BUNDLE_PREFETCH_VERSION } from "../../infra/node-runner-inventory.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import {
   parseNodeWorkerBundleInstallResult,
@@ -25,23 +24,21 @@ export type GatewayNodeWorkerBundleInstallObservation = {
   updatedAtMs: number;
 };
 
-export type GatewayNodeWorkerBundleInstall = (
-  params: {
-    deviceId: string;
-    artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
-    signal?: AbortSignal;
-    assertCurrent?: () => void;
-    onProgress?: () => void;
-    onDisconnect?: () => Promise<void>;
-  } & (
-    | { reason: "prefetch"; environmentId?: never; prewarm?: never }
-    | { reason: "provision" | "refresh"; environmentId: string; prewarm: boolean }
-  ),
-) => Promise<NodeWorkerBundleInstallResult>;
+export type GatewayNodeWorkerBundleInstall = (params: {
+  reason: "provision" | "refresh";
+  environmentId: string;
+  deviceId: string;
+  artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
+  prewarm: boolean;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+  onProgress?: () => void;
+  onDisconnect?: () => Promise<void>;
+}) => Promise<NodeWorkerBundleInstallResult>;
 
 type ActiveInstall = {
   observation: GatewayNodeWorkerBundleInstallObservation;
-  environmentReferences: Map<string | undefined, number>;
+  environmentReferences: Map<string, number>;
   progressListeners: Set<() => void>;
   lastProgressLogAtMs: number;
   lastPublicationAtMs: number;
@@ -91,12 +88,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       params.signal?.throwIfAborted();
       if (!node) {
         throw new Error("Device worker node is not connected with the installer dialect");
-      }
-      if (
-        params.reason === "prefetch" &&
-        node.workerHost.bundlePrefetch !== NODE_WORKER_BUNDLE_PREFETCH_VERSION
-      ) {
-        throw new Error("Device worker node does not support bundle prefetch");
       }
       const { artifact } = params;
       const isAuthorized = (currentNode = node) => {
@@ -148,7 +139,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       if (environmentReferences === 0) {
         entry.observation = {
           ...entry.observation,
-          environmentIds: [...entry.environmentReferences.keys()].filter((id) => id !== undefined),
+          environmentIds: [...entry.environmentReferences.keys()],
         };
         version++;
         publish(entry);
@@ -177,7 +168,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               gatewayNamespace: options.gatewayNamespace,
               artifact,
               ...(bundlePrewarm ? { bundlePrewarm } : {}),
-              ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
               isAuthorized: authorized,
               signal,
               onProgress: (servedBytes, { representation, totalBytes }) => {
@@ -290,9 +280,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.size === 1 &&
           currentEntry.environmentReferences.get(params.environmentId) === 1
         ) {
-          options.log.info(
-            `${prefix} ${params.reason === "prefetch" ? "prefetched" : "installed"} in ${elapsedSeconds().toFixed(1)}s`,
-          );
+          options.log.info(`${prefix} installed in ${elapsedSeconds().toFixed(1)}s`);
         }
         return receipt;
       } finally {
@@ -307,20 +295,13 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.delete(params.environmentId);
           currentEntry.observation = {
             ...currentEntry.observation,
-            environmentIds: [...currentEntry.environmentReferences.keys()].filter(
-              (id) => id !== undefined,
-            ),
+            environmentIds: [...currentEntry.environmentReferences.keys()],
           };
           if (currentEntry.environmentReferences.size === 0) {
             active.delete(key);
           }
           version++;
-          publish(
-            currentEntry,
-            params.environmentId === undefined
-              ? currentEntry.observation.environmentIds
-              : [...currentEntry.observation.environmentIds, params.environmentId],
-          );
+          publish(currentEntry, [...currentEntry.observation.environmentIds, params.environmentId]);
         } else {
           currentEntry.environmentReferences.set(params.environmentId, remaining);
         }

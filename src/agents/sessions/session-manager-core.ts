@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { selectUnseenImageEntries } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   observeSessionTranscriptDatabase,
   readObservedSessionTranscriptDatabase,
@@ -40,6 +41,7 @@ import {
   prepareSessionManagerEntries,
   prepareSessionManagerBoundedIndexes,
   ownSessionTranscriptEntries,
+  type PendingWritableTranscriptEntries,
   interleaveSessionFileEntries,
   clampOpaqueSessionEntryIndexes,
   collectSessionEntryChildren,
@@ -73,6 +75,7 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadCacheTtlTimestamp,
+  sessionManagerReadPromptHistory,
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
 } from "./session-manager-view-types.js";
@@ -119,7 +122,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
-  protected pendingWritableTranscriptEntries = new Set<object>();
+  protected pendingWritableTranscriptEntries: PendingWritableTranscriptEntries = new Map();
   protected boundedParentIds = new Map<string, string | null>();
   protected cacheTtlProjectionPrefixes: SessionTranscriptBoundedActiveContext["cacheTtlProjectionPrefixes"];
   protected persistenceTarget: SessionManagerPersistenceTarget | undefined;
@@ -257,7 +260,10 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.fileEntries = partitioned.fileEntries;
     this.opaqueFileEntries = partitioned.opaqueEntries;
     this.pendingWritableTranscriptEntries = partitioned.pendingWritableTranscriptEntries;
-    this.sessionId = header?.id ?? target?.sessionId ?? createManagedSessionId();
+    // The persistence target is the canonical identity. A legacy header id that drifted from its
+    // session row must not leak into reply operations, or settlement sees a phantom rotation.
+    const targetSessionId = target?.sessionId.trim() ? target.sessionId : undefined;
+    this.sessionId = targetSessionId ?? header?.id ?? createManagedSessionId();
     this.migrated = migrateToCurrentVersion(
       this.fileEntries,
       partitioned.fileEntriesByOriginalIndex,
@@ -433,7 +439,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
         candidate.reusableTranscriptVersion = undefined;
       }
     }
-    reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
+    reuseResidentSessionEntryStrings(
+      candidate.fileEntries,
+      this.byId,
+      candidate.pendingWritableTranscriptEntries,
+    );
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
@@ -551,9 +561,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
         this.logicalParentsById.set(entry.id, entry.parentId);
       }
     }
-    for (const entry of tail.pendingWritableTranscriptEntries) {
+    for (const [entry, source] of tail.pendingWritableTranscriptEntries) {
       if (entry !== tail.fileEntries[0]) {
-        this.pendingWritableTranscriptEntries.add(entry);
+        this.pendingWritableTranscriptEntries.set(entry, source);
       }
     }
     return true;
@@ -578,7 +588,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       parentSession: options?.parentSession,
     };
     this.fileEntries = [header];
-    this.pendingWritableTranscriptEntries = new Set();
+    this.pendingWritableTranscriptEntries = new Map();
     this.opaqueFileEntries = [];
     this.clearNavigation();
     this.cacheTtlProjectionPrefixes = undefined;
@@ -650,10 +660,26 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     return (
       this.persistedBoundaryCount ??
-      this[sessionManagerReadTranscriptBranch]().filter(
-        (entry) => entry.type === "compaction" || entry.type === "reset",
-      ).length
+      this.countBranchBoundaries(this[sessionManagerReadTranscriptBranch]())
     );
+  }
+
+  [sessionManagerReadPromptHistory]() {
+    const entries = this[sessionManagerReadTranscriptBranch]();
+    return {
+      entries,
+      historyBoundaryCount: this.persistedBoundaryCount ?? this.countBranchBoundaries(entries),
+    };
+  }
+
+  private countBranchBoundaries(branch: readonly SessionEntry[]): number {
+    let count = 0;
+    for (const entry of branch) {
+      if (entry.type === "compaction" || entry.type === "reset") {
+        count++;
+      }
+    }
+    return count;
   }
 
   startsAfterOmittedHistory(): boolean {
@@ -680,14 +706,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
       boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
         ? boundaryCandidate
         : undefined;
-    const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
       this.boundedHistoryTruncated &&
       (this.historyGuardDropped ||
         !boundary ||
-        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
-          storedBoundary.firstKeptEntryId !== undefined &&
-          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
+        this.boundedFirstKeptById.get(boundary.id)?.truncated === true);
     const historyDropped = truncated || this.historyGuardDropped;
     const snapshot = this.historyGuardSnapshot;
     const previousLeaf = snapshot?.leafId;
@@ -732,6 +755,39 @@ export class SessionManagerCore extends SessionManagerNavigation {
       shouldCompact: truncated || bytes >= maxBytes * 0.8 || events >= maxEvents * 0.8,
       historyDropped,
     };
+  }
+
+  /**
+   * Whether the stored size is over its limit mostly through a tool batch with images that the
+   * model has not seen. Compacting would free little, and a summary cannot carry the images.
+   */
+  isHistoryGuardFilledByUnreadImages(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const { shouldCompact, historyDropped } = this.getHistoryGuardPressure(defaultLimits);
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const stored = this.historyGuardSnapshot;
+    if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
+      return false;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const boundaryIndex = branch.findLastIndex(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    const boundary = branch[boundaryIndex];
+    const firstKeptIndex =
+      boundary?.type === "compaction" || boundary?.type === "reset"
+        ? branch.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+        : -1;
+    const live = [
+      ...(firstKeptIndex >= 0 ? branch.slice(firstKeptIndex, boundaryIndex) : []),
+      ...branch.slice(boundaryIndex + 1),
+    ].filter((entry) => entry.type !== "compaction" && entry.type !== "reset");
+    const kept = selectUnseenImageEntries(live);
+    const keptBytes = kept.reduce(
+      (bytes, entry) =>
+        bytes + Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1,
+      0,
+    );
+    return kept.length > 0 && stored.bytes - keptBytes < maxBytes * 0.4;
   }
 
   getHeader(): SessionHeader | null {
@@ -907,6 +963,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   [sessionManagerReleaseTranscript](): void {
+    this.historyGuardSnapshot = undefined;
     this.fileEntries = [];
     this.opaqueFileEntries = [];
     this.pendingWritableTranscriptEntries.clear();

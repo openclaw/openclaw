@@ -22,7 +22,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { TranscriptsStore } from "../../transcripts/store.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
 import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { testApi as configGuardTestApi } from "./config-guard.js";
@@ -128,6 +128,21 @@ describe("transcripts CLI", () => {
     expect(await captureStdout(() => noteStaleUpdateRuns())).toContain(warning);
   });
 
+  it("offers dated selectors for a repeated meeting ID", async () => {
+    await store.writeSession(sessionFixture("standup"));
+    await store.writeSession(sessionFixture("standup", { startedAt: "2026-05-21T10:00:00.000Z" }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    for (const command of ["show", "path"]) {
+      stderr.mockClear();
+      await expect(runCli([command, "standup"])).rejects.toMatchObject({
+        humanOutputWritten: true,
+      });
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringMatching(/2026-05-22\/standup.*2026-05-21\/standup.*transcripts list/s),
+      );
+    }
+  });
+
   it("keeps JSON inspection available before a summary exists", async () => {
     await store.writeSession(sessionFixture("active-session"));
     expect(await runJson("show", "active-session")).toMatchObject({
@@ -181,6 +196,23 @@ describe("transcripts CLI", () => {
     expect(output).toContain("\\u009b");
     const parsed = JSON.parse(output) as Array<{ sessionId: string; title: string }>;
     expect(parsed).toEqual([expect.objectContaining({ sessionId, title })]);
+  });
+
+  it("rejects conflicting path selectors before exporting artifacts", async () => {
+    const sessionDir = await writeSession("design-review");
+    await fs.rm(sessionDir, { recursive: true, force: true });
+
+    for (const flags of [
+      ["--metadata", "--transcript"],
+      ["--dir", "--metadata"],
+      ["--transcript", "--dir"],
+      ["--dir", "--transcript", "--metadata", "--json"],
+    ]) {
+      await expect(runCli(["path", "design-review", ...flags])).rejects.toThrow(
+        "Choose at most one of --dir, --metadata, or --transcript",
+      );
+      await expect(fs.stat(sessionDir)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it("materializes metadata, transcript, and directory exports from SQLite", async () => {

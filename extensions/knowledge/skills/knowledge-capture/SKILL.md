@@ -103,7 +103,7 @@ don't need to reread them after compaction unless you are about to use them.
 8. If the owner explicitly asks for this context to be recalled automatically
    and `knowledge_recall` is available, inspect the published record's current
    revision and hash and approve a short summary with only the requested trigger
-   or project scope. Never approve ingested source text, source claims, agent
+   phrases, plus a project scope if requested. Never approve ingested source text, source claims, agent
    inference, secrets, or extra context the owner did not request. A correction
    requires a separate approval on the replacement record.
 

@@ -281,6 +281,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
+      sourceRunId: runId,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -461,7 +462,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
         throwAgentRunRestartAbortReason(params.opts.abortSignal?.reason);
         throwAgentRunRestartAbortReason(error);
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-        if (maintenance.signal.aborted) {
+        if (!maintenance.signal.aborted && !pendingFinalDeliveryMarker.hasSendableFinalPayload) {
+          throw error;
+        }
+        if (maintenance.signal.aborted || params.opts.deliver !== true) {
           params.opts.abortSignal?.throwIfAborted();
           const currentEntry = await resolveFreshSessionEntryForDelivery?.();
           params.opts.abortSignal?.throwIfAborted();
@@ -470,12 +474,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
             throw error;
           }
           sessionEntry = currentEntry;
-        } else if (
-          params.opts.deliver !== true ||
-          !pendingFinalDeliveryMarker.pendingFinalDeliveryMarkerPersisted ||
-          !pendingFinalDeliveryMarker.hasSendableFinalPayload
-        ) {
-          throw error;
         }
         log.warn(
           `Post-turn transcript compaction failed for ${sessionKey ?? sessionId}; continuing final delivery: ${formatErrorMessage(error)}`,
@@ -620,7 +618,14 @@ export async function finalizeEmbeddedAgentCommand(params: {
     !hasResultError &&
     classifyAgentRunTerminalOutcome(outcome) === "success" &&
     (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
-  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
+  recordGoalCommandSettlement({
+    runId,
+    sessionKey,
+    storePath,
+    agentId: sessionAgentId,
+    result,
+    succeeded,
+  });
   return {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(

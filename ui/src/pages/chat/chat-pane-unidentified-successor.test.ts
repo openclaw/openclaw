@@ -8,6 +8,7 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import * as transcriptDom from "./components/chat-transcript.test-support.ts";
 import { getChatSessionProjection, reduceChatSessionProjection } from "./history-merge.ts";
 
@@ -15,11 +16,7 @@ beforeEach(transcriptDom.installTranscriptDomMocks);
 afterEach(transcriptDom.resetTranscriptTestDom);
 
 function makeMessage(id: string, seq: number, idempotencyKey?: string) {
-  return {
-    role: "user",
-    content: id,
-    __openclaw: { id, seq, ...(idempotencyKey ? { idempotencyKey } : {}) },
-  };
+  return untimedMessage("user", id, { id, seq, ...(idempotencyKey ? { idempotencyKey } : {}) });
 }
 
 it.each(
@@ -98,9 +95,8 @@ it.each(
           deltaText: text,
           message: { role: "assistant", content: [{ type: "text", text }] },
         });
-        await vi.waitFor(() =>
-          expect(state).toMatchObject({ chatRunId: "predecessor-live-run", chatStream: text }),
-        );
+        await vi.dynamicImportSettled();
+        expect(state).toMatchObject({ chatRunId: "predecessor-live-run", chatStream: text });
         expect(getChatSessionProjection(state).entries).toEqual([]);
       } else if (transcript === "optimistic-only") {
         reduceChatSessionProjection(state, {

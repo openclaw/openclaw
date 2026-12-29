@@ -82,6 +82,34 @@ it("keeps Plugins hub tabs and actions live in the shared hub header", () => {
   );
 });
 
+it("groups a page filter with the settings action and creates it once", () => {
+  const filter = vi.fn(() => <button type="button">Filter plugins</button>);
+  const plugins = mountHeader(false, () => (
+    <PluginsHubHeader
+      active="plugins"
+      onSelect={() => {}}
+      filter={filter}
+      secondaryAction={{ label: "Plugin settings", onClick: () => {} }}
+    />
+  ));
+  const group = plugins.container.querySelector(".plugins-hub-header__actions");
+  expect(
+    Array.from(group?.querySelectorAll("button") ?? [], (button) => button.textContent),
+  ).toEqual(["Filter plugins", "Plugin settings"]);
+  expect(filter).toHaveBeenCalledOnce();
+
+  const skills = mountHeader(false, () => (
+    <PluginsHubHeader
+      active="skills"
+      onSelect={() => {}}
+      secondaryAction={{ label: "Skill settings", onClick: () => {} }}
+    />
+  ));
+  expect(skills.getByRole("button", { name: "Skill settings" }).parentElement?.className).toBe(
+    "hub-page-header__actions",
+  );
+});
+
 it("restores keyboard focus to the destination tab when its route replaces the header", async () => {
   const [active, setActive] = createSignal<PluginsHubTab>("skills");
   const view = mountHeader(false, () => (

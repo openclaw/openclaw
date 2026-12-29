@@ -3,6 +3,7 @@ import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
@@ -293,20 +294,18 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
       };
       ws.on("message", collect);
       try {
-        const connecting = Promise.withResolvers<void>();
-        const connected = Promise.withResolvers<void>();
+        const connectingGate = createEnteredGate();
         connect = () => {
-          connecting.resolve();
-          return connected.promise;
+          return connectingGate.hold();
         };
         mark("provider-connect");
         const delayed = await start();
         expect(delayed.ok).toBe(true);
-        await connecting.promise;
+        await connectingGate.entered;
         const pendingProvider = createSession.mock.calls.at(-1)![0];
         await replaceSession(other.id);
         delivered.length = 0;
-        connected.resolve();
+        connectingGate.release();
         pendingProvider.onTranscript!("invalid startup transcript");
         await rpcReq(ws, "talk.config", {});
         expect(delivered.join(" ")).not.toContain("invalid startup transcript");

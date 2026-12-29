@@ -144,7 +144,7 @@ env:
   FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   RETIRED_LINE_PUBLICATION_REASON: ${{ inputs.retired_line_publication_reason }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   CLAWHUB_ONLY: ${{ inputs.release_profile == 'clawhub-only' && 'true' || 'false' }}
 
 jobs:
@@ -2485,11 +2485,13 @@ jobs:
           bootstrap_workflow_sha="${CHILD_BOOTSTRAP_WORKFLOW_SHA}"
           resolve_clawhub_release_plan
           failed=0
+          wait_for_clawhub_terminal=false
           if ! (verify_release_tag_target); then
             failed=1
           fi
           if [[ -n "${plugin_clawhub_run_id}" && ( "${CLAWHUB_AUTHORIZATION_OUTCOME}" != "success" || "${CLAWHUB_RECEIPT_OUTCOME}" != "success" ) ]]; then
             failed=1
+            wait_for_clawhub_terminal=true
             echo "ClawHub authorization did not complete; collecting children without approving publication." >&2
           fi
 
@@ -2504,7 +2506,7 @@ jobs:
           if [[ -n "${plugin_clawhub_run_id}" ]]; then
             clawhub_result="$RUNNER_TEMP/clawhub-result.txt"
             wait_run_pid=""
-            wait_for_run_background plugin-clawhub-release.yml "${plugin_clawhub_run_id}" "${PARENT_WORKFLOW_SHA}" "${clawhub_result}" "${approve_clawhub}"
+            wait_for_run_background plugin-clawhub-release.yml "${plugin_clawhub_run_id}" "${PARENT_WORKFLOW_SHA}" "${clawhub_result}" "${approve_clawhub}" "${wait_for_clawhub_terminal}"
             clawhub_pid="${wait_run_pid}"
           fi
           if [[ -n "${plugin_clawhub_bootstrap_run_id}" ]]; then

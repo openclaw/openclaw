@@ -2,6 +2,7 @@ import type { WorkerNodeRuntimeIdentity, WorkerProvider } from "../../plugins/ty
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import type { createWorkerNodeProvisioning } from "./provider-node-provisioning.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
@@ -89,6 +90,7 @@ export function createWorkerProvisionResumer(options: WorkerProvisionResumeOptio
     if (pending.destroyRequestedAtMs !== null) {
       return finishDestroy(pending, provider);
     }
+    assertWorkerProviderEnabled(provider, pending.profileSnapshot.executionMode);
     const cancellation = signal
       ? createWorkerProvisionCancellation(store, record, signal)
       : undefined;

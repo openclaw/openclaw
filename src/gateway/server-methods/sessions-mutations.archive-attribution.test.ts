@@ -3,7 +3,8 @@ import type {
   SessionsPatchParams,
   SessionsPatchManyParams,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import * as cancelDescendants from "../../agents/subagents/cancel-descendants.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -24,7 +25,6 @@ import { setTranscriptActivity } from "../../config/sessions/session-cold-storag
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -186,9 +186,8 @@ it("drains an archive behind an unrelated writer, then commits after that writer
 }) => {
   const key = "agent:main:dashboard:archive-writer-wait";
   await seedSession(key, { sessionId: "archive-writer-wait" });
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
-  const drained = createDeferredCore();
+  const gate = createEnteredGate();
+  const drained = createTestCheckpoint();
   let writer: Promise<void> | undefined;
   const prepareOwner = archivePreparation.prepareSessionPatchArchives;
   const drainOwner = lifecycleDrain.prepareSessionLifecycleDrain;
@@ -198,11 +197,10 @@ it("drains an archive behind an unrelated writer, then commits after that writer
       writer = runOpenClawAgentWriteAdmission(
         { agentId: "main", path: params.targets[0]!.initialTarget.readSource!.path },
         async () => {
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
         },
       );
-      await entered.promise;
+      await gate.entered;
       return prepareOwner(params);
     });
   const drain = vi
@@ -218,16 +216,13 @@ it("drains an archive behind an unrelated writer, then commits after that writer
     expectedSessionId: "archive-writer-wait",
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(drained.promise, patch, "Archive settled before draining"),
-      signal,
-    );
+    await drained.waitBefore(patch, "Archive settled before draining", signal);
     expect(readSession(key)?.archivedAt).toBeUndefined();
-    resume.resolve();
+    gate.release();
     expect((await patch)[0]?.[0]).toBe(true);
     expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
   } finally {
-    resume.resolve();
+    gate.release();
     await Promise.allSettled([patch, ...(writer ? [writer] : [])]);
     prepare.mockRestore();
     drain.mockRestore();
@@ -639,4 +634,31 @@ it("accepts a surviving chat but not its deleted parent as a destination", async
   expect((await move(missing))[0]?.[0]).toBe(false);
   expect((await move(survivor))[0]?.[0]).toBe(true);
   expect(readSession(key)?.$sidebarParentKey).toBe(survivor);
+});
+
+it("does not archive a chat while a waiting subagent result could not be dropped", async () => {
+  const key = "agent:main:undropped-result";
+  await seedSession(key);
+  const stopDescendants = vi
+    .spyOn(cancelDescendants, "abortControlledSubagents")
+    .mockResolvedValueOnce({
+      status: "error",
+      error: "drop write rejected",
+      failed: 1,
+      killed: 0,
+      labels: [],
+      cancelledRequesters: [],
+      execAborted: false,
+      undroppedResults: 1,
+    });
+  try {
+    const patch = { key, archived: true, expectedSessionId: key };
+    const refused = await invokePatchSession(patch);
+    expect(refused[0]?.[0]).toBe(false);
+    expect(refused[0]?.[2]?.message).toContain("results from its subagents");
+    expect(readSession(key)?.archivedAt).toBeUndefined();
+    expect((await invokePatchSession(patch))[0]?.[0]).toBe(true);
+  } finally {
+    stopDescendants.mockRestore();
+  }
 });

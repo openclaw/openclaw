@@ -12,6 +12,7 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import type { WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
 import type { BundledPluginRuntimeIdentity } from "../plugins/plugin-runtime-artifact-fingerprint.js";
+import type { SavedOutputResult } from "./saved-output-files.js";
 import type { ScratchTreeResult } from "./scratch-cleanup-tree.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 export type { CloneFileMetadata } from "@openclaw/fs-safe/copy";
@@ -58,11 +59,23 @@ export type FsSafeStoreCommand = (
 export type FsSafeExecCommand = {
   type: "exec-scratch";
   workspaceDir: string;
+  allowMissingWorkspace?: boolean;
   stateDir: string;
   preferredDir: string;
   nativeMode: FsSafeNativeMode;
 };
 export type FsSafeExecReply = { type: "exec-scratch"; directory: string };
+
+export const SESSION_MEMORY_LOCK_WAIT_MS = 30_000;
+
+export type FsSafeSessionMemoryCommand = {
+  type: "publish-session-memory-note";
+  memoryDir: string;
+  basename: string;
+  content: string;
+  nativeMode: FsSafeNativeMode;
+};
+type FsSafeSessionMemoryReply = { type: "publish-session-memory-note"; path: string };
 
 export type FsSafeBundledIdentityCommand = {
   type: "bundled-plugin-identity";
@@ -111,6 +124,7 @@ export type FsSafeFilesystemCommand =
   | FsSafeStoreCommand
   | FsSafeBundledIdentityCommand
   | FsSafeExecCommand
+  | FsSafeSessionMemoryCommand
   | FsSafeCanonicalPathsCommand
   | FsSafeWorkspaceObservationCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
@@ -120,6 +134,7 @@ export type FsSafeFilesystemReply =
   | FsSafeStoreReply
   | FsSafeBundledIdentityReply
   | FsSafeExecReply
+  | FsSafeSessionMemoryReply
   | FsSafeCanonicalPathsReply
   | FsSafeWorkspaceObservationReply;
 
@@ -164,11 +179,13 @@ export type ProvisionCopyDetails = {
 
 export type FsSafeCopyReply =
   | ScratchTreeResult
+  | SavedOutputResult
   | { type: "captures-reclaimed"; failures: number; firstFailure?: string }
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
   | FsSafeBundledIdentityReply
   | FsSafeExecReply
+  | FsSafeSessionMemoryReply
   | FsSafeCanonicalPathsReply
   | FsSafeWorkspaceObservationReply
   | { type: "probe"; backend: TreeCloneBackend | undefined; nativeMode: FsSafeNativeMode }

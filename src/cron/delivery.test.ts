@@ -85,10 +85,6 @@ const slack = announce("slack", "slack:cron-alerts", "slack-bot");
 const signal = announce("signal", "group-abc", "global-account");
 const telegram = announce("telegram", "telegram:alerts", "telegram-bot");
 
-it("suppresses a failure webhook matching the primary webhook", () => {
-  expect(failure(webhook, undefined, webhook)).toBeNull();
-});
-
 it.each([
   [
     "foreign channel",

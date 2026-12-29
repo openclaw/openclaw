@@ -118,10 +118,6 @@ export function createGenericTargetTestPlugin(
   };
 }
 
-export function createForumTargetTestPlugin(): ChannelPlugin {
-  return { ...createGenericTargetTestPlugin("forum", "Forum"), messaging: forumMessagingForTest };
-}
-
 export function createTargetsTestRegistry(plugins: ChannelPlugin[]) {
   return createTestRegistry(
     plugins.map((plugin) => ({ pluginId: plugin.id, plugin, source: "test" })),

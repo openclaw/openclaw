@@ -30,14 +30,18 @@ import {
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
-import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
+import {
+  resolveSubagentYieldWaitSource,
+  resolveYieldWaitingChild,
+} from "./subagent-registry-read.js";
 import {
   hasRequesterFollowupForMessageWait,
+  plainReplyPauses,
   resolveYieldedRunContinuation,
 } from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import {
   hasSubagentRunEnded,
   isSubagentRunLive,
@@ -123,6 +127,33 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       error: "Descendant completion can no longer continue this yielded requester.",
     };
   }
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  if (
+    continuation?.state === "continuable" &&
+    plainReplyPauses
+      .get(getSubagentRunRuntimeKey(entry))
+      ?.every((command) => command.cancellationRequested) &&
+    childAgentId &&
+    !resolveYieldWaitingChild(entry.childSessionKey, childAgentId, runId, new Set())
+  ) {
+    await complete(
+      {
+        runId,
+        expectedEntry: entry,
+        recoveryCurrent: readScope?.completionCurrent,
+        endedAt: entry.execution.endedAt,
+        outcome: { status: "ok" },
+        terminalReply: { disposition: "silent" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        settleYielded: true,
+        sendFarewell: true,
+        accountId: entry.requesterOrigin?.accountId,
+        triggerCleanup: true,
+      },
+      "sweeper-stopped-command",
+    );
+    return true;
+  }
   if (continuation?.state !== "unreachable") {
     return false;
   }
@@ -176,7 +207,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   return true;
 }
 
-export const ANSWERED_MESSAGE_WAIT_RESULT =
+const ANSWERED_MESSAGE_WAIT_RESULT =
   "The requester answered this wait with a separate follow-up, which carries its result.";
 
 async function settleAnsweredMessageWait(params: {
@@ -289,7 +320,10 @@ export async function settleRestartInterruptedSubagentRun(params: {
     return false;
   }
   let answer;
-  if (entry.expectsCompletionMessage === true && !entry.completion?.terminalReply) {
+  if (
+    (entry.expectsCompletionMessage === true || entry.collect) &&
+    !entry.completion?.terminalReply
+  ) {
     try {
       answer = await retryAsync(() => readSubagentRunFinalAnswerEvidence(entry), { attempts: 2 });
     } catch (error) {

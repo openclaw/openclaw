@@ -31,6 +31,7 @@ import type {
   MemoryVectorWorkerQuery,
   PathKeywordSearchResult,
 } from "./manager-search-types.js";
+import { listExcludedSourcePaths, type MemorySourceFilter } from "./source-filter.js";
 
 type SearchDatabase = {
   memory_index_chunks: MemorySearchRow & { model: string; openclaw_search: unknown };
@@ -47,10 +48,13 @@ type KeywordRow = MemorySearchRow & { rank: number };
 type PathRow = KeywordRow & { specificity: ExactPathSpecificity };
 type KeywordBranchRow = PathRow & { branch: number };
 
-function sessionExclusion(paths: readonly string[], alias?: string): RawBuilder<boolean> {
+function pathExclusions(filter: MemorySourceFilter, alias?: string): RawBuilder<boolean>[] {
   const source = sql.ref(alias ? `${alias}.source` : "source");
   const path = sql.ref(alias ? `${alias}.path` : "path");
-  return sql<boolean>`(${source} != 'sessions' OR ${path} NOT IN ${sqliteStringSet(paths)})`;
+  return listExcludedSourcePaths(filter).map(
+    (entry) =>
+      sql<boolean>`(${source} != ${entry.source} OR ${path} NOT IN ${sqliteStringSet(entry.paths)})`,
+  );
 }
 
 function textIntent(
@@ -102,8 +106,8 @@ export async function searchPostgresMemoryVector(
     if (query.sourceFilter.params.length) {
       selected = selected.where("c.source", "in", query.sourceFilter.params);
     }
-    if (query.sourceFilter.excludedSessionPaths?.length) {
-      selected = selected.where(sessionExclusion(query.sourceFilter.excludedSessionPaths, "c"));
+    for (const exclusion of pathExclusions(query.sourceFilter, "c")) {
+      selected = selected.where(exclusion);
     }
     if (query.candidateIds) {
       selected = selected.where("c.id", "in", query.candidateIds);
@@ -164,8 +168,8 @@ function bodyStatement(
   if (query.sourceFilter.params.length) {
     selected = selected.where("source", "in", query.sourceFilter.params);
   }
-  if (query.sourceFilter.excludedSessionPaths?.length) {
-    selected = selected.where(sessionExclusion(query.sourceFilter.excludedSessionPaths));
+  for (const exclusion of pathExclusions(query.sourceFilter)) {
+    selected = selected.where(exclusion);
   }
   return k
     .with(
@@ -327,8 +331,8 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
     if (query.sourceFilter.params.length) {
       paths = paths.where("s.source", "in", query.sourceFilter.params);
     }
-    if (query.sourceFilter.excludedSessionPaths?.length) {
-      paths = paths.where(sessionExclusion(query.sourceFilter.excludedSessionPaths, "s"));
+    for (const exclusion of pathExclusions(query.sourceFilter, "s")) {
+      paths = paths.where(exclusion);
     }
     const retained = paths
       .orderBy(exact ? specificity : "s.rank", "desc")

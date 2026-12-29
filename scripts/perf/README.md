@@ -1,5 +1,23 @@
 # Team-shaped synthetic state
 
+## Revisit a retired measurement
+
+For an old investigation, use the revision that ran the experiment. Some
+drivers extract source text or load internal modules that have since changed.
+With the full repository history, set `driver` to the repo-relative path from
+the original write-up. These commands show the last archived copy and find
+the commit that added it.
+
+```sh
+snapshot=2a02ff261d67d23225137c6e732fd62fa61c63cb
+git show "$snapshot:$driver"
+git log -1 --diff-filter=A --format=%H "$snapshot" -- "$driver"
+```
+
+For a replay, use an isolated checkout of the recorded experiment revision
+with its matching dependencies, inputs and flags. The introduction commit is
+a starting point when the write-up omits the revision.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
@@ -318,6 +336,22 @@ transient: `listSystemPresence()` creates fresh arrays, and the delivery cache's
 weak keys do not keep those arrays alive between publications. Artificially
 retaining every roster would manufacture a lifetime absent from this flow.
 
+## macOS Welcome heap
+
+Leave the animated Welcome window open for one hour. Set `pid` to the app's
+process ID and capture the same process at the start and end of that hour:
+
+```sh
+leaks --noContent --outputGraph=start.memgraph "$pid"
+# One hour later, with the window still open:
+leaks --noContent --outputGraph=end.memgraph "$pid"
+node scripts/perf/check-macos-welcome-heap.mts start.memgraph end.memgraph
+```
+
+The checker reads both graphs with Apple's `heap` tool and prints allocated
+heap in MiB. It exits with status 1 if the final byte count is at least twice
+the initial count, or if either graph cannot be read.
+
 ## Retained heap
 
 Use the [heap retention runbook](heap-retention-runbook.md) to capture a main-isolate
@@ -516,20 +550,6 @@ collected objects but exclude external backing buffers; they cannot quantify the
 full byte-buffer allocation saved by avoiding reassembly. The reported payload
 size identifies the copy size for a single-frame record. This is receiver-owner
 proof, excluding producer serialization, IPC, SQL, and whole-Gateway latency.
-
-## Private-array copies
-
-`node --expose-gc scripts/perf/private-array-copies-measure.mjs <baseline-root> <candidate-root>`
-measures six alternating samples per side with collected-object heap sampling.
-The roots need only the five source files listed in the script; no build or install
-is needed. It measures the task-audience result build/sort site, the complete
-subagent topology patch owner, and one scope canonicalization (both reader sites
-must match). Synthetic inputs cover 1/100/5,000 task rows, 100/5,000 historical runs
-per child with absent/shared/distinct memory rows, and reordered or changed scopes.
-These are owner/site allocation bytes per call, not whole-Gateway or GC claims.
-Output includes source hashes, call counts, allocation sample counts, every sample,
-and absolute/relative mean deltas. Run on an approved benchmark host under its
-shared guard; equivalent results and reduced allocation are the acceptance rule.
 
 ## Retained Gateway ownership assertions
 
@@ -1484,7 +1504,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 This fixture has 44 synthetic startup-active plugins, eight local agents, 5,000
 shared session entries, and 128 MiB of inert synthetic shared-state payload. It
-uses the normal database and session writers and keeps clean-close seals. It
+uses the normal database and session writers. It
 does not provision remote workers or make model/channel calls. Actual database
 sizes and inventory are recorded in `team-boot-fixture.json` and copied into the
 result. Seed each side sequentially outside the measurement window. Payload
@@ -1576,7 +1596,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 The fixture contains five agents with one ordinary session each. Four agent
 databases are small; the fifth contains the requested MiB of synthetic cache
-payload. Its clean-close seal is removed under offline fixture custody, forcing
+payload. Startup reopens it without a verification proof, which forces
 the real integrity scan. A benchmark-only preload delays that scan by the
 requested duration, then executes the original SQLite statement. Use zero delay
 to measure the native scan separately. This simulates a long check without
@@ -1966,47 +1986,6 @@ samples, so leave it off for allocation/GC acceptance comparisons. Compare paire
 per-minute allocation, promotion and total GC time; retain counts and maximum
 pause alongside any tail percentile, applying the campaign's sample-count and
 absolute-delta rules rather than treating sparse tails as gates.
-
-## Measure clean-close seals across app versions
-
-`seal-version-restart.ts` measures the real cold-process agent database open,
-including its integrity gate, without launching a Gateway. Run it only on the
-authorized Linux benchmark host with separate baseline/candidate checkouts and
-state directories. Seed the two fixtures **sequentially**, under the host's
-non-measurement CPU allocation:
-
-```sh
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts seed \
-  --state-dir /srv/perf-sandbox/seal-version/base-state --mib 2048
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts open \
-  --state-dir /srv/perf-sandbox/seal-version/base-state \
-  --refresh-proof --expect-version 2026.10.4 --expect-full-scans 1
-```
-
-The seed refuses existing directories, writes deterministic high-entropy JSON
-into the existing `cache_entries` table in paced 2 MiB transactions, and uses the
-database owner's checkpoint and close paths. It pauses above 1 GiB of Linux
-`Dirty` memory and stops at 2 GiB. It never copies a database or runs `VACUUM`.
-The fresh `open --refresh-proof` process establishes full verification of the
-populated database. Subsequent `open` commands require the completed fixture
-marker and a physical agent database of at least 2 GiB.
-
-Before each pair, set only `package.json`'s version to the old value in **each
-isolated sandbox checkout**, then run `open --refresh-proof` separately to
-reseal both fixtures. Change only that package version to the new value and run
-the two measured opens concurrently with the same future `--start-at <epoch-ms>`.
-Use `--expect-version` on every open: `OPENCLAW_VERSION` does not override the
-package version in the seal policy, and a nearby `build-info.json` can take
-precedence. Baseline expects `--expect-full-scans 1`; candidate expects `0`.
-
-Hold `/srv/perf-sandbox/.quiet.lock` around the concurrent pair. Use A on CPUs
-96–111 and B on 112–127, then swap those halves for the next pair; take at least
-two pairs and record `mpstat -P 96-127` alongside them. Prepare fixtures and
-reseal on CPUs 64–95. Compare B minus A within each pair. JSON reports include
-effective version, database bytes, seal-match state, full-scan count, integrity
-gate milliseconds, and total cold-open milliseconds including seal lookup.
-This is cold process admission, not cold OS page cache; it does not measure
-Gateway readiness or model/channel startup. Record those limits with results.
 
 ## Shared writer contention from audit retention
 
@@ -3569,6 +3548,36 @@ submission counts include work before the diagnostics exporter starts; queue
 metrics do not. Record the kind breakdown and verify memory catch-up actually
 ran before attributing an improvement to it. Use a fresh fixture for each revision.
 
+## Empty-source fork retries
+
+Create the synthetic Git repositories in a new directory. The generator uses Node
+and Git, and writes the upstream, fork and empty seed commit IDs to `shape.json`
+and stdout. The 20,001-commit history has 62,000 stable paths sharing one blob.
+
+```sh
+node scripts/perf/empty-source-fork-fixture.mjs /path/to/new-fixture
+```
+
+To reuse a synthetic bare history, add `--history /path/to/origin.git`. The
+fixture borrows that repository's objects without updating them, so keep it
+available for the trials. Writing an existing loose Git object can refresh its
+modification time in the borrowed repository. The generator writes only missing
+commits.
+
+On macOS, the original sequential-fork benchmark accepts a saved publication
+transport as `--base-file`. Use the same reference transport for both fixtures:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/publication-fetch-measure.ts \
+  --fixture /path/to/new-fixture --sequential-fork --output /path/to/new-result \
+  --base-file /path/to/reference-transport.ts
+```
+
+Run five interleaved A/B/A2 trials, each with a fresh output directory.
+`first.git.perf` records the cold acquisition outside successor timing.
+The reference from commit `f5d0c194fcd1` supports this local Git fixture. The
+current publication transport requires HTTPS and refuses the fixture's file URL.
+
 ## Publication transport spawn attribution
 
 `publication-spawn-measure.ts` measures the real `runPublicationCommand` transport
@@ -4930,11 +4939,16 @@ and 64 MiB of logical transcript text. Use the same explicit seed and reference
 time for both sides. The fixture is mutated during setup and cannot be reused
 for another timing sample.
 
-Before building each disposable baseline or candidate source tree, run:
+Run the instrumenter from inside each disposable baseline or candidate checkout.
+Use the helper from the tooling checkout when the target predates the Node port.
+Its anchors cover the original campaign revisions (`d242852b526f` and
+`274a86d02feb`). A missing or ambiguous anchor stops preparation before any
+source file is written.
 
 ```sh
-python3 scripts/perf/session-row-churn-instrument.py --check
-python3 scripts/perf/session-row-churn-instrument.py
+instrumenter=/path/to/tooling-checkout/scripts/perf/session-row-churn-instrument.mjs
+node "$instrumenter" --check
+node "$instrumenter"
 OUTPUT_SOURCE_MAPS=1 node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
 ```
 
@@ -4997,7 +5011,7 @@ Choose distinct ports outside the host's ephemeral range, such as 62669 and 6267
 on the campaign host.
 Use `--retention` with a fresh `retention-1` root for five-wave diagnostics.
 The coordinator preserves guard/start/load metadata and rejects failed pairs.
-`python3 scripts/perf/session-row-churn-summary.py /path/to/results` reports the
+`node scripts/perf/session-row-churn-summary.mjs /path/to/results` reports the
 paired means, signed absolute/relative deltas, raw sample counts and settled
 retention families. It does not decide the campaign's acceptance gates.
 
@@ -5719,34 +5733,10 @@ attributing GC or pause differences. Never compare profiled and unprofiled runs.
 
 ## Measure transcript replica size memoization
 
-Run the sizing owner on synthetic nested message/tool payloads, without loading a
-Gateway or database:
-
-```bash
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts table
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts cpu
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts allocation
-```
-
-The harness extracts the source's estimator and `retainTranscript` accounting;
-`touch` is a no-op, so this is owner evidence, not LRU or whole-Gateway timing.
-`table` retains 16 transcripts of 64 rows (shared by tail and context), checks each
-estimate against an uncached walk, and forces GC before reading the WeakMap's
-backing-table size from a heap snapshot. Its counting WeakMap is used only in that
-pass. `cpu` prepares 100 independent append sequences (128 initial rows, then
-128 appends), warms the code on disjoint rows, seeds each sequence's memo before
-measurement, and measures 12,800 appends with the native WeakMap. `allocation` repeats that workload with sampling that includes
-collected objects; its timing is not a CPU gate. Fixtures remain live during each
-pass. Table bytes exclude payloads, keys, and the WeakMap object itself.
-
-Use the same Node version and fixtures on both revisions. Run at least five
-alternating samples per side, counterbalance launch order and CPU placement, and
-keep CPU timing separate from heap inspection and allocation sampling. Compare
-absolute CPU per retain and table bytes; report the owner source hashes, total
-estimated residency, entry counts, and sample counts. Estimates must match exactly.
+The [original runbook](https://github.com/openclaw/openclaw/blob/0a9f690aecabe31da54e45d1eea806faa383ae79/scripts/perf/README.md#measure-transcript-replica-size-memoization)
+contains the matching driver, estimator and commands for the
+[replica byte-accounting experiment](https://github.com/openclaw/openclaw/pull/183869).
+Use that revision to replay its table, CPU or allocation measurements.
 
 ### SessionManager initial-context residency
 
@@ -5889,6 +5879,16 @@ controls before interpreting adverse GC. Acceptance is unchanged immutable
 contents and reduced copying/allocation without a material CPU or tail regression.
 This measures prepared native-style notification installation, excluding producer
 decoding, worker cold-freezing, Gateway traffic, and RPC latency.
+
+## App replacement CPU on macOS
+
+To observe a running app while troubleshooting a replacement, supply its PID, the installed bundle path and a duration in seconds. Run this on macOS with the Swift command-line tools.
+
+```sh
+swift scripts/perf/macos-app-replacement-cpu.swift "$pid" /Applications/OpenClaw.app 45
+```
+
+The first line reports how much CPU the process consumed during the interval. The second counts kernel notifications from the directory containing the bundle. Several filesystem changes can produce a single notification.
 
 ## Native worker CPU sampling
 

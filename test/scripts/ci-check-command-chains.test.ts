@@ -19,6 +19,7 @@ describe("CI package check chains", () => {
         "docs:budget",
         "docs:check-links",
         "docs:check-config-examples",
+        "docs:prometheus-metrics:check",
         "changelog:check",
       ],
     ],

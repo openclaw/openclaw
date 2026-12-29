@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "../../packages/normalization-core/src/json-
 import { resolveExpiresAtMsFromEpochSeconds } from "../../packages/normalization-core/src/number-coercion.js";
 import { asNonArrayRecord as readRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 
 const OPENAI_CODEX_AUTH_CLAIM = "https://api.openai.com/auth";
 const OPENAI_CODEX_PROFILE_CLAIM = "https://api.openai.com/profile";
@@ -59,6 +60,36 @@ export function resolveOpenAICodexAuthIdentity(params: {
       ? { profileName: `id-${Buffer.from(stableSubject).toString("base64url")}` }
       : {}),
   };
+}
+
+export function resolveCodexChatgptUserId(accessToken: string) {
+  const auth = readRecord(decodeOpenAICodexJwtPayload(accessToken)?.[OPENAI_CODEX_AUTH_CLAIM]);
+  return normalizeOptionalString(auth.chatgpt_user_id ?? auth.user_id);
+}
+
+export function resolveCodexChatgptWorkspace(
+  credential: AuthProfileCredential,
+  accessToken: string,
+) {
+  const stored =
+    "accountId" in credential ? normalizeOptionalString(credential.accountId) : undefined;
+  const token = resolveOpenAICodexAuthIdentity({ access: accessToken }).accountId;
+  return stored && token && stored !== token ? null : (stored ?? token);
+}
+
+export function resolveOpenAICodexRecordingIdentity(credential: AuthProfileCredential) {
+  if (
+    credential.type === "api_key" ||
+    (credential.type === "oauth" &&
+      (credential.authFlow === "chatgpt-token-sharing" ||
+        credential.authFlow === "chatgpt-identity"))
+  ) {
+    return undefined;
+  }
+  const access = credential.type === "oauth" ? credential.access : credential.token;
+  const user = access && resolveCodexChatgptUserId(access);
+  const workspace = user && resolveCodexChatgptWorkspace(credential, access);
+  return user && workspace ? ([user, workspace] as const) : undefined;
 }
 
 export function resolveOpenAICodexAccessTokenExpiry(access: string): number | undefined {
