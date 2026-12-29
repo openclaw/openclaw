@@ -171,12 +171,30 @@ export function providerTimingBody(snapshot: unknown) {
     ["param"],
     ["code"],
     ["type"],
-    ["status", "statusCode"],
+
     ["requestId", "request_id"],
   ]) {
     const value = identity(...keys);
     const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
     if (value && other && value !== other) {
+      return body;
+    }
+  }
+  // A named RPC status and a numeric HTTP status can describe the same failure.
+  const statuses = (sources: (Record<string, unknown> | undefined)[]) =>
+    sources
+      .flatMap((source) => [
+        readProviderErrorField(source, "status"),
+        readProviderErrorField(source, "statusCode"),
+      ])
+      .filter((value): value is string => Boolean(value));
+  const selected = statuses([record, payload, selectedAttempt]);
+  const other = statuses([sdk]);
+  for (const numeric of [true, false]) {
+    const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
+    const left = selected.find(sameKind);
+    const right = other.find(sameKind);
+    if (left && right && left !== right) {
       return body;
     }
   }

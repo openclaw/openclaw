@@ -1650,6 +1650,30 @@ describe("formatAssistantErrorText", () => {
       [
         {
           ...error,
+          body: { message, status: "RESOURCE_EXHAUSTED" },
+          error: { message, statusCode: 429, ...status },
+        },
+        75000,
+      ],
+      [
+        {
+          ...error,
+          body: { message, status: "RESOURCE_EXHAUSTED", statusCode: 429 },
+          error: { message, status: 503, ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
+          body: { message, status: "RESOURCE_EXHAUSTED" },
+          error: { message, status: "UNAVAILABLE", ...status },
+        },
+        2000,
+      ],
+      [
+        {
+          ...error,
           body: {
             error: { attempts: [{ details: JSON.stringify({ error: { message, ...status } }) }] },
           },
