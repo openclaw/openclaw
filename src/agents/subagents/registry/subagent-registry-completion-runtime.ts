@@ -331,7 +331,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
     }
     const generation = entry.generation;
     const stateContext = captureOpenClawStateWorkerContext();
-    let readbackGuard: ((current: SubagentRunRecord) => boolean) | undefined;
+    let readbackGuard = params.readbackGuard;
     let settledYielded: SubagentRunRecord | undefined;
     const isHostCurrent = () => {
       try {

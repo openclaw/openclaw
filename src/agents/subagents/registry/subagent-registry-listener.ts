@@ -144,7 +144,11 @@ export function createSubagentRegistryListener(config: {
       }
     });
 
-    async function handleLifecycleEvent(evt: AgentEventPayload, original: SubagentRunRecord) {
+    async function handleLifecycleEvent(
+      evt: AgentEventPayload,
+      original: SubagentRunRecord,
+      readbackGuard?: SubagentCompletionRequest["readbackGuard"],
+    ) {
       const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
       const watchdogStopped = run?.watchdogStopped === true;
       // Capture before admission so emitter teardown cannot erase the event owner.
@@ -154,9 +158,15 @@ export function createSubagentRegistryListener(config: {
       return runWithGatewayDetachedWorkContinuation(async () => {
         let entry = original;
         const runId = entry.runId;
-        const isCurrent = () =>
-          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-          isSameSubagentRunOwner(runs.get(runId), entry);
+        const isCurrent = () => {
+          const current = runs.get(runId);
+          return (
+            isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+            current !== undefined &&
+            isSameSubagentRunOwner(current, entry) &&
+            readbackGuard?.(current) !== false
+          );
+        };
         if (!isCurrent()) {
           return;
         }
@@ -261,15 +271,14 @@ export function createSubagentRegistryListener(config: {
             void error.readback
               .then(() => {
                 assertCurrent();
-                const current = runs.get(runId);
-                if (
-                  current?.execution.status === "running" &&
-                  !current.killIntent &&
-                  !current.killReconciliation
-                ) {
-                  return handleLifecycleEvent(evt, original);
-                }
-                return undefined;
+                return handleLifecycleEvent(
+                  evt,
+                  original,
+                  (current) =>
+                    current.execution.status === "running" &&
+                    !current.killIntent &&
+                    !current.killReconciliation,
+                );
               })
               .catch((err: unknown) => {
                 subagentRegistryLog.warn("lifecycle event recovery failed", { err, runId });
@@ -345,7 +354,7 @@ export function createSubagentRegistryListener(config: {
         }
         pendingLifecycle.clear(runId);
         await completeSubagentRunWithRecovery(
-          completion,
+          readbackGuard ? { ...completion, readbackGuard } : completion,
           `lifecycle-${terminalOutcome.reason}-event`,
         );
       }, "subagents:lifecycle-event");
