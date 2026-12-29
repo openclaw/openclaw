@@ -12,7 +12,7 @@ type ImageSteering = { origin: RequesterOrigin; sourceSessionKey: string; sessio
 type ImageToolCheck = { matches: () => boolean; eligible?: boolean };
 const storage = resolveGlobalSingleton(
   Symbol.for("openclaw.imageCompletionSteering"),
-  () => new AsyncLocalStorage<{ completion?: ImageSteering; tool?: ImageToolCheck }>(),
+  () => new AsyncLocalStorage<{ completion?: ImageSteering; tool?: () => ImageToolCheck }>(),
 );
 
 export function withImageCompletionSteering<T>(scope: ImageSteering, run: () => T): T {
@@ -21,11 +21,11 @@ export function withImageCompletionSteering<T>(scope: ImageSteering, run: () => 
 
 export function bindImageCompletionSteering() {
   const completion = storage.getStore()?.completion;
-  return <T>(run: () => T, tool: ImageToolCheck) => storage.run({ completion, tool }, run);
+  return <T>(run: () => T, tool: () => ImageToolCheck) => storage.run({ completion, tool }, run);
 }
 
 export function currentImageToolCheck() {
-  return storage.getStore()?.tool;
+  return storage.getStore()?.tool?.();
 }
 
 export function imageCompletionSteeringOrigin(run: {

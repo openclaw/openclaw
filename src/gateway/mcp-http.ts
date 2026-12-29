@@ -486,6 +486,23 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             turnSourceAccountId: requestContext.accountId,
             turnSourceThreadId: requestContext.currentThreadTs,
           };
+          const imageGrant = boundClientGrant?.sessionEventSteerNarrowed
+            ? undefined
+            : boundClientGrant;
+          const captureImageTool = () => {
+            const replyMatches = imageGrant?.captureImageRequesterCheck?.();
+            const cliMatches =
+              imageGrant &&
+              captureCliImageRequesterCheck(imageGrant.admittedRunContext.operationalRunInstance);
+            return {
+              matches: () => replyMatches?.() !== false && cliMatches?.() === true,
+              eligible: imageGrant?.sessionEventSteerEligible,
+            };
+          };
+          const withImageSteering = <T>(name: string | undefined, run: () => T) =>
+            name?.trim() === "image_generate" && imageGrant?.withImageSteering
+              ? imageGrant.withImageSteering(run, captureImageTool)
+              : run();
           const catalog = requestContext.toolSurfacePresentation
             ? createMcpLoopbackToolSearchSurface({
                 presentation: requestContext.toolSurfacePresentation,
@@ -505,23 +522,26 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     args: toolArgs,
                   });
                   try {
-                    const execution = await executeMcpLoopbackToolCall({
-                      tool,
-                      toolName,
-                      toolArgs,
-                      toolCallId,
-                      hookContext,
-                      signal,
-                      authorizeToolCall,
-                      onToolCallPrepared: captureHandle
-                        ? (call) => updateMcpLoopbackToolCallCapture(captureHandle, call)
-                        : undefined,
-                      onToolCallResult: captureHandle
-                        ? (result) => recordMcpLoopbackToolCallResult({ captureHandle, ...result })
-                        : undefined,
-                      validateFinalArgs: (args) => validateToolExecutionParams(toolCallId, args),
-                      present: (result, isError) => ({ result, isError }),
-                    });
+                    const execution = await withImageSteering(toolName, () =>
+                      executeMcpLoopbackToolCall({
+                        tool,
+                        toolName,
+                        toolArgs,
+                        toolCallId,
+                        hookContext,
+                        signal,
+                        authorizeToolCall,
+                        onToolCallPrepared: captureHandle
+                          ? (call) => updateMcpLoopbackToolCallCapture(captureHandle, call)
+                          : undefined,
+                        onToolCallResult: captureHandle
+                          ? (result) =>
+                              recordMcpLoopbackToolCallResult({ captureHandle, ...result })
+                          : undefined,
+                        validateFinalArgs: (args) => validateToolExecutionParams(toolCallId, args),
+                        present: (result, isError) => ({ result, isError }),
+                      }),
+                    );
                     if ("message" in execution) {
                       throw new Error(execution.message);
                     }
@@ -619,19 +639,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     : undefined,
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
-              const imageGrant =
-                calledTool?.trim() === "image_generate" &&
-                boundClientGrant &&
-                !boundClientGrant.sessionEventSteerNarrowed
-                  ? boundClientGrant
-                  : undefined;
-              const replyMatches = imageGrant?.captureImageRequesterCheck?.();
-              const cliMatches =
-                imageGrant &&
-                captureCliImageRequesterCheck(imageGrant.admittedRunContext.operationalRunInstance);
-              const matches = () => replyMatches?.() !== false && cliMatches?.() === true;
               if (callerIdentity) {
-                if (imageGrant?.sessionEventSteerEligible && matches()) {
+                if (
+                  calledTool?.trim() === "image_generate" &&
+                  imageGrant?.sessionEventSteerEligible &&
+                  captureImageTool().matches()
+                ) {
                   callerIdentity.sessionEventSteerEligible = true;
                 }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
@@ -642,7 +655,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   }
                 };
               }
-              const withImageSteering = imageGrant?.withImageSteering;
               const runRequestScope = boundClientGrant?.requestScope;
               const handleAsCaller = () =>
                 withGatewayToolCallerIdentity(callerIdentity, () =>
@@ -657,13 +669,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                         message.method === "tools/call"
                           ? boundClientGrant?.activeCaptureTrace
                           : undefined,
-                        () =>
-                          withImageSteering
-                            ? withImageSteering(() => handleRequest(signal), {
-                                matches,
-                                eligible: imageGrant?.sessionEventSteerEligible,
-                              })
-                            : handleRequest(signal),
+                        () => withImageSteering(calledTool, () => handleRequest(signal)),
                       ),
                   ),
                 );

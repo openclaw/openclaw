@@ -680,6 +680,18 @@ async function beginPreparedReplyMessageInjectionTarget(
         settleAcceptance(true);
       }
     },
+    onQueueSettled:
+      queueOptions?.waitForTranscriptCommit === false || queueOptions?.onQueueSettled
+        ? (error, reason) => {
+            if (error !== undefined && releaseUnreadInput) {
+              resolveReplyMessageInjectionFailure(error, {
+                accepted: queueAccepted,
+                onWithdrawn: releaseUnreadInput,
+              });
+            }
+            queueOptions?.onQueueSettled?.(error, reason);
+          }
+        : undefined,
     onNativeInputCommitted: (identity) => {
       nativeInputIdentity = identity;
       queueOptions?.onNativeInputCommitted?.(identity);
