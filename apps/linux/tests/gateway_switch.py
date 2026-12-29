@@ -316,6 +316,21 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A cacheless XDG lookup cannot find the registered scheme")
 
         expect_current_handler()
+        # A failed first registration can leave the command on disk before
+        # either the MIME index or the user's selection has been saved.
+        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
+        single_default = preferences.read_bytes()
+        cache = applications / "mimeinfo.cache"
+        preferences.unlink()
+        cache.unlink(missing_ok=True)
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("GIO still found an unindexed handler with no preference")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        record("restart recovers a first registration missing its preference and index")
+
         # A moved AppImage leaves its registration in the user cache. GIO
         # skips the missing executable and finds the installed launcher.
         installed = Path.home() / "installed"
@@ -344,8 +359,6 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The desktop cache did not retain the old AppImage handler")
             expect_handler(launcher.name)
 
-        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
-        single_default = preferences.read_bytes()
         ordered = f"[Default Applications]\n{mime}={generated.name};{launcher.name};\n".encode()
         preferences.write_bytes(ordered)
         stale_registration()
@@ -369,7 +382,6 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # Reinstalling can leave the same preferences and a cached package
         # launcher, even after the packaged executable has disappeared.
-        cache = applications / "mimeinfo.cache"
         saved_cache = cache.read_bytes()
         generated.unlink()
         cache.unlink()

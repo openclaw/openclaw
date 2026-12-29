@@ -90,6 +90,7 @@ fn has_desktop_id(dir: &Path, id: &str) -> std::io::Result<bool> {
 enum Registration {
     Keep,
     Repair,
+    IfUnindexed,
     SetDefault,
 }
 
@@ -110,7 +111,7 @@ fn saved_registration(
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut preferred = false;
-    let mut assign = !installed && others.is_empty() && ![xdg, gio].contains(&generated);
+    let mut assign = others.is_empty() && gio != generated && (!installed || gio.is_empty());
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -165,8 +166,8 @@ fn saved_registration(
                 return Ok(Registration::Repair);
             }
         }
-        // Only first use may need a new global default. Check other sessions'
-        // overrides before writing a higher-priority user preference.
+        // Check other sessions before writing a higher-priority user default,
+        // including when a previous registration couldn't write the preference.
         if assign && dir.is_dir() {
             for item in std::fs::read_dir(&dir)? {
                 let item = item?;
@@ -184,6 +185,8 @@ fn saved_registration(
     }
     Ok(if !preferred && !others.is_empty() {
         Registration::Keep
+    } else if assign && installed {
+        Registration::IfUnindexed
     } else if assign {
         Registration::SetDefault
     } else {
@@ -331,17 +334,23 @@ pub(crate) fn register_linux(
         && index
             .string_list("MIME Cache", &mime)
             .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated));
-    if !cached {
+    let indexed = if cached {
+        true
+    } else {
         match Command::new("update-desktop-database")
             .arg(&applications)
             .status()
         {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Ok(status) if status.success() => (),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(status) if status.success() => true,
             result => return Err(format!("update-desktop-database failed: {}", result?).into()),
         }
-    }
-    if matches!(action, Registration::SetDefault) {
+    };
+    // Without a cache or a saved choice GIO cannot see even a correct Exec.
+    // Retry a failed first registration only while both are still missing.
+    if matches!(action, Registration::SetDefault)
+        || (!indexed && matches!(action, Registration::IfUnindexed))
+    {
         let status = Command::new("xdg-mime")
             .args(["default", &generated, &mime])
             .status()?;
