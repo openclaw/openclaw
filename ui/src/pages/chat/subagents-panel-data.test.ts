@@ -1329,6 +1329,7 @@ describe("subagent roster pages and selected membership", () => {
     await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 1);
     const finished = f.refreshWindow("finished");
     await vi.waitFor(() => expect(finishedReads).toBe(2));
+    expect(f.data.hasCompleteRoster).toBe(true);
     moved = true;
     await f.refreshWindow("working");
     expect(f.data.hasCompleteRoster).toBe(false);
@@ -2041,13 +2042,14 @@ describe("subagent roster pages and selected membership", () => {
 
   it("keeps an inspected worker while its working and finished windows settle separately", async () => {
     const active = runningChild("settling");
+    const next = runningChild("next");
     const done = { ...active, hasActiveRun: false, activeRunIds: [], status: "done" } as const;
     const confirmed = createDeferred<SessionsListResult>();
     let settled = false;
     const f = fixture(
       (params) =>
         params.subagentView === "working"
-          ? page(settled ? [] : [active])
+          ? page(settled ? [next] : [active])
           : params.subagentView === "finished" && settled
             ? confirmed.promise
             : page([]),
@@ -2067,12 +2069,14 @@ describe("subagent roster pages and selected membership", () => {
     });
     expect(view(f)?.session.key).toBe(active.key);
     await f.refreshWindow("working");
+    expect(f.data.rows.map((row) => row.session.key)).toEqual([next.key, done.key]);
+    expect(f.data.hasCompleteRoster).toBe(true);
     const transfer = f.refreshWindow("finished");
     expect(f.data.selection.target?.key).toBe(active.key);
     confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 }));
     await transfer;
-    await f.when(() => view(f)?.session.status === "done" && f.data.hasCompleteRoster);
-    expect(view(f)?.session.key).toBe(active.key);
+    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 2);
+    expect(f.data.rows[1]?.session).toMatchObject({ key: active.key, status: "done" });
   });
 
   it.each([false, true])(

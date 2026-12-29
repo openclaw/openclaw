@@ -51,13 +51,33 @@ function rememberDepth(branch: Branch, saved: Map<string, RevealedDepth>): void 
   }
 }
 
+function settledTransfer(list: ChildList, row: GatewaySessionRow): boolean {
+  return (
+    list.query.subagentView === "finished" &&
+    !list.error &&
+    !list.retryCoverage &&
+    !row.archived &&
+    Boolean(row.status) &&
+    row.status !== "queued" &&
+    row.status !== "running" &&
+    !isUnfinishedSubagent(row)
+  );
+}
+
 function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; conflict: boolean } {
   const visible = (list?: ChildList) => {
     const result = list?.snapshot?.result;
     const handoff = list?.handoff;
-    return result && handoff
-      ? { ...result, sessions: result.sessions.filter((row) => handoff.visible.has(row.key)) }
-      : result;
+    if (!list || !result || !handoff) {
+      return result;
+    }
+    const sessions = result.sessions.filter((row) => handoff.visible.has(row.key));
+    for (const row of handoff.departed ?? []) {
+      if (settledTransfer(list, row)) {
+        sessions.push(row);
+      }
+    }
+    return { ...result, sessions };
   };
   const working = visible(branch.windows.working);
   const finished = visible(branch.windows.finished);
@@ -123,15 +143,18 @@ function nextOffset(list: ChildList) {
   return page.totalCount !== undefined && page.count < page.totalCount ? 0 : null;
 }
 
-function completeWindow(list: ChildList): boolean {
+function hasFullPage(list: ChildList): boolean {
   return (
     Boolean(list.snapshot?.result) &&
     list.snapshot?.readSucceeded !== false &&
-    !list.snapshot?.loading &&
     !list.error &&
     list.verifyThrough === undefined &&
     nextOffset(list) == null
   );
+}
+
+function completeWindow(list: ChildList): boolean {
+  return !list.snapshot?.loading && hasFullPage(list);
 }
 
 export class SubagentsPanelChildren {
@@ -615,9 +638,12 @@ export class SubagentsPanelChildren {
       !pageable.length &&
       !this.appending &&
       this.branches.size === retained.size &&
-      !covering &&
-      lists.every(completeWindow);
-    if (complete) {
+      lists.every(
+        (list) =>
+          hasFullPage(list) &&
+          (!list.handoff || list.handoff.departed?.every((row) => settledTransfer(list, row))),
+      );
+    if (complete && !covering && lists.every((list) => !list.snapshot?.loading)) {
       this.revealed.clear();
     }
     this.options.changed({
