@@ -1,4 +1,4 @@
-import { lstatSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
@@ -39,23 +39,12 @@ export async function resolveProfileLauncher(root: string, marker: string | null
     return null;
   }
   const cli = resolveExecutablePath("openclaw");
-  if (
-    !cli ||
-    (process.platform === "win32"
-      ? normalizePathForComparison(path.dirname(cli)) !== path.dirname(path.dirname(root))
-      : normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs"))
-  ) {
+  if (!cli || normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs")) {
     return null;
   }
-  if (
-    prefix !== resolveGitReleasePrefix({ ...env, OPENCLAW_STATE_DIR: undefined }) ||
-    lstatSync(path.dirname(prefix)).isSymbolicLink() ||
-    lstatSync(prefix).isSymbolicLink()
-  ) {
-    const { usesProfileLauncher } = await import("../update/attach-launcher.js");
-    if (!(await usesProfileLauncher(launcher, env))) {
-      return null;
-    }
+  const { usesProfileLauncher } = await import("../update/attach-launcher.js");
+  if (!(await usesProfileLauncher(launcher, env))) {
+    return null;
   }
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   return (await isManagedReleaseLauncher(launcher, env)) ? launcher : null;

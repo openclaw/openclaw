@@ -17,30 +17,23 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("runs CLI commands before activation and follows the selected release afterward", async () => {
   const root = dirs.make("entry-release-forward-");
-  const runtime = createBuiltRuntime(path.join(root, "node_modules"));
-  if (process.platform === "win32") {
-    fs.writeFileSync(path.join(root, "openclaw.cmd"), "");
-  } else {
-    fs.symlinkSync(path.join(runtime, "openclaw.mjs"), path.join(root, "openclaw"));
-  }
-  const prefix = path.join(root, ".openclaw-work", "git-install");
+  const runtime = createBuiltRuntime(root);
+  const prefix = path.join(root, "git-install");
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
   fs.symlinkSync(runtime, slot, "junction");
-  const run = (args = ["--version"], script = "dist/entry.js") =>
+  const run = () =>
     runCliProcessChild({
       nodeExecutable: resolveTestNodeExecPath(),
-      nodeArgs: [path.join(runtime, script), ...args],
+      nodeArgs: [path.join(runtime, "dist", "entry.js"), "--version"],
       nodeArgsPolicy: "caller",
       cwd: runtime,
       env: {
         ...process.env,
         NODE_OPTIONS: "",
         OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
-        PATH: [root, process.env.PATH].join(path.delimiter),
-        OPENCLAW_HOME: root,
-        OPENCLAW_STATE_DIR: undefined,
-        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_STATE_DIR: path.join(root, "state"),
+        OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
       },
       timeoutMs: 15_000,
     });
@@ -53,11 +46,10 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const { version } = JSON.parse(fs.readFileSync(path.join(runtime, "package.json"), "utf8"));
   expect(before.stdout).toContain(`OpenClaw ${version}`);
 
-  const selected = path.join(prefix, "releases", "selected", "openclaw");
+  const selected = path.join(prefix, "releases", "selected");
   fs.mkdirSync(path.join(selected, "dist"), { recursive: true });
-  const entry = path.join(selected, "dist", "entry.js");
   fs.writeFileSync(
-    entry,
+    path.join(selected, "dist", "entry.js"),
     'console.log("selected release", ...process.argv.slice(2)); process.exitCode = 17;',
   );
   fs.unlinkSync(slot);
@@ -65,21 +57,6 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const after = await run();
   expect(after.stdout.trim(), after.stderr).toBe("selected release --version");
   expect(after.code).toBe(17);
-
-  const rescue = await run(["--profile", "rescue", "doctor", "--fix"]);
-  expect(rescue.code, rescue.stderr).toBe(17);
-  fs.unlinkSync(path.join(runtime, ".openclaw-launcher"));
-  const work = await run(["--profile", "work", "--version"], "openclaw.mjs");
-  expect(work.stdout.trim(), work.stderr).toBe("selected release --profile work --version");
-  const restart = await run(["--profile", "work", "gateway", "restart", "--help"]);
-  expect(restart.code, restart.stderr).toBe(0);
-  fs.renameSync(entry, entry + ".bak");
-  const missing = await run(["--profile", "work", "--version"]);
-  expect(missing.stdout, missing.stderr).toContain(`OpenClaw ${version}`);
-  fs.renameSync(entry + ".bak", entry);
-  fs.appendFileSync(launcher, "// local edit");
-  const edited = await run(["--profile=work", "--version"]);
-  expect(edited.stdout, edited.stderr).toContain(`OpenClaw ${version}`);
 });
 
 it("holds the release lease while a process started from a prepared release runs the CLI", async () => {

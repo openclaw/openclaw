@@ -87,6 +87,7 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
   const marker = readLauncher(root);
   let launcher;
   if (
+    process.platform === "linux" &&
     path.basename(path.dirname(root)) === "node_modules" &&
     process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
   ) {
