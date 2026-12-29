@@ -385,7 +385,9 @@ async function startArtifactServer() {
     try {
       await close();
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "Artifact server setup rollback failed");
+      throw new AggregateError([error, cleanupError], "Artifact server setup rollback failed", {
+        cause: cleanupError,
+      });
     }
     throw error;
   }
