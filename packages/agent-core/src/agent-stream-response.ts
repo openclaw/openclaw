@@ -416,7 +416,15 @@ export async function streamAgentResponse(
             return message;
           }
           if (message.content.some((block) => block.type === "toolCall")) {
-            return message;
+            const content: AssistantMessage["content"] = [];
+            for (const [index, block] of message.content.entries()) {
+              const kept =
+                block.type === "text" ? releasedText?.get(committedContentCount + index) : block;
+              if (kept) {
+                content.push(kept);
+              }
+            }
+            return { ...message, content };
           }
           const content: TextContent[] = [];
           for (const [index, block] of releasedText ?? []) {
@@ -455,7 +463,7 @@ export async function streamAgentResponse(
           if (partialIndex === undefined) {
             const index = await startFragment(message);
             if (signal?.aborted) {
-              message = settleAnswer(message);
+              message = settleAnswer(fragment);
               context.messages[index] = message;
             }
           } else {
@@ -469,9 +477,10 @@ export async function streamAgentResponse(
             message,
             ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
             ...(delivery ||
-            (signal?.aborted && canHoldAnswer(message)) ||
-            (lastHeldIndex >= committedContentCount &&
-              (message.stopReason === "aborted" || message.stopReason === "error")) ||
+            (canHoldAnswer(message) &&
+              (signal?.aborted ||
+                message.stopReason === "aborted" ||
+                message.stopReason === "error")) ||
             (message.openclawSplitAnswer && message.endTurn === false)
               ? { holdForToolSettlement: true as const }
               : {}),

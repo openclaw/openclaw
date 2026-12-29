@@ -564,6 +564,8 @@ it.each([
   { prior: 18, attempts: 1, kind: "provider-abort", live: false },
   { prior: 18, attempts: 1, kind: "stop-error", live: false },
   { prior: 18, attempts: 1, kind: "provider-error", live: false },
+  { prior: 18, attempts: 1, kind: "done-error", live: false },
+  { prior: 18, attempts: 1, kind: "done-abort", live: false },
   { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
   "settles a $kind answer after $prior reads (attempts=$attempts)",
@@ -585,6 +587,8 @@ it.each([
       "provider-abort": [result],
       "stop-error": [result],
       "provider-error": [result],
+      "done-error": [result],
+      "done-abort": [result],
       silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
     }[kind];
     const sent: string[] = [];
@@ -614,7 +618,9 @@ it.each([
             kind === "stop-provider" ||
             kind === "provider-abort" ||
             kind === "stop-error" ||
-            kind === "provider-error"
+            kind === "provider-error" ||
+            kind === "done-error" ||
+            kind === "done-abort"
           ) {
             const partial = makeAssistantMessage([{ type: "text", text: answer }]);
             return completedResponse(
@@ -624,11 +630,13 @@ it.each([
                 errorMessage: "Provider stopped",
                 usage: { ...partial.usage, input: 10, output: 2, totalTokens: 12 },
               },
-              [
-                { type: "start", partial },
-                { type: "text_delta", contentIndex: 0, delta: answer, partial },
-                { type: "text_end", contentIndex: 0, content: answer, partial },
-              ],
+              kind.startsWith("done-")
+                ? []
+                : [
+                    { type: "start", partial },
+                    { type: "text_delta", contentIndex: 0, delta: answer, partial },
+                    { type: "text_end", contentIndex: 0, content: answer, partial },
+                  ],
             );
           }
           if (kind !== "done-only" && kind !== "stop-completion") {
@@ -672,10 +680,15 @@ it.each([
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
-    if (kind === "provider-abort" || kind === "provider-error") {
+    if (
+      kind === "provider-abort" ||
+      kind === "provider-error" ||
+      kind === "done-abort" ||
+      kind === "done-error"
+    ) {
       expect(sent).toEqual([]);
       expect(agent.state.messages.findLast((m) => m.role === "assistant")).toMatchObject({
-        stopReason: kind === "provider-error" ? "error" : "aborted",
+        stopReason: kind.endsWith("error") ? "error" : "aborted",
         errorMessage: "Provider stopped",
         content: [{ type: "text", text: answer }],
         usage: { input: 10, output: 2, totalTokens: 12 },
@@ -769,9 +782,11 @@ it.each(["error", "aborted"] as const)(
   },
 );
 
-it.each([false, true])(
-  "keeps tool history and usage when Stop interrupts a terminal call (deferred=$0)",
-  async (deferred) => {
+it.each(["ordinary", "deferred", "held-prefix"] as const)(
+  "keeps tool history and usage when Stop interrupts a terminal call ($0)",
+  async (mode) => {
+    const deferred = mode === "deferred";
+    const prefix = mode === "held-prefix";
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "stop-cleared",
@@ -791,7 +806,13 @@ it.each([false, true])(
       id: "cleared",
       arguments: { path: "counter.txt" },
     };
-    const result = makeAssistantMessage([call, { type: "text", text: answer }]);
+    const lead = "Checking again.";
+    const partial = makeAssistantMessage([{ type: "text", text: lead }]);
+    const result = makeAssistantMessage([
+      ...(prefix ? partial.content : []),
+      call,
+      { type: "text", text: answer },
+    ]);
     let cleared = false;
     const { agent, requests, events } = captureAgent(deferred ? [] : [read], {
       resolveDeferredTool: deferred
@@ -804,37 +825,51 @@ it.each([false, true])(
           }
         : undefined,
       streamFn: () =>
-        deferred && requests.length === 1
+        (deferred || prefix) && requests.length === 1
           ? completedResponse(
               makeAssistantMessage(
                 Array.from({ length: 19 }, (_, i) => ({ ...call, id: "read_" + i })),
               ),
             )
-          : completedResponse({
-              ...result,
-              usage: { ...result.usage, input: 100, output: 20, totalTokens: 120 },
-            }),
+          : completedResponse(
+              {
+                ...result,
+                usage: { ...result.usage, input: 100, output: 20, totalTokens: 120 },
+              },
+              prefix
+                ? [
+                    { type: "start", partial },
+                    { type: "text_delta", contentIndex: 0, delta: lead, partial },
+                    { type: "text_end", contentIndex: 0, content: lead, partial },
+                  ]
+                : [],
+            ),
     });
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
     agent.subscribe(async (event) => {
       emit(event);
       await subscription.waitForPendingEvents();
       if (
-        event.type === "message_start" &&
-        event.message.role === "assistant" &&
-        (!deferred || cleared)
+        prefix
+          ? event.type === "message_update" && event.assistantMessageEvent.type === "text_end"
+          : event.type === "message_start" &&
+            event.message.role === "assistant" &&
+            (!deferred || cleared)
       ) {
         agent.abort();
       }
     });
     await agent.prompt("Check the counter.");
     expect(cleared).toBe(deferred);
-    expect(requests).toHaveLength(deferred ? 2 : 1);
-    expect(reads).toHaveLength(deferred ? 19 : 0);
+    expect(requests).toHaveLength(deferred || prefix ? 2 : 1);
+    expect(reads).toHaveLength(deferred || prefix ? 19 : 0);
     expect(sent).toEqual([]);
     const assistants = agent.state.messages.filter((m) => m.role === "assistant");
     expect(assistants.filter((m) => m.stopReason === "aborted")).toHaveLength(1);
     expect(assistants.at(-1)).toMatchObject({ stopReason: "aborted", usage: { totalTokens: 120 } });
+    expect(assistants.flatMap((m) => m.content)).not.toContainEqual(
+      expect.objectContaining({ text: lead }),
+    );
     expect(assistants.flatMap((m) => m.content)).not.toContainEqual(
       expect.objectContaining({ text: answer }),
     );
