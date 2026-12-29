@@ -6,6 +6,7 @@ import type {
   WorktreesRetireSnapshotParams,
 } from "../../../packages/gateway-protocol/src/schema/worktrees.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { ProjectCheckoutAcquisition } from "../../projects/project-registry.types.js";
 import type { OpenClawStateAsyncLeaseContext } from "../../state/openclaw-state-lease-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { SandboxStateOwnerPath } from "../sandbox/state-owner-path.js";
@@ -136,7 +137,7 @@ export type WorktreeSourceCurrent = {
 
 export type WorktreeSourceStage = <T>(
   run: (current: WorktreeSourceCurrent) => T | Promise<T>,
-  acquisition?: { waitMs?: number },
+  acquisition?: ProjectCheckoutAcquisition,
 ) => Promise<T>;
 
 export type ManagedWorktreeCreationTarget = Readonly<
