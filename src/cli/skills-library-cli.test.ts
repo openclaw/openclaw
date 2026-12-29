@@ -359,6 +359,33 @@ describe("skills library CLI", () => {
     ).toEqual(bytes);
   });
 
+  const done = { uploadId: "u1", offset: 2, maxChunkBytes: 4 };
+  it.each([
+    [null, null, 1, "did not open the upload"],
+    [{ uploadId: " ", offset: 0, maxChunkBytes: 4 }, null, 1, "did not open the upload"],
+    [{ uploadId: "u1" }, null, 1, "did not open the upload"],
+    [{ uploadId: "u1", offset: 0, maxChunkBytes: 0 }, null, 1, "did not open the upload"],
+    [{ uploadId: "u1", offset: 3, maxChunkBytes: 4 }, null, 1, "did not open the upload"],
+    [{ uploadId: "u1", offset: 0, maxChunkBytes: 4 }, null, 2, "acknowledgement did not match"],
+    [done, null, 2, "did not confirm publication"],
+    [done, { state: "published", entry: {} }, 2, "did not confirm publication"],
+    [done, { ...receipt, state: "failed" }, 2, "did not confirm publication"],
+    [done, { ...receipt, target: "workspace" }, 2, "did not confirm publication"],
+  ])("stops ZIP import after invalid reply %j -> %j", async (begin, second, calls, message) => {
+    const zip = path.join(directory, "bundle.zip");
+    await fs.writeFile(zip, "PK");
+    for (const json of [false, true]) {
+      vi.clearAllMocks();
+      mocks.call.mockResolvedValue(second).mockResolvedValueOnce(begin);
+      await parse(["import", zip, "--slug", "checklist", ...(json ? ["--json"] : [])]);
+      expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining(message));
+      expect(mocks.exit).toHaveBeenCalledWith(1);
+      expect(mocks.writeStdout).not.toHaveBeenCalled();
+      expect(mocks.writeJson).not.toHaveBeenCalled();
+      expect(mocks.call).toHaveBeenCalledTimes(calls);
+    }
+  });
+
   it("targets an exact session and skill without workspace overrides", async () => {
     await parse([
       "attach",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { asSafeIntegerInRange, hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
 import { Option, type Command } from "commander";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -37,6 +38,15 @@ type LibraryOptions = GatewayRpcOpts & {
   deleteFile?: string[];
   session?: string;
 };
+
+const isUploadReceipt = (v: unknown): v is SkillsLibraryReceipt =>
+  isRecord(v) &&
+  isRecord(v.entry) &&
+  (v.state === "published" || v.state === "unchanged" || v.state === "removed") &&
+  (v.target === "personal" || v.target === "team") &&
+  [v.entry.slug, v.entry.skillId, v.entry.revision].every(hasNonEmptyString) &&
+  typeof v.entry.ownerLabel === "string" &&
+  typeof v.nextAction === "string";
 
 function receiptText(receipt: SkillsLibraryReceipt): string {
   return `${receipt.state}: ${sanitizeTerminalText(receipt.entry.slug)} (${receipt.target}, owner ${sanitizeTerminalText(receipt.entry.ownerLabel)})\nSkill ID: ${sanitizeTerminalText(receipt.entry.skillId)}\nRevision: ${sanitizeTerminalText(receipt.entry.revision)}\n${receipt.nextAction}\n`;
@@ -299,7 +309,13 @@ export function registerSkillsLibraryCli(skills: Command): void {
               sizeBytes: bytes.length,
               sha256: createHash("sha256").update(bytes).digest("hex"),
             });
-            if (!("uploadId" in begin)) {
+            if (
+              !isRecord(begin) ||
+              !("uploadId" in begin) ||
+              !hasNonEmptyString(begin.uploadId) ||
+              asSafeIntegerInRange(begin.offset, { min: 0, max: bytes.length }) === undefined ||
+              !asSafeIntegerInRange(begin.maxChunkBytes, { min: 1 })
+            ) {
               throw new Error("Gateway did not open the upload. Retry the import.");
             }
             let offset = begin.offset;
@@ -311,7 +327,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
                 offset,
                 data: bytes.subarray(offset, end).toString("base64"),
               });
-              if (!("offset" in chunk) || chunk.offset !== end) {
+              if (!isRecord(chunk) || !("offset" in chunk) || chunk.offset !== end) {
                 throw new Error(
                   "Upload acknowledgement did not match the chunk. Retry the import.",
                 );
@@ -319,7 +335,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
               offset = chunk.offset;
             }
             const result = await call({ action: "commit", uploadId: begin.uploadId });
-            if (!("state" in result)) {
+            if (!isUploadReceipt(result)) {
               throw new Error(
                 "Gateway did not confirm publication. List your library before retrying.",
               );
