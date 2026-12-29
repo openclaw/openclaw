@@ -16,6 +16,7 @@ import {
   readPreviousIndexedTranscriptEventSync,
 } from "../../config/sessions/session-accessor.sqlite-suffix-read.js";
 import type { SessionMaintenanceOperations } from "../../config/sessions/session-manager-write-contract.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceRead,
   SessionTranscriptMaintenanceFacts,
@@ -315,30 +316,31 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       }
     }
     let expectedMutationAt = this.transcriptMutationAt;
+    let lateResults: SessionEntry[] = [];
     const stored = expectedPersistedEntries.filter(isIndexedSessionEntry);
     const leafIndex = stored.findLastIndex(({ id }) => id === this.leafId);
-    let lateResults = options?.[keepPendingResults] ? stored.slice(leafIndex + 1) : [];
-    if (lateResults.length > 0) {
+    const late = options?.[keepPendingResults] ? stored.slice(leafIndex + 1) : [];
+    if (late.length > 0) {
       const facts = yield* sessionPersistenceStep<SessionTranscriptMaintenanceFacts | undefined>(
         () => undefined,
         worker ? () => worker.read({ operation: "version" }) : undefined,
       );
       const loaded = this.transcriptVersion;
+      const updatedAt = facts?.version?.updatedAt ?? null;
+      const rawSeq = (loaded?.rawSeq ?? 0) + late.length;
       if (
-        facts?.version &&
-        (facts.rewrittenAt ?? Infinity) <= (this.transcriptMutationAt ?? 0) &&
-        facts.version.generation === loaded?.generation &&
-        facts.version.rawSeq === (loaded?.rawSeq ?? 0) + lateResults.length &&
+        loaded &&
+        (facts?.rewrittenAt ?? Infinity) < (this.transcriptMutationAt ?? 0) &&
+        sameSessionTranscriptContextVersion({ ...loaded, rawSeq, updatedAt }, facts?.version) &&
         !this.appendMode &&
         this.appendParentId === this.leafId &&
-        lateResults.every(
+        late.every(
           (entry, index) =>
             isPendingResultEntry(entry) && entry.parentId === stored[leafIndex + index]?.id,
         )
       ) {
-        expectedMutationAt = facts.version.updatedAt;
-      } else {
-        lateResults = [];
+        expectedMutationAt = updatedAt;
+        lateResults = late;
       }
     }
     const preparedEntries = [...retainedContextPrefix, ...expectedPersistedEntries];

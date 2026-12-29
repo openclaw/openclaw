@@ -246,21 +246,10 @@ it.each(
   },
 );
 
-it.each(callers.flatMap((caller) => [false, true].map((clockBehind) => ({ caller, clockBehind }))))(
-  "refuses the $caller trim when the late result displaces an edited message (clockBehind=$clockBehind)",
-  async ({ caller, clockBehind }) => {
+it.each(callers)(
+  "refuses the %s trim when the late result displaces an edited message",
+  async (caller) => {
     await withChat(async (chat) => {
-      if (clockBehind) {
-        await (await chat.reopen()).appendMessageAsync({ ...user, content: "Earlier" });
-        const { db } = openOpenClawAgentDatabase({
-          agentId: chat.target.agentId,
-          path: chat.target.storePath,
-        });
-        db.prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?").run(
-          Date.now() + 60_000,
-          chat.target.sessionId,
-        );
-      }
       const sessionManager = await chat.open(window);
       const long = { ...user, content: "x".repeat(50_000) };
       const failed = failedReply(caller);
@@ -283,6 +272,62 @@ it.each(callers.flatMap((caller) => [false, true].map((clockBehind) => ({ caller
   },
 );
 
+it.each(callers)(
+  "completes the %s trim when an edit was the last change before loading",
+  async (caller) => {
+    await withChat(async (chat) => {
+      const userId = await (await chat.reopen()).appendMessageAsync(user);
+      await chat.editUserMessage(userId, user);
+      const sessionManager = await chat.open(window);
+      const failed = failedReply(caller);
+      await sessionManager.appendMessageAsync(failed);
+      await chat.resultArrives();
+      await startCleanup(caller, sessionManager, [user, failed]).done;
+      const stored = await chat.stored();
+      expect(stored.map(({ role, model }) => ({ role, model }))).toEqual([
+        { role: "user", model: undefined },
+        { role: "assistant", model: "automation-result" },
+      ]);
+      expect(JSON.stringify(stored)).toContain("steered-run");
+    });
+  },
+);
+
+it("keeps an edit stored when the clock runs behind the chat", async () => {
+  await withChat(async (chat) => {
+    await (await chat.reopen()).appendMessageAsync({ ...user, content: "Earlier" });
+    const { db } = openOpenClawAgentDatabase({
+      agentId: chat.target.agentId,
+      path: chat.target.storePath,
+    });
+    db.prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?").run(
+      Date.now() + 60_000,
+      chat.target.sessionId,
+    );
+    const sessionManager = await chat.open(window);
+    const failed = failedReply("recovery");
+    const userId = await sessionManager.appendMessageAsync(user);
+    await sessionManager.appendMessageAsync(failed);
+    await chat.editUserMessage(userId!, user);
+    await chat.resultArrives();
+    const before = (await loadTranscriptEvents(chat.target)).filter(isRecord);
+    const kept = before.flatMap(({ message }) =>
+      isRecord(message) && message.errorMessage !== "stopped" ? [message] : [],
+    );
+    expect(kept).toHaveLength(3);
+    expect(JSON.stringify(kept[1])).toContain("steered-run");
+
+    await startCleanup("recovery", sessionManager, [user, failed]).done;
+    expect(await chat.stored()).toEqual(kept);
+
+    await sessionManager.appendMessageAsync(failed);
+    await startCleanup("recovery", sessionManager, [user, failed]).done;
+    expect(await chat.stored()).toEqual(kept);
+    const reopened = (await chat.reopen()).getEntry(userId!);
+    expect(JSON.stringify(reopened)).toContain("steered-run");
+  });
+});
+
 it("changes nothing when an older failed reply outside the window blocks the trim", async () => {
   await withChat(async (chat) => {
     const seed = await chat.reopen();
@@ -295,7 +340,7 @@ it("changes nothing when an older failed reply outside the window blocks the tri
 
     const before = await loadTranscriptEvents(chat.target);
     const view = readView(sessionManager);
-    for (const _attempt of [1, 2]) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       await expect(startCleanup("recovery", sessionManager, [failed]).done).rejects.toThrow(
         "cannot cross the hydrated removal window",
       );
