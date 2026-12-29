@@ -423,6 +423,21 @@ export async function streamAgentResponse(
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
+        const toolPrefix = (
+          message: AssistantMessage,
+          content: AssistantMessage["content"],
+        ): AssistantMessage => {
+          const prefix: AssistantMessage = {
+            ...message,
+            content,
+            stopReason: "toolUse",
+            usage: createEmptyTransportUsage(),
+          };
+          if (recoveryEnabled) {
+            delete prefix.openclawDelivery;
+          }
+          return prefix;
+        };
         const canHoldAnswer = (message: AssistantMessage) =>
           lastHeldIndex >= committedContentCount ||
           canRecoverToolCalls ||
@@ -506,11 +521,7 @@ export async function streamAgentResponse(
             const event = update.assistantMessageEvent;
             const contentIndex = index - committedContentCount;
             const block = message.content[contentIndex];
-            if (
-              event.type === "text_end" &&
-              block?.type === "text" &&
-              event.content === block.text
-            ) {
+            if (event.type === "text_end" && block?.type === "text") {
               if (
                 !delivery &&
                 !signal?.aborted &&
@@ -532,7 +543,12 @@ export async function streamAgentResponse(
               await emit({
                 ...update,
                 message,
-                assistantMessageEvent: { ...event, contentIndex, partial: message },
+                assistantMessageEvent: {
+                  ...event,
+                  contentIndex,
+                  content: block.text,
+                  partial: message,
+                },
               });
               if (signal?.aborted && context.messages[committedIndex] === message) {
                 message = settleAnswer(fragment);
@@ -742,15 +758,15 @@ export async function streamAgentResponse(
                     .slice(committedContentCount, event.contentIndex)
                     .every((item) => item.type !== "toolCall" || item.async === true)
                 ) {
-                  let prefix = structuredClone({
-                    ...message,
-                    content: message.content.slice(committedContentCount, event.contentIndex + 1),
-                  });
+                  let prefix = structuredClone(
+                    toolPrefix(
+                      message,
+                      message.content.slice(committedContentCount, event.contentIndex + 1),
+                    ),
+                  );
                   if (streamedTurnId) {
                     prefix.turnId = streamedTurnId;
                   }
-                  prefix.stopReason = "toolUse";
-                  prefix.usage = createEmptyTransportUsage();
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
                   const progressOnly =
@@ -836,12 +852,7 @@ export async function streamAgentResponse(
               finalMessage.content.findLastIndex((item) => item.type === "toolCall") + 1;
             if (boundary > 0) {
               const prefix = await commitFragment(
-                {
-                  ...finalMessage,
-                  stopReason: "toolUse",
-                  content: finalMessage.content.slice(0, boundary),
-                  usage: createEmptyTransportUsage(),
-                },
+                toolPrefix(finalMessage, finalMessage.content.slice(0, boundary)),
                 "prefix",
               );
               committedContentCount += boundary;

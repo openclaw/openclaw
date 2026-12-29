@@ -638,7 +638,7 @@ describe("agent loop repeat guard", () => {
   it("keeps a structured media reply without asking the model to replace it", async () => {
     const executed: string[] = [];
     const mediaUrls = ["https://example.test/counter.png"];
-    const { agent, requests } = captureAgent([makeTool("read", executed)], {
+    const { agent, requests, events } = captureAgent([makeTool("read", executed)], {
       streamFn: () => {
         if (requests.length === 1) {
           return reply(
@@ -659,6 +659,13 @@ describe("agent loop repeat guard", () => {
     });
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
     await agent.prompt("Show the counter.");
+    expect(
+      events.flatMap((event) =>
+        event.type === "message_end" && event.message.role === "assistant"
+          ? (event.message.openclawDelivery?.mediaUrls ?? [])
+          : [],
+      ),
+    ).toEqual(mediaUrls);
     expect(executed).toHaveLength(19);
     expect(requests).toHaveLength(2);
     expect(agent.state.messages.at(-1)).toMatchObject({

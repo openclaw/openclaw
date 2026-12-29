@@ -1143,7 +1143,7 @@ it.each(
   }
 });
 
-it.each(["before", "after", "between", "narration"] as const)(
+it.each(["before", "after", "between", "narration", "corrected"] as const)(
   "keeps streamed progress out of fresh lookup replies (%s)",
   async (kind) => {
     const sent: string[] = [];
@@ -1173,9 +1173,11 @@ it.each(["before", "after", "between", "narration"] as const)(
           : { v: 1, id: "draft", phase: "final_answer" },
       ),
     };
+    const after = kind === "after" || kind === "corrected";
     const between = kind === "between";
     const prior = kind === "before" ? [] : [lookup];
     const partial = makeAssistantMessage([...prior, draft]);
+    const settled = kind === "corrected" ? { ...draft, text: "Still checking." } : draft;
     const result = {
       ...partial,
       stopReason: kind === "narration" ? ("toolUse" as const) : ("stop" as const),
@@ -1184,7 +1186,7 @@ it.each(["before", "after", "between", "narration"] as const)(
           ? [draft, lookup]
           : between
             ? [lookup, draft, { ...lookup, id: "lookup_2" }]
-            : partial.content,
+            : [...prior, settled],
     };
     const executions: string[] = [];
     const { agent, requests, events } = captureAgent([makeTool("lookup", executions)], {
@@ -1207,7 +1209,10 @@ it.each(["before", "after", "between", "narration"] as const)(
             ])
           : completedResponse(
               makeAssistantMessage([
-                { type: "text", text: kind === "after" ? "Confirmed." : "NO_REPLY" },
+                {
+                  type: "text",
+                  text: after ? "Confirmed." : "NO_REPLY",
+                },
               ]),
             ),
     });
@@ -1224,36 +1229,40 @@ it.each(["before", "after", "between", "narration"] as const)(
       (event) =>
         event.type === "message_update" &&
         event.assistantMessageEvent.type === "text_end" &&
-        event.assistantMessageEvent.content === draft.text,
+        [draft.text, settled.text].includes(event.assistantMessageEvent.content),
     );
     expect(closes).toMatchObject([
       {
         holdForToolSettlement: true,
-        assistantMessageEvent: { contentIndex: kind === "narration" ? 1 : 0 },
+        assistantMessageEvent: {
+          contentIndex: kind === "narration" ? 1 : 0,
+          content: settled.text,
+        },
       },
     ]);
     const savedAt = events.findIndex(
       (event) =>
         event.type === "message_end" &&
         event.message.role === "assistant" &&
-        event.message.content.some((b) => b.type === "text" && b.text === draft.text),
+        event.message.content.some((b) => b.type === "text" && b.text === settled.text),
     );
     expect(events.findIndex((event) => event === closes[0])).toBeLessThan(savedAt);
-    expect.soft(sent).toEqual(kind === "after" ? ["Confirmed."] : []);
+    expect.soft(sent).toEqual(after ? ["Confirmed."] : []);
     const stored = agent.state.messages.find(
       (m) =>
-        m.role === "assistant" && m.content.some((b) => b.type === "text" && b.text === draft.text),
+        m.role === "assistant" &&
+        m.content.some((b) => b.type === "text" && b.text === settled.text),
     );
     expect(stored).toMatchObject({
       openclawSplitAnswer: true,
-      ...(kind === "after" ? { endTurn: false } : { stopReason: "toolUse" }),
+      ...(after ? { endTurn: false } : { stopReason: "toolUse" }),
     });
     const { projectChatDisplayMessages } = await import("../gateway/chat-display-projection.js");
     const row = { ...stored, __openclaw: { id: "saved-progress" } };
-    expect(JSON.stringify(projectChatDisplayMessages([row]))).not.toContain(draft.text);
+    expect(JSON.stringify(projectChatDisplayMessages([row]))).not.toContain(settled.text);
     expect(projectChatDisplayMessages([row], { includeCommentaryFallbacks: true })).toContainEqual(
       expect.objectContaining({
-        openclawStreamFallback: expect.objectContaining({ replacementText: draft.text }),
+        openclawStreamFallback: expect.objectContaining({ replacementText: settled.text }),
       }),
     );
   },
