@@ -29,27 +29,31 @@ export function buildBackupStatusValue(params: {
     : `last attempt failed ${age} (${latest.kind})`;
 }
 
-function buildBackupDoctorHint(freshness: BackupRunFreshness): string | null {
+function buildBackupDoctorHints(freshness: BackupRunFreshness): string[] {
   const latestOk = freshness.latestOk;
+  const hints: string[] = [];
   if (latestOk?.pushFailed) {
-    return [
-      "The newest local Git backup succeeded, but its requested push failed.",
-      terminalText`Check the configured Git remote for ${latestOk.archivePath}, then retry the backup.`,
-    ].join("\n");
+    hints.push(
+      [
+        "The newest local Git backup succeeded, but its requested push failed.",
+        terminalText`Check the configured Git remote for ${latestOk.archivePath}, then retry the backup.`,
+      ].join("\n"),
+    );
   }
-  const stale = !latestOk || Date.now() - latestOk.createdAt > BACKUP_STALE_AFTER_MS;
-  if (!stale) {
-    return null;
+  if (!latestOk || Date.now() - latestOk.createdAt > BACKUP_STALE_AFTER_MS) {
+    hints.push(
+      [
+        latestOk
+          ? "The newest successful backup is more than 14 days old."
+          : "No successful backup is recorded.",
+        `Create one now with ${formatCliCommand("openclaw backup create")}.`,
+        `Schedule full archives with ${formatCliCommand("openclaw backup enable --to <location>")}.`,
+        `Schedule versioned database backups with ${formatCliCommand("openclaw backup enable --repository <dir>")}.`,
+        formatFullArchiveNote("Git backups and SQLite snapshots hold only databases."),
+      ].join("\n"),
+    );
   }
-  return [
-    latestOk
-      ? "The newest successful backup is more than 14 days old."
-      : "No successful backup is recorded.",
-    `Create one now with ${formatCliCommand("openclaw backup create")}.`,
-    `Schedule full archives with ${formatCliCommand("openclaw backup enable --to <location>")}.`,
-    `Schedule versioned database backups with ${formatCliCommand("openclaw backup enable --repository <dir>")}.`,
-    formatFullArchiveNote("Git backups and SQLite snapshots hold only databases."),
-  ].join("\n");
+  return hints;
 }
 
 export async function noteBackupDoctorHint(
@@ -57,8 +61,7 @@ export async function noteBackupDoctorHint(
   cfg?: OpenClawConfig,
 ): Promise<void> {
   const runs = await readBackupRuns(env);
-  const hint = buildBackupDoctorHint(summarizeBackupFreshness(runs));
-  const hints = hint ? [hint] : [];
+  const hints = buildBackupDoctorHints(summarizeBackupFreshness(runs));
   if (cfg) {
     const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(
       resolveCronJobsStorePathFromConfig(cfg, env),

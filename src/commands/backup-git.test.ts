@@ -111,7 +111,7 @@ describe("Git backup command agent selection", () => {
     mocks.verifyGitBackupRef.mockReset().mockResolvedValue({
       commit: "backup-commit",
       tables: [],
-      manifest: { schemaVersion: 1, userVersion: 29 },
+      manifest: { schemaVersion: 1 },
     });
     vi.spyOn(fs, "realpath").mockImplementation(async (value) => path.resolve(String(value)));
   });
@@ -185,10 +185,9 @@ describe("Git backup command agent selection", () => {
   });
 
   it.each([
-    { scope: { global: true }, manifest: { schemaVersion: 1, userVersion: 29 }, noted: true },
-    { scope: { global: true }, manifest: { schemaVersion: 1, userVersion: 28 }, noted: false },
-    { scope: { global: true }, manifest: { schemaVersion: 2, userVersion: 29 }, noted: false },
-    { scope: { agent: "main" }, manifest: { schemaVersion: 1, userVersion: 29 }, noted: false },
+    { scope: { global: true }, manifest: { schemaVersion: 1 }, noted: true },
+    { scope: { global: true }, manifest: { schemaVersion: 2 }, noted: false },
+    { scope: { agent: "main" }, manifest: { schemaVersion: 1 }, noted: false },
   ])(
     "says when a verified backup needs a full archive: $scope $manifest",
     async ({ scope, manifest, noted }) => {
@@ -198,7 +197,9 @@ describe("Git backup command agent selection", () => {
       await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope });
       expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
         "Git backup verified: backup-commit",
-        ...(noted ? [expect.stringContaining("you also need a full archive")] : []),
+        ...(noted
+          ? [expect.stringMatching(/2026\.11\.5 or later.*you also need a full archive/u)]
+          : []),
       ]);
       vi.mocked(runtime.log).mockClear();
       await backupGitVerifyCommand(runtime, {

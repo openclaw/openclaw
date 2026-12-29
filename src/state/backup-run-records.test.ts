@@ -429,7 +429,12 @@ describe("backup run records", () => {
     });
     const pushFailed = await readBackupRunFreshness(env);
     expect(pushFailed.latest?.error).toBe("x".repeat(1_199));
-    await checkHint(env, /configured Git remote.*\/backups\/git/su, 3_600_002);
+    await checkHint(env, /configured Git remote.*\/backups\/git.*retry the backup\.$/su, 3_600_002);
     expect(statusValue(pushFailed)).toBe("last ok 1h ago (git, push failing)");
+    await checkHint(
+      env,
+      /configured Git remote.*more than 14 days old.*you also need a full archive/su,
+      2 + 15 * 24 * 3_600_000,
+    );
   });
 });
