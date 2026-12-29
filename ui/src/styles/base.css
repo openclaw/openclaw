@@ -349,7 +349,6 @@
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
-  --text-shimmer-duration: 2.4s;
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -1096,6 +1095,7 @@ textarea,
 }
 
 [data-run-motion="offscreen"],
+[data-presented="false"] [data-run-motion],
 :root:is(
     [data-page-hidden],
     [data-native-window-active="false"],
@@ -1135,13 +1135,13 @@ textarea,
   .text-shimmer > .shimmer-light {
     position: absolute;
     inset: 0;
-    overflow: hidden;
     -webkit-text-fill-color: var(--text);
 
     &,
     > span,
     > span > span {
       display: inherit;
+      overflow: hidden;
       gap: inherit;
       text-overflow: inherit;
       -webkit-box-orient: inherit;
@@ -1154,18 +1154,18 @@ textarea,
       left: -230%;
       width: 260%;
       height: 100%;
-      animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
+      animation: text-shimmer var(--text-shimmer-duration, 2.4s) ease-in-out infinite;
     }
 
     > span {
-      --shimmer-travel: 76.923%;
+      --shimmer-travel: 76.92%;
 
       mask: linear-gradient(
         90deg,
         transparent,
-        #000 11.538%,
-        transparent 23.077% 76.923%,
-        #000 88.462%,
+        #000 11.54%,
+        transparent 23.08% 76.92%,
+        #000 88.46%,
         transparent
       );
     }
@@ -1173,14 +1173,13 @@ textarea,
     > span > span {
       --shimmer-travel: -200%;
 
-      left: 88.462%;
-      width: 38.462%;
-      overflow: hidden;
+      left: 88.46%;
+      width: 38.46%;
     }
-  }
 
-  .shimmer-light [data-text]::before {
-    content: attr(data-text);
+    [data-text]::before {
+      content: attr(data-text);
+    }
   }
 }
 

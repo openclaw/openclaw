@@ -3380,11 +3380,11 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes session-run-trace {
   from {
-    transform: rotate(-196.411deg);
+    transform: rotate(-196.4deg);
   }
-  69.465%,
+  69.5%,
   to {
-    transform: rotate(119.178deg);
+    transform: rotate(119.2deg);
   }
 }
 
